@@ -294,6 +294,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             .as_ref()
             .map(|context| context.source_hash.as_str()),
         selection,
+        super::native_build::NativeUse::Authoring,
     )
     .map_err(|error| {
         if original_context.is_some() && error.code == "build_inputs_changed" {
@@ -302,7 +303,8 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             error
         }
     })?;
-    let current = context(project, &build.inputs, &build.executable_hash)?;
+    let build = &build.artifact;
+    let current = context(project, &build.sources.inputs, &build.executable_hash)?;
     if let Some(expected) = &original_context
         && serde_json::to_value(expected).map_err(crate::serialization_error)?
             != serde_json::to_value(&current).map_err(crate::serialization_error)?
@@ -313,7 +315,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
     let writes = matches!(&request, NativeAuthoringRequest::Apply { .. });
     let worker = WorkerRequest {
         project: build.root.clone(),
-        inputs: build.inputs.clone(),
+        inputs: build.sources.inputs.clone(),
         executable_hash: build.executable_hash.clone(),
         request,
     };
@@ -343,7 +345,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         };
         verify(
             project,
-            &build.inputs,
+            &build.sources.inputs,
             &build.executable_hash,
             &build.native,
         )?;
@@ -356,6 +358,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         result["context"] = serde_json::to_value(current).map_err(crate::serialization_error)?;
     }
     result["cargo_output"] = build.cargo_output.clone();
+    result["build_cache_seed"] = build.build_cache_seed.clone();
     result["timings_ms"] = json!({"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,"coordinator_integrity":build.integrity_ms,"worker_roundtrip":worker_ms,"total":started.elapsed().as_secs_f64()*1000.});
     Ok(result)
 }

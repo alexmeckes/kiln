@@ -72,12 +72,13 @@ fn android_manifest(native: &str, features: &[&str]) -> Result<String, CliError>
         )
         .map_err(|e| error(e.to_string()))?,
     );
-    manifest["dependencies"]["engine_desktop"]["features"] = toml::Value::Array(
-        features
-            .iter()
-            .map(|feature| toml::Value::String((*feature).into()))
-            .collect(),
-    );
+    desktop::use_mobile_host(&mut manifest)?;
+    if features.contains(&"lab") {
+        manifest["dependencies"]["engine_desktop"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push("lab".into());
+    }
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
@@ -332,7 +333,7 @@ path="src/main.rs"
 resolver="3"
 [dependencies]
 game={path="/selected/game",default-features=false,features=["movement"]}
-engine_desktop={path="/sdk/crates/engine_desktop",features=["native"],default-features=false}
+engine_desktop={path="/sdk/crates/engine_desktop",features=["native","physics2d"],default-features=false}
 [features]
 default=["game/extra"]
 [profile.release]
@@ -362,7 +363,7 @@ patched={path="/selected/patched"}
             .iter()
             .map(|feature| feature.as_str().unwrap())
             .collect();
-        assert_eq!(features, ["mobile", "lab"]);
+        assert_eq!(features, ["mobile", "physics2d", "lab"]);
     }
 
     #[test]

@@ -43,6 +43,9 @@ explicitly when required:
 "$ENGINE" build --project "$PROJECT" --profile dev
 ```
 
+For a 3D-only game, [select `physics2d = false`](build-identities.md#omit-2d-physics-from-a-3d-game)
+and remove the 2D dependency from its factory and wrapper manifests before building.
+
 `project`, ordinary `inspect`, `schema`, `scenario` and `test` may build a missing
 or stale application. `build-status`, `test-suite`, `doctor`, source-only `inspect`,
 `discover` and `query` never build; registry-dependent checks require a current
@@ -141,6 +144,7 @@ constitute acceptance evidence. See [launch cost, saves and options](../README.m
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
 | What does an engine-only scene fixture look like? | [Guarded scene capture](scene-capture.md) | One browser frame with shared player UI and complete native/Wasm state checks; no game manifest, build or export |
+| How do I check each successive scene edit? | [`feedback-session --project ROOT`](native-feedback.md#check-successive-scene-edits) | Send one scenario per edit over stdin and read its assertion and save result |
 | What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |
@@ -153,6 +157,10 @@ Choose an existing scenario from the declared suite. A batch contains
 For wiring after a Rust edit, follow [native authoring](native-authoring.md).
 Its explicit route leaves the browser publication unchanged; ordinary discovery
 still requires a current paired build.
+
+When a scene or HUD edit unexpectedly compiles Rust, check for test helpers that
+embed authored JSON. Load that content from disk in tests and inspect the
+[compilation count and edited value](native-feedback.md#keep-scene-and-hud-edits-fast).
 
 Native feedback requires an `engine.toml` game project. For a scene-only fixture,
 use `scenario` for CPU assertions or [scene capture](scene-capture.md) for an

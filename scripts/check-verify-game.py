@@ -22,29 +22,23 @@ class FakeRunner(workflow.Runner):
         self.calls, self.fault = [], fault
         self.paths = ["test.json"]
 
+    def initialize_receipts(self):
+        # These workflow-order tests stub commands; resume has real-process tests.
+        pass
+
     def engine(self, stage, *command):
         self.calls.append(stage)
         self.stage = stage
         status = {"build_id": "dev", "status": "ready", "stale": False,
+                  "source_hash": "source", "current_source_hash": "source",
                   "retained_profiles": {"release": {"build_id": "release", "stale": False}}}
         if stage == "doctor":
             return {"passed": self.fault != "doctor", "findings": []}
-        if stage in ["suite", "suite-after-build"]:
+        if stage in ["suite", "suite-after-native", "suite-after-build"]:
             assert command == ("test-suite",)
-            return {"suite_id": "changed" if self.fault == "suite_edit" and stage == "suite-after-build" else "suite", "case_count": 0 if self.fault == "empty_suite" else len(self.paths)}
+            return {"suite_id": "changed" if self.fault == "suite_edit" and stage == "suite-after-build" else "suite", "case_count": 0 if self.fault == "empty_suite" else len(self.paths), "cases": [{"path": p} for p in self.paths]}
         if stage == "discovery":
             return {"manifest": {"entry_scene": "scene.json", "tests": self.paths}, "scenes": [{"path":"scene.json"}]}
-        if stage == "test":
-            if self.fault == "source_edit":
-                (self.args.project / "test.json").write_text('{"changed":true}')
-            if self.fault == "runner_log":
-                log = self.args.project / "test-results" / "proof" / "verify.log"
-                log.parent.mkdir(parents=True, exist_ok=True)
-                log.write_text("line\n")
-                with log.open("a") as handle:
-                    handle.write("more\n")
-            return {"passed": self.fault != "assertion", "build_id": "other" if self.fault == "test_build" else "dev",
-                    "rust_tests": "passed", "tests": [{"path": path, "result": {"passed": self.fault != "assertion"}} for path in (self.paths[:-1] if self.fault == "test_incomplete" else self.paths)]}
         if stage == "before-simulation" and self.fault == "sdk_edit":
             status["stale"] = True
         if stage == "export":
@@ -60,6 +54,36 @@ class FakeRunner(workflow.Runner):
 
     def command(self, name, command, **kwargs):
         self.calls.append(name)
+        self.stage = name
+        if name == "test":
+            if self.fault == "runner_log":
+                log = self.args.project / "test-results" / "proof" / "verify.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("line\n")
+                with log.open("a") as handle:
+                    handle.write("more\n")
+            if self.fault == "source_edit":
+                (self.args.project / "test.json").write_text('{"changed":true}')
+            output = self.args.output / "test"
+            output.mkdir(exist_ok=True)
+            (output / "report.json").write_text(json.dumps({"passed": self.fault != "assertion", "suite_id": "suite",
+                "build_id": "other" if self.fault == "test_build" else "dev", "rust_tests": "passed",
+                "tests": [{"path": p, "result": {"passed": self.fault != "assertion"}} for p in
+                          (self.paths[:-1] if self.fault == "test_incomplete" else self.paths)]}))
+            return
+        if name == "native-feedback":
+            output = self.args.output / "native-feedback"
+            output.mkdir(exist_ok=True)
+            if self.fault == "native_early":
+                raise workflow.Failure("native_feedback_failed", "Native assertion failed")
+            (output / "report.json").write_text(json.dumps({"passed": True, "acceptance": False, "evidence_sha256": "a" * 64,
+                "source_hash": "changed" if self.fault == "native_sdk" else "source",
+                "suite_id": "suite", "case_count": len(self.paths), "cases": [{"path": p, "outcome": "passed",
+                    "result": {"passed": self.fault != "native_result"}} for p in
+                    (self.paths[:-1] if self.fault == "native_incomplete" else self.paths)]}))
+            if self.fault == "native_edit":
+                (self.args.project / "test.json").write_text('{"changed":true}')
+            return
         if name == "ui-policy":
             (self.args.output / "ui-policy.json").write_text('{"viewports":[[1280,720]],"allow":[]}')
             return
@@ -106,13 +130,23 @@ class WorkflowTests(unittest.TestCase):
         self.args = SimpleNamespace(project=self.project, output=self.output, engine=Path('/unused'),
                                     mode='full', target='web', ui_policy={}, config_guard=None, node='node', backend='both', browser_timeout=1, browser_check=None, timeout=1)
 
+    def test_native_failure_and_incomplete_evidence_stop_before_paired_build(self):
+        for fault in ['native_early', 'native_incomplete', 'native_edit', 'native_result', 'native_sdk']:
+            (self.project / 'test.json').write_text('{}')
+            runner = FakeRunner(self.args, fault)
+            with self.assertRaises(workflow.Failure):
+                runner.run()
+            self.assertNotIn('build', runner.calls)
+            self.assertNotIn('test', runner.calls)
+            self.assertNotIn('simulation', runner.calls)
+
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
         runner.run()
         self.assertTrue(runner.report['passed'])
         self.assertTrue(runner.summary()['full_acceptance'])
         self.assertEqual(set(runner.summary()['coverage'].values()), {'passed'})
-        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'before-export', 'export', 'after-export', 'browser', 'final-status'])
+        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'native-feedback', 'suite-after-native', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'before-export', 'export', 'after-export', 'browser', 'final-status'])
 
     def test_native_routes_existing_checks_and_rejects_failed_or_mismatched_evidence(self):
         import shutil
@@ -181,14 +215,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(result['full_acceptance'])
         self.assertEqual(result['mode'], 'iteration')
         self.assertEqual(result['coverage'], {
-            'development_build': 'passed', 'project_diagnostics': 'passed', 'declared_tests': 'passed',
+            'native_gameplay': 'passed', 'development_build': 'passed', 'project_diagnostics': 'passed', 'declared_tests': 'passed',
             'authored_ui': 'passed', 'simulation_parity_and_saves': 'passed',
             'release_export': 'skipped', 'browser': 'skipped', 'final_freshness': 'passed'})
         self.assertIsNone(result['browser_backend'])
         self.assertIsNone(result['export'])
         self.assertFalse((self.output / 'player').exists())
         self.assertFalse((self.output / 'browser').exists())
-        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'final-status'])
+        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'native-feedback', 'suite-after-native', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'final-status'])
 
     def test_logs_under_test_results_are_not_source_inputs(self):
         self.args.mode = 'iteration'

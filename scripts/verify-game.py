@@ -17,8 +17,10 @@ import subprocess
 import sys
 import time
 
+from verify_resume import Receipts, ResumeError, atomic_json, run_lock
+from verification_sources import EXCLUDED, Failure, inventory, require_same
+
 ROOT = Path(__file__).resolve().parent.parent
-EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "test-results", "__pycache__"}
 HEARTBEAT_SECONDS = 15
 
 
@@ -58,34 +60,6 @@ class ChildProgress:
             if isinstance(event, dict) and event.get("engine_progress") is True:
                 progress(stage=self.stage, child=event)
 
-
-class Failure(Exception):
-    def __init__(self, code, message, **details):
-        super().__init__(message)
-        self.evidence = {"code": code, "message": message, **details}
-
-
-def inventory(root, *, package=False):
-    """Conservative authored-content guard, in addition to SDK build freshness."""
-    files = {}
-    for folder, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(n for n in dirs if package or (not n.startswith(".") and n not in EXCLUDED))
-        for name in [*dirs, *sorted(n for n in names if package or not n.startswith("."))]:
-            path = Path(folder) / name
-            if path.is_symlink():
-                raise Failure("source_symlink", "Source guards require ordinary files", path=str(path))
-            if path.is_file():
-                if path.stat().st_size > 64 * 1024 * 1024 or len(files) >= 10000:
-                    raise Failure("source_limit", "Source inventory exceeds 64 MiB/file or 10,000 files", path=str(path))
-                files[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return files
-
-
-def require_same(before, after):
-    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-    if changed:
-        raise Failure("inputs_changed", "Inputs changed during verification; finish edits and rerun into a new output directory",
-                      changed_paths=changed[:32], changed_count=len(changed))
 
 
 def error_summary(error):
@@ -183,10 +157,14 @@ class Runner:
     def __init__(self, args):
         self.args = args
         self.stage = "preflight"
+        self.receipts = None
+        self.fixture_ownership_admitted = False
         coverage = {name: "not_completed" for name in (
             "development_build", "declared_tests", "authored_ui", "simulation_parity_and_saves",
             "release_export", "browser", "final_freshness")}
         coverage["project_diagnostics"] = "not_completed"
+        coverage["native_gameplay"] = "not_completed"
+        self.started = time.monotonic()
         if args.target == "macos":
             coverage.pop("browser")
             coverage.update(package_integrity="not_completed", native_runtime_and_saves="not_completed")
@@ -195,7 +173,9 @@ class Runner:
             for name in ("browser", "package_integrity", "native_runtime_and_saves"):
                 if name in coverage:
                     coverage[name] = "skipped"
-        self.report = {"passed": False, "mode": args.mode, "full_acceptance": False,
+        self.report = {"passed": False, "reused_stages": [],
+                       "resume_from": str(getattr(args, "resume", None)) if getattr(args, "resume", None) else None,
+                       "mode": args.mode, "full_acceptance": False,
                        "target": args.target, "backend": args.backend, "findings": [],
                        "project": str(args.project), "stages": [], "coverage": coverage,
                        "browser_backend": args.backend if args.mode == "full" and args.target == "web" else None,
@@ -214,24 +194,58 @@ class Runner:
 
     def summary(self):
         return {key: self.report[key] for key in (
-            "passed", "mode", "target", "backend", "full_acceptance", "coverage", "browser_backend", "findings")} | {
+            "passed", "mode", "target", "backend", "full_acceptance", "coverage", "browser_backend", "findings",
+            "reused_stages", "resume_from")} | {
                 "report": str(self.args.output / "report.json"),
+                "first_gameplay_result_seconds": self.report.get("first_gameplay_result_seconds"),
+                "native_feedback_report": self.report.get("native_feedback_report"),
                 "export": self.report.get("export"), "error": self.report.get("error")}
+
+    def initialize_receipts(self):
+        self.receipts = Receipts(self.args, ROOT, inventory(self.args.project))
+
+    def checkpoint(self):
+        atomic_json(self.args.output / "report.json", self.report)
+
+    def accepted(self, name, value=None):
+        if self.receipts:
+            row = next(row for row in reversed(self.report["stages"]) if row["stage"] == name)
+            self.receipts.accepted(name, row["command"], value)
+        self.checkpoint()
 
     def command(self, name, command, *, envelope=True):
         self.stage = name
         stdout = self.args.output / (name + ".json")
         stderr = self.args.output / (name + ".stderr.log")
         row = {"stage": name, "command": list(map(str, command)), "stdout": str(stdout), "stderr": str(stderr)}
+        # Reject output/input aliases before opening either destination.
+        for argument in row["command"][1:]:
+            candidate = Path(argument) if Path(argument).is_absolute() else self.args.project / argument
+            if candidate.is_file() and candidate.resolve() in (stdout.resolve(), stderr.resolve()):
+                raise Failure("evidence_path_collision", "Command input would be overwritten", path=argument)
         self.report["stages"].append(row)
+        if self.receipts and self.receipts.reuse(name, command):
+            self.report["reused_stages"].append(name)
+            row.update(reused=True, reused_from=str(self.receipts.old_output), seconds=0, exit_code=0)
+            progress(stage=name, status="reused", source=str(self.receipts.old_output))
+            self.checkpoint()
+            if envelope:
+                value = json.loads(stdout.read_text())
+                if value.get("ok") is not True:
+                    raise Failure("resume_evidence_invalid", "Reused command has no successful envelope")
+                return value["result"]
+            return None
+        self.checkpoint()
         progress(stage=name, status="running", seconds=0, stderr=str(stderr))
         start = time.monotonic()
         with stdout.open("wb") as out, stderr.open("wb") as err:
             process = subprocess.Popen(row["command"], cwd=self.args.project, stdout=out, stderr=err,
                                        start_new_session=os.name == "posix")
+            row["pid"] = process.pid
             child_progress = ChildProgress(stderr, name)
             next_heartbeat = start + HEARTBEAT_SECONDS
             try:
+                self.checkpoint()
                 while True:
                     remaining = self.args.timeout - (time.monotonic() - start)
                     if remaining <= 0:
@@ -246,21 +260,33 @@ class Runner:
                             progress(stage=name, status="running", seconds=round(now - start, 1),
                                      stderr=str(stderr))
                             next_heartbeat = now + HEARTBEAT_SECONDS
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            except BaseException as error:
                 # Only our own process group: do not leave Cargo/browser children running.
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGTERM)
-                else:
-                    process.terminate()
                 try:
-                    process.wait(timeout=5)
+                    if os.name == "posix":
+                        os.killpg(process.pid, signal.SIGTERM)
+                    else:
+                        process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill() if os.name != "posix" else os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
-                raise Failure("command_interrupted", "Command exceeded its deadline or was interrupted", stage=name)
+                finally:
+                    if os.name == "posix":
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if isinstance(error, (subprocess.TimeoutExpired, KeyboardInterrupt)):
+                    raise Failure("command_interrupted", "Command exceeded its deadline or was interrupted", stage=name) from error
+                raise
             finally:
                 row["seconds"] = round(time.monotonic() - start, 3)
                 child_progress.poll()
+                self.checkpoint()
                 progress(stage=name, status="finished" if "exit_code" in row else "interrupted",
                          seconds=row["seconds"], exit_code=row.get("exit_code"))
         if not envelope:
@@ -301,8 +327,13 @@ class Runner:
                 raise Failure("release_changed", "Exported release is no longer the current retained release")
 
     def record_failure(self, evidence):
+        if self.stage == "native-feedback":
+            self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
+        self.report["passed"] = False
+        self.report["full_acceptance"] = False
         self.report["error"] = {"stage": self.stage, **evidence}
         coverage_key = {"browser": "browser", "ui": "authored_ui",
+                        "native-feedback": "native_gameplay",
                         "simulation": "simulation_parity_and_saves"}.get(self.stage)
         if coverage_key in self.report["coverage"]:
             self.report["coverage"][coverage_key] = "failed"
@@ -321,11 +352,33 @@ class Runner:
             "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
         })
 
+    def finish_owned_fixture(self):
+        if not self.args.owned_fixture:
+            return
+        if not self.fixture_ownership_admitted:
+            self.report["cache_cleanup"] = {"skipped": "Fixture ownership was not admitted"}
+            return
+        # Called after run_lock is released and command() has reaped its children.
+        # A valid failure lease keeps the warm cache; cleanup still checks artifacts.
+        from build_storage import finish_proof
+        cleanup = finish_proof(self.args.project)
+        self.report["cache_cleanup"] = cleanup
+        if "cleanup_failed" in cleanup:
+            primary = self.report.get("error")
+            self.stage = "cleanup"
+            self.record_failure({"code": "cache_cleanup_failed", "message": cleanup["cleanup_failed"]})
+            if primary is not None:
+                self.report["error"] = primary
+
     def run(self):
         args = self.args
         if args.target == "macos" and platform.system() != "Darwin":
             raise Failure("verification_target_unavailable", "Native macOS verification must run on macOS; no build was started")
         status = self.engine("preflight", "build-status")  # Source-only, no compilation.
+        if self.receipts:
+            self.receipts.observe(status)
+            self.receipts.lease()
+            self.fixture_ownership_admitted = bool(args.owned_fixture)
         development = status.get("retained_profiles", {}).get("dev", status)
         self.report["development_plan"] = development.get("rebuild_plan")
         progress(stage="build", status="planned", profile="dev",
@@ -339,12 +392,45 @@ class Runner:
             raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
         self.report["suite_id"] = suite["suite_id"]
         self.report["scenario_count"] = suite["case_count"]
+        native_sources = inventory(args.project)
+        native_output = args.output / "native-feedback"
+        self.report["native_feedback_report"] = str(native_output / "report.json")
+        self.command("native-feedback", [sys.executable, ROOT / "scripts/verify-native-feedback.py",
+                     "--project", args.project, "--engine", args.engine,
+                     "--suite", args.output / "suite.json", "--output", native_output,
+                     "--timeout", str(args.timeout)], envelope=False)
+        native = json.loads((native_output / "report.json").read_text())
+        if (native.get("passed") is not True or native.get("acceptance") is not False
+                or native.get("suite_id") != suite["suite_id"]
+                or native.get("case_count") != suite["case_count"]
+                or [c.get("path") for c in native.get("cases", [])] != [c["path"] for c in suite["cases"]]
+                or not all(c.get("outcome") == "passed" and c.get("result", {}).get("passed") is True
+                           for c in native.get("cases", []))):
+            raise Failure("native_feedback_evidence_invalid", "Native feedback must cover the complete original suite")
+        require_same(native_sources, inventory(args.project))
+        if status.get("current_source_hash") and native.get("source_hash") != status["current_source_hash"]:
+            raise Failure("build_changed", "SDK/project inputs changed during native feedback")
+        if self.engine("suite-after-native", "test-suite")["suite_id"] != suite["suite_id"]:
+            raise Failure("suite_changed", "Declared tests changed during native feedback")
+        self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
+        self.report["coverage"]["native_gameplay"] = "passed"
+        evidence_args = ["--native-evidence", native_output / "evidence.json",
+                         "--native-evidence-sha256", native["evidence_sha256"]]
+        self.accepted("native-feedback")
         build = self.engine("build", "build", "--profile", "dev")
+        if native.get("source_hash") and build.get("source_hash") != native["source_hash"]:
+            raise Failure("build_changed", "Paired build differs from the native feedback inputs")
+        if self.receipts and self.report["stages"][-1].get("reused"):
+            build = dict(build, build_reused=True, cargo_output=None,
+                         successful_build_timings_ms=None,
+                         artifact_actions={"native": "reused", "wasm": "reused", "web": "reused"})
         self.report["coverage"]["development_build"] = "passed"
+        self.accepted("build", build)
         self.report["build_work"] = {key: build.get(key) for key in (
             "build_reused", "artifact_actions", "successful_build_timings_ms", "cargo_output")}
         progress(stage="build", status="verified", **self.report["build_work"])
         sources = inventory(args.project)
+        require_same(native_sources, sources)
         if args.config_guard:
             config_path, expected_config = args.config_guard
             current_config = hashlib.sha256(config_path.read_bytes()).hexdigest() if config_path.exists() else None
@@ -362,19 +448,32 @@ class Runner:
             raise Failure("suite_changed", "Declared tests changed while building; rerun after edits finish")
         self.report["development_build_id"] = build["build_id"]
         (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n")
-        tests = self.engine("test", "test")
+        self.command("test", [args.node, ROOT / "scripts/verify-tests.mjs", "--project", args.project,
+                     "--engine", args.engine, "--build", args.output / "build.json",
+                     "--suite", args.output / "suite.json", "--output", args.output / "test",
+                     "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
+        tests = json.loads((args.output / "test/report.json").read_text())
         self.report["tests"] = {"rust_tests": tests.get("rust_tests"),
                                 "cargo": tests.get("rust_test_output"),
+                                "native_reused": tests.get("native_reused"),
+                                "native_executed": tests.get("native_executed"),
                                 "timings_seconds": tests.get("test_timings_seconds"),
                                 "scenarios": [{"path": t["path"], "passed": t["result"].get("passed"), "seconds": t.get("seconds")} for t in tests.get("tests", [])]}
+        if "test" in self.report["reused_stages"]:
+            self.report["tests"]["reused"] = True
+            self.report["tests"]["original_timings_seconds"] = self.report["tests"]["timings_seconds"]
+            self.report["tests"]["timings_seconds"] = None
+            self.report["tests"]["native_reused"] = 0
+            self.report["tests"]["native_executed"] = 0
         if tests.get("passed") is not True:
             raise Failure("tests_failed", "Declared test suite failed; export was not attempted")
-        if tests.get("build_id") != build["build_id"]:
+        if tests.get("build_id") != build["build_id"] or tests.get("suite_id") != suite["suite_id"]:
             raise Failure("build_changed", "Tests ran a different build; export was not attempted")
         if ([case.get("path") for case in tests.get("tests", [])] != manifest["tests"]
                 or not all(case.get("result", {}).get("passed") is True for case in tests.get("tests", []))):
             raise Failure("test_evidence_invalid", "Native test results must pass for every declared scenario in order")
         self.report["coverage"]["declared_tests"] = "passed"
+        self.accepted("test")
         self.stable("before-ui", build, sources)
         ui_output = args.output / "ui"
         self.command("ui", [args.node, ROOT / "scripts/verify-ui.mjs", "--project", args.project,
@@ -391,12 +490,13 @@ class Runner:
             raise Failure("ui_evidence_invalid", "Authored UI checks did not pass for every scene and configured viewport")
         self.report["ui_report"] = str(ui_output / "report.json")
         self.report["coverage"]["authored_ui"] = "passed"
+        self.accepted("ui")
         self.stable("before-simulation", build, sources)
         simulation_output = args.output / "simulation"
         self.command("simulation", [args.node, ROOT / "scripts/verify-simulation.mjs",
                      "--project", args.project, "--build", args.output / "build.json",
                      "--suite", args.output / "suite-after-build.json", "--output", simulation_output,
-                     "--timeout-ms", str(min(args.timeout, 3600) * 1000)], envelope=False)
+                     "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
         self.stage = "verify-simulation-evidence"
         simulation = json.loads((simulation_output / "report.json").read_text())
         if (simulation.get("passed") is not True or simulation.get("build_id") != build["build_id"]
@@ -405,7 +505,14 @@ class Runner:
                 or not all(case.get("passed") is True for case in simulation.get("cases", []))):
             raise Failure("simulation_evidence_invalid", "Simulation verification did not pass for the complete declared suite and build")
         self.report["simulation_report"] = str(simulation_output / "report.json")
+        self.report["native_scenario_work"] = {}
+        for label, stage, evidence in (("declared_tests", "test", tests), ("parity", "simulation", simulation)):
+            self.report["native_scenario_work"][label] = (
+                {"native_reused": 0, "native_executed": 0, "stage_reused": True}
+                if stage in self.report["reused_stages"] else
+                {key: evidence.get(key) for key in ("native_reused", "native_executed")})
         self.report["coverage"]["simulation_parity_and_saves"] = "passed"
+        self.accepted("simulation")
         if args.mode == "iteration":
             # Iteration still rejects edits made during the last check. It never
             # consults an old release or promotes dev evidence to browser evidence.
@@ -482,6 +589,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="New directory outside project or under PROJECT/.engine/evidence")
+    parser.add_argument("--resume", type=Path, help="Previous report.json; output must still be fresh")
+    parser.add_argument("--owned-fixture", action="store_true",
+                        help="Explicitly own a disposable fixture cache; clean on success, retain briefly on failure")
+    parser.add_argument("--cache-retention-hours", type=float, default=1,
+                        help="Owned-fixture failure retention, 0.1..24 hours from the original attempt")
     parser.add_argument("--mode", choices=["full", "iteration"], default="full",
                         help="Iteration checks dev build/tests/UI/parity/saves; full also exports and checks the selected player")
     parser.add_argument("--target", choices=["web", "macos"], default="web")
@@ -520,6 +632,8 @@ def main():
     args.ui_policy = config.get("ui", {})
     if not args.browser_check and config.get("browser_check"):
         args.browser_check = args.project / config["browser_check"]
+    if not 0.1 <= args.cache_retention_hours <= 24:
+        parser.error("cache-retention-hours must be 0.1..24")
     if args.timeout < 1 or not 1 <= args.browser_timeout <= 3600:
         parser.error("timeout must be positive; browser-timeout must be 1..3600 seconds")
     if args.output.is_relative_to(args.project) and not args.output.is_relative_to(args.project / ".engine/evidence"):
@@ -539,12 +653,22 @@ def main():
         raise KeyboardInterrupt("Verification cancelled")
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        runner.run()
+        with run_lock(args.project):
+            runner.initialize_receipts()
+            runner.checkpoint()
+            runner.run()
+            if runner.report["passed"] and runner.receipts:
+                runner.receipts.recheck_tools()
+                runner.receipts.release_lease()
+    except ResumeError as error:
+        runner.record_failure({"code": "resume_rejected", "message": str(error)})
     except Failure as error:
         runner.record_failure(error.evidence)
     except (OSError, ValueError, KeyError, KeyboardInterrupt) as error:
         runner.record_failure({"code": "workflow_error", "message": str(error)[:2000]})
-    (args.output / "report.json").write_text(json.dumps(runner.report, indent=2) + "\n")
+    finally:
+        runner.finish_owned_fixture()
+    runner.checkpoint()
     print(json.dumps(runner.summary()))
     return 0 if runner.report["passed"] else 1
 

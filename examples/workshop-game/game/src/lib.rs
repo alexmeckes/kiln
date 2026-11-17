@@ -397,10 +397,18 @@ mod tests {
     use engine_core::InputState;
     use engine_model::Scene;
     use std::collections::BTreeMap;
+    // Read authored content at test runtime so scene edits can reuse the game binary.
+    fn authored(relative: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
     fn engine() -> engine_core::Engine {
         let builder = build().unwrap();
         let scene = Scene::from_json_with_registry(
-            include_str!("../../scenes/main.scene.json"),
+            &authored("scenes/main.scene.json"),
             builder.model_registry(),
         )
         .unwrap();
@@ -685,12 +693,12 @@ mod tests {
     fn prefab_metadata_matches_the_real_expansion() {
         let builder = build().unwrap();
         let scene = Scene::from_json_with_registry(
-            include_str!("../../scenes/main.scene.json"),
+            &authored("scenes/main.scene.json"),
             builder.model_registry(),
         )
         .unwrap();
         let template: engine_features::PrefabTemplate =
-            serde_json::from_str(include_str!("../../prefabs/marble.prefab.json")).unwrap();
+            serde_json::from_str(&authored("prefabs/marble.prefab.json")).unwrap();
         for (id, entity) in &scene.entities {
             let Some(value) = entity.components.get(engine_features::PREFAB_INSTANCE) else {
                 continue;

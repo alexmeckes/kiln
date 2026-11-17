@@ -44,6 +44,16 @@ fn fixture(directory: &Path) {
             "[package]\nname='engine_cli'\nversion='0.1.0'\n[dependencies]\nengine_platform_host={path='../engine_platform_host'}\n",
         ),
         ("crates/engine_cli/src/lib.rs", "pub fn inspect() {}"),
+        // Mobile reaches desktop, which shares the CLI's hash domain but does
+        // not import its scenario driver. Follow only reachable outgoing edges.
+        (
+            "crates/engine_desktop/Cargo.toml",
+            "[package]\nname='engine_desktop'\nversion='0.1.0'\n",
+        ),
+        (
+            "crates/engine_android/Cargo.toml",
+            "[package]\nname='engine_android'\nversion='0.1.0'\n[dependencies]\nengine_desktop={path='../engine_desktop'}\n",
+        ),
     ] {
         write(&sdk.join(name), source);
     }

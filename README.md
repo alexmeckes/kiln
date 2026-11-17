@@ -168,20 +168,25 @@ rebuild both the native CLI and Wasm, then restart the service.
 
 ## Create an independent game
 
-Build the CLI as above. Paired native/Wasm project builds also require the pinned
-`wasm-bindgen` executable. The web build installs it, or install it without
-building the bundled Studio:
+Build the CLI as above, then create the game in a fresh directory outside this
+checkout. The first gameplay check needs the native Rust toolchain:
+
+```sh
+target/debug/engine new ../my-game --template game
+target/debug/engine feedback --project ../my-game --request ../my-game/tests/advance.scenario.json
+```
+
+For Studio and cross-runtime checks, build the native/Wasm pair. The SDK web
+build installs the pinned `wasm-bindgen` executable. If you started with just
+the CLI, install it first:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
 ```
 
-`engine build` checks it before compilation. `engine doctor --project GAME`
-reports its missing path and installation command without compiling or installing.
-Create the game in a fresh directory outside this checkout:
+`engine doctor --project ../my-game` reports missing prerequisites. To build and test:
 
 ```sh
-target/debug/engine new ../my-game --template game
 target/debug/engine build --project ../my-game --profile dev
 target/debug/engine test --project ../my-game
 ```
@@ -206,6 +211,10 @@ Engine commands default to two Cargo jobs. The optional `[build]` table in
 `engine.toml` accepts `jobs = 2` (range 1–64); caller `CARGO_BUILD_JOBS` values do
 not change freshness. Build status reports the effective setting and named
 file/configuration invalidations. See [build settings](docs/build-identities.md#stable-project-build-settings).
+
+For a 3D-only game, `[build] physics2d = false` can omit the dedicated 2D
+solver from native and Wasm builds. Prepare the wrapper dependencies and game
+factory as described in [physics selection](docs/build-identities.md#omit-2d-physics-from-a-3d-game).
 
 `engine dev` watches code and reloads Studio after a successful build; a failed
 build retains the previous working application and reports compiler diagnostics.
@@ -341,8 +350,8 @@ checks assertions and requested save continuation, leaves the selected paired
 build unchanged and reports `acceptance:false`. Add `--batch` with a
 [named batch request](docs/native-feedback.md#check-a-batch-with-one-build) to share
 one build and immutable source preparation while creating a fresh runtime per
-case. Sources are rechecked before returning; there is no persistent worker or
-cross-invocation preparation cache.
+case. Each batch rechecks its sources before returning. For a project's first
+native build, you can [reuse host dependencies from a compatible dev project](docs/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request).
 Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
 feedback request for native GPU screenshots at chosen input boundaries, without
 packaging or building Wasm. Ordinary feedback remains CPU-only.
@@ -363,6 +372,7 @@ Choose the smallest tool that answers the question:
 | Question | Tool |
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
+| Am I tuning a scene over several edits? | [Feedback session](docs/native-feedback.md#check-successive-scene-edits) uses one supervised worker and rereads the scene on each request |
 | Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
 | Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
@@ -469,6 +479,12 @@ UI checks and native/Wasm save parity. `--mode iteration` skips exports and devi
 Authored UI checks use [bounded batch inspection](docs/ui.md#batch-authored-observations)
 to share scene admission across viewports while retaining every diagnostic and source guard.
 See [target selection and coverage](docs/game-verification.md#target-selection).
+Verification checks native gameplay before building Wasm, so scenario and save failures return earlier.
+
+Resume interrupted verification with `--resume OLD/report.json --output NEW`;
+matching accepted stages are reused after fresh source, tool and artifact checks.
+Identical native scenario results are reused across verification stages; Rust tests and Wasm replay still run.
+See [resume and fixture cache retention](docs/game-verification.md#resume-interrupted-verification).
 
 Run a static target check before building or exporting. It reports missing
 assets, source errors and prerequisites without compiling or starting gameplay:

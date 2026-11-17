@@ -30,6 +30,63 @@ Engine-managed builds default to two Cargo jobs. Set the project's limit once in
 jobs = 2
 ```
 
+### Omit 2D physics from a 3D game
+
+The `physics2d` build setting defaults to `true`. A 3D-only game can omit
+the dedicated 2D solver from native feedback, Wasm and exported players.
+
+```toml
+# engine.toml
+[build]
+physics2d = false
+```
+
+Cargo features are additive. Set `default-features = false` on the
+`engine_runtime`, `engine_cli` and `engine_web` dependencies in the native
+and web wrappers. Retain the web renderer features.
+
+```toml
+# app_native/Cargo.toml
+engine_runtime = { path = "/sdk/crates/engine_runtime", default-features = false }
+engine_cli = { path = "/sdk/crates/engine_cli", default-features = false }
+
+# app_web/Cargo.toml
+engine_runtime = { path = "/sdk/crates/engine_runtime", default-features = false }
+engine_web = { path = "/sdk/crates/engine_web", default-features = false, features = ["webgpu", "webgl"] }
+```
+
+The game factory must use only the selected physics dimension. Remove its
+`engine_physics2d` dependency and 2D plugin registrations when converting a
+starter to 3D-only. Keep `engine_physics` and its 3D registrations. Other game
+dependencies can also enable the 2D solver. Before compiling,
+`physics2d_dependency_enabled` reports the enabling dependency chain when the
+setting conflicts with the resolved application graph. Disabled 2D recipe and
+platformer requests report `feature_disabled`.
+
+Engine-managed builds enable the host `physics2d` Cargo feature when the setting
+is true. Direct Cargo callers select this feature explicitly if they disable
+host defaults. The setting appears in `build_settings.physics2d` and contributes
+to simulation, native, Wasm and cache compatibility. Rebuild after changing it.
+Checkpoint restoration requires matching simulation identities.
+
+The Rust test command selects the native wrapper alongside the game so both
+use the selected runtime features. Explicit test-only dependencies can still
+enable their own 2D physics code during Rust tests.
+
+Verify both dimensions with the existing Workshop and Engine Lab fixtures.
+
+```sh
+python3 scripts/check-physics-selection.py --output /tmp/physics-selection-new
+```
+
+The check records actual native/Wasm compiler invocations and compares gameplay
+and save continuations. Workshop also runs iteration UI checks; the Engine Lab
+control runs declared tests and simulation parity, not UI layout acceptance.
+By default, the check retires each private compiler cache before starting the
+next fixture.
+
+### Cargo execution limits
+
 Build, test, discovery/status and export use the same effective setting. The
 caller does not need to export `CARGO_BUILD_JOBS`: unset, different or invalid
 caller values do not change freshness. `build_settings.jobs` reports the effective
@@ -146,8 +203,10 @@ An implicit first build uses the dev profile; explicit `engine build` and export
 retain their release defaults. Later implicit builds preserve the selected profile.
 
 Before publication, a native factory probe with bounded output checks both values against
-the build's observed inputs. It registers the application but runs no gameplay
-startup or ticks. Missing, stale or swapped bindings fail with
+the build's observed inputs. Each probe registers the selected factory once,
+installs its authoring validators and reads both bindings directly from that
+builder. It can run before gameplay startup and uses no catalog serialization.
+Missing, stale or swapped bindings fail with
 `application_identity_mismatch` and an explicit repair, retaining the last good
 publication. Direct legacy builders outside manifest project builds still work.
 
@@ -204,7 +263,11 @@ include/path recognition; JavaScript retains full token history for regex
 disambiguation. A conservative Rust prefilter avoids parsing ordinary `path`
 variables, falling back for comments and character literals near attributes.
 Directory inventories, file reads and hashes remain fresh at every boundary;
-there is no metadata-based or cross-request source cache. The repeatable
+there is no metadata-based or cross-request source cache. For SDK crate trees
+with at least 128 source files, up to four readers hash independent files and
+check Rust include directives concurrently. Each reader holds one bounded file
+payload at a time. Results are merged in traversal order before resolving
+dependencies. The repeatable
 `source_observation_benchmark` compares complete build-input digests as well as
 timings; see [measurement commands](../scripts/README.md#warm-verification-measurements).
 The [source-scan acceptance](source-scan-acceptance.json) records paired digest
@@ -224,8 +287,9 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 
 These are conditional reuse rules, not filename-based promises. The current
 SDK native/mobile host edges promote authoring and renderer code into simulation
-inputs; inspect the returned boundary evidence and rebuild plan for the actual
-project. Shared host JavaScript also remains simulation input because input
+inputs. Once authoring is promoted, the CLI's dependency on the platform host
+driver also promotes that driver. Inspect the returned boundary evidence and
+rebuild plan for the actual project. Shared host JavaScript remains simulation input because input
 handling and lifecycle code can affect gameplay.
 
 ## Boundaries follow dependencies
@@ -236,14 +300,15 @@ bindings and the browser-facing `ArenaRenderer` facade. Rendering does not own
 simulation state, step ticks or restore checkpoints. The native player also
 depends on the shared renderer; dependency promotion accounts for that edge.
 
-`engine_platform_host`, the shared platform host driver, is a separate input domain:
-its source hashes into `native`, `wasm` and `source_hash` but never into `simulation`
-or `authoring`, so a driver, port or bindings edit rebuilds the applications and keeps
-exact checkpoints valid. A dependency on it from the CLI and desktop authoring crates,
-`engine_web`, the native and web wrappers or the driver itself does not promote it; a
-dependency from any other package, such as a game crate, compiles the driver into the
-game factory, so the scanner promotes it into `simulation` and records
-`host_dependency:<edge>`. Its `Cargo.toml` stays simulation input like every manifest.
+`engine_platform_host`, the shared platform host driver, starts in its own input
+domain. Its source contributes to `native`, `wasm` and `source_hash`. A driver edit
+preserves exact checkpoints while its consumers stay within the host, browser
+bindings, wrappers and unpromoted authoring crates. If a game or a promoted
+authoring crate depends on the driver, the scanner includes it in `simulation`
+and records `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input
+like every manifest.
+
+The CLI and desktop crate share an authoring hash. The scanner follows each crate’s actual outgoing dependencies when promoting code into simulation. A mobile adapter that consumes desktop therefore does not pull CLI-only platform-driver dependencies into checkpoint identity.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit
@@ -323,7 +388,9 @@ external state and raw concurrent Cargo activity remain caller-controlled.
 The destination build lock is already held. The donor lock is acquired without
 waiting, so reciprocal hints cannot deadlock. Selected host/Wasm profile
 `deps`, `build` and `.fingerprint` slices are copied into temporary private
-storage, with cached file modification times preserved. No authored source
+storage, with cached file modification times preserved. Native feedback and
+native authoring select only the host profile slices. Full project builds select
+both host and Wasm slices. No authored source
 timestamps change. Symlinks, mounted subtrees, incomplete copies and exceeded
 storage limits reject the seed; temporary files are removed before ordinary
 Cargo compilation continues. Cargo still revalidates copied fingerprints.

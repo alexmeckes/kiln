@@ -8,7 +8,8 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [features]
-default = ["bundled-arena"]
+physics2d = ["engine_runtime/physics2d", "engine_desktop/physics2d"]
+default = ["physics2d", "bundled-arena"]
 bundled-arena = ["engine_desktop/bundled-arena"]
 lab = ["engine_desktop/lab"]
 # A per-game wrapper sets this and exports `engine_scene_start` itself with
@@ -16,5 +17,5 @@ lab = ["engine_desktop/lab"]
 bind-factory = []
 
 [target.'cfg(target_os = "ios")'.dependencies]
-engine_desktop = { workspace = true, features = ["mobile"] }
-engine_runtime.workspace = true
+engine_desktop = { workspace = true, default-features = false, features = ["mobile"] }
+engine_runtime = { workspace = true, default-features = false }

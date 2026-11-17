@@ -9,6 +9,7 @@ mod character_authoring;
 mod character_validation;
 pub use character::*;
 pub use character_authoring::{CharacterRecipeOptions, prepare_character_entities};
+#[cfg(feature = "physics2d")]
 pub use character_validation::validate_character_wiring;
 
 use serde_json::{Value, json};
@@ -65,7 +66,8 @@ pub fn character_recipe_descriptor(catalog: &Value) -> Value {
     }
     json!({
         "description":"Controllable local 2D character: logical input, swept circle movement, sprite locomotion, following XY camera, respawn HUD, pause and exact saved continuation.",
-        "version":1,"available":missing.is_empty(),"missing":missing,
+        "version":1,"available":cfg!(feature = "physics2d") && missing.is_empty(),"missing":missing,
+        "feature":"physics2d","feature_enabled":cfg!(feature = "physics2d"),
         "install":"Register player controls, then Physics2dPlugin, FeaturesPlugin and engine_runtime::recipes::ControllableCharacterPlugin in the selected application factory; rebuild native and Wasm.",
         "actions":{"x":MOVE_X,"y":MOVE_Y,"respawn":RESPAWN,"pause":catalog["extensions"]["engine.player_controls@1"]["pause_action"]},
         "operations":{"prepare":{"command":"character","operation":"prepare_controllable"},"validate":{"command":"character","operation":"validate_controllable"}},
@@ -75,4 +77,16 @@ pub fn character_recipe_descriptor(catalog: &Value) -> Value {
         "save":"Respawn edge, count, sprite clock, camera pose and full solver state are checkpointed. Respawn never resets solver velocity/cache or resets health/objectives. Resume uses the registered pause authority.",
         "guide":"docs/controllable-character.md"
     })
+}
+
+#[cfg(not(feature = "physics2d"))]
+pub fn validate_character_wiring(
+    _: &engine_model::Scene,
+    _: &str,
+) -> Vec<engine_model::Diagnostic> {
+    vec![engine_model::Diagnostic::new(
+        "feature_disabled",
+        "/",
+        "Controllable character recipe requires the physics2d Cargo feature",
+    )]
 }

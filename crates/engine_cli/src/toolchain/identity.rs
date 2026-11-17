@@ -18,6 +18,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod inventory;
+mod recheck;
+pub(super) use recheck::NativeObservation;
+use recheck::Resolution;
+
 const FORMAT_VERSION: u32 = 2;
 const MAX_FILES: usize = 10_000;
 const MAX_REASONS: usize = 128;
@@ -159,12 +164,25 @@ pub(super) fn observe_sources(
     root: &Path,
     manifest: &Manifest,
 ) -> Result<SourceObservation, CliError> {
-    let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
-    let sdk = fs::canonicalize(&manifest.engine_path)
-        .map_err(|e| CliError::io(&manifest.engine_path, e))?;
+    let (root, sdk) = observation_roots(root, manifest)?;
+    resolve_sources(&root, &sdk, manifest, &mut Resolution::default())
+}
+
+fn source_inventory(
+    root: &Path,
+    sdk: &Path,
+    mut without_directives: Option<&mut BTreeSet<String>>,
+) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
-    source_files(&root, &root, &mut files, "project", false)?;
-    cargo_config_inputs(&root, &mut files)?;
+    let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
+        if let Some(set) = without_directives.as_deref_mut()
+            && inventory::has_no_directives(extension, bytes)
+        {
+            set.insert(hash.to_owned());
+        }
+    };
+    super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
+    cargo_config_inputs(root, &mut files)?;
     for name in [
         "Cargo.toml",
         "Cargo.lock",
@@ -174,23 +192,44 @@ pub(super) fn observe_sources(
     ] {
         let path = sdk.join(name);
         if path.is_file() {
-            check_path(&path, &root, &sdk)?;
+            check_path(&path, root, sdk)?;
             files.insert(
                 format!("sdk/{name}"),
                 digest(&read_bounded(&path, MAX_SOURCE_BYTES)?),
             );
         }
     }
-    for name in ["crates", "web"] {
-        let directory = sdk.join(name);
-        if directory.is_dir() {
-            source_files(&sdk, &directory, &mut files, "sdk", name == "web")?;
-        }
+    let web = sdk.join("web");
+    if web.is_dir() {
+        super::visit_source_files(sdk, &web, &mut files, "sdk", true, &mut inspect)?;
     }
-    files = normalize_keys(files);
+    let crates = sdk.join("crates");
+    if crates.is_dir() {
+        inventory::sdk_crates(sdk, &crates, &mut files, without_directives)?;
+    }
+    Ok(normalize_keys(files))
+}
+
+fn observation_roots(root: &Path, manifest: &Manifest) -> Result<(PathBuf, PathBuf), CliError> {
+    let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
+    let sdk = fs::canonicalize(&manifest.engine_path)
+        .map_err(|e| CliError::io(&manifest.engine_path, e))?;
+    Ok((root, sdk))
+}
+
+fn resolve_sources(
+    root: &Path,
+    sdk: &Path,
+    manifest: &Manifest,
+    resolution: &mut Resolution<'_>,
+) -> Result<SourceObservation, CliError> {
+    // Key by content, since a literal include can add or replace a file entry
+    // during closure expansion. Unindexed files always use the full parser.
+    let mut without_directives = BTreeSet::new();
+    let mut files = source_inventory(root, sdk, Some(&mut without_directives))?;
     let mut boundary = BoundaryEvidence::default();
-    local_dependency_closure(&root, &sdk, &mut files)?;
-    let promotions = inspect_manifests(&root, &sdk, &files, &mut boundary)?;
+    local_dependency_closure(root, sdk, &mut files, resolution)?;
+    let promotions = inspect_manifests(root, sdk, &files, &mut boundary, resolution)?;
     let mut domains = files
         .keys()
         .map(|key| (key.clone(), domain(key)))
@@ -203,8 +242,16 @@ pub(super) fn observe_sources(
             *value = Domain::Simulation;
         }
     }
-    include_closure(&root, &sdk, &mut files, &mut domains, &mut boundary)?;
-    promote_shared_web_imports(&root, &sdk, &files, &mut domains, &mut boundary)?;
+    include_closure(
+        root,
+        sdk,
+        &mut files,
+        &mut domains,
+        &mut boundary,
+        &without_directives,
+        resolution,
+    )?;
+    promote_shared_web_imports(root, sdk, &files, &mut domains, &mut boundary, resolution)?;
     if !boundary.fallback_reasons.is_empty() {
         domains
             .values_mut()
@@ -235,7 +282,7 @@ impl SourceObservation {
             settings,
         } = self;
         settings.normalize(&mut environment);
-        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"physics2d":settings.physics2d,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
         let subset = |selected| {
             files
                 .iter()
@@ -348,6 +395,15 @@ fn key_path(key: &str, root: &Path, sdk: &Path) -> Option<PathBuf> {
 
 /// Normalize without following links, then inspect each segment before reading.
 fn check_path(path: &Path, root: &Path, sdk: &Path) -> Result<PathBuf, CliError> {
+    check_path_segments(path, root, sdk, |_| {})
+}
+
+fn check_path_segments(
+    path: &Path,
+    root: &Path,
+    sdk: &Path,
+    mut observed: impl FnMut(&Path),
+) -> Result<PathBuf, CliError> {
     let mut normalized = PathBuf::new();
     for part in path.components() {
         match part {
@@ -399,16 +455,22 @@ fn check_path(path: &Path, root: &Path, sdk: &Path) -> Result<PathBuf, CliError>
             continue;
         }
         current.push(part.as_os_str());
-        let metadata = fs::symlink_metadata(&current).map_err(|e| CliError::io(&current, e))?;
-        if metadata.file_type().is_symlink() {
-            return Err(CliError::new(
-                "source_symlink",
-                "Build inputs may not be symlinks",
-                json!({"path":current}),
-            ));
-        }
+        check_source_segment(&current)?;
+        observed(&current);
     }
     Ok(normalized)
+}
+
+fn check_source_segment(path: &Path) -> Result<(), CliError> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| CliError::io(path, e))?;
+    if metadata.file_type().is_symlink() {
+        return Err(CliError::new(
+            "source_symlink",
+            "Build inputs may not be symlinks",
+            json!({"path":path}),
+        ));
+    }
+    Ok(())
 }
 
 fn path_key(path: &Path, root: &Path, sdk: &Path) -> String {
@@ -443,6 +505,7 @@ fn local_dependency_closure(
     root: &Path,
     sdk: &Path,
     files: &mut BTreeMap<String, String>,
+    resolution: &mut Resolution<'_>,
 ) -> Result<(), CliError> {
     let mut visited = BTreeSet::new();
     loop {
@@ -459,7 +522,7 @@ fn local_dependency_closure(
             let Some(path) = key_path(&key, root, sdk) else {
                 continue;
             };
-            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let bytes = resolution.read_source(&path, &files[&key])?;
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 continue;
             };
@@ -481,7 +544,8 @@ fn local_dependency_closure(
                 let Some(relative) = declaration.get("path").and_then(toml::Value::as_str) else {
                     continue;
                 };
-                let directory = check_path(&path.parent().unwrap().join(relative), root, sdk)?;
+                let directory =
+                    resolution.checked_path(&path.parent().unwrap().join(relative), root, sdk)?;
                 let manifest_key = path_key(&directory.join("Cargo.toml"), root, sdk);
                 if files.contains_key(&manifest_key) {
                     continue;
@@ -491,9 +555,14 @@ fn local_dependency_closure(
                 } else {
                     (sdk, "sdk")
                 };
+                if let Some(plan) = resolution.plan.as_mut() {
+                    plan.extra_trees.insert(directory.clone());
+                }
                 let mut additions = BTreeMap::new();
                 source_files(base, &directory, &mut additions, prefix, false)?;
-                files.extend(normalize_keys(additions));
+                for (key, hash) in normalize_keys(additions) {
+                    resolution.insert_hash(files, key, hash)?;
+                }
                 if files.len() > MAX_FILES {
                     return Err(CliError::new(
                         "file_limit",
@@ -519,10 +588,11 @@ struct CargoDocument {
     value: toml::Value,
     role: PackageRole,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PackageRole {
     Common,
-    Authoring,
+    Cli,
+    Desktop,
     Renderer,
     /// `engine_platform_host`.
     Host,
@@ -531,10 +601,17 @@ enum PackageRole {
     WebWrapper,
 }
 
+impl PackageRole {
+    fn authoring(self) -> bool {
+        matches!(self, Self::Cli | Self::Desktop)
+    }
+}
+
 fn package_role(directory: &Path, root: &Path, sdk: &Path) -> PackageRole {
-    if directory == sdk.join("crates/engine_cli") || directory == sdk.join("crates/engine_desktop")
-    {
-        PackageRole::Authoring
+    if directory == sdk.join("crates/engine_cli") {
+        PackageRole::Cli
+    } else if directory == sdk.join("crates/engine_desktop") {
+        PackageRole::Desktop
     } else if directory == sdk.join("crates/engine_render") {
         PackageRole::Renderer
     } else if directory == sdk.join("crates/engine_platform_host") {
@@ -555,13 +632,14 @@ fn inspect_manifests(
     sdk: &Path,
     files: &BTreeMap<String, String>,
     boundary: &mut BoundaryEvidence,
+    resolution: &mut Resolution<'_>,
 ) -> Result<Promotions, CliError> {
     let mut documents = BTreeMap::new();
     for key in files.keys().filter(|key| key.ends_with("/Cargo.toml")) {
         let Some(path) = key_path(key, root, sdk) else {
             continue;
         };
-        let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+        let bytes = resolution.read_source(&path, &files[key])?;
         let text = std::str::from_utf8(&bytes).map_err(|error| {
             CliError::new("invalid_manifest", error.to_string(), json!({"path":path}))
         })?;
@@ -599,7 +677,7 @@ fn inspect_manifests(
         let has_build_script = match build {
             Some(toml::Value::Boolean(false)) => false,
             Some(_) => true,
-            None => document.directory.join("build.rs").is_file(),
+            None => resolution.implicit_build_script(document.directory.join("build.rs")),
         };
         if document
             .value
@@ -644,7 +722,7 @@ fn inspect_manifests(
                 declaration = value.clone();
             }
             let target = if let Some(path) = declaration.get("path").and_then(toml::Value::as_str) {
-                let directory = check_path(&relative_to.join(path), root, sdk)?;
+                let directory = resolution.checked_path(&relative_to.join(path), root, sdk)?;
                 if !documents.contains_key(&directory) {
                     record(
                         &mut boundary.fallback_reasons,
@@ -661,7 +739,8 @@ fn inspect_manifests(
                     .and_then(toml::Value::as_str)
                     .unwrap_or(alias)
                 {
-                    "engine_cli" | "engine_desktop" => PackageRole::Authoring,
+                    "engine_cli" => PackageRole::Cli,
+                    "engine_desktop" => PackageRole::Desktop,
                     "engine_render" => PackageRole::Renderer,
                     "engine_platform_host" => PackageRole::Host,
                     "engine_web" => PackageRole::Web,
@@ -677,16 +756,19 @@ fn inspect_manifests(
     }
     // Follow promotions transitively: once gameplay consumes authoring, an
     // authoring dependency on rendering is now a gameplay dependency too.
+    // Both crates share a content-hash domain, but their outgoing edges differ:
+    // promoting desktop through a mobile adapter must not also follow CLI-only imports.
+    let mut promoted_authoring = BTreeSet::new();
     loop {
-        let prior = (result.authoring, result.renderer, result.host);
+        let prior = (promoted_authoring.len(), result.renderer, result.host);
         for (consumer, target, edge) in &edges {
-            let consumer = if *consumer == PackageRole::Authoring && result.authoring {
+            let consumer = if promoted_authoring.contains(consumer) {
                 PackageRole::Common
             } else {
                 *consumer
             };
             if *target == PackageRole::NativeWrapper {
-                result.authoring = true;
+                promoted_authoring.extend([PackageRole::Cli, PackageRole::Desktop]);
                 record(
                     &mut boundary.promotions,
                     format!("native_wrapper_dependency:{edge}"),
@@ -699,13 +781,9 @@ fn inspect_manifests(
                     format!("web_wrapper_dependency:{edge}"),
                 );
             }
-            if *target == PackageRole::Authoring
-                && !matches!(
-                    consumer,
-                    PackageRole::Authoring | PackageRole::NativeWrapper
-                )
+            if target.authoring() && !consumer.authoring() && consumer != PackageRole::NativeWrapper
             {
-                result.authoring = true;
+                promoted_authoring.insert(*target);
                 record(
                     &mut boundary.promotions,
                     format!("authoring_dependency:{edge}"),
@@ -714,10 +792,10 @@ fn inspect_manifests(
             // Hosts, authoring, the browser bindings and the wrappers link the driver; any
             // other package (a game crate) compiles it into the game factory.
             if *target == PackageRole::Host
+                && !consumer.authoring()
                 && !matches!(
                     consumer,
-                    PackageRole::Authoring
-                        | PackageRole::Host
+                    PackageRole::Host
                         | PackageRole::Web
                         | PackageRole::NativeWrapper
                         | PackageRole::WebWrapper
@@ -726,16 +804,11 @@ fn inspect_manifests(
                 result.host = true;
                 record(&mut boundary.promotions, format!("host_dependency:{edge}"));
             }
-            if (*target == PackageRole::Renderer
-                && !matches!(
-                    consumer,
-                    PackageRole::Authoring | PackageRole::Renderer | PackageRole::Web
-                ))
-                || (*target == PackageRole::Web
-                    && !matches!(
-                        consumer,
-                        PackageRole::Authoring | PackageRole::Web | PackageRole::WebWrapper
-                    ))
+            if !consumer.authoring()
+                && ((*target == PackageRole::Renderer
+                    && !matches!(consumer, PackageRole::Renderer | PackageRole::Web))
+                    || (*target == PackageRole::Web
+                        && !matches!(consumer, PackageRole::Web | PackageRole::WebWrapper)))
             {
                 result.renderer = true;
                 record(
@@ -744,10 +817,11 @@ fn inspect_manifests(
                 );
             }
         }
-        if prior == (result.authoring, result.renderer, result.host) {
+        if prior == (promoted_authoring.len(), result.renderer, result.host) {
             break;
         }
     }
+    result.authoring = !promoted_authoring.is_empty();
     for (_, key) in build_scripts {
         record(
             &mut boundary.fallback_reasons,
@@ -791,6 +865,8 @@ fn include_closure(
     files: &mut BTreeMap<String, String>,
     domains: &mut BTreeMap<String, Domain>,
     boundary: &mut BoundaryEvidence,
+    without_directives: &BTreeSet<String>,
+    resolution: &mut Resolution<'_>,
 ) -> Result<(), CliError> {
     let mut visited = BTreeMap::new();
     let mut included_text = BTreeSet::new();
@@ -809,10 +885,13 @@ fn include_closure(
         for key in pending {
             let selected = domains[&key];
             visited.insert(key.clone(), selected);
+            if without_directives.contains(&files[&key]) {
+                continue;
+            }
             let Some(path) = key_path(&key, root, sdk) else {
                 continue;
             };
-            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let bytes = resolution.read_source(&path, &files[&key])?;
             let source = String::from_utf8_lossy(&bytes);
             for include in rust_includes(&source) {
                 let Some(relative) = include else {
@@ -822,13 +901,17 @@ fn include_closure(
                     );
                     continue;
                 };
-                let target = check_path(&path.parent().unwrap().join(relative), root, sdk)?;
+                let target =
+                    resolution.checked_path(&path.parent().unwrap().join(relative), root, sdk)?;
                 let target_key = path_key(&target, root, sdk);
                 let target_domain = *domains
                     .entry(target_key.clone())
                     .or_insert_with(|| domain(&target_key));
                 let target_bytes = read_bounded(&target, MAX_SOURCE_BYTES)?;
-                files.insert(target_key.clone(), digest(&target_bytes));
+                if let Some(plan) = resolution.plan.as_mut() {
+                    plan.literal_inputs.insert(target.clone());
+                }
+                resolution.insert_hash(files, target_key.clone(), digest(&target_bytes))?;
                 if std::str::from_utf8(&target_bytes).is_ok() {
                     included_text.insert(target_key.clone());
                 }
@@ -1293,6 +1376,7 @@ fn promote_shared_web_imports(
     files: &BTreeMap<String, String>,
     domains: &mut BTreeMap<String, Domain>,
     boundary: &mut BoundaryEvidence,
+    resolution: &mut Resolution<'_>,
 ) -> Result<(), CliError> {
     loop {
         let mut changes = Vec::new();
@@ -1300,7 +1384,7 @@ fn promote_shared_web_imports(
             key.starts_with("sdk/web/") && key.ends_with(".js") && **selected == Domain::Simulation
         }) {
             let path = key_path(key, root, sdk).unwrap();
-            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let bytes = resolution.read_source(&path, &files[key])?;
             let source = String::from_utf8_lossy(&bytes);
             for import in javascript_imports(&source) {
                 let Some(relative) = import else {
@@ -1323,7 +1407,11 @@ fn promote_shared_web_imports(
                     continue;
                 }
                 let relative_path = relative.split(['?', '#']).next().unwrap();
-                let target = check_path(&path.parent().unwrap().join(relative_path), root, sdk)?;
+                let target = resolution.checked_path(
+                    &path.parent().unwrap().join(relative_path),
+                    root,
+                    sdk,
+                )?;
                 let target_key = path_key(&target, root, sdk);
                 if !files.contains_key(&target_key) {
                     record(

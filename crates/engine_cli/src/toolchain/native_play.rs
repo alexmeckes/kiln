@@ -58,21 +58,19 @@ pub(crate) fn native_play_build(
     let selection = guard_build_selection(project.root())?;
     drop(waiting);
     let prepared = native_build::prepare_profile(&project, profile, selection)?;
-    // The factory the worker links must have bound this source's identities.
-    application_identity::verify(
-        &prepared.root,
-        &prepared.native,
-        &prepared.inputs.identities,
-    )?;
-    require_unchanged_inputs(
-        &prepared.root,
-        &prepared.manifest,
-        profile,
-        &prepared.inputs.source_hash,
-    )?;
     let native_build::PreparedNativeBuild {
         _selection: selection,
-        inputs,
+        artifact,
+    } = prepared;
+    // Verify the selected profile's factory and its original source observation.
+    application_identity::verify(
+        &artifact.root,
+        &artifact.native,
+        &artifact.sources.inputs.identities,
+    )?;
+    artifact.sources.verify()?;
+    let native_build::NativeArtifact {
+        sources,
         native,
         executable_hash,
         cargo_output,
@@ -80,7 +78,8 @@ pub(crate) fn native_play_build(
         native_ms,
         integrity_ms,
         ..
-    } = prepared;
+    } = artifact;
+    let inputs = sources.inputs;
     let build = NativePlayBuild {
         profile,
         source_hash: inputs.source_hash,

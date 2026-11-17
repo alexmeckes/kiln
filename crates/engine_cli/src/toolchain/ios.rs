@@ -27,12 +27,12 @@ fn ios_manifest(native: &str) -> Result<String, CliError> {
                 .map_err(|e| error(e.to_string()))?,
         ]),
     );
-    // REL-5: iOS keeps today's lab in every build until REL-6 gives it channels.
-    manifest["dependencies"]["engine_desktop"]["features"] = toml::Value::Array(
-        ["mobile", "lab"]
-            .map(|feature| toml::Value::String(feature.into()))
-            .to_vec(),
-    );
+    // Preserve runtime capabilities and the lab policy while switching adapters.
+    desktop::use_mobile_host(&mut manifest)?;
+    manifest["dependencies"]["engine_desktop"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push("lab".into());
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
@@ -184,7 +184,7 @@ mod tests {
     use super::*;
     #[test]
     fn ios_wrapper_preserves_custom_factory_dependency_and_profile() {
-        let source = "[package]\nname='wrapper'\nversion='0.1.0'\n[[bin]]\nname='engine-native'\npath='src/main.rs'\n[dependencies]\ngame={path='/game', default-features=false,features=['custom']}\nengine_desktop={path='/sdk',features=['native']}\n[profile.release]\nopt-level=2\n[patch.crates-io]\ncustom={path='/patched'}\n[workspace]\nresolver='3'";
+        let source = "[package]\nname='wrapper'\nversion='0.1.0'\n[[bin]]\nname='engine-native'\npath='src/main.rs'\n[dependencies]\ngame={path='/game', default-features=false,features=['custom']}\nengine_desktop={path='/sdk',features=['native','physics2d']}\n[profile.release]\nopt-level=2\n[patch.crates-io]\ncustom={path='/patched'}\n[workspace]\nresolver='3'";
         let original: toml::Value = toml::from_str(source).unwrap();
         let result: toml::Value = toml::from_str(&ios_manifest(source).unwrap()).unwrap();
         assert_eq!(
@@ -197,7 +197,11 @@ mod tests {
         assert_eq!(result["bin"][0]["name"].as_str(), Some("engine-ios"));
         assert_eq!(
             result["dependencies"]["engine_desktop"]["features"],
-            toml::Value::Array(vec!["mobile".into(), "lab".into()])
+            toml::Value::Array(vec!["mobile".into(), "physics2d".into(), "lab".into()])
+        );
+        assert_eq!(
+            result["dependencies"]["engine_desktop"]["features"][1].as_str(),
+            Some("physics2d")
         );
         assert_ne!(
             IosPlatform::Simulator.triple(),

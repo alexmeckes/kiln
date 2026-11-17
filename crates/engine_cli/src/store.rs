@@ -158,6 +158,16 @@ pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Stream complete executable bytes. A worker integrity check need not retain
+/// a copy of its binary while another process runs.
+pub(crate) fn file_digest(path: &Path) -> Result<String, CliError> {
+    let file = File::open(path).map_err(|error| CliError::io(path, error))?;
+    let mut input = std::io::BufReader::with_capacity(128 * 1024, file);
+    let mut hash = Sha256::new();
+    std::io::copy(&mut input, &mut hash).map_err(|error| CliError::io(path, error))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub fn catalog_revision() -> String {
     digest(
         &serde_json::to_vec(
@@ -1243,12 +1253,14 @@ mod numeric_guard_tests {
 
 #[cfg(test)]
 mod digest_tests {
-    use super::digest;
+    use super::{digest, file_digest};
 
     #[test]
     fn backend_preserves_sha256_known_answers() {
         // Fixed SHA-256 answers, independent of the selected implementation.
         // Cover empty input, padding across a block and many complete blocks.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("payload");
         for (bytes, expected) in [
             (
                 Vec::new(),
@@ -1268,6 +1280,8 @@ mod digest_tests {
             ),
         ] {
             assert_eq!(digest(&bytes), expected, "{} bytes", bytes.len());
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(file_digest(&path).unwrap(), expected);
         }
     }
 }

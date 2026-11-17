@@ -1,0 +1,292 @@
+{
+  "actions": [
+    {
+      "actions": {},
+      "messages": [
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "app_version": "1.0.0",
+              "build": 1,
+              "capabilities": {
+                "ads": {
+                  "available": true
+                },
+                "analytics": {
+                  "available": true
+                },
+                "cloud": {
+                  "available": true
+                },
+                "consent": {
+                  "available": true
+                },
+                "crash": {
+                  "available": true
+                },
+                "haptics": {
+                  "available": true
+                },
+                "network_time": {
+                  "available": true
+                },
+                "notifications": {
+                  "available": true
+                },
+                "open_url": {
+                  "available": true
+                },
+                "purchases": {
+                  "available": true
+                },
+                "remote_config": {
+                  "available": true
+                },
+                "review": {
+                  "available": true
+                },
+                "share": {
+                  "available": true
+                },
+                "store_page": {
+                  "available": true
+                },
+                "tracking": {
+                  "available": true
+                }
+              },
+              "device_class": "phone",
+              "instance": "a0026eb4-e61a-4df2-be23-4d057c884d0f",
+              "launch": {
+                "cold": true,
+                "previous_exit": "clean"
+              },
+              "locale": "en-US",
+              "os": "mock",
+              "platform": "mock",
+              "test_mode": true
+            },
+            "kind": "host.session",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "boot": "00000000-0000-0000-0000-00000000b007",
+              "monotonic_ms": 5000,
+              "trust": "device",
+              "utc_ms": 1793000000000,
+              "utc_offset_min": 0
+            },
+            "kind": "clock.sample",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "low_power": false,
+              "reduce_motion": false,
+              "text_scale_percent": 100
+            },
+            "kind": "host.environment",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        }
+      ]
+    },
+    {
+      "actions": {},
+      "messages": [
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "authorization": "authorized"
+            },
+            "kind": "notifications.status",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "as_of_utc_ms": 1793000000000,
+              "basis_serial": 0,
+              "complete": true,
+              "items": []
+            },
+            "kind": "purchases.entitlements",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "products": []
+            },
+            "kind": "purchases.catalog",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "experiments": {},
+              "fetched_utc_ms": 1793000000000,
+              "revision": "44136fa355b3678a1146ad16f7e8649e",
+              "source": "network",
+              "values": {}
+            },
+            "kind": "remote_config.snapshot",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        }
+      ]
+    },
+    {
+      "actions": {},
+      "hold": 8,
+      "messages": [
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "ads_policy": {
+                "age_treatment": "unspecified",
+                "max_ad_content_rating": "MA"
+              },
+              "analytics": "allowed",
+              "att": "unsupported",
+              "can_request_ads": true,
+              "consent": "not_required",
+              "crash": "allowed",
+              "personalized_ads": "allowed",
+              "privacy_options_required": false,
+              "regime": "none"
+            },
+            "kind": "consent.status",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {},
+            "kind": "host.ready",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        }
+      ]
+    },
+    {
+      "actions": {
+        "preload_reward": 1.0
+      }
+    },
+    {
+      "actions": {},
+      "hold": 15
+    },
+    {
+      "actions": {
+        "request_reward": 1.0
+      }
+    },
+    {
+      "actions": {},
+      "hold": 3,
+      "messages": [
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "currency": "USD",
+              "format": "rewarded",
+              "placement": "bonus",
+              "precision": "estimated",
+              "value_micros": 8769
+            },
+            "kind": "ads.revenue",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        }
+      ]
+    },
+    {
+      "actions": {},
+      "messages": [
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "placement": "bonus",
+              "request": 1
+            },
+            "instance": "a0026eb4-e61a-4df2-be23-4d057c884d0f",
+            "kind": "ads.reward",
+            "seq": 1,
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        },
+        {
+          "channel": "engine.platform@1",
+          "entity": "00000000-0000-0000-0000-000000000000",
+          "payload": {
+            "data": {
+              "outcome": {
+                "rewarded": true,
+                "status": "closed"
+              },
+              "request": 1
+            },
+            "kind": "request.result",
+            "session": "41e4bf28-dc75-4489-b119-f92a0a6ae3ce",
+            "v": 1
+          }
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/fixture.wallet@1/coins",
+      "value": 1
+    }
+  ],
+  "checkpoint_at": 40,
+  "mode": "scene",
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 60
+}

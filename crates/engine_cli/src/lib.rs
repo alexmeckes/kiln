@@ -408,6 +408,9 @@ pub enum Command {
     Test {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Run Rust tests only; scenario evidence is not produced by this scope.
+        #[arg(long)]
+        rust_only: bool,
     },
     #[command(hide = true)]
     ProjectOperation {
@@ -463,6 +466,16 @@ pub enum Command {
         /// Validation policy of every case: full (default) or periodic:N (scene scenarios; N in 1..=600).
         #[arg(long)]
         validation: Option<String>,
+    },
+    /// Check successive scene edits. Send one feedback request per stdin line; close stdin to finish.
+    FeedbackSession {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    #[command(hide = true)]
+    FeedbackSessionWorker {
+        #[arg(long)]
+        parent_watch: bool,
     },
     #[command(hide = true)]
     FeedbackWorker {
@@ -848,11 +861,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 validation: validation.unwrap_or_default(),
             })
         }
-        Command::FeedbackWorker { .. } => Err(CliError::new(
-            "feedback_protocol",
-            "Feedback workers require a supervised parent-watch channel",
-            json!({}),
-        )),
+        Command::FeedbackSession { project } => toolchain::feedback::session::run(&project),
+        Command::FeedbackSessionWorker { .. } | Command::FeedbackWorker { .. } => {
+            Err(CliError::new(
+                "feedback_protocol",
+                "Feedback workers require a supervised parent-watch channel",
+                json!({}),
+            ))
+        }
         Command::Profile { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {
@@ -994,7 +1010,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
-        Command::Test { project } => toolchain::test_project(&project),
+        Command::Test { project, rust_only } => {
+            if rust_only {
+                toolchain::test_rust_project(&project)
+            } else {
+                toolchain::test_project(&project)
+            }
+        }
         Command::ProjectOperation { project, operation } => {
             toolchain::execute_bridge(&project, &operation)
         }

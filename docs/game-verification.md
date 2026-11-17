@@ -25,6 +25,7 @@ For the development loop, use an explicit iteration run:
 
 | Check | `iteration` | `full` (default) |
 | --- | --- | --- |
+| Early native scenario and save checks | Required first | Required first |
 | Matching development native/Wasm build | Required | Required |
 | Target-aware doctor diagnostics | Required | Required |
 | Rust tests and declared scenarios | Required | Required |
@@ -83,8 +84,10 @@ process lifetime; only the final result establishes success.
 The report retains the development rebuild plan, actual artifact actions,
 compilation/staging timings and Cargo's fresh/compiled artifact counts. Rust test
 and scenario timings are separate. A `compiled` build action means Cargo ran;
-zero compiled artifacts means Cargo reused its outputs. Tests still execute on
-every verification. An unchanged verified bundle skips native/Wasm Cargo entirely.
+zero compiled artifacts means Cargo reused its outputs. Tests execute on
+every fresh verification; explicit resume can reuse a matching accepted result.
+An unchanged verified bundle skips the paired build's native/Wasm Cargo work;
+the early gate uses the native feedback route and reports its own compilation counts.
 Warm reuse clears the old publication's Cargo capture metadata so earlier compiler
 work cannot be mistaken for work done in the current attempt.
 
@@ -97,8 +100,189 @@ edits still run validation, scenarios and parity even when compiled artifacts ar
 reused; full mode also runs export and browser checks.
 
 Individual scenario calls support [compact selected feedback](scenario-feedback.md).
-Verification always requests full snapshots and saves for exact parity, regardless
+The parity stage always requests full snapshots and saves, regardless
 of the response preference in a declared scenario.
+
+## Native gameplay first
+
+Both iteration and full verification run the declared scenarios through the
+existing CPU-only native feedback API **before** requesting a paired build.
+An assertion, startup or save-continuation failure stops the run at
+`native-feedback`; Wasm compilation, UI checks and export have not started.
+The report exposes `first_gameplay_result_seconds` and `native_feedback_report`.
+This measures the completed native gate, including preparation and compilation,
+not first frame latency. It is not full acceptance.
+The gate report keeps bounded case summaries; each case links to its complete
+batch evidence, including assertions and save-continuation witnesses. This keeps
+large saves from hiding the failed scenario in the command's compact diagnostics.
+
+The gate pins the discovered scenario bytes, preserves assertions, input and
+checkpoint boundaries, and retains full output for reuse. Batches obey the existing
+50-case/100,000-total-tick bounds and at most a 120-second worker deadline.
+Each case gets a fresh runtime. Complete verification still runs Rust tests,
+declared scenarios and exact Wasm/save comparisons. The paired dev build
+uses the same private Cargo cache as native feedback; it should not recompile
+unchanged native artifacts.
+
+### Reuse native scenario evidence
+
+Within a run, the native gate writes a digest-pinned index of its exact requests
+and full batch results. The test and parity stages share one reader that checks
+the original suite revisions, complete authored-file inventory, source identity,
+executable bytes and request. New authored files also invalidate the evidence.
+Only an exact match can replace native execution. Wasm still runs and compares
+complete state, live UI observations and save continuation.
+
+Rust tests run independently through `engine test --rust-only --project GAME`.
+That command explicitly reports `scope: "rust_tests"` and
+`scenario_tests: "not_run"`; the ordinary `engine test` still runs both Rust
+tests and the declared scenario suite. The verifier combines Rust-test evidence
+with the accepted native scenarios, and retains both reports.
+
+A parity request that adds a checkpoint to a scenario without one runs natively
+again: it is a different request. An incompatible native binary also requires
+execution. Missing or modified indexed files, changed suite revisions and bad
+digests are failures, not permission to accept incomplete evidence. Standalone
+test/parity helpers without an evidence index execute their native scenarios.
+`report.json` exposes `native_scenario_work` counts for reuse and execution in
+both stages. Resuming preserves and rechecks the original index and attachments.
+
+In the 12-case Workshop fixture, the former three native passes execute 36 cases.
+Reuse reduces that to 15: the 12-case early gate plus three parity cases that add
+an undeclared checkpoint. Rust tests and all 12 Wasm/save comparisons still run.
+This is an execution-count measurement; busy-host wall times are not a portable
+speed guarantee.
+
+Reproduce the ordering, early-failure and native-compilation-reuse checks on an
+idle, explicitly owned existing fixture:
+
+```sh
+python3 scripts/check-native-first-workflow.py \
+  --project /tmp/owned-workshop --owned-project --output /tmp/native-first-proof
+```
+
+The helper temporarily adds a failing assertion, restores the original bytes,
+runs full iteration and resume checks, and cleans its owned compiler cache.
+Reports retain timings and compilation counts; busy-host elapsed times are not
+portable performance guarantees.
+
+## Batched Wasm replay
+
+The parity stage groups identical logical scene inputs into calls of at most
+3,600 input frames. It stops before checkpoints, declared UI observations and
+playtest pause changes. Message-bearing frames remain individual calls, so
+held input never duplicates a message. Device-input scenarios, world sessions
+and playtests with per-frame hashes remain single-frame: input mapping,
+transition admission and hash observations must consult each live runtime.
+Checkpoint-started playtests also retain single-frame admission because their
+initial tick can be near the engine tick limit, including while paused.
+
+This reduces JS/Wasm calls without skipping simulation ticks or presentation
+updates. Both restored runtimes still receive every remaining input frame;
+complete native/Wasm state, serialized saves and repeated read-only UI queries
+use the same comparisons. `replay_work` records calls, input-frame coverage
+(including restored runtimes), bytes sent, preparation time and inclusive Wasm
+step time. Step time includes simulation and presentation; it does not isolate
+boundary overhead. Other replay time includes construction, saves and assertions.
+
+For diagnosis, `scripts/verify-simulation.mjs` accepts
+`--replay-mode single|batched` (default `batched`). Compare both modes using a
+current retained paired build and suite on an idle, explicitly owned fixture:
+
+```sh
+node scripts/check-replay-batches.mjs
+python3 scripts/check-replay-batching.py \
+  --project /tmp/owned-workshop --owned-project \
+  --build /tmp/accepted/build.json --suite /tmp/accepted/suite.json \
+  --native-evidence /tmp/accepted/native-feedback/evidence.json \
+  --output /tmp/replay-comparison --pairs 3
+```
+
+The comparison alternates run order, requires identical complete saves and
+semantic results across all cases, and requires fewer calls with equal input
+coverage. Timing is informational on a busy host. It compiles nothing, reuses
+only guarded native evidence and cleans the owned fixture's disposable build
+cache in `finally`. Never point it at an actively developed game.
+
+The 12-case Workshop comparison reduced calls from 6,931 to 4,911 while
+preserving all 6,931 input frames across the original and restored runtimes.
+The four logical-input cases used 50 calls instead of 2,070; eight device-input
+cases retained per-frame mapping. Complete saves, UI observations and final
+states matched. Alternating busy-host runs did not establish a consistent
+elapsed-time speedup: inclusive runtime stepping dominated. Treat this as a
+reduction in boundary work, not a measured end-to-end latency improvement.
+
+## Resume interrupted verification
+
+```sh
+engine verify --project GAME --mode iteration --output /tmp/check-1
+engine verify --project GAME --mode iteration \
+  --resume /tmp/check-1/report.json --output /tmp/check-2
+```
+
+Each attempt uses a **new** output directory. Keep the original report and its
+adjacent `.verify-session.json` and stage evidence. The runner writes these
+records atomically at stage boundaries and records a stage as reusable only after
+its semantic checks pass. A successful process exit alone is insufficient.
+
+Resume rechecks the original authored-file inventory, current SDK/project source
+identity, selected native/Wasm publication bytes, verifier sources, selected
+executables, environment (excluding shell bookkeeping) and target/mode/UI policy. Changed inputs,
+missing/corrupt evidence, or a possibly live previous child reject resume before
+reusing that evidence. Start a fresh verification after changing source; resume
+never replaces original guards with newer observations to claim an old result.
+
+Matching completed `native-feedback`, `build`, `test`, `ui` and `simulation` stages can be reused.
+Native feedback is reusable only after a paired build has also been accepted;
+otherwise it reruns using the retained native compiler cache.
+An incomplete stage runs again, along with its downstream stages. Discovery,
+diagnostics and freshness checks always run. Full mode performs export and device
+checks again. Reports expose `reused_stages` and each reused row's original
+location; reused test timings are labeled as historical. Reuse is local evidence
+integrity checking for trusted projects, not an authenticated remote attestation.
+
+### Bounded cache retention for disposable fixtures
+
+Normal verification never deletes a game's development cache. Explicit fixture
+owners can opt into cleanup:
+
+```sh
+engine verify --project /tmp/my-fixture --mode iteration \
+  --owned-fixture --cache-retention-hours 2 --output /tmp/fixture-check-1
+```
+
+Once fixture ownership is admitted, artifact cleanup runs after child processes and
+verification locks are released, on success, failure, timeout and interruption.
+A valid failure lease preserves the warm cache while cleanup still checks the
+remaining artifacts. Reports include cleanup failures without replacing the original
+gameplay failure. Rejected ownership never authorizes cleanup.
+
+`--owned-fixture` refuses SDK/Git checkouts. It cleans that project's generated
+compiler cache on success, preserving publications, reports, authored files and
+saves. Its teardown uses the POSIX offline cleaner and requires `flock` and `lsof`;
+normal verification and evidence reuse do not require that cleanup mode.
+Failure retains the cache under a lease for 0.1–24 hours (default one hour),
+measured from the original attempt; resume does not extend the deadline. Use the
+same options when resuming. An expired lease rejects resume and makes the cache
+eligible for the ordinary explicit offline cleaner:
+
+```sh
+python3 scripts/clean-build-artifacts.py --project /tmp/my-fixture
+python3 scripts/clean-build-artifacts.py --project /tmp/my-fixture --apply
+```
+
+A fresh owned-fixture attempt after an edit can use the retained compiler cache,
+but inherits its original deadline and cannot extend it. Stage evidence still
+requires matching original guards and is never adopted by a fresh run.
+
+Expiry does not launch a background deletion process. Verification and maintenance
+share a lock; a live verifier prevents cleanup. Unexpired leases protect compiler
+caches even if a disposable proof's `finally` block invokes the cleaner.
+
+Fixture helpers can use `verify_resume.copy_authored_fixture`: it checks the full
+source tree and required manifests before copying, preserves authored prefabs and
+configuration, and excludes generated caches. Command stages also reject a path
+that would overwrite one of their file inputs with stdout/stderr.
 
 ## Choose the smallest useful feedback loop
 

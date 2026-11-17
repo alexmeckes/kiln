@@ -10,6 +10,7 @@ path = "src/main.rs"
 engine_desktop = { workspace = true, features = ["mobile"] }
 
 [features]
-default = ["bundled-arena"]
+default = ["bundled-arena", "physics2d"]
+physics2d = ["engine_desktop/physics2d"]
 bundled-arena = ["engine_desktop/bundled-arena"]
 lab = ["engine_desktop/lab"]

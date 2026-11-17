@@ -12,6 +12,16 @@ on every render, including when ticks repeat; it only skips DOM writes whose
 values are unchanged. Resize, scrolling, restore and runtime replacement do not
 depend on a tick-based cache.
 
+The geometry pass owns measured text until the resolver moves it into the final
+report and applies padding, alignment and scrolling. Each node is published once
+per observation; popup placement rebuilds its detached geometry before publication.
+This avoids copying scalar fragments and shaped/bitmap glyph arrays. Every new
+query rebuilds its own temporary geometry, so querying never consumes saved state.
+Internal child-rectangle lists borrow entity IDs from that observation's tree.
+Wrapped flow lines are contiguous slices of the ordered child list; sorting still
+uses `(order, UUID)` and the public report owns all of its IDs. No borrowed tree
+data survives the query.
+
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.
 `engine.ui_state@1` supplies current bound text and visibility. Layout and device
@@ -170,6 +180,28 @@ Player and Studio candidates await both FontFaces before admission; failure
 rejects the candidate. Cancellation may complete an immutable font-cache entry,
 but completion cannot access a freed runtime or report to a replaced host. The
 cache admits at most eight distinct runtime font families per page.
+
+Rust retains four immutable bundled-font metric sets (regular/italic at weights
+400/700), with 128 unscaled ASCII glyph entries per set. Other Unicode scalars
+use direct glyph lookup on the same parsed face. Text, layout, input and world
+state are never cached here; the metric tables are absent from saves. Scaling,
+spacing, replacement-glyph reporting and validation retain their original order.
+
+Intrinsic sizing and automatic height use an internal dimensions-only path for
+bundled scalar text. It runs the same validation, glyph measurement and line
+breaking as the full report, including expanded-text limits and empty/trailing
+lines, but does not allocate paint fragments or report strings. Public text/layout
+queries still return complete reports. Shaped and bitmap text retain their full
+measurement path; no layout result is cached across queries or ticks.
+
+Bundled span normalization borrows the source string when it contains no carriage
+returns or tabs. Otherwise it runs only the required replacements, folding CRLF/CR
+to LF and expanding tabs to four spaces. The existing control-character and expanded
+byte-limit checks still run in the same order; normalization retains no state.
+Plain labels also borrow their fallback text instead of copying it into a span.
+Temporary glyph storage reserves the normalized span's Unicode scalar count,
+and style storage reserves the selected span count. These buffers live only for
+the measurement call; they do not retain text or layout across calls.
 
 `measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
 width, line count, truncation, missing-glyph count and positioned styled fragments.

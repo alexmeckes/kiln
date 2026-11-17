@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 BUILD_ID = re.compile(r"^[0-9a-f]{64}$")
 
@@ -94,6 +95,18 @@ def plan_cleanup(project, *, clear_cache=True, keep_builds=2, legacy_desktop_fix
         return report
     ordinary_directory(engine)
     candidates = []
+    lease = engine / 'verification-cache-lease.json'
+    if clear_cache and (lease.exists() or lease.is_symlink()):
+        retained = read_json(lease)
+        if (retained.get('version') != 1 or retained.get('project') != str(project)
+                or not isinstance(retained.get('created'), (int, float))
+                or not isinstance(retained.get('expires_at'), (int, float))
+                or retained['created'] > time.time() + 60
+                or not 0 < retained['expires_at'] - retained['created'] <= 24 * 3600):
+            raise ValueError('Invalid verification cache lease')
+        if time.time() < retained['expires_at']:
+            clear_cache = False
+            report['warnings'].append('Verification cache retained until ' + str(retained['expires_at']))
     if clear_cache:
         for relative in (('desktop-target',) if legacy else ('target', 'desktop-target')):
             path = engine / relative
@@ -169,7 +182,7 @@ def project_locks(project):
         raise RuntimeError('Applying offline cleanup currently requires POSIX flock; dry-run is portable')
     import fcntl
     with contextlib.ExitStack() as stack:
-        for name in ('build.lock', 'desktop-build.lock', 'project.lock'):
+        for name in ('verification.lock', 'build.lock', 'desktop-build.lock', 'project.lock'):
             path = project / '.engine' / name
             if path.is_symlink():
                 raise ValueError(f'Lock must not be a symlink: {path}')

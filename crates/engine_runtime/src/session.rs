@@ -403,6 +403,7 @@ impl WorldSession {
                 engine_physics::PhysicsPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics2d")]
                 engine_physics2d::Physics2dPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
@@ -424,6 +425,7 @@ impl WorldSession {
                 engine_physics::PhysicsBehaviorPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics2d")]
                 engine_physics2d::Physics2dBehaviorPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
@@ -440,6 +442,7 @@ impl WorldSession {
                         .build(&mut builder)
                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 }
+                #[cfg(feature = "physics2d")]
                 if bundle.scenes.values().any(|scene| {
                     scene.entities.values().any(|entity| {
                         entity
@@ -454,6 +457,7 @@ impl WorldSession {
                         .build(&mut builder)
                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 }
+                #[cfg(feature = "physics2d")]
                 if bundle.scenes.values().any(|scene| {
                     scene.entities.values().any(|entity| {
                         entity

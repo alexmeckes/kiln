@@ -187,6 +187,15 @@ pub(super) fn run_cargo(
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
     super::BuildSettings::for_project(root)?.apply(&mut command);
+    if super::has_manifest(root)
+        && matches!(
+            phase,
+            CargoPhase::NativeBuild | CargoPhase::WasmBuild | CargoPhase::RustTests
+        )
+    {
+        let (_, manifest) = super::manifest(root)?;
+        super::physics_selection::build_features(&manifest, phase, &mut command)?;
+    }
     run_command(command, diagnostics, phase)
 }
 

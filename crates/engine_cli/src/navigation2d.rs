@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+#[cfg(feature = "physics2d")]
+use engine_physics2d::PlatformerPrepare2d;
+#[cfg(not(feature = "physics2d"))]
+type PlatformerPrepare2d = Value;
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Navigation2dCandidate {
@@ -29,7 +34,7 @@ pub enum Navigation2dRequest {
         graph: String,
         document_revision: String,
         validation_catalog: String,
-        recipe: engine_physics2d::PlatformerPrepare2d,
+        recipe: PlatformerPrepare2d,
     },
     PlatformerInspect {
         scene: String,
@@ -125,6 +130,7 @@ fn observed_grid(scene: &engine_model::Scene, id: &str) -> Result<Navigation2dCa
     })
 }
 
+#[cfg(feature = "physics2d")]
 fn observed_platformer(
     scene: &engine_model::Scene,
     id: &str,
@@ -152,6 +158,19 @@ impl Project {
         {
             return result;
         }
+        #[cfg(not(feature = "physics2d"))]
+        if matches!(
+            &request,
+            Navigation2dRequest::PlatformerPrepare { .. }
+                | Navigation2dRequest::PlatformerInspect { .. }
+                | Navigation2dRequest::PlatformerRoute { .. }
+        ) {
+            return Err(CliError::new(
+                "feature_disabled",
+                "Platformer navigation requires 2D physics. Enable build.physics2d in engine.toml and rebuild the project",
+                json!({"feature":"physics2d", "setting":"build.physics2d"}),
+            ));
+        }
         let loaded = self.observe_authoring_scene(request.scene())?;
         let mut result = loaded.response(
             request.scene(),
@@ -161,6 +180,7 @@ impl Project {
             "Conservative square clearance against declared grid cells and exclusions only. Physical geometry is not inferred; runtime followers report actual motor obstruction."
         );
         match request {
+            #[cfg(feature = "physics2d")]
             Navigation2dRequest::PlatformerPrepare {
                 graph,
                 document_revision,
@@ -224,6 +244,7 @@ impl Project {
                     "Conservative fixed-box envelopes and capsule sweeps against authored convex tile polygons for the selected controller; moving bodies remain runtime obstacles. No startup or game callback executed. Publish these exact operations with the original response guards."
                 );
             }
+            #[cfg(feature = "physics2d")]
             Navigation2dRequest::PlatformerInspect { graph, .. } => {
                 result["source"] = wire_value(&observed_platformer(&loaded.model, &graph)?)?;
                 result["entity"] = json!(graph);
@@ -231,6 +252,7 @@ impl Project {
                     "Explicit station/link graph only; physical landing, carrier support and obstruction are runtime observations."
                 );
             }
+            #[cfg(feature = "physics2d")]
             Navigation2dRequest::PlatformerRoute {
                 graph,
                 document_revision,
@@ -252,6 +274,12 @@ impl Project {
                 result["clearance_authority"] = json!(
                     "Declared link envelopes only. A route is not physical clearance or successful traversal evidence."
                 );
+            }
+            #[cfg(not(feature = "physics2d"))]
+            Navigation2dRequest::PlatformerPrepare { .. }
+            | Navigation2dRequest::PlatformerInspect { .. }
+            | Navigation2dRequest::PlatformerRoute { .. } => {
+                unreachable!("disabled operations rejected before observation")
             }
             Navigation2dRequest::Inspect {
                 grid,
@@ -419,4 +447,24 @@ pub fn request_schema() -> Value {
             }
         ]
     })
+}
+
+#[cfg(all(test, not(feature = "physics2d")))]
+mod disabled_tests {
+    use super::*;
+
+    #[test]
+    fn platformer_requests_remain_supported_wire_operations() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let request: Navigation2dRequest = serde_json::from_value(json!({
+            "action":"platformer_prepare", "scene":"missing.scene.json", "graph":"graph",
+            "document_revision":"original", "validation_catalog":"original",
+            "recipe":{"actor":"actor", "speed":2.0, "max_flight_ticks":30}
+        }))
+        .unwrap();
+        let error = project.navigation2d(request).unwrap_err();
+        assert_eq!(error.code, "feature_disabled");
+        assert_eq!(error.details["feature"], "physics2d");
+    }
 }

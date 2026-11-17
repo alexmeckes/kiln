@@ -10,6 +10,7 @@ mod native_build;
 pub(crate) mod native_play;
 pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
+mod physics_selection;
 mod settings;
 pub use settings::BuildSettings;
 mod ios;
@@ -299,6 +300,55 @@ fn source_files(
     prefix: &str,
     content: bool,
 ) -> Result<(), CliError> {
+    visit_source_files(root, directory, out, prefix, content, &mut |_, _, _| {})
+}
+
+/// Visit the same bytes we hash so identity analysis can avoid reopening sources.
+fn visit_source_files(
+    root: &Path,
+    directory: &Path,
+    out: &mut BTreeMap<String, String>,
+    prefix: &str,
+    content: bool,
+    visit: &mut impl FnMut(&str, &[u8], &str),
+) -> Result<(), CliError> {
+    walk_source_files(directory, content, &mut |path, extension| {
+        let maximum = if content {
+            64 * 1024 * 1024
+        } else {
+            MAX_SOURCE_BYTES
+        };
+        let bytes = read_bounded(path, maximum)?;
+        let hash = digest(&bytes);
+        visit(extension, &bytes, &hash);
+        out.insert(source_file_key(root, path, prefix), hash);
+        check_source_count(out.len())
+    })
+}
+
+fn source_file_key(root: &Path, path: &Path, prefix: &str) -> String {
+    format!(
+        "{prefix}/{}",
+        path.strip_prefix(root).unwrap().to_string_lossy()
+    )
+}
+
+fn check_source_count(count: usize) -> Result<(), CliError> {
+    if count > 10_000 {
+        return Err(CliError::new(
+            "file_limit",
+            "Build input scan exceeded 10000 files",
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn walk_source_files(
+    directory: &Path,
+    content: bool,
+    visit: &mut impl FnMut(&Path, &str) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -323,34 +373,13 @@ fn source_files(
         }
         let path = entry.path();
         if kind.is_dir() {
-            source_files(root, &path, out, prefix, content)?;
+            walk_source_files(&path, content, visit)?;
         } else if kind.is_file() {
             let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
             if content
                 || ["rs", "toml", "lock", "js", "mjs", "css", "html", "wgsl"].contains(&extension)
             {
-                let bytes = read_bounded(
-                    &path,
-                    if content {
-                        64 * 1024 * 1024
-                    } else {
-                        MAX_SOURCE_BYTES
-                    },
-                )?;
-                out.insert(
-                    format!(
-                        "{prefix}/{}",
-                        path.strip_prefix(root).unwrap().to_string_lossy()
-                    ),
-                    digest(&bytes),
-                );
-                if out.len() > 10000 {
-                    return Err(CliError::new(
-                        "file_limit",
-                        "Build input scan exceeded 10000 files",
-                        json!({}),
-                    ));
-                }
+                visit(&path, extension)?;
             }
         }
     }
@@ -734,6 +763,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .env_remove(cache_seed::SOURCE_VARIABLE)
         .current_dir(&root);
     manifest.build.apply(&mut metadata_command);
+    physics_selection::metadata_features(&manifest, &mut metadata_command)?;
     let metadata = metadata_command
         .output()
         .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
@@ -816,7 +846,14 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     );
     let mut diagnostics = Vec::new();
     let build_cache_seed = if compile_native || compile_wasm {
-        cache_seed::seed(&root, &manifest, &inputs, profile, &graph)
+        cache_seed::seed(
+            &root,
+            &manifest,
+            &inputs,
+            profile,
+            &graph,
+            cache_seed::SeedTargets::HostAndWasm,
+        )
     } else {
         json!({"status":"not_needed","reason":"verified_native_and_wasm_reused"})
     };
@@ -1014,6 +1051,7 @@ fn validate_dependency_roots(
     manifest: &Manifest,
     graph: &Value,
 ) -> Result<(), CliError> {
+    physics_selection::validate_project(root, manifest, graph)?;
     for package in graph["packages"].as_array().into_iter().flatten() {
         if package["source"].is_null() {
             let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
@@ -1522,7 +1560,16 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
-    let (root, _) = manifest(root)?;
+    test_project_scope(root, false)
+}
+
+/// Independent Rust-test evidence for coordinators that already own scenario results.
+pub fn test_rust_project(root: &Path) -> Result<Value, CliError> {
+    test_project_scope(root, true)
+}
+
+fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
     // nor a new selection may silently replace the suite midway through a run.
@@ -1533,9 +1580,15 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
     };
     let mut diagnostics = Vec::new();
     let rust_started = Instant::now();
+    let mut arguments = vec!["test", "--locked", "-p", "game"];
+    if physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")? {
+        // Select the wrapper too so the game tests see its runtime feature
+        // union, including an enabled physics2d feature from the host.
+        arguments.extend(["-p", "engine_project_native"]);
+    }
     let rust_tests = run_cargo(
         &root,
-        &["test", "--locked", "-p", "game"],
+        &arguments,
         build["identities"]["simulation"].as_str().unwrap(),
         build["identities"]["authoring"].as_str().unwrap(),
         &mut diagnostics,
@@ -1543,6 +1596,26 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
         CargoPhase::RustTests,
     )?;
     let rust_seconds = rust_started.elapsed().as_secs_f64();
+    if rust_only {
+        // Rust test callbacks may edit sources or change the selected build.
+        // This scope never substitutes a new suite for the original observation.
+        let _guard = project.observation_guard()?;
+        let current = observe_current_build(&root)?;
+        let current_suite = crate::regression_suite::observe(&root)?;
+        if current["build_id"] != build["build_id"] || current_suite.suite_id != suite.suite_id {
+            return Err(CliError::new(
+                "test_inputs_changed",
+                "Build or declared suite changed during Rust tests",
+                json!({}),
+            ));
+        }
+        return Ok(
+            json!({"passed":true,"scope":"rust_tests","scenario_tests":"not_run",
+            "build_id":build["build_id"],"suite_id":suite.suite_id,"rust_tests":"passed",
+            "rust_test_output":rust_tests.report.summary(),"diagnostics":diagnostics,
+            "test_timings_seconds":{"rust":rust_seconds,"scenarios":0}}),
+        );
+    }
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
     let args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
@@ -1747,7 +1820,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         .unwrap()
         .to_owned()
     };
-    let workspace = "[workspace]\nmembers = [\"game\", \"app_native\", \"app_web\"]\nresolver = \"3\"\n[profile.release]\nopt-level = \"s\"\nlto = \"thin\"\ncodegen-units = 1\n[profile.dev.package.\"*\"]\nopt-level = 1\n";
+    let workspace = include_str!("../templates/workspace.toml");
     let package = |name: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
     };
@@ -1767,29 +1840,24 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_model")
     );
     let native = format!(
-        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {}, default-features = false }}\n",
+        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_cli = {{ path = {}, default-features = false }}\n",
         package("engine_project_native"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_cli")
     );
     let web = format!(
-        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
+        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
         package("engine_project_web"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_web")
     );
     let mut files = BTreeMap::from([
-        ("README.md", "# Game project\n\nBuild with `engine build --project .`, then author scenes through guarded project operations.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
+        ("README.md", "# Game project\n\nRun `engine feedback --project . --request tests/advance.scenario.json` for the first gameplay assertion. Build the native/Wasm pair with `engine build --project . --profile dev` when you need Studio or cross-runtime verification.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
         ("Cargo.toml", workspace.into()),
-        // Seed resolution from the SDK's tested versions. The first build's
-        // metadata phase reconciles the new workspace members while retaining
-        // compatible registry pins; it must not start from today's registry.
-        (
-            "Cargo.lock",
-            String::from_utf8(read_bounded(&sdk.join("Cargo.lock"), 4 * 1024 * 1024)?)
-                .map_err(|error| CliError::new("sdk_lockfile", error.to_string(), json!({})))?,
-        ),
+        // Resolved from the SDK pins for these three workspace members. Native
+        // feedback uses --locked even on the first request.
+        ("Cargo.lock", include_str!("../templates/game.Cargo.lock").into()),
         ("game/Cargo.toml", game),
         ("app_native/Cargo.toml", native),
         ("app_web/Cargo.toml", web),
@@ -1905,7 +1973,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         atomic_write_new(&target, text.as_bytes())?;
     }
     Ok(
-        json!({"project":root,"manifest":manifest,"next":"engine build --project <path>","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":root,"manifest":manifest,"next":"engine feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
@@ -1936,6 +2004,66 @@ mod tests {
                     ]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn scaffold_resolves_the_native_workspace_with_its_original_lockfile() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("game");
+        scaffold(&project).unwrap();
+        let lock = project.join("Cargo.lock");
+        let original = fs::read(&lock).unwrap();
+        let resolved = Process::new("cargo")
+            .arg(prerequisites::rust_selector())
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "-p",
+                "engine_project_native",
+                "--depth",
+                "0",
+            ])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            resolved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        assert_eq!(fs::read(lock).unwrap(), original);
+    }
+
+    #[test]
+    fn starter_registry_pins_match_the_sdk_lockfile() {
+        fn pins(
+            lock: &toml::Value,
+        ) -> std::collections::BTreeSet<(&str, &str, &str, Option<&str>)> {
+            lock["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|package| {
+                    Some((
+                        package["name"].as_str()?,
+                        package["version"].as_str()?,
+                        package.get("source")?.as_str()?,
+                        package.get("checksum").and_then(toml::Value::as_str),
+                    ))
+                })
+                .collect()
+        }
+        let starter: toml::Value =
+            toml::from_str(include_str!("../templates/game.Cargo.lock")).unwrap();
+        let sdk: toml::Value = toml::from_str(include_str!("../../../Cargo.lock")).unwrap();
+        let sdk_pins = pins(&sdk);
+        for pin in pins(&starter) {
+            assert!(
+                sdk_pins.contains(&pin),
+                "Regenerate the starter lockfile from SDK pins: {pin:?}"
+            );
         }
     }
 

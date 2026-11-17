@@ -36,6 +36,219 @@ For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md
 to a single request. This opts into the shared native offscreen renderer and UI
 painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
+## Check successive scene edits
+
+Start `engine feedback-session --project ROOT` and keep its stdin and stdout pipes
+open. After writing each scene edit, send one JSON line containing a
+`FeedbackRequest`. Read one reply before making the next edit. For example:
+
+```json
+{"scenario":{"path":"scenes/main.scene.json","ticks":1,"checkpoint_at":0,"assertions":[{"path":"/tick","op":"eq","value":1}],"response":{"mode":"compact","paths":["/tick"]}},"timeout_ms":10000}
+```
+
+Check `ok` and `result.passed` on **each reply**. A failed gameplay assertion
+has `ok: true` and `result.passed: false`. The first request admits a current
+retained dev publication when eligible, or runs the ordinary native dev build. A repeat request with verified compiled inputs reports
+`build_route: "reused"`, zero Cargo time and `cargo_output: null`. When code,
+the dependency graph or build configuration changes, the next request takes
+the `"cargo"` route. Projects with conservative dependency fallbacks take that
+route on every request. Failed compilation returns an error.
+
+Each request reads the current scene and its dependencies, starts a fresh
+simulation, and performs the usual assertion and checkpoint continuation checks.
+The coordinator and worker each recheck their own build inputs. A change detected
+during execution rejects the result. The worker has a per-request deadline and
+dies when the coordinator disappears. Trusted game code can retain Rust globals
+in that process. Use the one-shot command for games that need fresh process
+globals on every edit, and for GPU captures.
+
+Close stdin to finish. The session also exits after 64 requests or two minutes
+waiting for the next line. It releases the build lock between requests and uses
+the project's existing native build cache. To measure first-request time and 12
+matched repeat edits on a disposable Workshop copy, run:
+
+```sh
+python3 scripts/check-workshop-feedback-session.py --check-invalidation --output /tmp/workshop-session-proof
+```
+
+On a shared Mac, 12 matched Workshop edits took **0.82 s median** through a
+warm session and **2.08 s** through one-shot feedback. Each pair alternated
+which route ran first and produced identical state and checkpoint continuation.
+The first request with an empty project cache took **18 min 52 s**, including
+250 compiled artifacts. A second run with the private cache retained took 12.17 s
+on its first request (two artifacts recompiled), then 0.72 s median per edit
+versus 1.77 s one-shot. Both medians exclude the first request.
+
+### Resume after compiler-cache cleanup
+
+When a game's `.engine/target` is absent, CPU feedback checks its own retained
+dev publication before compiling. The first session request, one-shot feedback
+and batches report `build_route: "publication"`, the `build_id` and zero
+`timings_ms.native_cargo`. Locked Cargo metadata still runs on admission. Later
+requests on the same worker report `"reused"` with the pinned build ID.
+The game's current scene and inputs are read on every request.
+
+Reuse requires an exact source match and a complete, verified dev bundle. A
+missing or damaged bundle, changed build inputs, or conservative dependency
+tracking takes the ordinary Cargo path. A change detected during gameplay
+rejects that request. GPU captures compile their capture-enabled application.
+A brand-new game without a dev publication can use the donor option below.
+
+In one shared-Mac run of Workshop's 30-tick Focus scenario, the first session
+request took 9.89 s, the repeat took 2.64 s and one-shot feedback took 2.82 s.
+All three and the batch matched the published application's complete scenario
+and save continuation. The compiler cache stayed absent throughout. Reproduce
+this on an idle disposable copy using `scripts/check-retained-feedback.py`.
+
+### Use an existing build to speed up the first request
+
+If another trusted project has a current dev publication and still has its
+compiler cache, pass its project directory when starting feedback:
+
+```sh
+ENGINE_BUILD_CACHE_SOURCE=/absolute/compatible-project \
+  engine feedback-session --project /absolute/game
+```
+
+With an absent destination target, the first request can copy compatible host
+dependencies into the game's private cache. Cargo compiles the game's own
+packages and checks the copied fingerprints. This also works for one-shot
+feedback and native authoring. Read `result.build_cache_seed` for admission,
+copied bytes/files, or the reason the hint was skipped. A warm session request
+reports `not_needed`. An unavailable donor falls back to the ordinary build.
+
+Both projects must use the same SDK and compatible Cargo manifests, lockfiles
+and build configuration. The [seed admission rules](build-identities.md#optional-private-dependency-seeding)
+also cover donor freshness, locks, compiler identity and storage limits.
+
+To reproduce the comparison, run the following with the pinned Wasm toolchain
+installed. The fixture measures matching native first requests on two disposable
+Workshop copies. It prepares the dev donor separately, changes the game rules
+between the donor and recipient, checks save continuation, and cleans both caches.
+
+```sh
+python3 scripts/check-workshop-feedback-seed.py --output /tmp/workshop-feedback-seed
+```
+
+In one matched Workshop run on a shared Mac, the first request took **1,066.32 s
+cold** (250 compiled artifacts) and **14.86 s with a compatible donor** (2
+compiled, 248 fresh). The latter includes 3.65 s for admission and copying
+1.01 GiB across 2,005 files. Both paths ran the edited rules and returned the
+same scenario result and save continuation. Preparing the donor's dev
+publication from its warm native cache took a separate 718.69 s. The benefit
+applies when a compatible donor already exists.
+
+## Keep scene and HUD edits fast
+
+Load editable scenes and prefabs as files. A Rust `include_str!` or
+`include_bytes!` makes the referenced content a build input, including when
+the macro is inside a test module. For unit tests, load the file at test
+runtime using a path relative to `env!("CARGO_MANIFEST_DIR")`.
+Keep compile-time includes for data you intend to embed in the binary.
+
+For a warm content-only edit, check `result.cargo_output.messages.compiled_artifacts`.
+It should be zero when the compiled inputs and native feature set stay the same.
+Check the assertion against the new value or compare the requested HUD pixels.
+A fresh executable hash by itself cannot show that the edit took effect.
+
+Run the [Workshop edit check](../scripts/check-workshop-edit-loop.py) on a fresh
+output directory to measure the command from writing the edit through receiving
+the assertion or PNG.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
+```
+
+The check warms each route, then changes its input three times. It checks the
+edited value, save continuation, screenshot receipts, and the identities and
+Cargo compilation counts. The JSON report records individual wall times and
+Cargo commands. Add `--check-invalidation` to change Rust or a literal dependency
+after startup admission while preserving file size and timestamp. On macOS it
+also replaces Cargo's executable and the launch link in separate live runs. Each
+mutation must reject the result. The check restores the inputs and removes its
+private project cache.
+
+To compare coordinator versions on a busy machine, keep a copy of the previous
+CLI and alternate versions on identical edits. Both use the current SDK and
+the same worker binary. The report checks executable, source, state and pixel
+hashes for each pair and records each command's wall time.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases scene hud --samples 5 \
+  --compare-engine /path/to/previous/engine --check-invalidation --output /tmp/workshop-comparison
+```
+
+On one shared Apple M5 Pro, the following medians used the same private cache
+for both revisions. First-time compilation was excluded.
+
+| Workshop edit | Before | After | Rust artifacts compiled per edit |
+| --- | ---: | ---: | ---: |
+| Carriage roughness to assertion | 5.79 s | 4.21 s | 2 → 0 |
+| Focus HUD color to 801 × 450 Metal PNG | 6.04 s | 4.43 s | 2 → 0 |
+| Rust Focus duration to behavior assertion | 5.51 s | 5.65 s | 2 → 2 |
+
+For the scene edit, native Cargo fell from 1.49 s to 0.24 s. The remaining
+worker round trip took 2.38 s and the coordinator's integrity checks took 1.27 s.
+Across 12 observations per implementation on identical source bytes, source
+inspection fell from 410 ms to 374 ms with the same identity. Warm content
+feedback still exceeds the 1 s assertion and 2 s image targets on this machine.
+
+A follow-up measured command-local dependency resolution on the same Workshop
+edits. The old and new CLIs ran in both orders on one warm project cache. Each
+column pools six timed edits per row, excluding warmups.
+
+| Workshop edit | Full resolution at each check | Reuse resolution within the command |
+| --- | ---: | ---: |
+| Carriage roughness to assertion | 3.27 s | 2.74 s |
+| Focus HUD color to Metal PNG | 3.87 s | 3.06 s |
+| Rust Focus duration to behavior assertion | 4.56 s | 3.92 s |
+
+Host load varied. The first block pair took 3.10 s then 3.22 s for the scene
+edit. In the reversed pair the new CLI took 2.40 s and the old CLI took 3.50 s.
+All corresponding edits produced identical state hashes and HUD pixels.
+On identical source bytes, resolving the graph took 367 ms and rechecking it
+took 112 ms (six samples each).
+
+In a subsequent macOS worker trace, serializing the 338 KB request took
+5–7 ms and hashing the 79 MB executable took 34–36 ms. Cargo replaced the
+output file on each of four fresh builds. Writing the request to the first
+worker launched after each build took 1.78–2.42 s. Launching the same file
+again brought the write down to about 3 ms.
+
+With verified links, the Workshop scene edit median fell from 3.13 s to
+2.46 s and the HUD edit to Metal PNG fell from 2.47 s to 1.93 s. Each route
+was faster in all five alternating pairs on the shared Mac. Scene worker
+round trips fell from 1.95 s to 1.16 s. All ten pairs matched state hashes
+and compiled zero Rust artifacts. Each HUD pair also matched pixel hashes.
+
+A later Workshop run isolated the factory identity check by alternating both
+implementations in the same worker binary on 12 matched scene edits. The three
+checks together fell from 257 ms to 116 ms (medians). Across nine pairs of
+standalone probes, one check fell from 81 ms to 36 ms. Constructing the old
+catalogs took only 7 ms per probe. Reading both IDs from one factory registration
+also avoids registering the whole game a second time. End-to-end scene feedback
+fell from 2.25 s to 2.06 s on the shared Mac, with eight of 12 edits faster.
+Every pair returned the same state hash and compiled zero Rust artifacts.
+
+To isolate the next delay, five instrumented coordinator runs timed the source
+inventory and executable reads separately. The three inventories together took
+406 ms median. File reads accounted for 232 ms, source hashing 61 ms, Rust
+include checks 53 ms, and traversal and bookkeeping 56 ms (separate medians).
+Six executable digests in the coordinator process took 268 ms, including the
+supervisor's pre-launch check.
+
+Concurrent SDK source reads alone took scene feedback from 2.68 s to 2.35 s
+median. After also overlapping independent build checks, a second set of 12
+alternating, matched Workshop edits measured **2.75 s to 1.80 s** on the shared
+Mac. All 12 pairs matched state and executable hashes and compiled zero Rust
+artifacts. All were faster, and 11 finished under two seconds. To repeat the
+current edit measurement and exercise mid-run source and executable replacements:
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases scene --samples 12 \
+  --check-invalidation --output /tmp/workshop-integrity-run
+```
+
 ## Check a batch with one build
 
 ```sh
@@ -107,11 +320,21 @@ and ordered `cases`. Each case retains its `id`, `elapsed_ms`, `outcome` and eit
 cases to run; panics and stuck callbacks abort the worker. Overall `passed` is
 true only when every case passes. The CLI exits nonzero otherwise.
 
-`timings_ms` separates dependency resolution, native Cargo, coordinator integrity
-checks and worker round trip. Nested worker timings separate registration,
+`timings_ms` reports dependency resolution, native Cargo, coordinator integrity
+checks and worker round trip. On multicore hosts, the coordinator overlaps Cargo
+metadata validation with its initial source observation. Both finish before
+compilation, so `dependency_resolution` and `coordinator_integrity` can overlap.
+After Cargo exits, the coordinator rechecks the sources while hashing its output.
+When macOS uses a launch link, the worker hashes both executable paths at each
+verification boundary before calling the factory. Use `total` for elapsed time.
+Nested worker timings separate registration,
 admission, execution and source rechecks. `preparation` and
 `admission_source_recheck` are subregions of admission, allowing repeated-source
-work to be measured separately from build/executable integrity checks. Worker
+work to be measured separately from build/executable integrity checks.
+`timings_ms.worker.application_identity` sums the time spent reading and checking
+the factory's simulation and authoring IDs before preparation, after preparation
+and after execution. It overlaps admission and the final recheck and excludes
+executable hashing. Worker
 phases are part of round-trip time, not additive to it. The legacy `scenario`
 region also includes final coordinator rechecks. These timings describe headless feedback, not frame rate.
 
@@ -181,6 +404,26 @@ the same pinned toolchain, dev profile, factory identities and private
 `.engine/target` as ordinary builds. Cargo decides dependency reuse; feedback
 never runs a last-good executable after a failed compilation. This route needs
 native Rust prerequisites, not wasm-bindgen or an installed Wasm target.
+
+In a single feedback command, the coordinator and worker each resolve the source
+dependency graph once. Each later check enumerates the current source trees and
+hashes their bytes, including external local crates, literal includes and Cargo
+configuration. It also checks the declared build environment, implicit build
+scripts and the original path segments for symlinks. This lets each process reuse
+its parsing decisions for identical inputs. A changed input invalidates the
+original request even when the edit preserves file size and timestamp. The plan
+expires when the command ends.
+
+On macOS, a fresh Cargo build can replace its output file with identical bytes.
+The first launch of each replacement can take much longer than a repeat launch.
+Feedback keeps one hard link beside the private Cargo executable for CPU checks
+and one for captures. `result.worker_launch` reports `cargo_artifact` for a
+direct Cargo launch, `verified_link` for a matching warm link, or `publication`
+for the retained executable. The publication route runs directly from its bundle. In game code, `current_exe()` can report the sibling link's
+name during feedback. The worker and coordinator check both executable paths on
+linked runs. A changed binary must complete a direct run that confirms its
+digest before it can supply a new link. Older workers and filesystems without
+usable hard links use the direct path. Project cache cleanup removes the links.
 
 A build-selection guard serializes managed builds through execution. The child
 checks the compiled simulation/authoring identities and observes the scenario's

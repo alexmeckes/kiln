@@ -2,19 +2,25 @@
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
 mod capture;
+#[cfg(target_os = "macos")]
+mod launch;
+pub(crate) mod session;
 pub use capture::FeedbackCapture;
 
-use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
+use super::{
+    identity::{BuildInputs, NativeObservation},
+    manifest,
+};
 use crate::{
     CliError,
     project::Project,
     scenario::{PreparedScenario, ScenarioMode, ScenarioRequest},
-    store::digest,
+    store::file_digest,
 };
 use engine_core::{ValidationPolicy, validation_policy::MAX_VALIDATION_EVERY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
+use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +193,9 @@ struct WorkerRequest {
     project: PathBuf,
     inputs: BuildInputs,
     executable_hash: String,
+    /// Cargo's authoritative output when a macOS worker launches through a verified link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_executable: Option<PathBuf>,
     cases: Vec<FeedbackCase>,
     batch: bool,
     captures: Vec<FeedbackCapture>,
@@ -250,51 +259,154 @@ fn run_cases(
         ));
     }
     let started = Instant::now();
-    let build = if captures.is_empty() {
-        super::native_build::prepare(project, None)?
+    let purpose = if captures.is_empty() {
+        super::native_build::NativeUse::Feedback
     } else {
-        super::native_build::prepare_capture(project)?
+        super::native_build::NativeUse::Capture
     };
+    let build = super::native_build::prepare_with_guard(
+        project,
+        None,
+        super::guard_build_selection(project.root())?,
+        purpose,
+    )?;
+    execute_build(
+        &build.artifact,
+        cases,
+        ExecutionOptions {
+            batch,
+            captures,
+            timeout_ms,
+            validation,
+        },
+        started,
+        None,
+    )
+}
+
+struct ExecutionOptions {
+    batch: bool,
+    captures: Vec<FeedbackCapture>,
+    timeout_ms: u64,
+    validation: ValidationPolicy,
+}
+
+fn execute_build(
+    build: &super::native_build::NativeArtifact,
+    cases: Vec<FeedbackCase>,
+    options: ExecutionOptions,
+    started: Instant,
+    resident: Option<&mut session::Resident>,
+) -> Result<Value, CliError> {
+    let ExecutionOptions {
+        batch,
+        captures,
+        timeout_ms,
+        validation,
+    } = options;
     let root = &build.root;
-    let manifest = &build.manifest;
-    let inputs = &build.inputs;
+    let inputs = &build.sources.inputs;
     let native = &build.native;
     let executable_hash = &build.executable_hash;
     let mut integrity_ms = build.integrity_ms;
+    let launch_started = Instant::now();
+    #[cfg(target_os = "macos")]
+    let slot = launch::slot(native, !captures.is_empty());
+    #[cfg(target_os = "macos")]
+    let link = match resident.as_ref().and_then(|r| r.path()) {
+        _ if build.publication_id.is_some() => None,
+        Some(path) if path == slot && !launch::executable_file(path) => {
+            return Err(CliError::new(
+                "feedback_build_changed",
+                "Pinned worker link was replaced",
+                json!({"path":path}),
+            ));
+        }
+        Some(path) => (path == slot).then_some(&slot),
+        None => launch::matches(&slot, executable_hash).then_some(&slot),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let link: Option<&PathBuf> = None;
+    let executable = link.unwrap_or(native);
+    // Keep the original pre-launch Cargo-output check when the supervisor checks a link.
+    if resident.is_some() {
+        verify_executables(native, link, executable_hash)?;
+    } else if link.is_some() {
+        verify_executable(native, executable_hash)?;
+    }
+    integrity_ms += launch_started.elapsed().as_secs_f64() * 1000.;
     let worker = WorkerRequest {
         project: root.clone(),
         inputs: inputs.clone(),
         executable_hash: executable_hash.clone(),
+        cargo_executable: link.map(|_| native.clone()),
         cases,
         batch,
         captures,
         validation,
     };
     let execution_started = Instant::now();
-    let result = crate::debug::process::invoke_json(
-        native,
-        executable_hash,
-        "feedback-worker",
-        &worker,
-        timeout_ms,
-        MAX_TIMEOUT_MS,
-        Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
-    )?;
+    let result = if let Some(resident) = resident {
+        resident.invoke(executable, &worker, timeout_ms)?
+    } else {
+        crate::debug::process::invoke_json(
+            executable,
+            executable_hash,
+            "feedback-worker",
+            &worker,
+            timeout_ms,
+            MAX_TIMEOUT_MS,
+            Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
+        )?
+    };
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    require_unchanged_inputs(root, manifest, BuildProfile::Dev, &inputs.source_hash)?;
-    verify_executable(native, executable_hash)?;
+    verify_build_boundary(
+        build.cargo_output.is_null() || build.publication_id.is_some(),
+        || build.sources.verify(),
+        || {
+            if build.publication_id.is_some() {
+                // The full publication check includes the exact pinned native payload.
+                build.verify_publication()
+            } else {
+                verify_executables(native, link, executable_hash)
+            }
+        },
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        let attested = result["verified_cargo_sha256"].as_str() == Some(executable_hash);
+        if link.is_some() && !attested {
+            return Err(CliError::new(
+                "feedback_build_changed",
+                "Worker did not verify Cargo output",
+                json!({}),
+            ));
+        }
+        if build.publication_id.is_none()
+            && link.is_none()
+            && attested
+            && build.cargo_output.is_object()
+        {
+            launch::remember(native, &slot, executable_hash);
+        }
+    }
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     let mut response = json!({"passed":result["passed"],
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
-        "native_sha256":executable_hash,"cargo_output":build.cargo_output,
+        "native_sha256":executable_hash,"cargo_output":build.cargo_output,"build_cache_seed":build.build_cache_seed,
+        "build_route":if build.publication_id.is_some() {"publication"} else {"cargo"},
+        "worker_launch":if build.publication_id.is_some() {"publication"} else if link.is_some() {"verified_link"} else {"cargo_artifact"},
         "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
             "worker":result["timings_ms"],
             "scenario":execution_started.elapsed().as_secs_f64()*1000.,"total":started.elapsed().as_secs_f64()*1000.}});
     // The policy the worker applied; a worker without EN-32 reports none and ran Full.
     response["validation"] = applied_echo(&result);
+    if let Some(id) = &build.publication_id {
+        response["build_id"] = json!(id);
+    }
     if batch {
         response["cases"] = result["cases"].clone();
         response["case_count"] = json!(worker.cases.len());
@@ -308,8 +420,39 @@ fn run_cases(
     Ok(response)
 }
 
+// Both observations must finish before invoking game code or exposing a result.
+fn verify_build_boundary<T>(
+    warm: bool,
+    sources: impl FnOnce() -> Result<T, CliError>,
+    executables: impl FnOnce() -> Result<(), CliError> + Send,
+) -> Result<T, CliError> {
+    if warm {
+        return super::native_build::independent_reads(sources, executables)
+            .map(|(value, ())| value);
+    }
+    let value = sources()?;
+    executables()?;
+    Ok(value)
+}
+
+fn verify_executables(
+    path: &std::path::Path,
+    sibling: Option<&PathBuf>,
+    expected: &str,
+) -> Result<(), CliError> {
+    if let Some(sibling) = sibling {
+        super::native_build::independent_reads(
+            || verify_executable(path, expected),
+            || verify_executable(sibling, expected),
+        )?;
+        Ok(())
+    } else {
+        verify_executable(path, expected)
+    }
+}
+
 fn verify_executable(path: &std::path::Path, expected: &str) -> Result<(), CliError> {
-    if digest(&fs::read(path).map_err(|cause| CliError::io(path, cause))?) != expected {
+    if file_digest(path)? != expected {
         return Err(CliError::new(
             "feedback_build_changed",
             "Native feedback executable changed during the check",
@@ -326,6 +469,14 @@ pub(crate) fn worker(
     let bytes = crate::debug::worker::read_parent_watched_input()?;
     let request: WorkerRequest =
         serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    validate_worker_request(&request)?;
+    let registration_started = Instant::now();
+    register_worker(factory)?;
+    let registration_ms = registration_started.elapsed().as_secs_f64() * 1000.;
+    execute_request(&request, &mut None, registration_ms)
+}
+
+fn validate_worker_request(request: &WorkerRequest) -> Result<(), CliError> {
     if !request.captures.is_empty() {
         if request.batch || request.cases.len() != 1 {
             return Err(CliError::new(
@@ -336,7 +487,10 @@ pub(crate) fn worker(
         }
         capture::validate(&request.captures, request.cases[0].scenario.ticks)?;
     }
-    let registration_started = Instant::now();
+    Ok(())
+}
+
+fn register_worker(factory: Option<engine_runtime::ApplicationFactory>) -> Result<(), CliError> {
     if let Some(factory) = factory {
         engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
     }
@@ -347,27 +501,71 @@ pub(crate) fn worker(
             json!({}),
         ));
     }
-    let registration_ms = registration_started.elapsed().as_secs_f64() * 1000.;
+    Ok(())
+}
+
+fn execute_request(
+    request: &WorkerRequest,
+    observation: &mut Option<NativeObservation>,
+    registration_ms: f64,
+) -> Result<Value, CliError> {
     let admission_started = Instant::now();
     let project = Project::open(&request.project)?;
     let (_, manifest) = manifest(project.root())?;
     let native = std::env::current_exe().map_err(|cause| CliError::io(project.root(), cause))?;
-    let verify = || {
-        require_unchanged_inputs(
-            project.root(),
-            &manifest,
-            BuildProfile::Dev,
-            &request.inputs.source_hash,
-        )?;
-        verify_executable(&native, &request.executable_hash)?;
-        super::application_identity::validate(
+    let cargo_executable = request.cargo_executable.as_ref();
+    if let Some(path) = cargo_executable
+        && (path.parent() != native.parent()
+            || super::artifact_path(project.root(), Some(path.clone()), "native")? != *path)
+    {
+        return Err(CliError::new(
+            "feedback_build_changed",
+            "Cargo output must be the original project-private sibling of the worker link",
+            json!({}),
+        ));
+    }
+    let mut identity_ms = 0.;
+    let warm = observation.is_some();
+    let binaries = || verify_executables(&native, cargo_executable, &request.executable_hash);
+    let mut verify_identity = || {
+        let started = Instant::now();
+        let result = super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
-        )
+        );
+        identity_ms += started.elapsed().as_secs_f64() * 1000.;
+        result
     };
     let (prepared, applied_validation, preparation_ms, admission_recheck_ms) = {
         let _guard = project.observation_guard()?;
-        verify()?;
+        let sources = verify_build_boundary(
+            warm,
+            || match observation {
+                Some(sources) => {
+                    if !sources.same_sdk(&manifest) {
+                        return Err(CliError::new(
+                            "build_inputs_changed",
+                            "SDK changed before session worker admission",
+                            json!({}),
+                        ));
+                    }
+                    sources.verify()?;
+                    Ok(sources)
+                }
+                None => {
+                    Ok(observation.insert(NativeObservation::resolve(project.root(), &manifest)?))
+                }
+            },
+            binaries,
+        )?;
+        if sources.inputs.source_hash != request.inputs.source_hash {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Source changed before worker admission",
+                json!({"before":request.inputs.source_hash,"after":sources.inputs.source_hash}),
+            ));
+        }
+        verify_identity()?;
         let preparation_started = Instant::now();
         let (prepared, applied) = prepare_cases(
             &project,
@@ -375,7 +573,8 @@ pub(crate) fn worker(
             request.validation,
         )?;
         let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
-        verify()?;
+        verify_build_boundary(warm, || sources.verify(), binaries)?;
+        verify_identity()?;
         let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
         let recheck_ms = recheck_started.elapsed().as_secs_f64() * 1000.;
@@ -394,14 +593,19 @@ pub(crate) fn worker(
     let recheck_started = Instant::now();
     {
         let _guard = project.observation_guard()?;
-        verify()?;
+        verify_build_boundary(
+            warm,
+            || observation.as_ref().expect("admitted sources").verify(),
+            binaries,
+        )?;
+        verify_identity()?;
         verify_sources(&project, &prepared)?;
         captures.verify_sources()?;
     }
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
-        "validation":applied_validation,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
-            "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,
+        "validation":applied_validation,"verified_cargo_sha256":request.executable_hash,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
+            "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,"application_identity":identity_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )
 }
@@ -483,6 +687,7 @@ fn execute_cases_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn scene_only_feedback_reports_supported_routes_without_building() {

@@ -1,11 +1,18 @@
+#[cfg(feature = "physics2d")]
 use super::*;
+#[cfg(feature = "physics2d")]
 use engine_core::{Camera2d, Sprite, Transform};
-use engine_features::{InputBinding, InputMap, SpriteAnimation, UiBinding, UiElement};
+#[cfg(feature = "physics2d")]
+use engine_features::{InputBinding, InputMap, UiBinding, UiElement};
 use engine_model::EntityDef;
+#[cfg(feature = "physics2d")]
 use engine_physics2d::*;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "physics2d")]
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "physics2d")]
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,7 +22,7 @@ pub struct CharacterRecipeOptions {
     pub camera: String,
     pub hud: String,
     pub texture: String,
-    pub animation: SpriteAnimation,
+    pub animation: engine_features::SpriteAnimation,
     pub idle_clip: String,
     pub move_clip: String,
     pub spawn: [f32; 2],
@@ -23,6 +30,7 @@ pub struct CharacterRecipeOptions {
 }
 /// Deterministic fragment only; the caller validates the complete destination and
 /// publishes through original document/catalog guards. Never overwrite entities.
+#[cfg(feature = "physics2d")]
 pub fn prepare_character_entities(
     options: &CharacterRecipeOptions,
     pause_action: &str,
@@ -181,4 +189,12 @@ pub fn prepare_character_entities(
         ),
     ]);
     Ok(entities)
+}
+
+#[cfg(not(feature = "physics2d"))]
+pub fn prepare_character_entities(
+    _: &CharacterRecipeOptions,
+    _: &str,
+) -> Result<BTreeMap<String, EntityDef>, String> {
+    Err("Controllable character recipe requires the physics2d Cargo feature".into())
 }

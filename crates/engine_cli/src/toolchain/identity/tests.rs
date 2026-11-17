@@ -93,25 +93,23 @@ impl Fixture {
     fn observe(&self) -> BuildInputs {
         self.with(BuildProfile::Dev, BTreeMap::new()).unwrap()
     }
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            format_version: 1,
+            name: "fixture".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: self.sdk.clone(),
+            tests: vec![],
+            build: Default::default(),
+        }
+    }
     fn with(
         &self,
         profile: BuildProfile,
         environment: BTreeMap<String, Option<String>>,
     ) -> Result<BuildInputs, CliError> {
-        observe_with_environment(
-            &self.root,
-            &Manifest {
-                format_version: 1,
-                name: "fixture".into(),
-                entry_scene: "scene.json".into(),
-                game_crate: "game".into(),
-                engine_path: self.sdk.clone(),
-                tests: vec![],
-                build: Default::default(),
-            },
-            profile,
-            environment,
-        )
+        observe_with_environment(&self.root, &self.manifest(), profile, environment)
     }
 }
 fn write(path: &Path, source: &str) {
@@ -143,10 +141,25 @@ fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
             .map(|key| (key.clone(), domain(key)))
             .collect(),
         boundary: Default::default(),
-        settings: super::super::BuildSettings { jobs: 3 },
+        settings: super::super::BuildSettings {
+            jobs: 3,
+            ..Default::default()
+        },
     };
     let jobs = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
     assert_ne!(before.identities.simulation, jobs.identities.simulation);
+    sources.settings = super::super::BuildSettings {
+        physics2d: false,
+        ..Default::default()
+    };
+    let physics = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
+    assert_ne!(before.identities.simulation, physics.identities.simulation);
+    assert_ne!(before.identities.native, physics.identities.native);
+    assert_ne!(before.identities.wasm, physics.identities.wasm);
+    assert_ne!(
+        before.configuration["physics2d"],
+        physics.configuration["physics2d"]
+    );
     sources.settings = Default::default();
     let flags = sources.with_environment(
         BuildProfile::Dev,
@@ -553,6 +566,54 @@ fn source_inventory_lock_environment_profile_and_shared_js_are_guarded() {
 }
 
 #[test]
+fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
+    let fixture = Fixture::new();
+    for index in 0..160 {
+        fixture.engine(
+            &format!("crates/engine_core/src/part_{index}.rs"),
+            &format!("const PART: u32 = {index};"),
+        );
+    }
+    let directory = fixture.sdk.join("crates");
+    let mut expected = BTreeMap::new();
+    let mut plain_rust = BTreeSet::new();
+    super::super::visit_source_files(
+        &fixture.sdk,
+        &directory,
+        &mut expected,
+        "sdk",
+        false,
+        &mut |ext, bytes, hash| {
+            if inventory::has_no_directives(ext, bytes) {
+                plain_rust.insert(hash.to_owned());
+            }
+        },
+    )
+    .unwrap();
+    let mut actual = BTreeMap::new();
+    let mut inspected = BTreeSet::new();
+    inventory::sdk_crates(&fixture.sdk, &directory, &mut actual, Some(&mut inspected)).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(inspected, plain_rust);
+    let observation = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
+    observation.verify().unwrap();
+    fixture.engine(
+        "crates/engine_core/src/part_131.rs",
+        "const PART: u32 = 132;",
+    );
+    assert_eq!(
+        observation.verify().unwrap_err().code,
+        "build_inputs_changed"
+    );
+    let oversized = fixture.sdk.join("crates/engine_core/src/oversized.rs");
+    fs::File::create(oversized)
+        .unwrap()
+        .set_len(MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    assert_eq!(observation.verify().unwrap_err().code, "size_limit");
+}
+
+#[test]
 fn includes_refuse_external_paths_and_symlinks() {
     let fixture = Fixture::new();
     write(&fixture.temporary.path().join("outside.data"), "untracked");
@@ -680,6 +741,24 @@ fn deferred_javascript_literals_preserve_import_and_regex_decisions() {
 }
 
 #[test]
+fn ordinary_rust_file_can_gain_transitive_non_rust_includes() {
+    let fixture = Fixture::new();
+    let plain = fixture.observe();
+    fixture.project("game/src/lib.rs", "include!(\"generated.data\");");
+    fixture.project("game/src/generated.data", "include_bytes!(\"asset.bin\");");
+    fixture.project("game/src/asset.bin", "one");
+    let included = fixture.observe();
+    assert!(included.files.contains_key("project/game/src/asset.bin"));
+    fixture.project("game/src/asset.bin", "two");
+    assert_ne!(
+        included.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+    fixture.project("game/src/lib.rs", "pub fn game() {}");
+    assert_eq!(plain.source_hash, fixture.observe().source_hash);
+}
+
+#[test]
 fn each_source_observation_rechecks_bytes_inventory_and_include_existence() {
     let fixture = Fixture::new();
     fixture.project(
@@ -764,26 +843,18 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         "{:?}",
         inputs.boundary.fallback_reasons
     );
-    // Mobile hosts now consume the shared desktop runtime. Conservative
-    // dependency promotion must retain these real edges, without accepting
-    // an opaque fallback or silently allowing new cross-domain dependencies.
-    // `engine_cli` -> `engine_platform_host` is a deliberate `[dependencies]` edge (PR #62,
-    // d4a0f8d): the web export path validates and packages platform bindings through
-    // `engine_platform_host::bindings` (`export/web_platform.rs`).
-    // This promotion moves `engine_platform_host` into simulation, contrary to I12 and
-    // docs/build-identities.md; that contract break is tracked as EI-492. Pinning the list keeps
-    // the test honest about the real SDK and does not sanction the break: a fix to the edge or the
-    // promotion rule will change this list.
+    // Mobile hosts consume desktop, so only desktop's actual outgoing edges
+    // follow that promotion. CLI-only dependencies must not join the closure.
+    // Desktop now directly consumes the platform host; that real edge remains
+    // conservatively promoted (the broader I12 boundary is tracked as EI-492).
     let mut promotions = inputs.boundary.promotions;
     promotions.sort();
     assert_eq!(
         promotions,
         [
             "authoring_dependency:sdk/crates/engine_android:engine_desktop",
-            "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
-            "host_dependency:sdk/crates/engine_cli:engine_platform_host",
             "host_dependency:sdk/crates/engine_desktop:engine_platform_host",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",
         ]
@@ -885,6 +956,72 @@ fn transitive_sdk_path_dependencies_are_added_to_the_observed_source_closure() {
 }
 
 #[test]
+fn native_rechecks_pin_source_bytes_inventory_config_and_external_dependencies() {
+    let fixture = Fixture::new();
+    fixture.project("game/Cargo.toml", "[package]\nname='game'\nversion='0.1'\n[dependencies]\nhelper={path='../../sdk/support/helper'}\n");
+    fixture.engine(
+        "support/helper/Cargo.toml",
+        "[package]\nname='helper'\nversion='0.1'\n",
+    );
+    fixture.engine(
+        "support/helper/src/lib.rs",
+        "include_str!(\"settings.data\");",
+    );
+    fixture.engine("support/helper/src/settings.data", "123");
+    let manifest = fixture.manifest();
+    let observed = NativeObservation::resolve(&fixture.root, &manifest).unwrap();
+    assert_eq!(
+        previous(&observed.inputs),
+        previous(&observe(&fixture.root, &manifest, BuildProfile::Dev).unwrap())
+    );
+    fixture.project("scene.json", "content edited independently");
+    observed.verify().unwrap();
+    let literal = fixture.sdk.join("support/helper/src/settings.data");
+    let modified = fs::metadata(&literal).unwrap().modified().unwrap();
+    fs::write(&literal, "456").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&literal)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(observed.verify().unwrap_err().code, "build_inputs_changed");
+    fs::write(&literal, "123").unwrap();
+    for path in [
+        fixture.sdk.join("support/helper/src/new.rs"),
+        fixture.root.join(".cargo/config.toml"),
+        fixture.root.join("game/build.rs"),
+    ] {
+        write(&path, "");
+        assert_eq!(
+            observed.verify().unwrap_err().code,
+            "build_inputs_changed",
+            "{}",
+            path.display()
+        );
+        fs::remove_file(path).unwrap();
+    }
+    observed.verify().unwrap();
+    fs::remove_file(literal).unwrap();
+    assert!(observed.verify().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn native_recheck_revalidates_hidden_segments_before_parent_traversal() {
+    let fixture = Fixture::new();
+    fixture.project("game/src/lib.rs", "include_str!(\".jump/../rules.data\");");
+    fixture.project("game/src/rules.data", "fixed");
+    let hidden = fixture.root.join("game/src/.jump");
+    fs::create_dir(&hidden).unwrap();
+    let observed = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
+    observed.verify().unwrap();
+    fs::remove_dir(&hidden).unwrap();
+    std::os::unix::fs::symlink(&fixture.sdk, hidden).unwrap();
+    assert_eq!(observed.verify().unwrap_err().code, "source_symlink");
+}
+
+#[test]
 fn regex_quotes_do_not_hide_shared_imports_and_url_suffixes_resolve_source() {
     let fixture = Fixture::new();
     fixture.engine(
@@ -931,9 +1068,20 @@ fn source_observation_benchmark() {
         expected = Some(identity);
         samples.push(seconds);
     }
+    let resolved = NativeObservation::resolve(&root, &manifest).unwrap();
+    assert_eq!(
+        expected.as_ref().unwrap(),
+        &hash(previous(&resolved.inputs))
+    );
+    let mut rechecks = Vec::new();
+    for _ in 0..6 {
+        let started = std::time::Instant::now();
+        resolved.verify().unwrap();
+        rechecks.push(started.elapsed().as_secs_f64());
+    }
     println!(
         "{}",
-        json!({"observation_digest":expected,"samples_seconds":samples})
+        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks})
     );
 }
 
@@ -950,4 +1098,22 @@ fn web_bindings_change_the_package_without_invalidating_game_saves() {
         before.identities.presentation,
         after.identities.presentation
     );
+}
+
+#[test]
+fn native_play_observation_preserves_dev_and_release_profiles() {
+    let fixture = Fixture::new();
+    let manifest = fixture.manifest();
+    for profile in [BuildProfile::Dev, BuildProfile::Release] {
+        let observed =
+            NativeObservation::resolve_profile(&fixture.root, &manifest, profile).unwrap();
+        assert_eq!(
+            previous(&observed.inputs),
+            previous(&observe(&fixture.root, &manifest, profile).unwrap())
+        );
+        observed.verify().unwrap();
+        fixture.project("game/src/changed.rs", "pub fn changed() {}");
+        assert_eq!(observed.verify().unwrap_err().code, "build_inputs_changed");
+        fs::remove_file(fixture.root.join("game/src/changed.rs")).unwrap();
+    }
 }

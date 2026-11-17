@@ -1,0 +1,161 @@
+//! Explicit, bounded request stream. Only a verified build and its supervised
+//! process survive between requests; scene preparation and simulation never do.
+mod process;
+pub(super) use process::Resident;
+pub(crate) use process::worker;
+
+use super::{
+    ExecutionOptions, FeedbackCase, FeedbackRequest, execute_build, validate_timeout,
+    validate_validation,
+};
+use crate::{
+    CliError,
+    project::Project,
+    store::MAX_DOCUMENT_BYTES,
+    toolchain::{guard_build_selection, manifest, native_build},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::Path,
+    time::Instant,
+};
+
+const MAX_REQUESTS: usize = 64;
+
+pub(crate) fn run(path: &Path) -> Result<Value, CliError> {
+    let project = Project::open(path)?;
+    let mut session = Session::default();
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new()
+        .name("feedback-session-input".into())
+        .spawn(move || {
+            let mut stdin = io::stdin().lock();
+            loop {
+                let mut line = Vec::new();
+                let next = stdin
+                    .by_ref()
+                    .take(MAX_DOCUMENT_BYTES + 1)
+                    .read_until(b'\n', &mut line)
+                    .map_err(protocol)
+                    .and_then(|_| {
+                        if line.len() as u64 > MAX_DOCUMENT_BYTES {
+                            Err(protocol("Request line exceeds 16 MiB"))
+                        } else {
+                            Ok(line)
+                        }
+                    });
+                if matches!(&next, Ok(line) if line.is_empty()) {
+                    break;
+                }
+                let failed = next.is_err();
+                if tx.send(next).is_err() || failed {
+                    break;
+                }
+            }
+        })
+        .map_err(protocol)?;
+    let mut stdout = io::stdout().lock();
+    for _ in 0..MAX_REQUESTS {
+        let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(120)) else {
+            break;
+        };
+        let line = line?;
+        let result = serde_json::from_slice(&line)
+            .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
+            .and_then(|request| session.check(&project, request));
+        let reply = match result {
+            Ok(value) => json!({"ok":true,"result":value}),
+            Err(error) => json!({"ok":false,"error":error}),
+        };
+        serde_json::to_writer(&mut stdout, &reply).map_err(crate::serialization_error)?;
+        stdout
+            .write_all(b"\n")
+            .and_then(|()| stdout.flush())
+            .map_err(protocol)?;
+    }
+    Ok(Value::Null)
+}
+
+fn protocol(error: impl std::fmt::Display) -> CliError {
+    CliError::new("feedback_session_protocol", error.to_string(), json!({}))
+}
+
+#[derive(Default)]
+struct Session {
+    artifact: Option<native_build::NativeArtifact>,
+    resident: Resident,
+}
+
+impl Session {
+    fn check(&mut self, project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
+        validate_validation(request.validation, [&request.scenario])?;
+        validate_timeout(request.timeout_ms)?;
+        crate::scenario::validate_request(&request.scenario)?;
+        if !request.captures.is_empty() {
+            return Err(protocol("Use engine feedback --captures for GPU captures"));
+        }
+        let started = Instant::now();
+        let guard = guard_build_selection(project.root())?;
+        let current = match &self.artifact {
+            Some(pin) if pin.sources.inputs.boundary.fallback_reasons.is_empty() => {
+                let (_, manifest) = manifest(project.root())?;
+                pin.sources.same_sdk(&manifest)
+                    && pin.sources.verify().is_ok()
+                    && pin.verify_publication().is_ok()
+            }
+            _ => false,
+        };
+        // A pre-admission change goes through normal Cargo resolution. An error
+        // after callbacks start must never cause a transparent second execution.
+        let (_guard, artifact) = if current {
+            let mut pin = self.artifact.take().expect("verified build");
+            pin.resolution_ms = 0.;
+            pin.native_ms = 0.;
+            pin.integrity_ms = started.elapsed().as_secs_f64() * 1000.;
+            pin.cargo_output = Value::Null;
+            pin.build_cache_seed =
+                json!({"status":"not_needed","reason":"verified_session_reused"});
+            (guard, pin)
+        } else {
+            self.artifact = None;
+            self.resident = Resident::default();
+            let build = native_build::prepare_with_guard(
+                project,
+                None,
+                guard,
+                native_build::NativeUse::Feedback,
+            )?;
+            (build._selection, build.artifact)
+        };
+        let result = execute_build(
+            &artifact,
+            vec![FeedbackCase {
+                id: "scenario".into(),
+                scenario: request.scenario,
+            }],
+            ExecutionOptions {
+                batch: false,
+                captures: Vec::new(),
+                timeout_ms: request.timeout_ms,
+                validation: request.validation,
+            },
+            started,
+            Some(&mut self.resident),
+        );
+        match result {
+            Ok(mut result) => {
+                result["scope"] = json!("native_feedback_session");
+                if current {
+                    result["build_route"] = json!("reused");
+                }
+                self.artifact = Some(artifact);
+                Ok(result)
+            }
+            Err(error) => {
+                self.resident = Resident::default();
+                Err(error)
+            }
+        }
+    }
+}

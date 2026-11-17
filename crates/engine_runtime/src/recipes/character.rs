@@ -1,12 +1,15 @@
-use engine_core::{
-    Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext, Transform,
-};
+use engine_core::{Component, EngineBuilder, Plugin};
+#[cfg(feature = "physics2d")]
+use engine_core::{EngineWorld, SystemDescriptor, TickContext, Transform};
+#[cfg(feature = "physics2d")]
 use engine_features::{SPRITE_ANIMATION_STATE, SpriteAnimationState};
+#[cfg(feature = "physics2d")]
 use engine_physics2d::{
     TOP_DOWN_CONTROLLER2D, TOP_DOWN_MOTOR2D, TopDownController2d, TopDownMotor2d,
     set_top_down_velocity,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "physics2d")]
 use serde_json::json;
 
 pub const CHARACTER: &str = "engine.controllable_character2d@1";
@@ -35,6 +38,7 @@ pub struct CharacterState {
     pub moving: bool,
 }
 pub struct ControllableCharacterPlugin;
+#[cfg(feature = "physics2d")]
 impl Plugin for ControllableCharacterPlugin {
     fn build(&self, b: &mut EngineBuilder) -> Result<(), String> {
         let catalog = b.catalog();
@@ -98,6 +102,7 @@ impl Plugin for ControllableCharacterPlugin {
         Ok(())
     }
 }
+#[cfg(feature = "physics2d")]
 pub(super) fn validate_config(c: &ControllableCharacter2d) -> Result<(), String> {
     if c.spawn.iter().any(|v| !v.is_finite() || v.abs() > 10000.)
         || [&c.visual, &c.camera, &c.hud]
@@ -125,6 +130,7 @@ pub(super) fn canonical_id(id: &str) -> bool {
             }
         })
 }
+#[cfg(feature = "physics2d")]
 fn controls(w: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
     for id in w.query::<ControllableCharacter2d>() {
         let config = w.get::<ControllableCharacter2d>(&id).unwrap().clone();
@@ -166,6 +172,7 @@ fn controls(w: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(feature = "physics2d")]
 fn presentation(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in w.query::<ControllableCharacter2d>() {
         let config = w.get::<ControllableCharacter2d>(&id).unwrap().clone();
@@ -197,4 +204,11 @@ fn presentation(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         camera.translation[1] = position[1];
     }
     Ok(())
+}
+
+#[cfg(not(feature = "physics2d"))]
+impl Plugin for ControllableCharacterPlugin {
+    fn build(&self, _: &mut EngineBuilder) -> Result<(), String> {
+        Err("Controllable character recipe requires the physics2d Cargo feature".into())
+    }
 }

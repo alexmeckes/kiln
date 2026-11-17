@@ -1,5 +1,297 @@
 # Web packaging and performance evidence
 
+## Workshop validation profile and rejected theme cache — 2026-11-13
+
+**The runtime optimization from this pass was rejected.** Eight alternating
+Node-Wasm comparisons did not establish a speedup. The baseline implementation
+is retained; this section records the bottleneck and the unsuccessful experiment.
+
+Profiling the existing Workshop game found world validation accounted for about
+60% of tick time and restore validation another 23–24% in native dev runs.
+The idle and completion scenarios had median ticks of 0.918 and 0.894 ms.
+Physics accounted for about 4–5% and the UI system under 2%. These are instrumented
+CPU timings on a busy machine; do not add the profiler's `outside_tick` series
+to tick totals or interpret these figures as rendered frame times.
+
+A CPU sample located repeated shared-theme decoding within scene validation.
+The prototype decoded each referenced theme once per immutable authored layout
+read instead of once per consumer, and borrowed JSON instead of cloning it.
+It retained every rule validation and discarded the cache after the read.
+The two added tests covered edits/deletion and invalid unused rules. Correctness
+passed, but the resulting whole-suite measurements did not justify retaining it:
+
+| Comparison | Baseline median | Prototype median |
+| --- | --- | --- |
+| First three pairs | 12.166 s | 14.491 s |
+| Five-pair confirmation | 14.055 s | 13.805 s |
+| All eight pairs | 12.937 s | 13.986 s |
+
+The prototype was slower in six of eight pairs; the combined median was 8.1%
+higher. Host variation is substantial (one baseline run took 18.6 s), so this is
+not a universal regression estimate. It is sufficient reason not to ship the
+prototype as a performance improvement. Its patch and both sets of measurements
+are preserved in the [acceptance record](workshop-theme-performance.json).
+
+Both builds passed all 12 declared Workshop native/Wasm scenarios: exact
+snapshots, native and Wasm JSON save continuation, native saves loaded in Wasm,
+and declared live UI observations. Cross-build comparisons also matched complete
+native snapshots and UI reports. The prototype passed 71 focused UI tests,
+native/Wasm feature Clippy, formatting and 54 host checks. No GPU, browser-pixel,
+shipping-release or FPS improvement is claimed.
+
+The strict native profile comparison correctly rejected these project builds:
+their application and catalog identities change with SDK source changes. Its
+guards remain intact. Separate native profiles provide attribution, not a paired
+speedup claim. Use the retained-build replay helper for this case; it checks
+same-build saves and complete cross-build state, not cross-build save migration.
+
+To reproduce, retain fresh dev builds of Workshop before/after a change and the
+same `engine test-suite --project examples/workshop-game` result. Run
+`scripts/verify-simulation.mjs` for each build, retaining its build JSON and output
+folder. After compilation stops:
+
+```sh
+node scripts/compare-runtime-replay.mjs --project examples/workshop-game \
+  --baseline BASELINE_BUILD.json --candidate CANDIDATE_BUILD.json \
+  --baseline-evidence BASELINE_SIMULATION --candidate-evidence CANDIDATE_SIMULATION \
+  --output NEW_DIRECTORY --pairs 3
+```
+
+For native attribution use `engine profile` with the idle/completion scenario,
+three measured runs and one warmup; omit `checkpoint_at` and `ui_observations`
+from that profiling request only. Keep the original save/UI assertions in the
+separate full-suite verification. The owned proof removed 8.24 GiB of compiler
+cache and obsolete publications through `finish_proof`, preserving both measured
+builds, sources, reports and saves. Cleanup happened before the keep/revert
+decision in this trial, so the rollback incurred a cold build. Future trials
+should keep one project-private cache through the decision and any restoration,
+then call `finish_proof` from the overall trial's `finally` block. Do not create
+extra caches for each comparison or leave the investigation cache indefinitely.
+
+The restored baseline has the same source hash, publication ID, native bytes and
+Wasm bytes as the original. Despite that, rollback compiled Wasm for 297.8 s and
+native code for 373.3 s: build reuse currently checks the saved publication for
+that profile, not an older matching publication. A concrete edit-loop follow-up
+is verified historical-publication reuse, with complete input/target/profile
+identity, payload verification and a final source recheck before selection.
+The final cleanup removed the regenerated 6.19 GiB private cache and 519 MiB of
+completed SDK test executables. Reports, saves and measured publications remain;
+total evidence usage is under its 8 GiB budget.
+
+The next runtime performance target is the scene projection and component-validation
+path within world validation. Measure copies and repeated work there before
+changing validation frequency or weakening admission checks.
+
+## Borrowed layout traversal — 2026-11-13
+
+Child sorting compares borrowed IDs instead of constructing owned sort keys.
+Overlay, grid and flow rectangle lists borrow IDs from the current tree, and
+wrapped flow lines borrow contiguous child slices. Grid/flow output reserves
+space for the known child count. Public reports retain owned IDs; ordering,
+wrap boundaries and floating-point calculations are unchanged.
+
+Five alternating pairs on the existing four-node grid/text fixture passed the
+default strict allocation gates and complete report/checkpoint comparison:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 457 → 453 | 79,253 → 79,109 |
+| Complete layout query | 170 → 164 | 83,739 → 83,427 |
+| Ordinary tick | 2,461 → 2,457 | 273,358 → 273,214 |
+
+This is a small allocation reduction. Median validation/layout times fell about
+0.3% (0.246250 to 0.245459 ms and 0.126083 to 0.125750 ms); tick time rose 2.4%
+(0.479708 to 0.491292 ms). Busy-host native dev timings do not establish a CPU or
+FPS improvement. The benchmark exercises grid/overlay placement; native regression
+tests additionally cover empty, exact-fit and wrapped row/column placement.
+
+The [acceptance record](ui-traversal-acceptance.json) preserves source/binary
+identities, every paired measurement, complete native/Wasm fixture output and
+save continuation. Reproduce with the paired build procedure below and
+`scripts/compare-ui-text-work.py` without a stage override.
+
+## Move measured text into layout reports — 2026-11-13
+
+Layout resolution transfers the temporary geometry's text report into its final
+element instead of cloning strings, fragments and shaped/bitmap glyph arrays.
+Padding, alignment and scroll translation run on the transferred report in their
+original order. Popup placement rebuilds its geometry before publication; every
+new observation has fresh temporary geometry. No scene or checkpoint is consumed.
+
+Five alternating pairs on the unchanged four-node UI fixture passed the complete
+output and allocation gates:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 457 → 457 | 79,253 → 79,253 |
+| Complete layout query | 191 → 170 | 85,033 → 83,739 |
+| Ordinary tick | 2,461 → 2,461 | 273,358 → 273,358 |
+
+Layout makes 11.0% fewer allocations and requests 1.5% fewer bytes. Median layout
+time rose 0.7% (0.170375 to 0.171500 ms), improving in three of five pairs.
+Validation and tick medians rose 27.3% and 9.5%, despite unchanged allocation
+work in those paths. These busy-host native dev timings do not establish a CPU
+speedup; the demonstrated gain is avoiding report-copy allocations.
+
+Use `scripts/compare-ui-text-work.py --improve-stage layout` with the same paired
+build procedure below. Both layout allocation metrics must strictly improve;
+validation and tick metrics must not regress. Omitting this flag retains the
+original strict improvement requirement for all three stages. Negative controls
+run with `python3 scripts/test_compare_ui_text_work.py`.
+
+The [acceptance record](ui-report-transfer-acceptance.json) retains every pair and
+source/binary identities, with complete scalar native/Wasm reports and saved
+continuation, shaped text conformance, and popup/bitmap repeated-query tests.
+
+## Text measurement scratch buffers — 2026-11-13
+
+Bundled scalar measurement now borrows plain fallback text, reserves glyph slots
+from each normalized span's Unicode scalar count and reserves style slots from
+the selected span count. This avoids per-character vector growth and unnecessary
+fallback copies. Buffers remain local to each call; validation, line breaking,
+floating-point ordering and public reports are unchanged.
+
+Five alternating pairs of the existing four-node UI fixture, using
+`scripts/compare-ui-text-work.py`, passed complete-output and allocation gates:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 469 → 457 | 85,652 → 79,253 |
+| Complete layout query | 224 → 191 | 103,796 → 85,033 |
+| Ordinary tick | 2,473 → 2,461 | 279,757 → 273,358 |
+
+Layout requested 18.1% fewer bytes. Elapsed results were mixed: median validation
+time rose 10.2% (0.322583 to 0.355334 ms), layout fell 0.1% (0.161375 to 0.161167 ms)
+and tick time fell 5.0% (0.821000 to 0.779584 ms). Each operation regressed in at
+least one pair. This is an allocation-work improvement on a busy native dev host,
+not an established CPU, live-memory, GPU or frame-rate improvement.
+
+The [acceptance record](ui-scratch-acceptance.json) records every pair, source and
+binary hashes, complete native/Wasm reports and save-continuation checks. The
+comparison uses identical fixture sources and separate allocation/timing samples;
+the dimensions-only section below documents the repeatable build procedure.
+
+## Borrowed text normalization — 2026-11-13
+
+Bundled scalar text no longer creates three intermediate normalization strings
+for every measured span. Text without CR or tabs borrows its original bytes;
+changed text runs only the required replacements. CRLF/CR, tabs, Unicode and
+validation order retain the original behavior. The optimization applies to full reports and
+internal dimensions-only measurement, without adding retained state.
+
+The comparison reuses the same four-node UI fixture and
+`scripts/compare-ui-text-work.py` protocol described below. Baseline and candidate
+binaries use identical fixture sources. Allocation instrumentation is separate
+from timing; complete reports and initial/final checkpoints must match. Native
+and Wasm conformance also compares all 12 layout reports, 12 text measurements
+and six saved-continuation checkpoints. The normalization oracle compares the
+original three replacements against all 19,608 short strings over ASCII,
+Unicode, CR/LF, tab and control characters, plus long and expanded-byte boundaries.
+
+Five alternating pairs with the final standard-library search path measured:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 481 → 469 | 86,096 → 85,652 |
+| Complete layout query | 257 → 224 | 105,086 → 103,796 |
+| Ordinary tick | 2,485 → 2,473 | 280,201 → 279,757 |
+
+Layout's median elapsed time fell 4.9% (0.109791 to 0.104417 ms), improving in four
+of five pairs. Validation's median rose 3.0%; the tick median fell 0.4%, with
+individual regressions in both. These busy-host results establish lower allocation
+work and exact output, not a general frame-time improvement. Ordinary unchanged
+spans are the fast path; CR/tab-heavy text is not promised a speedup.
+
+The [acceptance record](ui-normalization-acceptance.json) identifies the final
+sources and executable pair, summarizes every pair and points to full retained
+samples. The isolated normalization probe is diagnostic only; it does not measure
+whole-frame or GPU performance.
+
+## Dimensions-only text sizing — 2026-11-13
+
+Intrinsic UI sizing and automatic height now request only dimensions for bundled
+scalar text. They use the same validation, glyph metrics, line breaking and
+floating-point operations as full measurement, while omitting paint fragments,
+plain-text output and font identity strings. Public layout/text reports remain
+complete. Shaped and bitmap text retain their original full-measurement path.
+There is no new cache or retained scene state.
+
+The existing four-node `ui_text` fixture measures world validation, a complete
+layout query and an ordinary tick. Build the example on each revision with
+`cargo build -p engine_features --example ui_text --locked -j2`, retain the two
+executables, then use `scripts/compare-ui-text-work.py` as described in the
+[scripts guide](../scripts/README.md). Both executables must include the same
+fixture/benchmark source. Stop competing builds before the comparison.
+
+The comparison runs three alternating pairs, each with five warmups and 50 timing
+samples per operation. A separate single call measures requested allocations;
+allocation instrumentation is disabled during timing. Complete initial/final
+checkpoints, full final layout and all ordinary fixture output must match across
+runs. Allocation calls and requested bytes must decrease in all three operations;
+elapsed timings are informational on a busy host. This is a native dev CPU
+measurement, not a release-player, GPU, live-memory or FPS claim.
+
+
+Measured allocation counts and requested bytes were identical across all three
+pairs:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 497 → 481 | 87,475 → 86,096 |
+| Complete layout query | 294 → 257 | 107,960 → 105,086 |
+| Ordinary tick | 2,501 → 2,485 | 281,580 → 280,201 |
+
+Median elapsed time fell 6.1% for validation, 11.4% for layout and 2.7% for the
+tick. Validation and tick timings regressed in individual pairs; only layout
+improved in every pair. The firm result is reduced allocation work with exact
+outputs, not a general frame-time improvement. The
+[acceptance record](ui-text-dimensions-acceptance.json) retains every sample,
+source/executable hashes, complete-output comparison scope and cleanup details.
+
+Verification covers 1,620 dimensions/full-report combinations, invalid inputs,
+43 UI integration tests, 54 host checks and native/Wasm Clippy. Both native
+versions and Wasm agree on all 12 layout reports, 12 measurement reports and six
+complete saved-continuation checkpoints. Reverse-performance and changed-state
+controls are rejected by the comparison command.
+
+## Bundled UI font metrics — 2026-11-07
+
+Workshop attribution put roughly 60% of sampled Wasm tick time in world
+validation. Native sampling identified repeated font parsing and variable-font
+advance lookup inside UI layout validation. The engine now retains four immutable
+bundled-font faces and 128 unscaled ASCII glyph metrics per face. Other Unicode
+lookup remains direct. Text/layout results, world state and validation outcomes
+are not cached; every original validation pass still executes.
+
+Three alternating pairs on the same existing Workshop fixture measured:
+
+| Check | Baseline → candidate median | Reduction |
+| --- | --- | --- |
+| Native idle tick | 0.7241 → 0.6941 ms | 4.1% |
+| Native completion tick | 0.7213 → 0.6972 ms | 3.4% |
+| Full 12-case Node-Wasm replay with save/UI comparisons | 10.796 → 10.601 s | 1.8% |
+
+All three Wasm pairs improved, ranging from 1.1% to 7.4%. These are busy-host
+elapsed measurements, not process CPU accounting or an FPS/GPU claim. Native
+measurements use the dev-profile workers, not release desktop packages. The
+separate instrumented Wasm pass reduced world-validation time from 7.679 to
+6.931 seconds; instrumentation is excluded from ordinary replay timing.
+
+Both builds passed all 12 declared native/Wasm scenarios, same-build save
+continuation, native-save import into Wasm and live UI observations. Complete
+snapshots and UI reports also match across builds. Bundled text conformance
+preserves all 12 layout reports, 12 measurement reports and the complete
+checkpoint; direct metric tests cover four styles, ASCII, Unicode, missing glyphs
+and scaled float bits. Checkpoint compatibility across changed simulation builds
+is not implied. Browser painting was not measured by this CPU-only change.
+
+See the [acceptance record](ui-font-metrics-acceptance.json) for identities, every
+paired sample and evidence scope. To repeat on retained accepted builds, use
+`scripts/compare-runtime-replay.mjs` with the arguments in the
+[scripts guide](../scripts/README.md). It reuses the complete shared save/UI replay
+checks, separates profiling from timing and never compiles or copies caches.
+
+
 ## 2D navigation cache lookup — 2026-11-01
 
 [Private preparation keys](navigation-cache-work.md) now stream typed inputs into

@@ -202,6 +202,19 @@ fn compiler_environment(settings: super::BuildSettings) -> BTreeMap<String, Stri
     environment
 }
 
+/// Change the device adapter while retaining selected runtime capabilities.
+pub(super) fn use_mobile_host(manifest: &mut toml::Value) -> Result<(), CliError> {
+    let features = manifest["dependencies"]["engine_desktop"]["features"]
+        .as_array_mut()
+        .ok_or_else(|| native_contract("Native wrapper requires explicit host features"))?;
+    for feature in features {
+        if feature.as_str() == Some("native") {
+            *feature = toml::Value::String("mobile".into());
+        }
+    }
+    Ok(())
+}
+
 fn native_contract(message: impl Into<String>) -> CliError {
     CliError::new("native_build_contract", message, json!({}))
 }
@@ -354,15 +367,38 @@ pub(super) fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<Stri
     // Retain the native application's entire dependency feature union, not only
     // its direct game dependency. For example another dependency may enable a
     // feature used by a gameplay library without changing its catalog schema.
+    let mut host_features = vec![toml::Value::String("native".into())];
+    if super::BuildSettings::for_project(project)?.physics2d
+        && super::physics_selection::supports_physics2d(sdk, "engine_desktop")?
+    {
+        host_features.push(toml::Value::String("physics2d".into()));
+        if dependencies.contains_key("engine_cli")
+            && super::physics_selection::supports_physics2d(sdk, "engine_cli")?
+        {
+            // Engine-managed native builds request this host feature on Cargo's
+            // command line. Carry that selection into the standalone wrapper.
+            let features = wrapper
+                .entry("features")
+                .or_insert_with(|| toml::Value::Table(Default::default()))
+                .as_table_mut()
+                .ok_or_else(|| native_contract("Invalid feature table"))?;
+            let defaults = features
+                .entry("default")
+                .or_insert_with(|| toml::Value::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or_else(|| native_contract("Invalid default features"))?;
+            let feature = toml::Value::String("engine_cli/physics2d".into());
+            if !defaults.contains(&feature) {
+                defaults.push(feature);
+            }
+        }
+    }
     let host_dependency = toml::Value::try_from(BTreeMap::from([
         (
             "path",
             toml::Value::String(sdk.join("crates/engine_desktop").to_string_lossy().into()),
         ),
-        (
-            "features",
-            toml::Value::Array(vec![toml::Value::String("native".into())]),
-        ),
+        ("features", toml::Value::Array(host_features)),
         ("default-features", toml::Value::Boolean(false)),
     ]))
     .map_err(|e| native_contract(e.to_string()))?;
@@ -896,9 +932,20 @@ mod tests {
 
     fn native_project() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        for directory in ["app_native/src", "game", "patch", "helper"] {
+        for directory in [
+            "app_native/src",
+            "game",
+            "patch",
+            "helper",
+            "crates/engine_desktop",
+        ] {
             fs::create_dir_all(root.path().join(directory)).unwrap();
         }
+        fs::write(
+            root.path().join("crates/engine_desktop/Cargo.toml"),
+            "[features]\nphysics2d=[]\n",
+        )
+        .unwrap();
         fs::write(
             root.path().join("Cargo.toml"),
             r#"
@@ -938,11 +985,84 @@ other = { path = "../helper", package = "helper" }
     }
 
     #[test]
+    fn native_export_retains_the_cli_physics_feature_selected_by_build() {
+        let project = native_project();
+        let root = fs::canonicalize(project.path()).unwrap();
+        fs::create_dir(root.join("crates/engine_cli")).unwrap();
+        fs::write(
+            root.join("crates/engine_cli/Cargo.toml"),
+            "[features]\nphysics2d=[]\n",
+        )
+        .unwrap();
+        let path = root.join("app_native/Cargo.toml");
+        let source = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            source.replace(
+                "[dependencies]",
+                "[dependencies]\nengine_cli={path='../crates/engine_cli',default-features=false}",
+            ),
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["features"]["default"],
+            toml::Value::Array(vec!["game/extra".into(), "engine_cli/physics2d".into()])
+        );
+    }
+
+    #[test]
+    fn legacy_sdk_export_uses_its_existing_defaults() {
+        let project = native_project();
+        let root = fs::canonicalize(project.path()).unwrap();
+        fs::write(
+            root.join("crates/engine_desktop/Cargo.toml"),
+            "[features]\nnative=[]\n",
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["native".into()])
+        );
+    }
+
+    #[test]
+    fn native_and_mobile_wrappers_preserve_disabled_physics() {
+        let project = native_project();
+        let root = fs::canonicalize(project.path()).unwrap();
+        fs::write(root.join("scene.json"), "{}").unwrap();
+        fs::write(root.join("engine.toml"),
+            "format_version=1\nname='3D'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\nphysics2d=false\n").unwrap();
+        let mut value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["native".into()])
+        );
+        use_mobile_host(&mut value).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["mobile".into()])
+        );
+        assert_eq!(
+            value["features"]["default"],
+            toml::Value::Array(vec!["game/extra".into()])
+        );
+    }
+
+    #[test]
     fn native_wrapper_preserves_dependency_features_profiles_and_patches() {
         let root = native_project();
         let root = fs::canonicalize(root.path()).unwrap();
         let value: toml::Value =
             toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(
+            value["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["native".into(), "physics2d".into()])
+        );
         assert_eq!(value["workspace"]["resolver"].as_str(), Some("3"));
         assert_eq!(
             value["workspace"]["dependencies"]["game"]["path"].as_str(),
