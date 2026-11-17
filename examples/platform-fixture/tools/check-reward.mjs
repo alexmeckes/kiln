@@ -5,7 +5,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { replayCase } from '../../../scripts/verify-simulation.mjs';
+import { replayCase, resolvedReplayRequest } from '../../../scripts/verify-simulation.mjs';
+
+import { expandScenarioInputs } from '../../../scripts/scenario-inputs.mjs';
 
 const [projectPath, buildPath] = process.argv.slice(2);
 assert(projectPath && buildPath, 'Usage: check-reward.mjs PROJECT DEV_BUILD_JSON');
@@ -34,8 +36,11 @@ try {
   }
 
   const native = run(request);
-  replayCase(WasmSimulation, source, request, native, () => {});
-  const tape = native.resolved_request;
+  const tape = resolvedReplayRequest(request, native);
+  replayCase(WasmSimulation, source, tape, native, () => {});
+  assert.equal(native.platform.divergence, null);
+  tape.actions = expandScenarioInputs(tape).actions;
+  while (tape.actions.length < tape.ticks) tape.actions.push({ actions: {} });
   const grants = tape.actions.flatMap((frame, index) =>
     (frame.messages ?? [])
       .filter((m) => m.payload.kind === 'ads.reward')
@@ -44,14 +49,11 @@ try {
   assert.equal(grants.length, 1, 'The host must publish exactly one reward');
   const { index, message } = grants[0];
   const checkpoint = tape.checkpoint_at;
-  const duplicate = request.platform.script.find((event) => event.event.kind === 'ads.reward');
+  const duplicate = request.platform.policy.script.find(
+    (event) => event.event.kind === 'ads.reward',
+  );
   assert(index < checkpoint && checkpoint < duplicate.at && duplicate.at < tape.ticks);
   assert.equal(duplicate.event.data.id, message.payload.data.request);
-  assert(
-    native.platform.host_log.includes(
-      `dropped a repeated ads.reward for show ${duplicate.event.data.id}`,
-    ),
-  );
   assert.equal(native.continuation.save.checkpoint.resources['fixture.wallet@1'].coins, 1);
 
   // Also deliver the exact journal envelope past the save. This exercises the

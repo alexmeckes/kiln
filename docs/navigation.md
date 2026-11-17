@@ -193,8 +193,8 @@ arrival; inspect the follower/physics receipts for actual motion and blocking.
 - [Transport-independent Project operation](../crates/engine_cli/src/navigation.rs)
 
 ```sh
-cargo test -p engine_features --test navigation --locked
-cargo test -p engine_cli --test navigation --locked
+cargo test -p engine_features --test it --locked -- navigation::
+cargo test -p engine_cli --test it --locked -- navigation::
 node crates/engine_features/examples/verify_navigation.mjs
 ```
 
@@ -356,9 +356,9 @@ tick distinguishes a pending new follower from incomplete saved history.
 Additional verification:
 
 ```sh
-cargo test -p engine_features --test navigation_mesh_prepare --locked
-cargo test -p engine_physics --test navigation_advanced --locked
-cargo test -p engine_cli --test collider --test navigation --locked
+cargo test -p engine_features --test it --locked -- navigation_mesh_prepare::
+cargo test -p engine_physics --test it --locked -- navigation_advanced::
+cargo test -p engine_cli --test it --locked -- collider:: navigation::
 node crates/engine_physics/examples/verify_navigation_advanced.mjs
 ```
 

@@ -348,6 +348,12 @@ class FromCheck(unittest.TestCase):
         self.assertTrue(r['parity']['passed'])
         self.assertFalse(r['passed'])  # latency still has to come from a lab report
 
+    def test_a_v2_template_package_reads_as_android(self):
+        write_check(self.root / 'run', emulator=False)
+        manifest = self.root / 'run/export/export-manifest.json'
+        manifest.write_text(json.dumps({'package_kind': 'android_apk', 'format_version': 2, 'app_id': 'com.engine.mobilefixture'}))
+        self.assertEqual(A.read_check(self.root / 'run')[2], 'android')
+
     def test_a_failed_check_is_recorded_as_failed(self):
         write_check(self.root / 'run', emulator=False, passed=False)
         r = record()

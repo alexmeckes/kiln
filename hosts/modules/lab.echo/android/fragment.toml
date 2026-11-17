@@ -1,0 +1,5 @@
+sources = ["src/main/kotlin/engine/modules/echo/EchoModule.kt"]
+register = "engine.modules.echo.EchoModule"
+
+[disclosures]
+data_types = []

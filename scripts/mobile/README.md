@@ -15,7 +15,8 @@ scripts/mobile/env.sh --check        # `ok:` / `missing: ... -- I-n: command` pe
 Same names and values as `plan/runner-env.sh`, plus `ENGINE_ANDROID_BUILD_TOOLS` and `ENGINE_ANDROID_PLATFORM`
 (the choice below). `--check` covers the installs I-1, I-2, I-3 and I-5 and the toolchain around them; I-4 (npm, Playwright),
 I-6 (Capacitor) and I-7 (xcodegen, Gradle) belong to the packages that need them. Values already set in the shell win for `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME`,
-`WASM_BINDGEN`, `HL`, `SIM_UDID` and `AVD`.
+`WASM_BINDGEN`, `HL`, `SIM_UDID`, `HK_SIM_UDID`, `AVD` and the sccache names (`RUSTC_WRAPPER`, `SCCACHE_DIR`,
+`SCCACHE_CACHE_SIZE`, `CARGO_NET_OFFLINE`, set only when `/opt/homebrew/bin/sccache` exists).
 
 **Android build-tools rule** (`android_sdk.py`, `package-android.py` and the doctor in
 `crates/engine_cli/src/doctor/prerequisites.rs` agree): `ENGINE_ANDROID_BUILD_TOOLS` if set, else the highest

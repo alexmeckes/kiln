@@ -53,6 +53,17 @@ live only in the scene-scoped `engine.platform_owners@1`, and the per-tick valid
 stay within their 25 microsecond median. Per-service semantics belong in its stub
 modules, never in the foundation files; see [platform services](platform-services.md).
 
+The [release validation policy](validation-policy.md) is host configuration: `Full`
+stays the default of every engine and tool, and only MobileCore sets
+`ValidationPolicy::for_build()`. Under `Periodic { every }` complete-world validation
+still runs at every forced point (schedule, step-call bound, host-channel messages,
+validation watermarks, startup, restore and candidates, checkpoints, saves and
+progress captures); every other step runs component-local checks through Full's own
+per-value functions. Never make the policy, a watermark or a receipt part of the
+catalog, a checkpoint or a hash; every engine candidate inherits the policy. New
+mutable paths must stamp bevy change ticks (`Mut<T>` or insert) or mark the
+`tick_dirty` touched-resource set, or component-local checks cannot see their writes.
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use
@@ -745,14 +756,23 @@ scopes or anchor another popup.
 
 ## Standalone play launch
 
-`engine play` is a CLI launch adapter over existing `Project::export` operations.
-Select the manifest entry scene unless explicitly overridden. Preserve release
-publication checks, the selected dev preview, complete world/asset admission and
-the player allowlist. The launcher does not watch edits, weaken verification or
-add a second simulation.
+`engine play` is a CLI launch adapter over existing export admission. Select the
+manifest entry scene unless explicitly overridden. Preserve the selected dev
+preview, complete world/asset admission and the player allowlist. `--target web`
+runs `Project::export` and preserves its release publication checks. Native play
+admits the same content, bounds and application bindings through the export
+worker's staging body against the native factory it just built for `--profile
+release` (the default) or `dev`; it builds no Wasm or bindgen output and neither
+publishes nor selects a build. The launcher does not watch edits, weaken
+verification or add a second simulation.
 
-Native is the default; this launcher currently supports macOS. Reuse the native exporter and
-player without an authoring bridge. Replace only the recognized owned package at
+Native is the default; this launcher currently supports macOS. Reuse the desktop
+packager and native player without an authoring bridge. Compile the worker and
+player in the profile's own caches (`.engine/target/<profile>` and
+`.engine/desktop-target/<host>/<profile>`) with the Cargo invocation of `engine
+build` and `engine export --backend native`, so unchanged relaunches compile
+nothing. A dev default app ID differs from the release one; an explicit app ID is
+used as given. Replace only the recognized owned package at
 `.engine/play/native/package`, under a per-project lease held through player exit.
 On Unix the player inherits that lease so a terminated launcher cannot expose a
 live package to replacement. Refuse unrecognized cache ownership and symlinks;
@@ -767,3 +787,38 @@ before advertising readiness; cleanup errors are failures. Runtime requests read
 bounded retained bytes, never live project files. Browser opening is optional and
 its failure leaves a usable URL. Saves use the existing browser origin and scene
 identity; changing ports does not migrate them.
+
+## Presentation
+
+Presentation is a step product maintained by dirty rows (CONT-5,
+`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
+rows whose inputs changed since the previous step (their entity's components, a
+spawn, despawn, reparent or recycle, an own or ancestor `Transform`, a matrix-dirty
+skin joint or sprite bone, a referenced parent, joint or bone that went bad, a
+modifier scope) and publishes every other row unchanged. `presentation_ref()` is
+free to read every drawn frame; hosts never cache or rebuild it. A row is a pure
+function of those inputs (`EngineWorld::presentation_row`, shared with the full
+build), so new row inputs must be registered components or be added to the dirty
+rules. All rows and modifiers of a step run into scratch and commit only on
+success: a presentation error quarantines its tick with the full build's message
+and leaves the last good list. Base rows (before modifiers) are cached apart from
+published rows because modifiers are not idempotent; declare a modifier's
+`PresentationModifierScope` (`RowLocal`, `Rows { reads }`, gated `World`) at
+registration, and remember a `World` modifier re-derives every row whenever it
+runs. Scopes, the mode and the receipt never enter the catalog, a checkpoint or a
+hash. Debug builds compare every step against the full build and fault with
+`presentation cache divergence: <id>`; `PresentationMode::PerTick` is the full
+per-tick build, a reference and kill switch.
+
+`platform.toml` bindings are read at export and doctor time, never compiled: they change
+`source_hash` and `identities.presentation`, not `identities.simulation`. `platform.json` has one
+shape on every host (the `Bindings` fields plus `profile` and `channel`), written by
+`engine_cli::export::platform`; see [project doctor](project-doctor.md#platform) and
+[mobile exports](mobile-exports.md#platform-bindings-playerplatformjson).
+
+`engine platform` (CLI, MCP `engine_platform`, `POST /api/platform`) is read-only over the selected
+application: it dispatches to the current worker before any lock (a stale build is `build_not_fresh`,
+never rebuilt), refuses `platform_unregistered` unless the installed factory registers the
+`engine.platform@1` channel and manifest, and never reads the bundled registry. Only `simulate` steps
+the game; the other actions build and restore it. All run in memory and write nothing. Answers are at most 1 MiB, lists 256 rows and schema pages
+64 KiB; see [platform services](platform-services.md#agent-discovery).

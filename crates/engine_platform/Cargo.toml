@@ -1,5 +1,6 @@
 [package]
 name = "engine_platform"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -30,3 +31,7 @@ path = "examples/admission_parity.rs"
 name = "admission_parity_wasm"
 path = "examples/admission_parity_wasm.rs"
 crate-type = ["cdylib"]
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

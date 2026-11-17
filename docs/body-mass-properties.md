@@ -95,7 +95,7 @@ matching native/Wasm builds; older exact saves are not migrated automatically.
 ## Repeatable fixture
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test body_mass_properties
+CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test it -- body_mass_properties::
 node crates/engine_runtime/examples/verify_body_mass_properties.mjs test-results/body-mass-NEW
 ```
 

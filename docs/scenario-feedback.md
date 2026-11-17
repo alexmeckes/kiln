@@ -188,7 +188,7 @@ performance guarantee. Cleanup removed 7.22 GiB of generated output.
 
 ```sh
 cargo test -p engine_cli --lib scenario::response --locked
-cargo test -p engine_cli --test playtest_scenarios --locked
+cargo test -p engine_cli --test it --locked -- playtest_scenarios::
 cargo test -p engine_cli --test project_service compact_scenario_selection --locked
 node scripts/check-scenario-feedback.mjs \
   --fixture test-results/EXISTING_UI_VFX_ACCEPTANCE \

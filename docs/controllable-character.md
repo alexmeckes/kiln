@@ -138,8 +138,8 @@ fixture adds real Chromium/WebKit keyboard and DOM UI checks.
 ## Small-fixture evidence
 
 ```sh
-cargo test -p engine_runtime --test controllrollable_character --locked
-cargo test -p engine_cli --test controllable_character --locked
+cargo test -p engine_runtime --test it --locked -- controllable_character::
+cargo test -p engine_cli --test it --locked -- controllable_character::
 node scripts/check-controllable-character.mjs test-results/NEW_CHARACTER_PROOF
 ```
 

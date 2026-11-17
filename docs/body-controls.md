@@ -138,7 +138,7 @@ Run the small shared fixture, using the root build cache and a fresh output path
 ```sh
 node crates/engine_runtime/examples/verify_body_controls.mjs test-results/body-controls-proof
 cargo test --locked -p engine_core --test body_controls
-cargo test --locked -p engine_runtime --test body_controls
+cargo test --locked -p engine_runtime --test it -- body_controls::
 ```
 
 The verifier compares complete native-dev and release Node-Wasm snapshots and

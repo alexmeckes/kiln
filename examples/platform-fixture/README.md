@@ -29,6 +29,7 @@ node examples/platform-fixture/tools/check-reward.mjs examples/platform-fixture 
 ```
 
 The declared case is [reward.scenario.json](tests/reward.scenario.json). A full
-`engine scenario` result exposes the frame-by-frame `resolved_request` for use
-in another regression or profiler. Run `engine doctor --target web` with this
-project to check the browser binding settings before ship export.
+`engine scenario` result exposes a compact `resolved_request` tape for replay.
+The scenario uses the current `{ "platform": { "policy": ... } }` contract.
+The rewarded placement is exercised through the mock host; browser and desktop
+players have no live ads provider, which `engine doctor` reports explicitly.

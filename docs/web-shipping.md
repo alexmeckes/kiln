@@ -212,7 +212,7 @@ changes. The slice serves two services: `analytics` (provider `first_party`) and
 [platform services](platform-services.md); this section records what the browser slice
 decides.
 
-**Bindings.** `platform.json` is the web subset of `platform.toml` in the driver's
+**Bindings.** (`crates/engine_cli/src/export/platform.rs` is the one `platform.toml` loader shared with the Android export and the doctor; the web output is unchanged.) `platform.json` is the web subset of `platform.toml` in the driver's
 `Bindings` model, with two extra top-level keys: `profile` (`dev` or `release`) and
 `channel` (`lab`, `panel`, `internal` or `store`). Either key defaults to the strictest
 value (`release`, `store`). For a ship export, place an optional `platform.toml` at the project root.

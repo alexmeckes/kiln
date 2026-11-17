@@ -24,8 +24,8 @@ mod life;
 mod policy;
 
 pub use host::{
-    BoundaryHistory, Device, DriveReport, Frame, Lineage, MockHost, Prepared, SavedExact,
-    SavedProgress, Storage, drive, host_ms_of_tick,
+    Device, DriveReport, Frame, Lineage, MockHost, Prepared, SavedExact, SavedProgress, Storage,
+    drive, host_ms_of_tick,
 };
 pub use life::{
     Carried, DeviceLife, GAME_ACTIONS, LifeEvent, LifeReport, Restore, seeded_schedule,

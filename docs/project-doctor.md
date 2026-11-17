@@ -61,6 +61,45 @@ cannot produce a pass. Asset admission may report only its first failure per sce
 repair and rerun to reveal subsequent asset failures. Invalid scenes skip their
 asset and target checks while other scenes continue.
 
+## Platform
+
+When the selected game registers `engine.platform_manifest@1`, doctor adds a `platform` stage:
+the manifest against `platform.toml` for the request's target (`web`; `macos` and `windows` as
+`desktop`; `android`; `ios`), through the same `Bindings::validate` the exports use. A game
+without the manifest gets `coverage.platform = "not_applicable"` and no finding. When the build
+is missing or stale the stage is `not_checked`, as every registry-dependent stage is. A
+`platform.toml` edit changes `source_hash`, so run `engine build` after every bindings edit
+before `doctor` or `export`.
+
+An absent file follows the export. On `android` the defaults are validated and every finding is
+reported, because Android exports package them. On `web`, `desktop` and `ios` only
+`platform_unmapped_key` and `platform_reserved_analytics_name` are reported, because nothing is
+packaged from a missing file there. A game with an empty manifest and no file therefore has no
+`platform` finding on any target.
+
+The code comes from the shape of the issue path and the manifest, never the message text.
+Pointers are `/platform.toml/<path with / for .>`; `details` is `{path, message}`. The
+`analytics.provider`, `analytics.endpoint` and `analytics.consent_mode` bindings are checked
+before the manifest's event names.
+
+| Code | Severity | Issue path |
+| --- | --- | --- |
+| `platform_reserved_analytics_name` | error | `analytics.<event>` or `analytics.<event>.<param>` naming a manifest event or parameter, or `user_properties.<name>` (Firebase only) |
+| `platform_real_unit_on_test_channel` | error | `placements.<key>.<platform>.{dev,lab,panel}` holding an id that is not a published test unit |
+| `platform_test_unit_on_live_channel` | error | `placements.<key>.<platform>.{internal,store}` holding a published test unit |
+| `platform_unmapped_key` | error | a missing `products.<key>.<platform>`, placement slot, `urls.<key>` or `notifications.channels.<key>` |
+| `platform_binding_invalid` | error | every other issue: empty or over-long ids (checked before the test-unit rule), HTTPS, consent sheet, `first_party` off the browser, `att.usage`, purposes, bounds |
+| `platform_service_unsupported` | error | `/extensions/engine.platform_manifest@1/{products,placements,notification_channels}` on `web` or `desktop` |
+| `platform_att_markdown_missing` | warning | `att.markdown_usage` absent (`ios`) |
+| `platform_android_verification` | warning | `purchases_require_verification` (`android`); unproven until `licenceTesterPurchaseVerifies` passes on a phone |
+| `platform_fetch_interval_low` | warning | `remote_config.minimum_fetch_interval_s` below 3,600 |
+
+A warning blocks neither the stage nor the report. A manifest with a product, placement or
+notification channel fails plain `engine doctor` (target `web`) with `platform_service_unsupported`
+by design; check such a game with `--target android` or `--target ios`.
+`observations.platform` is `{bindings, bindings_sha256, target, manual_release_checks}`; the five
+manual checks are the ones [platform services](platform-services.md) lists and no file can prove.
+
 ## Scope and verification
 
 A pass establishes only the declared static checks. It does not establish gameplay,
@@ -85,10 +124,3 @@ missing declared assets, broken references, native widget restrictions, stale/mi
 builds, bounded reports and matching CLI/MCP/HTTP diagnostics. The HTTP case needs
 permission to bind a local socket. Test fixtures use temporary directories and the
 existing SDK Cargo cache; no project compiler cache or export is created.
-
-For `--target web`, the `platform_bindings` stage checks the optional
-`platform.toml` with the ship export validator. A finding names the file and
-field, for example `/analytics/endpoint`. Coverage is `not_configured` when the
-file is absent. A missing or stale game build still allows source-only checks
-such as HTTPS endpoints and consent sheet settings. A current build also checks
-the selected game's manifest and its declared keys.

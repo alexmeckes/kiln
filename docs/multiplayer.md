@@ -82,9 +82,9 @@ Load declared assets normally; replication does not distribute executable code.
   cancellation, reconnect readiness, stale inputs, terrain/collider unloading and
   exact saved continuation. This is an in-process authority/peer fixture, not
   network transport or GPU evidence. See [integration review](integration-review.md).
-- `cargo test -p engine_runtime --test network --locked`: loss/reordering,
+- `cargo test -p engine_runtime --test it --locked -- network::`: loss/reordering,
   duplicate conflicts, ownership, reconnect, leases and malformed frame atomicity.
-- `cargo test -p engine_cli --test network_transport --locked`: real loopback HTTP
+- `cargo test -p engine_cli --test it --locked -- network_transport::`: real loopback HTTP
   lifecycle, credentials, origin and payload/path bounds (requires local sockets).
 - `node scripts/check-network.mjs test-results/NEW`: exact native/release-Wasm
   protocol continuation; this reuses SDK caches and creates no game project.
@@ -203,7 +203,7 @@ authoritative poses, without full-checkpoint prediction/interpolation, particles
 audio or automatic UI resource binding. Field projections are available to a
 client-specific UI. These limits do not weaken hidden-state isolation.
 
-Additional checks: `cargo test -p engine_runtime --test network_view --locked`,
+Additional checks: `cargo test -p engine_runtime --test it --locked -- network_view::`,
 `node scripts/check-network.mjs test-results/NEW --view`, and
 `node scripts/prepare-network-view-browser.mjs test-results/NEW`. The latter uses
 the stock public SDK Wasm plus a native-only private fixture. Run both printed
@@ -281,7 +281,7 @@ This is historical declared-proxy ray testing, not rollback physics or arbitrary
 mesh hit testing. History is intentionally not an offline save: a new/restored
 server starts with its current sample and builds a fresh connection history.
 
-`cargo test -p engine_runtime --test network_lag --locked` and
+`cargo test -p engine_runtime --test it --locked -- network_lag::` and
 `node scripts/check-network.mjs test-results/NEW --lag` cover a moving target's
 historical hit/current miss, transformed blocker ordering, bounded queries,
 revoked generations/ownership and unchanged authoritative continuation.
@@ -328,7 +328,7 @@ Connections, readiness acknowledgements and tickets are not campaign state.
 Full-checkpoint prediction across travel is not supported; private clients use
 published observations and ordinary read-only renderer admission.
 
-Checks: `cargo test -p engine_runtime --test network_world --locked`,
+Checks: `cargo test -p engine_runtime --test it --locked -- network_world::`,
 `node scripts/check-network.mjs test-results/NEW --world`, and
 `node scripts/prepare-network-view-browser.mjs test-results/NEW --world`.
 The last command prepares `/network-world.html?backend=webgpu` (also `webgl`);

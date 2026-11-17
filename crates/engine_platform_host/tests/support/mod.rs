@@ -12,7 +12,7 @@
 //! * [`Rig`] is `before_step`, `Engine::step`, `step_failed` or `after_step`, the way
 //!   MobileCore, the desktop player and the web host drive the crate.
 #![allow(dead_code)]
-use engine_core::progress::{ProgressContract, ProgressResources};
+use engine_core::progress::{ProgressContract, ProgressResources, ProgressSave};
 use engine_core::{Engine, EngineBuilder, EngineWorld, InputMessage, InputState, SystemDescriptor};
 use engine_model::{EntityDef, Scene};
 use engine_numeric::BigNum;
@@ -744,7 +744,15 @@ impl Rig {
     pub fn new(platform: Platform) -> Rig {
         Rig::with(config(platform), None, engine(false))
     }
+    /// A rig whose host has had its launch set reported (empty): the compaction gate opens
+    /// at `attach`.
     pub fn with(cfg: HostConfig, journal: Option<Vec<u8>>, engine: Engine) -> Rig {
+        let mut rig = Rig::without_launch_set(cfg, journal, engine);
+        rig.host.restorable_slots(&[]).expect("restorable_slots");
+        rig
+    }
+    /// A rig that has not called `restorable_slots`: nothing compacts until it does.
+    pub fn without_launch_set(cfg: HostConfig, journal: Option<Vec<u8>>, engine: Engine) -> Rig {
         let (provider, script) = ScriptProvider::new();
         let host = PlatformHost::new(cfg, journal.clone(), Box::new(provider)).expect("host");
         Rig {
@@ -772,6 +780,14 @@ impl Rig {
     }
     /// [`Rig::start`] with `info` as the answer to the attach's consent update.
     pub fn start_with(&mut self, info: engine_platform_host::port::ConsentInfo) {
+        self.begin_with(info);
+        self.settle();
+    }
+    /// [`Rig::start`] without the settle: facts, the consent answer and `attach`.
+    pub fn begin(&mut self) {
+        self.begin_with(ev::consent_info(ConsentState::NotRequired, true));
+    }
+    fn begin_with(&mut self, info: engine_platform_host::port::ConsentInfo) {
         self.script
             .queue(ProviderEvent::ConsentInfo(Box::new(info)));
         self.host
@@ -782,7 +798,6 @@ impl Rig {
             low_power: false,
         }));
         self.attach();
-        self.settle();
     }
     pub fn attach(&mut self) {
         self.host
@@ -914,7 +929,7 @@ impl Rig {
             .capture_progress("fixture")
             .expect("progress capture");
         let view = self.durable();
-        self.host.committed(slot, &view).expect("committed");
+        self.host.committed(&[(slot, &view)]).expect("committed");
     }
 }
 
@@ -936,6 +951,16 @@ pub fn earn_reward(rig: &mut Rig) -> u64 {
     rig.step(&["drain"]).unwrap();
     rig.tick();
     id
+}
+
+/// The fixture engine restored from `save` (the restore path of `DeviceLife`: prepare, then
+/// build with the prepared resources).
+pub fn engine_from_progress(save: &ProgressSave) -> Engine {
+    let builder = fixture_builder(false);
+    let prepared = builder.prepare_progress(save).expect("prepare progress");
+    builder
+        .build_with_resources(scene(), u64::from(save.seed), prepared.resource_seeds)
+        .expect("restore from progress")
 }
 
 /// A fresh fixture engine whose ledger holds a mark of `mark` for `instance`, made the way

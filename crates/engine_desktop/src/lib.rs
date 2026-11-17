@@ -6,6 +6,8 @@
 pub mod capabilities;
 #[cfg(feature = "capture")]
 pub mod lab_core;
+#[cfg(feature = "capture")]
+pub mod lab_tape;
 #[cfg(feature = "player")]
 pub mod native;
 #[cfg(feature = "player")]
@@ -25,7 +27,8 @@ mod storage;
 #[cfg(feature = "player")]
 pub use package::verify_native_package;
 pub use package::{
-    DesktopConfig, DesktopPayload, RendererBackend, VerifiedPackage, verify_package,
+    DesktopConfig, DesktopPayload, RendererBackend, RestorePolicy, UiRaster, UiRasterFilter,
+    UiRasterMode, VerifiedPackage, verify_package,
 };
 pub use server::{DesktopServer, serve};
 pub use storage::{SaveStore, SlotRevisionGuard, StorageRequest};

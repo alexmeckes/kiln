@@ -28,13 +28,17 @@ List matching names and short descriptions:
 ```
 
 Omit `kind` to search all categories. Kinds are `component`, `resource`, `action`,
-`system`, `startup`, `operation`, `recipe` and `numeric_type`. Search matches names
+`system`, `startup`, `operation`, `recipe`, `numeric_type`, `host_channel` and `extension`. Search matches names
 and descriptions without case sensitivity; it is a text filter, not semantic search.
 The response includes `rows`, `matched_count` and `next_cursor`. Each row identifies
 its kind, exact name and descriptor revision. Shortened descriptions explicitly set
 `description_truncated`; schema data is never shortened into a success response.
 `numeric_type` lists `engine.bignum@1` (its schema, UI tokens and assertion form)
 only for applications that call `enable_big_numbers`; see [big numbers](big-numbers.md).
+`host_channel` lists each registered and reserved host channel (`engine.platform@1` among them) with its
+entity, per-step message bound and admission point; `extension` lists each registered extension descriptor
+(`engine.platform_manifest@1`, `engine.platform_services_contract@1`). Both appear only when the application
+registers one, so a bare application lists neither. See [platform services](platform-services.md#agent-discovery).
 
 Fetch an exact registered descriptor:
 
@@ -140,7 +144,7 @@ available with their existing full responses and build behavior. MCP's initial
 tool list still carries its ordinary inline input schemas. Focused discovery
 reduces subsequent contract lookups, not that initial tool-list cost.
 
-For verification, run `cargo test -p engine_cli --test discovery --locked` and
+For verification, run `cargo test -p engine_cli --test it --locked -- discovery::` and
 the discovery module's unit tests. Preserve transport parity, exact descriptor
 equality, custom application isolation, stale cursor/build rejection, no startup
 or source mutation, and explicit overflow behavior when extending this API.

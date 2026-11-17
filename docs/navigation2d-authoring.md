@@ -81,8 +81,8 @@ actual obstruction through completed movement receipts.
 ## Checks
 
 ```sh
-cargo test -p engine_cli --test navigation2d --test discovery --locked
-cargo test -p engine_runtime --test scene_layers_navigation2d --locked
+cargo test -p engine_cli --test it --locked -- navigation2d:: discovery::
+cargo test -p engine_runtime --test it --locked -- scene_layers_navigation2d::
 python3 scripts/check-navigation2d-project.py --keep --output NEW_DIRECTORY
 ```
 

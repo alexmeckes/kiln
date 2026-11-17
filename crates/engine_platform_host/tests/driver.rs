@@ -660,7 +660,7 @@ fn replay_mode_never_dispatches() {
     rig.host
         .host_fact(HostFact::Lifecycle(Lifecycle::Background));
     rig.host.suspend(rig.engine.world()).unwrap();
-    rig.host.committed(0, &DurableView::default()).unwrap();
+    rig.host.committed(&[(0, &DurableView::default())]).unwrap();
     rig.host.host_fact(HostFact::Lifecycle(Lifecycle::Active));
     rig.ticks(3);
     rig.host.pump(rig.engine.world(), rig.ms + 1).unwrap();

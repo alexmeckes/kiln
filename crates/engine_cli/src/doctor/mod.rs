@@ -1,5 +1,6 @@
 //! Read-only aggregation of existing validators. Missing/stale custom builds
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
+mod platform;
 mod prerequisites;
 mod report;
 #[cfg(test)]
@@ -80,11 +81,9 @@ impl Project {
             return match result {
                 Ok(value) => Ok(value),
                 Err(error) => {
-                    if request.target == ExportTarget::Web {
-                        platform_bindings(self.root(), None, &mut report);
-                    }
                     report.error("build", None, error);
                     report.coverage.insert("scenes".into(), "not_checked");
+                    report.coverage.insert("platform".into(), "not_checked");
                     report.finish(self.root())
                 }
             };
@@ -105,10 +104,6 @@ impl Project {
         };
         report.passed_stage("build");
         let _guard = self.observation_guard()?;
-        if request.target == ExportTarget::Web {
-            let catalog = engine_runtime::application_catalog().map_err(crate::runtime_error)?;
-            platform_bindings(self.root(), Some(&catalog), report);
-        }
         let files = self.doctor_scenes()?;
         if files.is_empty() {
             return Err(CliError::new(
@@ -299,6 +294,7 @@ impl Project {
                 Err(error) => report.error("declared_suite", None, error),
             }
         }
+        platform::check(self.root(), request, report);
         drop(_guard);
         if let Some(before) = build {
             let after = crate::toolchain::observe_current_build(self.root())?;
@@ -335,46 +331,4 @@ fn changed() -> CliError {
         "Sources changed during inspection; reconsider the report and rerun",
         json!({}),
     )
-}
-
-fn platform_bindings(root: &std::path::Path, catalog: Option<&Value>, report: &mut Report) {
-    match crate::export::web_platform::validated(root, catalog, None) {
-        Ok(Some(_)) => {
-            report.coverage.insert(
-                "platform_bindings".into(),
-                if catalog.is_some() {
-                    "passed"
-                } else {
-                    "source_only"
-                },
-            );
-        }
-        Ok(None) => {
-            report
-                .coverage
-                .insert("platform_bindings".into(), "not_configured");
-        }
-        Err(error) => {
-            if let Some(issues) = error.details["issues"].as_array() {
-                for issue in issues {
-                    let pointer = issue["path"]
-                        .as_str()
-                        .unwrap_or("")
-                        .split('.')
-                        .map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1")))
-                        .collect::<String>();
-                    report.finding(
-                        "platform_bindings",
-                        Some("platform.toml"),
-                        &error.code,
-                        &pointer,
-                        issue["message"].as_str().unwrap_or(&error.message),
-                        issue.clone(),
-                    );
-                }
-            } else {
-                report.error("platform_bindings", Some("platform.toml"), error);
-            }
-        }
-    }
 }

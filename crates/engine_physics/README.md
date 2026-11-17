@@ -166,7 +166,7 @@ endpoints, and receipt arithmetic without performing another sweep. This detects
 inconsistent state; it is not cryptographic proof of historical input. System
 errors quarantine the runtime; they do not undo arbitrary prior plugin writes.
 
-`cargo test -p engine_physics --test character_motion --locked` covers admission,
+`cargo test -p engine_physics --test it --locked -- character_motion::` covers admission,
 authoring diagnostics, collision/terrain behavior, parenting, late activation,
 resigned receipt mutations and continuation. Run
 `node crates/engine_physics/examples/verify_character_motion.mjs` for whole-result

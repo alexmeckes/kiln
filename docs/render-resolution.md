@@ -183,7 +183,7 @@ composition, UI and separately sized secondary views retain their costs.
 Build the matching CLI and browser Wasm, then use:
 
 ```sh
-cargo test -p engine_model --test render_pipeline --locked -j2
+cargo test -p engine_model --test it --locked -j2 -- render_pipeline::
 cargo test -p engine_render --features native --test resolution --locked -j2 -- --nocapture
 node scripts/check-render-resolution.mjs --output test-results/NEW-RESOLUTION
 ```

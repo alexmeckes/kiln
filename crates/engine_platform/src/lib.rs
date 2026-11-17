@@ -12,7 +12,8 @@
 //! `engine.platform@1` handled by [`admission::handle`]; the extensions
 //! `engine.platform_services_contract@1` ([`contract::PlatformContract`]) and
 //! `engine.platform_manifest@1` ([`manifest::PlatformManifest`]); the world validator
-//! [`state::validate_world`]; and [`durable::register`] (PS-3).
+//! [`state::validate_world`]; the validation watermark `engine.platform@1` (PX-18b); and
+//! [`durable::register`] (PS-3).
 //!
 //! # Brief decisions
 //!
@@ -145,5 +146,19 @@ pub fn install(builder: &mut EngineBuilder, manifest: PlatformManifest) -> Resul
         manifest.clone(),
     )?;
     builder.add_restore_validator(state::validate_world);
+    // J8 under a periodic validation policy: a step that issues a request, emits an
+    // effect or changes desired state runs complete-world validation before it returns.
+    builder.register_validation_watermark(PLATFORM_CHANNEL, outbound_watermark)?;
     durable::register(builder, &manifest)
+}
+
+/// `[requests.serial, effects.serial, desired.revision]` of `engine.platform@1`.
+fn outbound_watermark(world: &engine_core::EngineWorld) -> [u64; 3] {
+    world.resource::<PlatformState>().map_or([0; 3], |state| {
+        [
+            state.requests.serial,
+            state.effects.serial,
+            state.desired.revision,
+        ]
+    })
 }

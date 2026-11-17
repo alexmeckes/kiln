@@ -120,7 +120,9 @@ operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outp
 
 For human playtesting on macOS, use `"$ENGINE" play --project "$PROJECT"` to
 launch the native desktop window. It uses the manifest entry scene, preserves the selected
-dev preview and pins the session's release export. Close the window to finish.
+dev preview and builds only the native game for the release profile, without Wasm
+or a release publication; `--profile dev` is a faster build for iteration. Close the
+window to finish.
 For a scene-only project, supply the chosen scene explicitly, for example
 `"$ENGINE" play --project "$PROJECT" --scene examples/physics.scene.json` in this
 SDK checkout. Native convenience launch currently targets macOS; use the existing
@@ -268,6 +270,14 @@ shows a small complete Rust composition with timers, cancellation and guarded ed
 Use the [shared pause/resume/save flow](player-controls.md). Exact checkpoint
 restoration preserves input-edge history; it does not rerun startup. Cross-version
 progress uses explicit [progress migrations](progress-saves.md).
+
+## Platform services
+
+`engine platform --project . --request request.json` (MCP `engine_platform`, `POST /api/platform`) is the agent
+surface of [platform services](platform-services.md#agent-discovery). Actions: `catalog` (contract, manifest, bindings
+validated per target, provider support, packaging requirements, one example per action), `schema` (one contract schema
+in 64 KiB pages), `inspect`, `validate_event`, `bindings_template`, `journal` and `simulate` (mock device faults, in
+memory). It needs a fresh build of a project that installs `engine_platform`; otherwise `platform_unregistered`.
 
 ## Verify the intended player
 

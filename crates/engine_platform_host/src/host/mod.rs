@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use timing::AdSlot;
 use uuid::Uuid;
 
-pub use journal::peek_live_ops;
+pub use journal::{durable_view_of_progress, peek_live_ops};
 
 /// Request ids the driver issues itself (the launch consent gather) start here, far above
 /// any simulation request id (at most 2^53 - 1).
@@ -146,7 +146,7 @@ pub struct LiveOps {
     pub disabled: BTreeSet<Service>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoggedRequest {
     pub id: u64,
     pub kind: String,
@@ -160,6 +160,7 @@ pub struct LoggedRequest {
 pub enum HostError {
     Config(String),
     Slot(u8),
+    DuplicateSlot(u8),
     NotAttached,
     Lane(String),
 }
@@ -168,6 +169,7 @@ impl std::fmt::Display for HostError {
         match self {
             HostError::Config(why) => write!(f, "invalid host configuration: {why}"),
             HostError::Slot(slot) => write!(f, "progress slot {slot} is out of range 0..=3"),
+            HostError::DuplicateSlot(slot) => write!(f, "progress slot {slot} is listed twice"),
             HostError::NotAttached => write!(f, "the host has no attached session"),
             HostError::Lane(why) => write!(f, "input lane: {why}"),
         }
@@ -248,6 +250,12 @@ pub struct PlatformHost {
     budget: u8,
     provider: Box<dyn PlatformProvider>,
     journal: Journal,
+    /// J5: `restorable_slots` has run in this process (transient).
+    slots_reported: bool,
+    /// J5: `attach` has run in this process (transient).
+    attached: bool,
+    /// J5: this instance's mark in the world the driver last saw; `None` sets no bound.
+    world_mark: Option<u64>,
     instance: Uuid,
     log: Vec<String>,
     request_log: Vec<LoggedRequest>,
@@ -268,6 +276,10 @@ pub struct PlatformHost {
 
     outbox: Vec<Queued>,
     pending_floor: Option<u64>,
+    /// EI-425 floors `before_step` offered to a step's lane across a seq the journal no longer
+    /// holds, in this process; diagnostics only (a frame killed before persist or inject, or a
+    /// failed step, counts a floor the world never admitted; the next process offers it again).
+    gap_floors: u64,
     ready_queued: bool,
     /// The `host_ms` of the first driver call after the attach (the 10 s consent clock).
     attach_ms: Option<u64>,
@@ -354,6 +366,9 @@ impl PlatformHost {
             cfg,
             provider,
             journal,
+            slots_reported: false,
+            attached: false,
+            world_mark: None,
             instance,
             log: Vec::new(),
             request_log: Vec::new(),
@@ -372,6 +387,7 @@ impl PlatformHost {
             caps_overlay: None,
             outbox: Vec::new(),
             pending_floor: None,
+            gap_floors: 0,
             ready_queued: false,
             attach_ms: None,
             handled: BTreeSet::new(),
@@ -424,6 +440,10 @@ impl PlatformHost {
     /// Host-side log lines (dropped events, synthesized dismissals, bound hits).
     pub fn host_log(&self) -> &[String] {
         &self.log
+    }
+    /// EI-425 gap floors offered in this process (diagnostics; see the field).
+    pub fn gap_floors(&self) -> u64 {
+        self.gap_floors
     }
 
     pub(crate) fn note(&mut self, line: String) {
@@ -525,6 +545,8 @@ impl PlatformHost {
     /// follow `host.ready` (J2).
     pub fn attach(&mut self, w: &EngineWorld, launch: LaunchInfo) -> Result<(), HostError> {
         let view = self.view(w)?;
+        self.world_mark = view.mark(&self.instance);
+        self.attached = true;
         self.sessions_started += 1;
         let session = self.derive_session();
         self.session = Some(session);
@@ -584,6 +606,8 @@ impl PlatformHost {
         };
         self.queue(HostMessage::Session(info), None, Tag::Session);
 
+        // J5: compact (gated, bounded by this world) before J9 compares.
+        self.compact_journal(false);
         // J9: floors from the world's mark, read before the session message is admitted.
         let low = self.journal.lowest_seq();
         let floor = match view.mark(&self.instance) {
@@ -939,6 +963,7 @@ impl PlatformHost {
     /// any input. Hosts call it in every lifecycle state, between sessions too.
     pub fn pump(&mut self, w: &EngineWorld, host_ms: u64) -> Result<(), HostError> {
         let view = self.view(w)?;
+        self.world_mark = view.mark(&self.instance);
         self.poll_and_process(&view, host_ms);
         Ok(())
     }
@@ -952,6 +977,7 @@ impl PlatformHost {
         host_ms: u64,
     ) -> Result<(), HostError> {
         let view = self.view(w)?;
+        self.world_mark = view.mark(&self.instance);
         self.faulted = false;
         self.poll_and_process(&view, host_ms);
         self.last_step_ms = Some(host_ms);
@@ -991,6 +1017,7 @@ impl PlatformHost {
         if self.ready_queued && !blocked {
             let threshold = mark.max(self.pending_floor.unwrap_or(0));
             let mut free = view.inbox_free();
+            let mut expected = threshold + 1;
             for i in self.journal.injectable(threshold) {
                 let entry = &self.journal.entries[i];
                 let Some(seq) = entry.seq else { continue };
@@ -999,11 +1026,30 @@ impl PlatformHost {
                     break;
                 }
                 let session = self.session.unwrap_or_default();
+                // EI-425 / J9: persisted entries form a seq prefix, so a seq skipped here is one
+                // the journal no longer holds (a superseded redelivery, J11, or J5's cap eviction).
+                // Floor across it only as the first entry of this step: an entry already offered
+                // in this lane may still defer, and a floor would pass over it.
+                if seq > expected {
+                    if injected_up_to != 0 {
+                        break;
+                    }
+                    let floor = engine_platform::wire::JournalFloor {
+                        instance: self.instance,
+                        seq: seq - 1,
+                    };
+                    let floor = HostMessage::JournalFloor(floor).to_input_message(session, None);
+                    if lane.offer(floor) != Offer::Taken {
+                        break;
+                    }
+                    self.gap_floors += 1;
+                }
                 let message = self.grant_message(entry, session);
                 match lane.offer(message) {
                     Offer::Taken => {
                         free -= cost;
                         injected_up_to = seq;
+                        expected = seq + 1;
                     }
                     Offer::Full | Offer::Never => break,
                 }
@@ -1098,33 +1144,93 @@ impl PlatformHost {
 
     // ------------------------------------------------------------ commit barrier
 
-    /// J3: a durable progress save of `slot` (0 to 3) with the view captured from that
-    /// same world. Entries at or below the view's mark become committed; transactions in
-    /// its finish queue may now be finished (I6).
-    pub fn committed(&mut self, slot: u8, v: &DurableView) -> Result<(), HostError> {
-        if slot >= journal::MAX_SLOTS {
-            return Err(HostError::Slot(slot));
-        }
-        for entry in &mut self.journal.entries {
-            let Some(tx_id) = entry.tx_id().map(str::to_owned) else {
-                continue;
-            };
-            entry.ledger = v.transactions.get(&tx_id).copied().or(entry.ledger);
-            if v.finish_queue.contains(&tx_id) {
-                entry.finish_allowed = true;
+    /// J3: one save job's completed progress writes, each slot (0 to 3) with the view of
+    /// the bytes now in it. Entries at or below each view's mark become committed, and
+    /// transactions in each finish queue may now be finished (I6). Every view is applied
+    /// (ascending by this instance's mark), then the journal compacts once (J5). Nothing
+    /// is applied when a slot id is out of range or listed twice.
+    pub fn committed(&mut self, writes: &[(u8, &DurableView)]) -> Result<(), HostError> {
+        self.apply_views(writes, false)
+    }
+
+    /// J5(a): the complete set of progress slots on the device, each with the view decoded
+    /// from its own bytes (`durable_view_of_progress`). The set replaces the retained one:
+    /// an unlisted slot is retired and a stale-high mark is replaced, never kept. Every
+    /// listed view gets J3's effects, and the journal compacts once. Reward compaction waits
+    /// for this call and `attach`, in either order. A repeat call (a restart or a new game
+    /// in the same process) follows the new world's `attach`: `attached` and the world mark
+    /// are not reset, so the bound is the last world the driver saw.
+    pub fn restorable_slots(&mut self, slots: &[(u8, &DurableView)]) -> Result<(), HostError> {
+        self.apply_views(slots, true)
+    }
+
+    fn apply_views(
+        &mut self,
+        views: &[(u8, &DurableView)],
+        replace: bool,
+    ) -> Result<(), HostError> {
+        let mut seen = [false; journal::MAX_SLOTS as usize];
+        for (slot, _) in views {
+            if *slot >= journal::MAX_SLOTS {
+                return Err(HostError::Slot(*slot));
+            }
+            if std::mem::replace(&mut seen[*slot as usize], true) {
+                return Err(HostError::DuplicateSlot(*slot));
             }
         }
-        let mark = v.instance_marks.get(&self.instance).copied().unwrap_or(0);
-        self.journal.commit_slot(slot, mark);
+        let mut order: Vec<&(u8, &DurableView)> = views.iter().collect();
+        order.sort_by_key(|(_, v)| v.instance_marks.get(&self.instance).copied().unwrap_or(0));
+        let mut changed = !replace;
+        if replace {
+            let before = self.journal.slots.clone();
+            self.journal.slots.clear();
+            changed = false;
+            for (slot, view) in order {
+                changed |= self.journal.apply_view(*slot, view);
+            }
+            changed |= self.journal.slots != before;
+            self.slots_reported = true;
+        } else {
+            for (slot, view) in order {
+                self.journal.apply_view(*slot, view);
+            }
+        }
+        if changed {
+            self.journal.mark_dirty();
+        }
+        self.compact_journal(!replace);
         if !self.replay() {
             self.finish_tick(self.last_ms);
         }
         Ok(())
     }
 
-    /// J5: the host no longer retains `slot` as restorable.
+    /// J5: the host no longer retains `slot` as restorable; call it only after the slot is
+    /// gone.
     pub fn slot_retired(&mut self, slot: u8) {
         self.journal.retire_slot(slot);
+        self.compact_journal(true);
+    }
+
+    /// J5: compact once. Rewards compact only after both `restorable_slots` and `attach`
+    /// have run, with at least one retained slot, up to the lowest slot mark and the
+    /// running world's mark.
+    ///
+    /// `sweep_tickets` is true only for `committed` and `slot_retired`: the launch-time
+    /// calls (`attach`, `restorable_slots`) keep a finished host-only ticket until J4's
+    /// re-send has run.
+    fn compact_journal(&mut self, sweep_tickets: bool) {
+        let floor = if self.slots_reported && self.attached {
+            self.journal
+                .slots
+                .values()
+                .min()
+                .copied()
+                .map(|slots| self.world_mark.map_or(slots, |world| slots.min(world)))
+        } else {
+            None
+        };
+        self.journal.compact(floor, sweep_tickets);
     }
 
     /// The next journal image to write atomically, if anything changed (J1).
@@ -1139,6 +1245,7 @@ impl PlatformHost {
     /// Force a full reconcile (the app is about to leave the active state).
     pub fn suspend(&mut self, w: &EngineWorld) -> Result<(), HostError> {
         let view = self.view(w)?;
+        self.world_mark = view.mark(&self.instance);
         if !self.replay() && self.session.is_some() {
             self.reconcile(&view, true);
         }

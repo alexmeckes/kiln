@@ -182,8 +182,8 @@ source facial weights are not mapped onto a different target's morph topology.
 
 ```sh
 cargo test -p engine_assets --locked
-cargo test -p engine_features --test animation_controller --test animation_modifiers --test morph_animation --test ik --locked
-cargo test -p engine_cli --test characters --locked
+cargo test -p engine_features --test it --locked -- animation_controller:: animation_modifiers:: morph_animation:: ik::
+cargo test -p engine_cli --test it --locked -- characters::
 node crates/engine_assets/examples/verify_characters.mjs
 node crates/engine_features/examples/verify_animation_expansion.mjs
 ```

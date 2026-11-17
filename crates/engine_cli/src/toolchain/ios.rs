@@ -27,8 +27,12 @@ fn ios_manifest(native: &str) -> Result<String, CliError> {
                 .map_err(|e| error(e.to_string()))?,
         ]),
     );
-    manifest["dependencies"]["engine_desktop"]["features"] =
-        toml::Value::Array(vec![toml::Value::String("mobile".into())]);
+    // REL-5: iOS keeps today's lab in every build until REL-6 gives it channels.
+    manifest["dependencies"]["engine_desktop"]["features"] = toml::Value::Array(
+        ["mobile", "lab"]
+            .map(|feature| toml::Value::String(feature.into()))
+            .to_vec(),
+    );
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
@@ -118,11 +122,10 @@ pub(crate) fn build_ios_player(
         "--message-format=json",
     ]);
     if !independent {
-        command.args(["-p", "engine_ios"]);
+        command.args(["-p", "engine_ios", "--features", "lab"]);
     }
     command
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
             release["identities"]["simulation"].as_str().unwrap_or(""),
@@ -132,6 +135,7 @@ pub(crate) fn build_ios_player(
             release["identities"]["authoring"].as_str().unwrap_or(""),
         )
         .env("IPHONEOS_DEPLOYMENT_TARGET", "16.0");
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -192,8 +196,8 @@ mod tests {
         }
         assert_eq!(result["bin"][0]["name"].as_str(), Some("engine-ios"));
         assert_eq!(
-            result["dependencies"]["engine_desktop"]["features"][0].as_str(),
-            Some("mobile")
+            result["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["mobile".into(), "lab".into()])
         );
         assert_ne!(
             IosPlatform::Simulator.triple(),

@@ -10,7 +10,8 @@ ordinary guarded scene/prefab operations.
   "active": true,
   "modal": true,
   "order": 0,
-  "default_focus": "43000000-0000-4000-8000-000000000011"
+  "default_focus": "43000000-0000-4000-8000-000000000011",
+  "back_action": "close_settings"
 }
 ```
 
@@ -18,6 +19,10 @@ ordinary guarded scene/prefab operations.
 itself). It participates in reference validation and prefab remapping. Repair
 inbound references explicitly when destroying that entity. An unavailable,
 disabled or clipped default falls back to the first eligible control.
+
+`back_action` is optional and must name a registered logical action. Only a modal
+scope may set it; it is a validation error on `"modal": false`. A scope without it
+serializes exactly as before.
 
 An active scope participates only while its UI ancestry is visible. Deactivating
 it removes its routing constraint; it does not hide the panel. Game code owns
@@ -36,9 +41,21 @@ The top scope constrains keyboard/controller focus traversal. The modal boundary
 also blocks pointer activation, virtual controls, scrolling and widget edits
 outside its subtree. Its background controls remain painted. Empty modals still
 capture input. Browser and native hosts suppress physical gameplay samples while
-a modal owns input and clear held ownership at transitions. Escape is consumed by
-the modal; it neither closes the dialog nor toggles global pause automatically.
-Games can provide explicit close/confirm controls and named actions.
+a modal owns input and clear held ownership at transitions. **Back.** Escape is
+consumed by the active modal. A fresh (non-repeat) Escape press also pulses the
+active modal's `back_action`, if it has one, as a logical action with value 1 for
+one fixed tick, exactly as a UI button pulses its `action`. Android Back, browser
+back and controller cancel all arrive as this Escape. Precedence is unchanged above
+it: a captured drag takes Escape and only cancels the drag (no pulse), and a paused
+native host's Escape resume comes first. A focused widget's uncommitted edit is
+still cancelled by the same press. The press keeps focus and does not close,
+deactivate or hide anything: the game's system for that action decides, and it may
+ignore the pulse. Native hosts drop the pulse at the fixed-tick commit unless the
+same modal entity (same generation) is still the active modal and still names that
+action, so a press cannot act on a dialog that opened after it. A modal without
+`back_action` consumes Escape and does nothing, as before. Outside a modal, Escape
+keeps its existing behaviour (release focus, then the host's own use). Generic
+logical actions stay trusted game input.
 
 `UiLayoutReport.routing` exposes the active chain, modal, default, eligible
 members, original focusable members and live entity generations. The existing

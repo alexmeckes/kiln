@@ -81,7 +81,7 @@ and Wasm together. Older exact checkpoints are not migrated.
 ## Repeatable verification
 
 ```sh
-cargo test --locked -p engine_runtime --test collision_exceptions
+cargo test --locked -p engine_runtime --test it -- collision_exceptions::
 node crates/engine_runtime/examples/verify_collision_exceptions.mjs NEW_OUTPUT_DIRECTORY
 ```
 

@@ -126,7 +126,7 @@ arguments and `navigation2d.cancel`. Conditions are `arrived`, `blocked`, `faile
 consume matching completed outcomes; a pending request cannot report an old arrival.
 
 ```sh
-cargo test -p engine_physics2d --test navigation2d --test top_down --locked
+cargo test -p engine_physics2d --test it --locked -- navigation2d:: top_down::
 node crates/engine_physics2d/examples/verify_physics2d.mjs
 ```
 

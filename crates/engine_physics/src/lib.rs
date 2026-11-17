@@ -1673,21 +1673,19 @@ mod tests {
             "engine.body@1".into(),
             json!({"kind":"dynamic","solid":true}),
         );
-        assert!(
-            scene
-                .validate()
-                .iter()
-                .any(|error| error.code == "physics_authority_conflict")
-        );
+        // Authoring validates against the application's own builder registry. Since 1bd7b58
+        // (arena compatibility is opt-in) the bare `Scene::validate()` default registry no
+        // longer carries arena/legacy physics; that route is `engine_legacy::default_registry()`.
         let mut builder = EngineBuilder::new();
         builder.add_plugin(PhysicsPlugin).unwrap();
-        assert!(
-            scene
-                .validate_with_registry(builder.model_registry())
-                .iter()
-                .any(|error| error.code == "physics_authority_conflict")
-        );
-        assert!(builder.build(scene, 0).is_err());
+        let authoring = scene.validate_with_registry(builder.model_registry());
+        assert!(authoring.iter().any(|error| {
+            error.code == "physics_authority_conflict"
+                && error.path == format!("/entities/{BALL}/components")
+        }));
+        // Runtime admission refuses the same scene.
+        let error = builder.build(scene, 0).err().unwrap();
+        assert!(error.contains("physics_authority_conflict"), "{error}");
     }
     #[test]
     fn decimal_physics_checkpoint_survives_raw_json_and_value_roundtrips_at_tick983() {

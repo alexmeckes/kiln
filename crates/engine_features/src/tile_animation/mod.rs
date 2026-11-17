@@ -1,7 +1,7 @@
 //! Integer tile clocks sample presentation after terrain selection. Semantic map
 //! cells, authored atlas indices, and fixed collision never become playback state.
 use crate::LevelMap;
-use engine_core::{Component, EngineBuilder};
+use engine_core::{Component, EngineBuilder, PresentationModifierScope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -72,7 +72,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("engine.tile_animation.scene@1", validation::validate_scene)?;
-    builder.add_presentation_modifier("engine.tile_animation.presentation@1", runtime::project)?;
+    // RowLocal (CONT-5): `project` reads only the row and its own entity's `LevelMap`
+    // and `TileAnimationState` (the shared clock lives on the map entity itself).
+    builder.add_scoped_presentation_modifier(
+        "engine.tile_animation.presentation@1",
+        PresentationModifierScope::RowLocal,
+        runtime::project,
+    )?;
     Ok(())
 }
 

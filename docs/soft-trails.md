@@ -46,7 +46,7 @@ rendering never step the simulation. GPU particle trails remain unsupported.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test trails --test particle_trails --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- trails:: particle_trails::
 node crates/engine_features/examples/verify_trails.mjs
 node crates/engine_features/examples/verify_particles.mjs
 cargo test -p engine_render --features native --lib --locked -j2

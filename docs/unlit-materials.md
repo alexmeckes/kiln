@@ -94,7 +94,7 @@ color/alpha counterfactuals; they do not build a new game or private cache.
 
 ```sh
 cargo test -p engine_core --test materials_lights --locked -j2
-cargo test -p engine_model --test render_pipeline --locked -j2
+cargo test -p engine_model --test it --locked -j2 -- render_pipeline::
 cargo test -p engine_render --features native --test unlit --locked -j2 -- --nocapture
 node scripts/check-unlit-browser.mjs --output test-results/NEW-UNLIT
 node crates/engine_core/examples/verify_procedural_geometry.mjs

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -17,13 +18,47 @@ first = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(first)
 
 
+def with_project_jobs(manifest, jobs):
+    """Return engine.toml bytes whose [build].jobs is `jobs`.
+
+    `engine new` serializes the whole manifest, so a starter has a [build] table
+    and appending a second one would be invalid TOML that no proof could get past.
+    """
+    header = re.search(rb'^\[build\][ \t]*$', manifest, re.MULTILINE)
+    if header is None:
+        return manifest + b'\n[build]\njobs=%d\n' % jobs
+    following = re.search(rb'^\[', manifest[header.end():], re.MULTILINE)
+    end = header.end() + following.start() if following else len(manifest)
+    table = manifest[header.end():end]
+    line = re.compile(rb'^jobs[ \t]*=[ \t]*\d+[ \t]*$', re.MULTILINE)
+    table = line.sub(b'jobs=%d' % jobs, table) if line.search(table) else b'\njobs=%d' % jobs + table
+    return manifest[:header.end()] + table + manifest[end:]
+
+
+def self_test():
+    # The first case is what `engine new` writes. The table after [build] must keep its own key.
+    starter = b'name = "counter"\n\n[build]\njobs = 2\n\n[other]\njobs = 9\n'
+    first.require(with_project_jobs(starter, 3) == b'name = "counter"\n\n[build]\njobs=3\n\n[other]\njobs = 9\n',
+                  'A scaffolded [build] table was not edited in place')
+    first.require(with_project_jobs(b'name = "x"\n', 3) == b'name = "x"\n\n[build]\njobs=3\n',
+                  'A manifest without [build] did not gain the table')
+    first.require(with_project_jobs(b'[build]\n\n[other]\njobs = 9\n', 3) == b'[build]\njobs=3\n\n[other]\njobs = 9\n',
+                  'A [build] table without jobs did not gain the key')
+    print('check-build-settings self-test passed')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixture', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--self-test', action='store_true', help='Check the manifest edit only; builds nothing')
+    parser.add_argument('--fixture', type=Path)
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--keep-build-cache', action='store_true')
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if args.fixture is None or args.output is None:
+        parser.error('--fixture and --output are required unless --self-test is given')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     project = output / 'project'
@@ -39,13 +74,18 @@ def main():
     cargo.write_text('''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ['ENGINE_PROOF_CARGO_LOG'], 'a') as log:
-    log.write(json.dumps({'arguments':sys.argv[1:], 'jobs':os.environ.get('CARGO_BUILD_JOBS')}) + '\\n')
+    log.write(json.dumps({'arguments':sys.argv[1:], 'jobs':os.environ.get('CARGO_BUILD_JOBS'),
+                              'target_dir_env':os.environ.get('CARGO_TARGET_DIR'),
+                              'project_in_cargo_variables':[key for key, value in os.environ.items()
+                                                            if key.startswith('CARGO_')
+                                                            and os.environ['ENGINE_PROOF_PROJECT'] in value]}) + '\\n')
 os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_CARGO'], *sys.argv[1:]])
 ''')
     cargo.chmod(0o755)
     cargo_log = output / 'cargo.jsonl'
     environment.update(PATH=str(shim) + os.pathsep + environment.get('PATH', ''),
-                       ENGINE_PROOF_REAL_CARGO=real_cargo, ENGINE_PROOF_CARGO_LOG=str(cargo_log))
+                       ENGINE_PROOF_REAL_CARGO=real_cargo, ENGINE_PROOF_CARGO_LOG=str(cargo_log),
+                       ENGINE_PROOF_PROJECT=str(project))
 
     def call(label, arguments, *, jobs=None, extra=None):
         env = dict(environment)
@@ -64,13 +104,30 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
         first.require(result.returncode == 0 and value.get('ok'), f'{label}: see retained result/error')
         return value['result']
 
+    def refused(label, arguments, extra):
+        # A failing command: the engine must exit non-zero with a structured error.
+        env = dict(environment)
+        env.update(extra)
+        command = [str(args.engine.resolve()), *map(str, arguments)]
+        print(label, flush=True)
+        with (output / f'{label}.json').open('w') as stdout, (output / f'{label}.stderr.log').open('w') as stderr:
+            result = first.desktop.run_owned(command, 300, env=env, stdout=stdout, stderr=stderr)
+        value = json.loads((output / f'{label}.json').read_text())
+        first.require(result.returncode != 0 and value.get('ok') is False, f'{label}: expected a refusal')
+        return value['error']
+
+    def compile_children(offset=0):
+        rows = [json.loads(line) for line in cargo_log.read_text().splitlines()[offset:]]
+        return [row for row in rows if any(op in row['arguments'] for op in ['build', 'test'])]
+
     def status(label, **kwargs):
         return call(label, ['build-status', '--project', project], **kwargs)
 
-    def changed_file(label, path, suffix):
+    def changed_file(label, path, change):
         # Only this proof-owned source copy is changed; never mutate the input fixture.
         original = path.read_bytes()
-        candidate = original + suffix
+        candidate = change(original)
+        first.require(candidate != original, f'{label}: the probe left the file unchanged')
         path.write_bytes(candidate)
         try:
             changed = status(label)
@@ -105,12 +162,28 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
                       'Repeat invoked a Cargo compilation')
         report['checks'].append({'name': 'caller-job-variants-and-repeat-reuse', 'passed': True,
                                  'repeat_cargo_commands': commands})
-        changed_file('source-change', project / 'game/src/lib.rs', b'\n// freshness probe\n')
-        changed_file('dependency-manifest-change', project / 'Cargo.toml', b'\n# freshness probe\n')
-        changed_file('lock-change', project / 'Cargo.lock', b'\n# freshness probe\n')
-        original = (project / 'engine.toml').read_bytes()
-        first.require(b'[build]' not in original, 'Use a fixture without an explicit build table for this check')
-        changed_file('project-job-setting-change', project / 'engine.toml', b'\n[build]\njobs=3\n')
+        offset = len(cargo_log.read_text().splitlines())
+        override = call('repeat-build-job-override', ['build', '--project', project, '--profile', 'dev'],
+                        extra={'ENGINE_BUILD_JOBS': '4'})
+        first.require(override['build_reused'] and override['build_id'] == built['build_id']
+                      and override['identities'] == built['identities']
+                      and override['build_settings'] == built['build_settings']
+                      and override['build_settings']['jobs'] == 2,
+                      'ENGINE_BUILD_JOBS changed the build identity or settings')
+        first.require(not compile_children(offset), 'ENGINE_BUILD_JOBS reuse invoked a Cargo compilation')
+        offset = len(cargo_log.read_text().splitlines())
+        for label, value in [('zero', '0'), ('too-many', '65'), ('text', 'abc'), ('empty', '')]:
+            error = refused(f'invalid-build-jobs-{label}', ['build', '--project', project, '--profile', 'dev'],
+                            {'ENGINE_BUILD_JOBS': value})
+            first.require(error['code'] == 'invalid_build_jobs' and error['details'] ==
+                          {'variable': 'ENGINE_BUILD_JOBS', 'actual': value, 'minimum': 1, 'maximum': 64},
+                          f'ENGINE_BUILD_JOBS={value!r} was not refused with invalid_build_jobs')
+        first.require(not compile_children(offset), 'An invalid ENGINE_BUILD_JOBS reached a Cargo compilation')
+        report['checks'].append({'name': 'job-override-keeps-identity-and-rejects-invalid-values', 'passed': True})
+        changed_file('source-change', project / 'game/src/lib.rs', lambda text: text + b'\n// freshness probe\n')
+        changed_file('dependency-manifest-change', project / 'Cargo.toml', lambda text: text + b'\n# freshness probe\n')
+        changed_file('lock-change', project / 'Cargo.lock', lambda text: text + b'\n# freshness probe\n')
+        changed_file('project-job-setting-change', project / 'engine.toml', lambda text: with_project_jobs(text, 3))
         flags = status('compiler-flags-change', extra={'RUSTFLAGS': '--cfg engine_build_settings_probe'})
         first.require(flags['stale'] and flags['rebuild_plan']['native'] and flags['rebuild_plan']['wasm'],
                       'Compiler flag change did not invalidate both targets')
@@ -125,12 +198,24 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
         verified = call('iteration', ['verify', '--project', project, '--mode', 'iteration',
                                       '--output', output / 'iteration'], jobs='7')
         first.require(verified['passed'], 'Iteration/native-Wasm/save verification failed')
-        compiled = [json.loads(line) for line in cargo_log.read_text().splitlines()
-                    if any(op in json.loads(line)['arguments'] for op in ['build', 'test'])]
+        compiled = compile_children()
         first.require(compiled and all(row['jobs'] == '2' and 'build.jobs=2' in row['arguments'] for row in compiled),
                       'Cargo execution did not use the fingerprinted job limit')
+        first.require(all('--target-dir' in row['arguments'] and row['target_dir_env'] is None for row in compiled),
+                      'An engine-managed Cargo child lacks --target-dir or carries CARGO_TARGET_DIR')
+        # Compiler caches key on every CARGO_* variable, so a project path in one costs every crate its entry.
+        first.require(not any(row['project_in_cargo_variables'] for row in compiled),
+                      'A CARGO_* variable of an engine-managed Cargo child names the project')
         report['checks'].append({'name': 'native-wasm-iteration-and-actual-cargo-settings', 'passed': True,
                                  'compile_and_test_commands': len(compiled)})
+        offset = len(cargo_log.read_text().splitlines())
+        call('job-override-test', ['test', '--project', project], extra={'ENGINE_BUILD_JOBS': '4'})
+        tested = compile_children(offset)
+        first.require(tested and all('build.jobs=4' in row['arguments'] and 'build.jobs=2' not in row['arguments']
+                                     and row['jobs'] == '2' and '--target-dir' in row['arguments']
+                                     and row['target_dir_env'] is None for row in tested),
+                      'ENGINE_BUILD_JOBS child lacks build.jobs=4, the project CARGO_BUILD_JOBS or --target-dir')
+        report['checks'].append({'name': 'job-override-cargo-child', 'passed': True, 'commands': tested})
         report['build_id'] = built['build_id']
         report['passed'] = True
     except Exception as error:

@@ -447,11 +447,14 @@ impl UiImage {
         }
     }
 }
-pub(crate) fn resolve_style(
-    source: UiSource<'_>,
+/// Themes decoded and validated once per UI read, keyed by theme entity.
+pub(crate) type UiThemes<'a> = BTreeMap<String, std::borrow::Cow<'a, UiTheme>>;
+pub(crate) fn resolve_style<'a>(
+    source: UiSource<'a>,
     id: &str,
     ui: &mut std::borrow::Cow<'_, UiElement>,
     layout: &mut std::borrow::Cow<'_, UiLayout>,
+    themes: &mut UiThemes<'a>,
 ) -> Result<Option<UiVisualReport>, String> {
     let Some(style) = source.component::<UiStyle>(id, UI_STYLE)? else {
         return Ok(None);
@@ -461,26 +464,28 @@ pub(crate) fn resolve_style(
     let layout = layout.to_mut();
     let mut rule = if let Some(theme_id) = &style.theme {
         // Live layout borrows the shared theme; only the selected rule is copied.
-        let theme: std::borrow::Cow<'_, UiTheme> = match source {
-            UiSource::Scene(scene) => std::borrow::Cow::Owned(
-                serde_json::from_value(
-                    scene
-                        .entities
-                        .get(theme_id)
-                        .and_then(|e| e.components.get(UI_THEME))
-                        .ok_or("UI theme entity missing")?
-                        .clone(),
-                )
-                .map_err(|e| e.to_string())?,
-            ),
-            UiSource::World(world) => std::borrow::Cow::Borrowed(
-                world
-                    .get::<UiTheme>(theme_id)
-                    .ok_or("UI theme entity missing")?,
-            ),
-        };
-        validate_ui_theme(&theme)?;
-        theme
+        if !themes.contains_key(theme_id) {
+            let theme: std::borrow::Cow<'a, UiTheme> = match source {
+                UiSource::Scene(scene) => std::borrow::Cow::Owned(
+                    UiTheme::deserialize(
+                        scene
+                            .entities
+                            .get(theme_id)
+                            .and_then(|e| e.components.get(UI_THEME))
+                            .ok_or("UI theme entity missing")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                ),
+                UiSource::World(world) => std::borrow::Cow::Borrowed(
+                    world
+                        .get::<UiTheme>(theme_id)
+                        .ok_or("UI theme entity missing")?,
+                ),
+            };
+            validate_ui_theme(&theme)?;
+            themes.insert(theme_id.clone(), theme);
+        }
+        themes[theme_id]
             .styles
             .get(&style.name)
             .ok_or("Named UI style missing from theme")?

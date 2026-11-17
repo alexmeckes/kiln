@@ -124,7 +124,8 @@ and Escape toggles pause after releasing UI focus. Their device adapter bounds
 and quick-save contract are described in the [native guide](native-player.md).
 
 Packages admit at most 4,096 payload files, 128 MiB per file and 256 MiB of player
-content. All admitted files are read and hashed before opening the window. The
+content; the player executable has its own per-profile bound
+([native guide](native-player.md)). All admitted files are read and hashed before opening the window. The
 WebView host retains payloads in memory; the native host retains documents and
 rereads verified asset bytes through bounded worker pools as needed. The launch
 check detects corruption; it is not a publisher signature, since someone able to

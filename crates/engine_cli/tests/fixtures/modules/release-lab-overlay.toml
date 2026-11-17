@@ -1,0 +1,13 @@
+# Proof fixture (REL-4 step 3): the lab overlay game. Both channels are listed so that exporting it
+# on `internal` is refused by the module check (`module_channel`), not by a missing channel entry.
+[app]
+id = "com.engine.mobilefixture"
+name = "Mobile Fixture"
+orientation = "portrait"
+
+[channels]
+lab = { lab = true }
+internal = { signing = "upload" }
+
+[modules]
+enabled = ["lab.overlay_proxy"]

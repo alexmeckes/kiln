@@ -1,7 +1,9 @@
 //! Read-only collider outlines. Physics remains the sole transform authority;
 //! no sampled polygon is inserted into the authored scene or checkpoint.
 use crate::{COLLIDER2D, Collider2d, ColliderShape2d, RIGID_BODY2D};
-use engine_core::{Component, EngineBuilder, EngineWorld, RenderEntity, Transform};
+use engine_core::{
+    Component, EngineBuilder, EngineWorld, PresentationModifierScope, RenderEntity, Transform,
+};
 use engine_model::{Diagnostic, LIGHT2D_OCCLUDER, Light2dOccluder, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -141,6 +143,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("engine.collider_shadow2d@1", validate)?;
-    builder.add_presentation_modifier("engine.collider_shadow2d@1", project)?;
+    // World, gated (CONT-5): `project` reads the whole scene, but returns before
+    // touching any row when no entity has a collider occluder.
+    builder.add_scoped_presentation_modifier(
+        "engine.collider_shadow2d@1",
+        PresentationModifierScope::World {
+            when_present: Some(COLLIDER_OCCLUDER2D.into()),
+        },
+        project,
+    )?;
     Ok(())
 }

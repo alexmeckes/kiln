@@ -242,8 +242,8 @@ contract](gpu-particles.md). Cross-build exact-save migration is not provided.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test particles --locked
-cargo test -p engine_features --test particles_shapes --locked
+cargo test -p engine_features --test it --locked -- particles::
+cargo test -p engine_features --test it --locked -- particles_shapes::
 node crates/engine_features/examples/verify_particles.mjs
 cargo run --release -p engine_features --example particles_bench --locked
 ```
@@ -264,8 +264,8 @@ Tactics uses XY attack and between-mission restoration effects. Their game-owned
 Rust modules decide when effects fire; the engine has no knowledge of game events.
 
 ```sh
-cargo test -p engine_features --test particles --locked
-cargo test -p engine_cli --test effects --locked
+cargo test -p engine_features --test it --locked -- particles::
+cargo test -p engine_cli --test it --locked -- effects::
 node crates/engine_features/examples/verify_particles.mjs
 cargo run --release -p engine_features --example particles_bench --locked
 node scripts/check-particles-browser.mjs --output NEW_DIRECTORY

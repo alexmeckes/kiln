@@ -117,8 +117,8 @@ ownership requirements still apply.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test navigation2d_jobs --locked
-cargo test -p engine_physics2d --test navigation2d --test navigation2d_budgeted --test navigation2d_budgeted_fixture --locked
+cargo test -p engine_features --test it --locked -- navigation2d_jobs::
+cargo test -p engine_physics2d --test it --locked -- navigation2d:: navigation2d_budgeted:: navigation2d_budgeted_fixture::
 node scripts/check-navigation2d-budgeted.mjs NEW_DIRECTORY
 ```
 

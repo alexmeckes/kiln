@@ -123,7 +123,7 @@ data is missing, but cannot prevent a game callback from moving an actor outside
 resident collision. Source I/O and wall-clock completion never run inside a
 simulation system.
 
-`cargo test -p engine_features --test paged_tiles --locked` and CLI `tiles` cover
+`cargo test -p engine_features --test it --locked -- paged_tiles::` and CLI `tiles` cover
 incomplete/corrupt/stale deliveries, halo frames, eviction/reload and source-only
 preparation. `scripts/check-paged-tiles.mjs NEW_DIRECTORY` compares exact complete
 native/Wasm checkpoints. `scripts/check-paged-tiles-browser.mjs --output NEW_DIRECTORY`

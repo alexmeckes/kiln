@@ -113,3 +113,34 @@ fn driver_only_edit_keeps_simulation_identity() {
     assert_ne!(simulation["native"], driver["native"]);
     assert_ne!(simulation["wasm"], driver["wasm"]);
 }
+
+/// EI-153: bindings are read at export time, never compiled. A `platform.toml` edit changes the
+/// package (`source_hash`, `presentation`) but not the simulation, authoring, native or Wasm
+/// identities, so exact checkpoints and the built application stay valid.
+#[test]
+fn bindings_edit_keeps_simulation_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    fixture(directory.path());
+    let project = directory.path().join("project");
+    write(
+        &project.join("platform.toml"),
+        "[placements.feast.android]\nstore = 'ca-app-pub-1/2'\n",
+    );
+    let status = toolchain::status(&project).unwrap();
+    let (before, hash) = (
+        status["current_identities"].clone(),
+        status["current_source_hash"].clone(),
+    );
+
+    write(
+        &project.join("platform.toml"),
+        "[placements.feast.android]\nstore = 'ca-app-pub-1/3'\n",
+    );
+    let status = toolchain::status(&project).unwrap();
+    let after = &status["current_identities"];
+    for kept in ["simulation", "authoring", "native", "wasm"] {
+        assert_eq!(after[kept], before[kept], "{kept}");
+    }
+    assert_ne!(after["presentation"], before["presentation"]);
+    assert_ne!(status["current_source_hash"], hash);
+}

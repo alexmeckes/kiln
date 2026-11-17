@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "id": "70000000-0000-4000-8000-0000000000ff",
+  "label": "Platform fixture mobile",
+  "entities": {
+    "70000000-0000-4000-8000-000000000001": {
+      "label": "Camera",
+      "parent": null,
+      "components": {
+        "engine.camera2d@1": {
+          "height": 8,
+          "minimum_width": 8,
+          "viewport_insets": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000002": {
+      "label": "Input",
+      "parent": null,
+      "components": {
+        "engine.input_map@1": {
+          "pointer_lock": false,
+          "bindings": [
+            {
+              "kind": "keyboard",
+              "code": "KeyW",
+              "action": "watch_ad",
+              "value": 1
+            },
+            {
+              "kind": "keyboard",
+              "code": "KeyC",
+              "action": "consent",
+              "value": 1
+            },
+            {
+              "kind": "keyboard",
+              "code": "KeyT",
+              "action": "track",
+              "value": 1
+            }
+          ]
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000010": {
+      "label": "Watch ad",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Watch ad",
+          "rect": [
+            20,
+            160,
+            150,
+            80
+          ],
+          "font_size": 22,
+          "background": [
+            0.15,
+            0.25,
+            0.45,
+            1
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "action": "watch_ad"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000011": {
+      "label": "Consent",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Consent",
+          "rect": [
+            190,
+            160,
+            150,
+            80
+          ],
+          "font_size": 22,
+          "background": [
+            0.15,
+            0.25,
+            0.45,
+            1
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "action": "consent"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000012": {
+      "label": "Track",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Track",
+          "rect": [
+            20,
+            560,
+            150,
+            80
+          ],
+          "font_size": 22,
+          "background": [
+            0.15,
+            0.25,
+            0.45,
+            1
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "action": "track"
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000020": {
+      "label": "Coins",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "Coins 0",
+          "rect": [
+            190,
+            560,
+            150,
+            40
+          ],
+          "font_size": 20,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "70000000-0000-4000-8000-000000000021": {
+      "label": "Outcome",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "text",
+          "text": "No outcome",
+          "rect": [
+            190,
+            600,
+            150,
+            40
+          ],
+          "font_size": 20,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  }
+}

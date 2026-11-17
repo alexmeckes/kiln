@@ -370,7 +370,7 @@ validation still caps reports at 256 UI owners and 128 cells per collection.
 Reuse the SDK target directory and limit Cargo concurrency:
 
 ```sh
-cargo test -p engine_features --test ui_collection --test ui_collection_presentation --test ui_collection_touch --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- ui_collection:: ui_collection_presentation:: ui_collection_touch:: ui_drag:: ui_drop_items:: ui_widgets:: ui_layout::
 cargo test -p engine_desktop --features native --lib native_ui --locked -j2
 cargo build -p engine_runtime --example ui_collections --locked -j2
 cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2

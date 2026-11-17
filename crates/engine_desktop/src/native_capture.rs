@@ -35,6 +35,9 @@ pub struct CaptureRequest {
     pub alpha: f64,
     pub camera: Option<Value>,
     pub observe_entities: Vec<String>,
+    /// UI device scale: the UI lays out in `size / ui_scale` points and paints `ui_scale` raster
+    /// pixels per point. 1 is the plain one-pixel-per-point paint.
+    pub ui_scale: f32,
 }
 impl Default for CaptureRequest {
     fn default() -> Self {
@@ -43,6 +46,7 @@ impl Default for CaptureRequest {
             alpha: 1.,
             camera: None,
             observe_entities: vec![],
+            ui_scale: 1.,
         }
     }
 }
@@ -51,6 +55,9 @@ impl CaptureRequest {
     /// are created or any simulation callback is invoked.
     pub fn validate(&self) -> Result<()> {
         validate_size(self.size)?;
+        if !self.ui_scale.is_finite() || !(0.5..=8.).contains(&self.ui_scale) {
+            return Err("Capture UI scale requires a finite number in 0.5..8".into());
+        }
         if !self.alpha.is_finite() || !(0. ..=1.).contains(&self.alpha) {
             return Err("Capture alpha requires a finite number in 0..1".into());
         }
@@ -156,19 +163,31 @@ impl NativeCapture {
             renderer.set_camera(&serde_json::to_string(&camera).map_err(|e| e.to_string())?)?;
         }
         let projections = world_ui_projections(renderer, engine, sample.matrices.as_ref())?;
+        let ui_scale = request.ui_scale;
         self.ui.set_device(Some(engine_features::UiLayoutDevice {
             surface: [width, height],
-            scale: 1.,
+            scale: ui_scale,
             pixel_k: None,
             align: [0; 2],
         }));
-        let frame = self.ui.render_with_projected_images(
-            engine.world(),
-            width,
-            height,
-            &images,
-            &projections,
-        )?;
+        let frame = if ui_scale == 1. {
+            self.ui.render_with_projected_images(
+                engine.world(),
+                width,
+                height,
+                &images,
+                &projections,
+            )?
+        } else {
+            self.ui.render_scaled(
+                engine.world(),
+                [width, height].map(|side| (side as f32 / ui_scale).ceil() as u32),
+                ui_scale,
+                &Default::default(),
+                &images,
+                &projections,
+            )?
+        };
         let observations: Vec<_> = request
             .observe_entities
             .iter()
@@ -194,9 +213,21 @@ impl NativeCapture {
                 json!({"id": id, "visual": visual, "ui": element})
             })
             .collect();
-        renderer.set_ui_views(frame.layout.view_surfaces(1.)?)?;
+        // A grid frame is expanded to the surface by its divisor, whatever the scale.
+        let plain = ui_scale == 1. || frame.layout.grid.is_some();
+        renderer.set_ui_views(
+            frame
+                .layout
+                .view_surfaces(if plain { 1. } else { ui_scale })?,
+        )?;
         renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        renderer.set_ui_overlay(width, height, &frame.surface_rgba([width, height])?)?;
+        if plain {
+            renderer.set_ui_overlay(width, height, &frame.surface_rgba([width, height])?)?;
+        } else {
+            // The raster can be a pixel larger than the surface; the placement clips it.
+            renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
+            renderer.set_ui_overlay_placement([0, 0], 1);
+        }
         let tick = engine.tick();
         renderer
             .set_presentation_tick(tick.saturating_sub(1), if tick == 0 { 0. } else { alpha })?;

@@ -12,3 +12,5 @@ __pycache__/
 **/target/
 **/exports/
 /previews/
+/hosts/native-android/**/build/
+/hosts/native-android/.gradle/

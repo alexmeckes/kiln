@@ -1,0 +1,11 @@
+# Proof fixture (REL-4 step 3): an internal-channel game with no modules.
+[app]
+id = "com.engine.mobilefixture"
+name = "Mobile Fixture"
+orientation = "portrait"
+
+[channels]
+internal = { signing = "upload" }
+
+[modules]
+enabled = []

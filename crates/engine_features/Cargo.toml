@@ -1,5 +1,6 @@
 [package]
 name = "engine_features"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,3 +28,7 @@ base64 = "=0.22.1"
 [dev-dependencies]
 engine_legacy = { workspace = true, features = ["arena-schema"] }
 wasm-bindgen.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

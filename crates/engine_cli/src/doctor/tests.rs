@@ -201,34 +201,3 @@ fn authored_audio_capabilities_follow_requested_target() {
         }
     }
 }
-
-#[test]
-fn web_platform_findings_match_export_and_survive_a_stale_build() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = &directory.path().canonicalize().unwrap();
-    let mut report = Report::new(&DoctorRequest::default());
-    platform_bindings(root, None, &mut report);
-    assert_eq!(report.coverage["platform_bindings"], "not_configured");
-    let catalog = json!({"extensions":{"engine.platform_manifest@1":{"products":[],"placements":[],"remote_config":[],"config_activation":"explicit","experiments":[],"analytics":[],"user_properties":[],"notification_channels":[],"urls":[],"purchases_require_verification":false,"consent":{"gather_on_launch":true}}}});
-    std::fs::write(
-        root.join("platform.toml"),
-        "[analytics]\nprovider='first_party'\n[consent]\nsheet_text='Allow?'\nsheet_regime='gdpr'",
-    )
-    .unwrap();
-    let error = crate::export::web_platform::payload(root, &catalog, None).unwrap_err();
-    assert_eq!(
-        error.details["issues"][0]["path"], "analytics.endpoint",
-        "{error:?}"
-    );
-    for factory in [None, Some(&catalog)] {
-        let mut report = Report::new(&DoctorRequest::default());
-        platform_bindings(root, factory, &mut report);
-        let result = report.finish(root).unwrap();
-        let finding = &result["findings"][0];
-        assert_eq!(finding["code"], error.code);
-        assert_eq!(finding["pointer"], "/analytics/endpoint");
-        assert_eq!(finding["scene"], "platform.toml");
-        assert_eq!(finding["message"], error.details["issues"][0]["message"]);
-        assert_eq!(result["passed"], false);
-    }
-}

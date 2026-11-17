@@ -384,3 +384,387 @@ fn approved_easing_curves_match_immutable_k_over_64_bits() {
         assert_eq!(actual, expected[name], "{name}");
     }
 }
+
+fn uid(n: u32) -> String {
+    format!("82000000-0000-4000-8000-{n:012}")
+}
+const FONT_ONE: u32 = 1;
+const FONT_TWO: u32 = 2;
+const THEME_ONE: u32 = 3;
+const THEME_TWO: u32 = 4;
+const ROOT_ID: u32 = 5;
+const TEXT_ONE: u32 = 6;
+const TEXT_TWO: u32 = 7;
+const TEXT_THREE: u32 = 8;
+const MISSING: u32 = 99;
+fn font_entity(texture: char) -> EntityDef {
+    let mut value = serde_json::to_value(font()).unwrap();
+    value["texture"] = json!(texture.to_string().repeat(64));
+    EntityDef {
+        label: "Font".into(),
+        parent: None,
+        components: BTreeMap::from([(UI_BITMAP_FONT.into(), value)]),
+    }
+}
+fn theme_entity() -> EntityDef {
+    EntityDef {
+        label: "Theme".into(),
+        parent: None,
+        components: BTreeMap::from([(
+            UI_THEME.into(),
+            json!({"styles":{"one":{"normal":{"color":[1,0,0,1]},"padding":[0,0,0,0]},"two":{"normal":{"color":[0,1,0,1]},"padding":[0,0,0,0]}}}),
+        )]),
+    }
+}
+fn label_entity(text: &str, rect: [u32; 4], extra: Vec<(&str, serde_json::Value)>) -> EntityDef {
+    let mut components = BTreeMap::from([
+        (UI.into(), json!({"kind":"text","text":text,"rect":rect})),
+        (UI_LAYOUT.into(), json!({"parent":uid(ROOT_ID)})),
+    ]);
+    components.extend(extra.into_iter().map(|(k, v)| (k.to_string(), v)));
+    EntityDef {
+        label: "Label".into(),
+        parent: None,
+        components,
+    }
+}
+fn bitmap_text(font: u32, scale: u8) -> serde_json::Value {
+    json!({"bitmap":{"font":uid(font),"scale":scale},"line_height":1.0,"wrap":"none"})
+}
+fn style(theme: u32, name: &str) -> serde_json::Value {
+    json!({"theme":uid(theme),"name":name})
+}
+/// Two fonts, two themes, an auto-height column root and three labels; the first label is always good.
+fn shared_scene() -> Scene {
+    let mut entities = BTreeMap::new();
+    entities.insert(uid(FONT_ONE), font_entity('a'));
+    entities.insert(uid(FONT_TWO), font_entity('b'));
+    entities.insert(uid(THEME_ONE), theme_entity());
+    entities.insert(uid(THEME_TWO), theme_entity());
+    entities.insert(
+        uid(ROOT_ID),
+        EntityDef {
+            label: "Root".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    UI.into(),
+                    json!({"kind":"panel","text":"","rect":[0,0,64,32]}),
+                ),
+                (
+                    UI_LAYOUT.into(),
+                    json!({"direction":"column","height":{"kind":"auto","value":0}}),
+                ),
+            ]),
+        },
+    );
+    entities.insert(
+        uid(TEXT_ONE),
+        label_entity(
+            "AV AV A",
+            [0, 0, 64, 8],
+            vec![
+                (UI_TEXT, bitmap_text(FONT_ONE, 1)),
+                (UI_STYLE, style(THEME_ONE, "one")),
+            ],
+        ),
+    );
+    entities.insert(
+        uid(TEXT_TWO),
+        label_entity(
+            "VA A?",
+            [0, 0, 64, 8],
+            vec![
+                (UI_TEXT, bitmap_text(FONT_ONE, 1)),
+                (UI_STYLE, style(THEME_ONE, "two")),
+            ],
+        ),
+    );
+    entities.insert(
+        uid(TEXT_THREE),
+        label_entity(
+            "AAA",
+            [0, 0, 64, 8],
+            vec![
+                (UI_TEXT, bitmap_text(FONT_TWO, 1)),
+                (UI_STYLE, style(THEME_TWO, "one")),
+            ],
+        ),
+    );
+    Scene {
+        schema_version: 1,
+        id: "82000000-0000-4000-8000-000000000000".into(),
+        label: "Shared bitmap fonts".into(),
+        entities,
+    }
+}
+fn request() -> UiLayoutRequest {
+    UiLayoutRequest {
+        device: None,
+        viewport: [320., 180.],
+        scroll: BTreeMap::new(),
+    }
+}
+#[test]
+fn bitmap_tree_reports_match_public_measure() {
+    let mut s = shared_scene();
+    s.entities.get_mut(&uid(ROOT_ID)).unwrap().components.insert(
+        UI_LAYOUT.into(),
+        json!({"direction":"column","width":{"kind":"px","value":40},"height":{"kind":"auto","value":0},"padding":[0,0,0,0]}),
+    );
+    for (id, text, wrap, scale, width) in [
+        (TEXT_ONE, "AV AV A", "none", 2, 20),
+        (TEXT_TWO, "VA AV?A VA", "word", 1, 16),
+        (TEXT_THREE, "AAA AVA", "word", 2, 30),
+    ] {
+        let components = &mut s.entities.get_mut(&uid(id)).unwrap().components;
+        components.remove(UI_STYLE);
+        components.get_mut(UI).unwrap()["text"] = json!(text);
+        components.get_mut(UI).unwrap()["color"] = json!([0.5, 0.25, 1, 1]);
+        components.get_mut(UI).unwrap()["rect"] = json!([0, 0, width, 8]);
+        let mut options = bitmap_text(if id == TEXT_THREE { FONT_TWO } else { FONT_ONE }, scale);
+        options["wrap"] = json!(wrap);
+        if id == TEXT_TWO {
+            options["spans"] = json!([
+                {"text":"VA ","color":[1,0,0,1]},
+                {"text":"AV?A VA"}
+            ]);
+        }
+        components.insert(UI_TEXT.into(), options);
+    }
+    let report = resolve_ui_layout(&s, &request()).unwrap();
+    assert_eq!(report, {
+        let mut engine = engine_from(s.clone());
+        engine.step(engine_core::InputState::default()).unwrap();
+        resolve_world_ui_layout(engine.world(), &request()).unwrap()
+    });
+    for id in [TEXT_ONE, TEXT_TWO, TEXT_THREE] {
+        let id = uid(id);
+        let element = &report.elements[&id];
+        let text: UiText =
+            serde_json::from_value(s.entities[&id].components[UI_TEXT].clone()).unwrap();
+        let ui: UiElement = serde_json::from_value(s.entities[&id].components[UI].clone()).unwrap();
+        let font_id = uid(if id == uid(TEXT_THREE) {
+            FONT_TWO
+        } else {
+            FONT_ONE
+        });
+        let font: UiBitmapFont =
+            serde_json::from_value(s.entities[&font_id].components[UI_BITMAP_FONT].clone())
+                .unwrap();
+        let expected =
+            measure_bitmap_text(&text, &ui.text, ui.color, element.rect[2], &font).unwrap();
+        assert!(expected.font.starts_with("bitmap:"));
+        assert_eq!(element.text.as_ref().unwrap(), &expected, "{id}");
+    }
+}
+fn engine_from(scene: Scene) -> engine_core::Engine {
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.build(scene, 7).unwrap()
+}
+#[test]
+fn world_and_scene_ui_reports_match_with_shared_fonts_and_theme() {
+    let s = shared_scene();
+    let mut engine = engine_from(s.clone());
+    engine.step(engine_core::InputState::default()).unwrap();
+    let from_scene = resolve_ui_layout(&s, &request()).unwrap();
+    assert_eq!(
+        resolve_world_ui_layout(engine.world(), &request()).unwrap(),
+        from_scene
+    );
+    for id in [TEXT_ONE, TEXT_TWO, TEXT_THREE] {
+        let element = &from_scene.elements[&uid(id)];
+        assert!(element.text.as_ref().unwrap().font.starts_with("bitmap:"));
+        assert!(element.visual.is_some());
+    }
+}
+type Edit = fn(&mut Scene);
+type DecodeError = fn(&serde_json::Value) -> String;
+fn component<'a>(scene: &'a mut Scene, id: u32, name: &str) -> &'a mut serde_json::Value {
+    scene
+        .entities
+        .get_mut(&uid(id))
+        .unwrap()
+        .components
+        .get_mut(name)
+        .unwrap()
+}
+fn font_decode_error(value: &serde_json::Value) -> String {
+    serde_json::from_value::<UiBitmapFont>(value.clone())
+        .unwrap_err()
+        .to_string()
+}
+fn theme_decode_error(value: &serde_json::Value) -> String {
+    serde_json::from_value::<UiTheme>(value.clone())
+        .unwrap_err()
+        .to_string()
+}
+const FONT_BOUNDS: &str =
+    "Bitmap font exceeds name, atlas, metric, glyph, kerning or license bounds";
+const TEXT_BOUNDS: &str = "Bitmap text requires font UUID, scale 1..8, integer spacing and color-only spans; excludes shaping";
+const THEME_BOUNDS: &str = "UI theme requires 1..64 bounded named styles";
+const FONT_FIELDS: &str = "expected one of `name`, `texture`, `size`, `line_height`, `baseline`, `glyphs`, `kerning`, `fallback`, `license`";
+fn tree(message: &str) -> String {
+    format!("ui_layout_tree|/entities|{message}")
+}
+fn invalid(id: u32, name: &str, message: &str) -> String {
+    format!(
+        "invalid_component|/entities/{}/components/{name}|{message}",
+        uid(id)
+    )
+}
+struct Rejection {
+    name: &'static str,
+    edit: Edit,
+    error: String,
+    diagnostics: Vec<String>,
+    /// Entity and component whose decode error must equal the reported message.
+    decoded: Option<(u32, &'static str, DecodeError)>,
+}
+/// Messages are pinned from main before the shared-decode change; the first failing entity is never
+/// the first entity that uses the shared font or theme, so a memo cannot hide a later failure.
+fn rejections() -> Vec<Rejection> {
+    let mut cases = Vec::new();
+    let mut case = |name, edit: Edit, error: String, diagnostics: Vec<String>| {
+        cases.push(Rejection {
+            name,
+            edit,
+            error,
+            diagnostics,
+            decoded: None,
+        });
+    };
+    case(
+        "missing font entity on a second font",
+        |s| component(s, TEXT_TWO, UI_TEXT)["bitmap"]["font"] = json!(uid(MISSING)),
+        "Bitmap font entity missing".into(),
+        vec![tree("Bitmap font entity missing")],
+    );
+    case(
+        "second font fails validate_ui_bitmap_font",
+        |s| {
+            component(s, FONT_TWO, UI_BITMAP_FONT)["kerning"] =
+                json!([{"left":"A","right":"V","adjust":99}])
+        },
+        FONT_BOUNDS.into(),
+        vec![
+            invalid(FONT_TWO, UI_BITMAP_FONT, FONT_BOUNDS),
+            tree(FONT_BOUNDS),
+        ],
+    );
+    case(
+        "second font conflicts on atlas dimensions",
+        |s| {
+            let font = component(s, FONT_TWO, UI_BITMAP_FONT);
+            font["texture"] = json!("a".repeat(64));
+            font["size"] = json!([16, 16]);
+        },
+        "Conflicting bitmap atlas dimensions".into(),
+        vec![tree("Conflicting bitmap atlas dimensions")],
+    );
+    case(
+        "invalid ui text on the second entity sharing a good font",
+        |s| component(s, TEXT_TWO, UI_TEXT)["bitmap"]["scale"] = json!(9),
+        TEXT_BOUNDS.into(),
+        vec![invalid(TEXT_TWO, UI_TEXT, TEXT_BOUNDS), tree(TEXT_BOUNDS)],
+    );
+    case(
+        "theme entity missing on a second theme",
+        |s| component(s, TEXT_THREE, UI_STYLE)["theme"] = json!(uid(MISSING)),
+        "UI theme entity missing".into(),
+        vec![tree("UI theme entity missing")],
+    );
+    case(
+        "second theme fails validate_ui_theme",
+        |s| component(s, THEME_TWO, UI_THEME)["styles"] = json!({}),
+        THEME_BOUNDS.into(),
+        vec![
+            invalid(THEME_TWO, UI_THEME, THEME_BOUNDS),
+            tree(THEME_BOUNDS),
+        ],
+    );
+    case(
+        "named style missing after the theme resolved for an earlier entity",
+        |s| component(s, TEXT_TWO, UI_STYLE)["name"] = json!("absent"),
+        "Named UI style missing from theme".into(),
+        vec![tree("Named UI style missing from theme")],
+    );
+    let unknown_font = format!("unknown field `bogus`, {FONT_FIELDS}");
+    cases.push(Rejection {
+        name: "second font has an unknown field",
+        edit: |s| component(s, FONT_TWO, UI_BITMAP_FONT)["bogus"] = json!(1),
+        diagnostics: vec![
+            invalid(FONT_TWO, UI_BITMAP_FONT, &unknown_font),
+            tree(&unknown_font),
+        ],
+        error: unknown_font,
+        decoded: Some((FONT_TWO, UI_BITMAP_FONT, font_decode_error)),
+    });
+    let wrong_type = "invalid type: string \"tall\", expected u16";
+    cases.push(Rejection {
+        name: "second font has a wrong type",
+        edit: |s| component(s, FONT_TWO, UI_BITMAP_FONT)["line_height"] = json!("tall"),
+        diagnostics: vec![
+            invalid(FONT_TWO, UI_BITMAP_FONT, wrong_type),
+            tree(wrong_type),
+        ],
+        error: wrong_type.into(),
+        decoded: Some((FONT_TWO, UI_BITMAP_FONT, font_decode_error)),
+    });
+    let unknown_theme = "unknown field `bogus`, expected `styles`";
+    cases.push(Rejection {
+        name: "second theme has an unknown field",
+        edit: |s| component(s, THEME_TWO, UI_THEME)["bogus"] = json!(1),
+        diagnostics: vec![
+            invalid(THEME_TWO, UI_THEME, unknown_theme),
+            tree(unknown_theme),
+        ],
+        error: unknown_theme.into(),
+        decoded: Some((THEME_TWO, UI_THEME, theme_decode_error)),
+    });
+    let theme_type = "invalid type: sequence, expected a map";
+    cases.push(Rejection {
+        name: "second theme has a wrong type",
+        edit: |s| component(s, THEME_TWO, UI_THEME)["styles"] = json!([1]),
+        diagnostics: vec![
+            invalid(THEME_TWO, UI_THEME, theme_type),
+            format!(
+                "asset_reference_shape|/entities/{}/components/{UI_THEME}/styles|Declared asset reference requires an object.",
+                uid(THEME_TWO)
+            ),
+            tree(theme_type),
+        ],
+        error: theme_type.into(),
+        decoded: Some((THEME_TWO, UI_THEME, theme_decode_error)),
+    });
+    cases
+}
+#[test]
+fn shared_font_and_theme_rejections_keep_their_text() {
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let registry = builder.model_registry();
+    resolve_ui_layout(&shared_scene(), &request()).unwrap();
+    assert!(shared_scene().validate_with_registry(registry).is_empty());
+    for case in rejections() {
+        let mut s = shared_scene();
+        (case.edit)(&mut s);
+        let error = resolve_ui_layout(&s, &request()).unwrap_err();
+        assert_eq!(error, case.error, "{}", case.name);
+        let diagnostics: Vec<String> = s
+            .validate_with_registry(registry)
+            .into_iter()
+            .map(|d| format!("{}|{}|{}", d.code, d.path, d.message))
+            .collect();
+        assert_eq!(diagnostics, case.diagnostics, "{}", case.name);
+        if let Some((id, name, decode)) = case.decoded {
+            assert_eq!(
+                error,
+                decode(&s.entities[&uid(id)].components[name]),
+                "{}",
+                case.name
+            );
+        }
+    }
+}

@@ -225,6 +225,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_platform" => self.project.platform(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_audio" => self.project.audio(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -386,12 +390,17 @@ impl McpAdapter {
                     .as_object_mut()
                     .expect("MCP arguments are an object")
                     .remove("output");
-                self.project.export_with_options(
-                    &text("path")?,
-                    &self.web,
-                    &output,
-                    serde_json::from_value(options).map_err(crate::serialization_error)?,
-                )
+                let mut options: crate::export::ExportOptions =
+                    serde_json::from_value(options).map_err(crate::serialization_error)?;
+                if let Some(icon) = &options.icon {
+                    options.icon = Some(confined_path(
+                        self.project.root(),
+                        &icon.to_string_lossy(),
+                        false,
+                    )?);
+                }
+                self.project
+                    .export_with_options(&text("path")?, &self.web, &output, options)
             }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }
@@ -510,6 +519,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_progress",
             "Inspect a durable progress save, preview guarded schema migrations, capture isolated play, or verify fresh-entry reconstruction. Requires a fresh selected build; never builds, writes saves or changes a live game.",
             json!({"request":crate::progress::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_platform",
+            "Platform-services agent surface: catalog (contract, manifest, bindings per target, provider support, packaging), schema (paged contract schemas), inspect (platform tables of a restored world), validate_event, bindings_template, journal (read a host journal, compare with a save) and simulate (mock device faults in memory). Requires a fresh selected build and an application that installs engine_platform; never builds. Only simulate runs, and it runs in memory and writes nothing.",
+            json!({"request":crate::platform::request_schema()}),
             vec!["request"],
             true,
         ),

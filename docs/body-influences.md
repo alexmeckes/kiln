@@ -98,7 +98,7 @@ this API does not expand checked callbacks' structural or mutable authority.
 ## Repeatable verification
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test body_influences
+CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test it -- body_influences::
 node crates/engine_runtime/examples/verify_body_influences.mjs test-results/body-influences-NEW
 ```
 

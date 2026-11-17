@@ -149,9 +149,16 @@ native/Wasm comparison. The broad workspace checks remain:
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked -j2
+cargo test --workspace --lib --bins --tests --locked -j2
+cargo test --workspace --doc --locked -j2
+cargo check --workspace --examples --locked -j2
 cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 ```
+
+Plain `cargo test --workspace` also links every example, which is tens of GB of
+target; CI keeps it on fresh runners. Each crate's integration tests build as the
+binary `it`, one module per file: run one with `--test it -- <file>::`. Files named
+as other `[[test]]`s in a crate's `Cargo.toml` stay separate binaries.
 
 | Change                                 | Additional verification route                                                                                  |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |

@@ -103,7 +103,7 @@ older exact checkpoints are not migrated automatically.
 Run the existing small floor-and-box fixture with a fresh output directory:
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test physics_material
+CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test it -- physics_material::
 node crates/engine_runtime/examples/verify_physics_material.mjs test-results/material-NEW
 ```
 

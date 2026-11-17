@@ -34,9 +34,37 @@ pub(super) fn ui_viewport(
         size: [width, height],
     }))
 }
+/// The window rectangle minus `[left, top, right, bottom]` insets, never inverted.
+#[cfg(any(feature = "mobile", test))]
+pub(super) fn rect_minus_insets(width: i32, height: i32, insets: [i32; 4]) -> [i32; 4] {
+    let left = insets[0].clamp(0, width);
+    let top = insets[1].clamp(0, height);
+    [
+        left,
+        top,
+        (width - insets[2].max(0)).max(left),
+        (height - insets[3].max(0)).max(top),
+    ]
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn insets_shrink_the_window_rectangle_without_inverting_it() {
+        assert_eq!(
+            rect_minus_insets(1080, 2400, [0, 118, 0, 63]),
+            [0, 118, 1080, 2337]
+        );
+        assert_eq!(
+            rect_minus_insets(2400, 1080, [126, 0, 63, 0]),
+            [126, 0, 2337, 1080]
+        );
+        assert_eq!(rect_minus_insets(100, 100, [-5, 0, 0, 0]), [0, 0, 100, 100]);
+        assert_eq!(
+            rect_minus_insets(100, 100, [90, 90, 90, 90]),
+            [90, 90, 90, 90]
+        );
+    }
     #[test]
     fn visible_content_excludes_system_bars_and_handles_empty_resizes() {
         assert_eq!(

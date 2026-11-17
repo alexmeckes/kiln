@@ -61,6 +61,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
                     | Command::Feedback { .. }
                     | Command::Profile { .. }
                     | Command::Verify(_)
+                    | Command::VerifyPackage { .. }
             );
             protocol_stdout = matches!(&cli.command, Command::Mcp { .. });
             execute_with_application(cli, factory)
@@ -137,6 +138,7 @@ pub(crate) fn execute_with_application(
         Command::UiBitmapFont(_)
             | Command::ChangeJobWorker { .. }
             | Command::Verify(_)
+            | Command::VerifyPackage { .. }
             | Command::TestSuite { .. }
             | Command::Feedback { .. }
             | Command::NativeAuthoring { .. }
@@ -206,6 +208,7 @@ mod tests {
                 timeout_ms: Some(1000),
                 batch: false,
                 captures: None,
+                validation: None,
             },
         };
         assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());

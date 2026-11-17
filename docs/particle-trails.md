@@ -88,7 +88,7 @@ textures participate in declared assets and both texture discovery helpers.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test particle_trails --test trails --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- particle_trails:: trails::
 node crates/engine_features/examples/verify_particles.mjs
 cargo test -p engine_render --features native --lib --locked -j2
 ```

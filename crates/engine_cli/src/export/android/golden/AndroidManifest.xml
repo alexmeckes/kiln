@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
+    <application
+        android:label="Mobile Fixture"
+        android:hasCode="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/engine_backup_rules"
+        android:dataExtractionRules="@xml/engine_data_extraction_rules"
+        android:appCategory="game"
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/Theme.Engine.Starting">
+        <!-- D1: development diagnostics (mobile-report.json) exist only on the lab channel (EI-011). -->
+        <meta-data android:name="engine.dev_diagnostics" android:value="true" />
+        <!-- F4: Export save shares the copied saves from cache/engine-export/ (MH-07). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.engine.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/engine_file_paths" />
+        </provider>
+        <activity
+            android:name="engine.host.EngineActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender"
+            android:resizeableActivity="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

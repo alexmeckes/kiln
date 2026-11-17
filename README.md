@@ -239,16 +239,22 @@ bundled scene-only project:
 target/debug/engine play --project . --scene examples/physics.scene.json
 ```
 
-The launcher reuses release export and its application/asset validation. A first
-launch or source change may compile release artifacts and the native player;
-export preparation also builds the project's Wasm payload. Warm launches reuse
-existing compiler caches, and the selected development preview stays selected.
-One generated package lives at `.engine/play/native/package` and is replaced on
+Native play builds only what the window runs: the game's native worker and the
+native player, with export's application and asset validation. It compiles no
+Wasm, runs no bindgen and publishes no build, so a first launch or source change
+costs the two native compiles. `--profile release` (the default) plays what
+ships: the same optimisation and release identity as `engine export`, and saves
+that match an exported release app with the same app ID. `--profile dev` is for
+iteration: it reuses the dev cache that `engine build --profile dev`, `engine dev`
+and `engine feedback` keep warm, compiles unoptimised, and defaults to the app ID
+`<release default>.dev` because dev and release saves are not interchangeable.
+Warm launches of either profile compile nothing, and the selected development
+preview stays selected. One generated package lives at `.engine/play/native/package` and is replaced on
 relaunch; concurrent native play sessions for the same project are rejected.
 Saves live outside that package. The default development app ID derives from the
 project's absolute path: use `--app-id com.example.mygame` for a stable identity
-across moves or to match an exported app. `--data-dir PATH` isolates test saves.
-See [native player bounds](docs/native-player.md). The convenience native launcher
+across moves or to match an exported app. `--data-dir PATH` isolates test saves; a relative path (including `..`) resolves against the current directory before the build.
+`--profile` applies only to native play. See [native player bounds](docs/native-player.md). The convenience native launcher
 currently targets macOS; Windows retains the existing native export/open route.
 
 To use the standalone browser player instead (also available on Linux):

@@ -36,7 +36,13 @@ enum Operation {
         alpha: f64,
         #[serde(default)]
         observe_entities: Vec<String>,
+        /// Device scale for the UI (1 = today's pixels); the UI lays out in `size / ui_scale` points.
+        #[serde(default = "one_f32")]
+        ui_scale: f32,
     },
+}
+fn one_f32() -> f32 {
+    1.
 }
 fn fresh_output(path: &Path) -> Result<PathBuf> {
     let name = path
@@ -86,7 +92,11 @@ fn parse_script(bytes: &[u8]) -> Result<Vec<Operation>> {
                 camera,
                 alpha,
                 observe_entities,
+                ui_scale,
             } => {
+                if !(0.5..=8.).contains(ui_scale) {
+                    return Err("Capture UI scale requires 0.5..8".into());
+                }
                 if *width == 0
                     || *height == 0
                     || *width > MAX_CAPTURE_SIDE
@@ -194,6 +204,7 @@ pub(super) fn run(
                 camera,
                 alpha,
                 observe_entities,
+                ui_scale,
             } => {
                 admitted(&runtime)?;
                 let before_hash = engine_core::canonical_hash(&runtime.observation()?)?;
@@ -205,6 +216,7 @@ pub(super) fn run(
                         alpha,
                         camera,
                         observe_entities,
+                        ui_scale,
                     },
                     &history,
                 )?;

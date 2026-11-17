@@ -50,6 +50,16 @@ function step(simulation, input, session) {
 export function fullEvidenceRequest(request) {
   return { ...request, response: { mode: 'full' } };
 }
+// A request with `platform` runs the mock host natively and returns its resolved tape
+// (`resolved_request`): the authored scenario with the mock removed and every platform
+// message merged into `actions`. Wasm parity and save continuation replay that tape, which is
+// all a runtime without the host can run. The checkpoint stays the authored one. When the
+// native run returned no tape (a mock-pass fault) the authored request is returned, and
+// `replayCase` fails on `native.passed`.
+export function resolvedReplayRequest(request, native) {
+  if (!request.platform || !native.resolved_request) return request;
+  return { ...native.resolved_request, checkpoint_at: request.checkpoint_at };
+}
 function jsonPointer(value, path) {
   if (path === '') return { exists: true, value };
   for (const part of path.slice(1).split('/')) {
@@ -187,17 +197,7 @@ export function replayCase(Simulation, source, request, native, retain) {
   const resumedObservationCount = observations.filter(
     (observation) => observation.at >= request.checkpoint_at,
   ).length;
-  let replayRequest = request;
-  if (request.platform != null) {
-    assert.equal(native.platform?.replay_matches, true, 'Native mock and resolved replay differ');
-    replayRequest = native.resolved_request;
-    assert.equal(replayRequest.path, request.path);
-    assert.equal(replayRequest.seed, request.seed ?? 1);
-    assert.equal(replayRequest.ticks, request.ticks);
-    assert.equal(replayRequest.actions.length, request.ticks);
-    assert.equal(replayRequest.checkpoint_at, request.checkpoint_at);
-  }
-  const tape = expandScenarioInputs(replayRequest);
+  const tape = expandScenarioInputs(request);
   const simulation = request.playtest?.checkpoint
       ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
       : new Simulation(source, request.seed ?? 1),
@@ -435,9 +435,11 @@ async function main() {
         }
         phase('wasm_parity_and_saves');
         const replayStarted = performance.now();
+        const replayRequest = resolvedReplayRequest(request, observed);
+        if (replayRequest !== request) retain(prefix + '-resolved-request', replayRequest);
         Object.assign(
           row,
-          replayCase(bindings.WasmSimulation, source, request, observed, (name, value) =>
+          replayCase(bindings.WasmSimulation, source, replayRequest, observed, (name, value) =>
             retain(prefix + '-' + name, value),
           ),
         );

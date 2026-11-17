@@ -42,7 +42,7 @@ Use `ui.offset` for layout-owned elements; do not animate their solved rectangle
 The modal does not pause gameplay clocks. Workshop deliberately lets its cooldown
 continue and separately blocks its own aim/launch/Focus policy while the guide is
 open. Hosts also suppress physical gameplay input under a modal. While running,
-Escape is consumed; an explicit Close action owns dismissal. The native host
+Escape is consumed and pulses the modal's `back_action` if it has one ([UI focus](ui-focus.md#shared-routing)); the game's action owns dismissal. The native host
 reserves Escape to resume a paused game, including a load with an open modal,
 without dismissing that modal.
 

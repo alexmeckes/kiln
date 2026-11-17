@@ -1459,6 +1459,26 @@ impl SceneRenderer {
             .upload(&self.device, &self.queue, [width, height], rgba)
     }
 
+    /// Replace a rectangle of the uploaded overlay texture (straight-alpha sRGB RGBA8). Rejected
+    /// before any device call when the region is not inside the texture.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_ui_overlay_region(
+        &mut self,
+        origin: [u32; 2],
+        size: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<(), RenderError> {
+        self.ui_overlay
+            .upload_region(&self.queue, origin, size, rgba)
+    }
+
+    /// Draw the overlay texture with its top-left at `origin_px` (surface pixels) and every
+    /// texel as a `scale` x `scale` block, clipped to the surface. Kept until the overlay is cleared.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_ui_overlay_placement(&mut self, origin_px: [u32; 2], scale: u32) {
+        self.ui_overlay.set_placement(origin_px, scale);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     /// Device-only sampling policy. Hosts select nearest for bitmap-containing
     /// frames; the default remains linear for legacy vector/text UI.

@@ -120,8 +120,9 @@ physics receipt: that would replace already-consumed intent.
 ## Verification
 
 ```sh
-cargo test -p engine_physics --test character_environment --test root_motion_character --test character_motion --lib --locked
-cargo test -p engine_features --test animation_modifiers --test advanced_animation --test ik --test dormancy --locked
+cargo test -p engine_physics --test it --locked -- character_environment:: root_motion_character:: character_motion::
+cargo test -p engine_physics --lib --locked
+cargo test -p engine_features --test it --locked -- animation_modifiers:: advanced_animation:: ik:: dormancy::
 node scripts/check-character-environment.mjs test-results/NEW-CONTACT-PROOF
 ```
 

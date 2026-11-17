@@ -122,6 +122,7 @@
         "engine_model",
         "engine_physics",
         "engine_physics2d",
+        "engine_platform",
         "engine_platform_host",
         "engine_runtime"
       ],
@@ -137,6 +138,8 @@
         "engine_core",
         "engine_features",
         "engine_model",
+        "engine_platform",
+        "engine_platform_host",
         "engine_render",
         "engine_runtime"
       ],

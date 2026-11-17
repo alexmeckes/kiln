@@ -68,7 +68,7 @@ physics collider limit. Overflowing declarations/queues fail explicitly; only
 memory retention uses the documented ranked selection. These are work bounds,
 not a measured frame-time guarantee. No GPU/browser/device implementation is added.
 
-Verification: `cargo test -p engine_features --test perception --locked`, physics
+Verification: `cargo test -p engine_features --test it --locked -- perception::`, physics
 `--example perception3d` and physics2d `--example perception2d`, and
 `node scripts/check-perception.mjs test-results/NEW-PROOF`. The helper reuses SDK
 native/release-Wasm caches and compares exact complete snapshots/checkpoints.

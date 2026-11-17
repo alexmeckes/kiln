@@ -643,7 +643,19 @@ try {
   host.nodes.get('button').emit('click');
   assert.deepEqual(host.input(modalSimulation, { actions: { move: 1 } }).actions, {});
   assert.equal(canvas.emit('pointerdown', { button: 0 }).defaultPrevented, true);
+  assert.deepEqual(host.pulses, {});
   window.emit('keydown', { code: 'Escape' });
+  assert.deepEqual(host.pulses, {}, 'A modal without back_action pulses nothing');
+  scene.entities.outer = {
+    label: 'outer',
+    components: { 'engine.ui_focus_scope@1': { modal: true, back_action: 'back' } },
+  };
+  window.emit('keydown', { code: 'Escape', repeat: true });
+  assert.deepEqual(host.pulses, {}, 'A repeated Escape does not pulse back_action');
+  window.emit('keydown', { code: 'Escape' });
+  assert.deepEqual(host.pulses, { back: 1 }, 'Modal Escape pulses back_action once');
+  delete scene.entities.outer;
+  host.pulses = {};
   assert.equal(host.uiState().focused, 'child', 'Escape retains modal focus');
   modal = 'inner';
   allowed = ['hold'];

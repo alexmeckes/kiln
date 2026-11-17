@@ -1,0 +1,12 @@
+[package]
+name = "game"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+engine_core = { path = "@ENGINE@/crates/engine_core" }
+engine_model = { path = "@ENGINE@/crates/engine_model" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+bevy_ecs = { version = "=0.19.1", default-features = false, features = ["std"] }

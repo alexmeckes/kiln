@@ -9,7 +9,7 @@ use crate::{AppInfo, HostConfig, HostFact, HostMode, LaunchInfo, LoggedRequest, 
 use engine_core::progress::ProgressSave;
 use engine_core::{Checkpoint, Engine, InputMessage, InputState};
 use engine_platform::durable::DurableView;
-use engine_platform::state::{Desired, Inbox, PlatformState, Requests};
+use engine_platform::state::PlatformState;
 use engine_platform::wire::{ClockSample, DeviceClass, HostEnvironment};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,10 +22,13 @@ pub fn host_ms_of_tick(tick: u64) -> u64 {
 }
 
 /// The grants a world's history holds, for the harness's oracles: reward `(instance, seq)`
-/// pairs and the number of times each transaction id was granted.
+/// pairs, the `(session, request)` of each show a granted reward named, and the number of
+/// times each transaction id was granted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     pub rewards: BTreeSet<(Uuid, u64)>,
+    /// EI-442: one ad show is granted at most once per timeline (J1).
+    pub reward_shows: BTreeSet<(Uuid, u64)>,
     pub transactions: BTreeMap<String, u32>,
 }
 
@@ -36,11 +39,6 @@ pub struct SavedProgress {
     /// Newer saves have higher numbers.
     pub generation: u64,
     pub lineage: Lineage,
-    /// The view of a save whose write completed but whose commit the process never reported
-    /// (killed in between). The slot is restorable all the same, so the shell reports the
-    /// commit with this view when it restores from it; until then the journal does not know
-    /// the slot and would compact past its mark (J5).
-    pub unreported_commit: Option<DurableView>,
 }
 /// An exact checkpoint and the build that wrote it.
 #[derive(Clone)]
@@ -49,6 +47,8 @@ pub struct SavedExact {
     pub build: usize,
     pub generation: u64,
     pub lineage: Lineage,
+    /// The durable view of the checkpointed world, for the J5 oracle's exact-slot bound.
+    pub view: Option<DurableView>,
 }
 
 /// Everything a device keeps when a process dies: the journal file, up to four progress
@@ -239,19 +239,6 @@ impl MockHost {
         }
     }
 
-    /// Start a fresh scenario on a device with no previous exit or notification.
-    pub fn attach_cold(&mut self, engine: &Engine) -> Result<(), MockError> {
-        self.attach(
-            engine,
-            LaunchInfo {
-                cold: true,
-                from_notification: None,
-                previous_exit: engine_platform::wire::PreviousExit::Unknown,
-                adopted_cloud: false,
-            },
-        )
-    }
-
     /// Attach a session to `engine`: the clock and environment facts, then the driver's
     /// attach.
     pub fn attach(&mut self, engine: &Engine, launch: LaunchInfo) -> Result<(), MockError> {
@@ -422,44 +409,6 @@ pub struct DriveReport {
     pub effects: Vec<(u64, Value)>,
     /// Receipts the world pushed, in order.
     pub receipts_seen: Vec<Value>,
-}
-
-/// Sparse post-step observations for scenario evidence. An inbox drained during
-/// gameplay still advances its serial. Only changed sections are copied or encoded.
-#[derive(Default)]
-pub struct BoundaryHistory {
-    requests: Requests,
-    desired: Desired,
-    inbox: Inbox,
-}
-
-impl BoundaryHistory {
-    pub fn changes(&mut self, engine: &Engine) -> serde_json::Map<String, Value> {
-        let mut changes = serde_json::Map::new();
-        if let Some(state) = engine.world().resource::<PlatformState>() {
-            record_change(
-                &mut changes,
-                "requests",
-                &state.requests,
-                &mut self.requests,
-            );
-            record_change(&mut changes, "desired", &state.desired, &mut self.desired);
-            record_change(&mut changes, "inbox", &state.inbox, &mut self.inbox);
-        }
-        changes
-    }
-}
-
-fn record_change<T: Clone + PartialEq + serde::Serialize>(
-    changes: &mut serde_json::Map<String, Value>,
-    name: &str,
-    current: &T,
-    previous: &mut T,
-) {
-    if current != previous {
-        changes.insert(name.to_owned(), serde_json::json!(current));
-        previous.clone_from(current);
-    }
 }
 
 fn new_receipts(engine: &Engine, report: &mut DriveReport) {

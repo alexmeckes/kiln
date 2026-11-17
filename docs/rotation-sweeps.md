@@ -121,7 +121,7 @@ simulation/catalog compatibility requirements.
 ## Repeatable verification
 
 ```sh
-cargo test --locked -p engine_runtime --test rotation_sweep --test relative_motion
+cargo test --locked -p engine_runtime --test it -- rotation_sweep:: relative_motion::
 node crates/engine_runtime/examples/verify_rotation_sweep.mjs test-results/rotation-sweep-proof
 ```
 

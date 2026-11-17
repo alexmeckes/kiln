@@ -1,0 +1,13 @@
+format = "engine.module@1"
+id = "core.router"
+version = 1
+# "ios" joins with the iOS chain (January).
+hosts = ["android"]
+channels = ["lab", "panel", "internal", "store"]
+services = []
+
+[disclosures]
+data_types = []
+
+[licenses]
+notices = []

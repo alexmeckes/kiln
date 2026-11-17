@@ -138,10 +138,10 @@ skin validity are checked before GPU admission, independently of visibility.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test skeletal2d --locked
+cargo test -p engine_features --test it --locked -- skeletal2d::
 cargo test -p engine_render --lib --locked
 cargo test -p engine_web --lib --locked
-cargo test -p engine_cli --test sprites --locked
+cargo test -p engine_cli --test it --locked -- sprites::
 node scripts/check-skeletal2d.mjs test-results/NEW-SKELETAL-PROOF
 node scripts/check-skeletal2d-browser.mjs --output test-results/NEW-SKELETAL-BROWSER --fixture test-results/NEW-SKELETAL-PROOF/engine_features-skeletal2d/native.json
 ```
