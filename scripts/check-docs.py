@@ -99,7 +99,11 @@ def handbook(root):
             "web/AGENTS.md", "crates/engine_cli/AGENTS.md",
         )
     ]
-    return sorted(set(entries + list((root / "docs").rglob("*.md"))))
+    guides = (root / "docs").rglob("*.md")
+    # Reference games are entry points linked from the README. Look only at
+    # authored project roots so generated builds and exports stay outside the scan.
+    example_readmes = (root / "examples").glob("*/README.md")
+    return sorted({*entries, *guides, *example_readmes})
 
 
 def check(root, documents):
@@ -139,6 +143,13 @@ def check(root, documents):
 def self_test():
     with tempfile.TemporaryDirectory(prefix="engine-doc-links-") as temporary:
         root = Path(temporary)
+        example = root / "examples" / "demo" / "README.md"
+        generated = example.parent / ".engine" / "export" / "README.md"
+        generated.parent.mkdir(parents=True)
+        example.touch()
+        generated.touch()
+        documents = handbook(root)
+        assert example in documents and generated not in documents
         (root / "other page.md").write_text("# API `Thing<T>`\n\n## Repeat\n\n## Repeat\n\n<a id='explicit'></a>\n", encoding="utf-8")
         source = root / "README.md"
         source.write_text("""# Start

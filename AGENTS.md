@@ -156,9 +156,10 @@ cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 ```
 
 Plain `cargo test --workspace` also links every example, which is tens of GB of
-target; CI keeps it on fresh runners. Each crate's integration tests build as the
-binary `it`, one module per file: run one with `--test it -- <file>::`. Files named
-as other `[[test]]`s in a crate's `Cargo.toml` stay separate binaries.
+target; CI keeps it on fresh runners. Crates with `tests/it.rs` collect modules into the `it`
+binary. Run a module with `--test it -- module_name::`. Other declared or
+auto-discovered integration targets run with `--test target_name`. For example,
+`engine_core` exposes `presentation_math` directly.
 
 | Change                                 | Additional verification route                                                                                  |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |

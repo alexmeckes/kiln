@@ -1,5 +1,6 @@
 //! Read-only aggregation of existing validators. Missing/stale custom builds
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
+mod native;
 mod platform;
 mod prerequisites;
 mod report;
@@ -159,101 +160,13 @@ impl Project {
                 report.passed_stage("assets");
             }
             if request.native() {
-                let source = crate::wire_value(&loaded.model)?;
-                for d in engine_desktop::capabilities::scene_diagnostics_for_target(
+                native::check(
                     &loaded.model,
+                    relative,
                     request.mobile(),
-                ) {
-                    report.finding(
-                        "target",
-                        Some(relative),
-                        &d.code,
-                        &d.path,
-                        &d.message,
-                        json!({"expected":"native-supported authored content","actual":source.pointer(&d.path)}),
-                    );
-                }
-                let registry = crate::asset_references::application_registry()?;
-                let mut audio = BTreeMap::new();
-                for resolved in crate::asset_references::scene_references(&registry, &loaded.model)?
-                {
-                    if resolved.reference.kind.as_str() != "audio" {
-                        continue;
-                    }
-                    let id = &resolved.reference.asset_id;
-                    let Ok(bytes) = asset_bytes(id) else {
-                        continue;
-                    };
-                    let supported =
-                        engine_desktop::capabilities::audio_metadata(&bytes, request.mobile());
-                    if let Err(message) = supported {
-                        let details = crate::asset_references::reference_details(&resolved);
-                        report.finding(
-                            "target",
-                            Some(relative),
-                            "native_audio_stream",
-                            details["path"].as_str().unwrap_or(""),
-                            &message,
-                            details.clone(),
-                        );
-                    } else if !audio.contains_key(id) {
-                        let metadata = supported;
-                        match metadata {
-                            Ok(info) => {
-                                if info.codec == "stream" {
-                                    report.observations.insert("native_audio_stream_capacity".into(), json!({
-                                        "admission":"dynamic per live logical, callback and candidate windows",
-                                        "max_pcm_bytes":engine_desktop::capabilities::MAX_NATIVE_AUDIO_BYTES,
-                                        "static_residency_guarantee":false
-                                    }));
-                                }
-                                audio.insert(id.clone(), info);
-                            }
-                            Err(error) => {
-                                let details = crate::asset_references::reference_details(&resolved);
-                                report.finding(
-                                    "target",
-                                    Some(relative),
-                                    "native_audio_metadata",
-                                    details["path"].as_str().unwrap_or(""),
-                                    &error,
-                                    details.clone(),
-                                );
-                            }
-                        }
-                    }
-                }
-                for diagnostic in
-                    engine_desktop::capabilities::audio_scene_diagnostics(&loaded.model, &audio)
-                {
-                    let actual = if diagnostic.code == "native_audio_residency" {
-                        json!({"assets":audio.len(),"reserved_bytes":audio.values().map(|info| info.decoded_bytes).sum::<u64>()})
-                    } else {
-                        source
-                            .pointer(&diagnostic.path)
-                            .cloned()
-                            .unwrap_or(Value::Null)
-                    };
-                    report.finding("target", Some(relative), &diagnostic.code, &diagnostic.path, &diagnostic.message,
-                        json!({"expected":"native audio duration and residency bounds","actual":actual}));
-                }
-                report.passed_stage("target");
-            }
-            if request.mobile()
-                && loaded
-                    .model
-                    .entities
-                    .values()
-                    .any(|entity| entity.components.contains_key(engine_features::WORLD))
-            {
-                report.finding(
-                    "target",
-                    Some(relative),
-                    "mobile_world_unsupported",
-                    "",
-                    "Initial mobile hosts support single scenes, not world sessions",
-                    json!({"expected":"single scene","actual":"world"}),
-                );
+                    asset_bytes,
+                    report,
+                )?;
             }
         }
         if !request.native() {
