@@ -19,6 +19,7 @@ import time
 
 from verify_resume import Receipts, ResumeError, atomic_json, run_lock
 from verification_sources import EXCLUDED, Failure, inventory, require_same
+from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES
 
 ROOT = Path(__file__).resolve().parent.parent
 HEARTBEAT_SECONDS = 15
@@ -99,6 +100,27 @@ def ui_failure_causes(cases):
             yield cause
 
 
+def parity_failure_cause(diagnostic):
+    """Accept only bounded typed mismatch context from a child report."""
+    if not isinstance(diagnostic, dict) or diagnostic.get("code") != "exact_snapshot_mismatch":
+        return None
+    cause = {"code": "exact_snapshot_mismatch"}
+    for field, limit in (("comparison", 128), ("path", 1024), ("scenario", 1024), ("stage", 128)):
+        value = diagnostic.get(field)
+        if not isinstance(value, str):
+            return None
+        cause[field] = value[:limit]
+        cause[field + "_truncated"] = len(value) > limit or diagnostic.get(field + "_truncated") is True
+    for field in ("expected", "actual"):
+        preview = checked_preview(diagnostic.get(field))
+        if preview is None:
+            return None
+        cause[field] = preview
+    cause["message"] = f'{cause["comparison"]}: exact snapshot mismatch at {cause["path"] or "<root>"}'
+    cause["message_truncated"] = cause["comparison_truncated"] or cause["path_truncated"]
+    return cause
+
+
 def child_failure(report_path, stderr_path):
     """Surface a bounded cause without requiring agents to chase nested logs.
 
@@ -116,10 +138,27 @@ def child_failure(report_path, stderr_path):
             if not isinstance(report, dict):
                 raise ValueError("Report is not an object")
             details["stage_report_status"] = "read"
+            diagnostic = report.get("diagnostic")
+            parity_cause = parity_failure_cause(diagnostic)
+            if isinstance(diagnostic, dict) and diagnostic.get("code") == "playtest_divergence":
+                parity_cause = checked_scenario_cause(diagnostic)
+            if parity_cause:
+                details["causes"].append(parity_cause)
+            native_causes = report.get("diagnostics")
+            if isinstance(native_causes, list):
+                for diagnostic in native_causes[:MAX_CAUSES]:
+                    cause = checked_scenario_cause(diagnostic)
+                    if cause:
+                        if len(details["causes"]) == MAX_CAUSES:
+                            details["causes_truncated"] = True
+                            break
+                        details["causes"].append(cause)
+                if len(native_causes) > MAX_CAUSES or report.get("diagnostics_truncated") is True:
+                    details["causes_truncated"] = True
             error = report.get("error")
             # Browser checks retain a string; native checks retain a typed error.
             message = error.get("message") if isinstance(error, dict) else error
-            if isinstance(message, str) and message:
+            if not details["causes"] and isinstance(message, str) and message:
                 cause = {"code": str(error.get("code", "child_check_failed"))[:128]
                          if isinstance(error, dict) else "child_check_failed",
                          "message": message[:2000], "message_truncated": len(message) > 2000}
@@ -156,6 +195,7 @@ def child_failure(report_path, stderr_path):
 class Runner:
     def __init__(self, args):
         self.args = args
+        self.declared_scenarios = set()
         self.stage = "preflight"
         self.receipts = None
         self.fixture_ownership_admitted = False
@@ -326,6 +366,35 @@ class Runner:
             if release.get("build_id") != release_id or release.get("stale") is not False:
                 raise Failure("release_changed", "Exported release is no longer the current retained release")
 
+    def failure_remediation(self, evidence):
+        default = {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."}
+        if self.stage != "native-feedback":
+            return default
+        reruns = []
+        seen = set()
+        for cause in evidence.get("causes", []):
+            scenario = cause.get("scenario")
+            if (not isinstance(scenario, str) or Path(scenario).is_absolute() or cause.get("scenario_truncated")
+                    or scenario not in self.declared_scenarios or scenario in seen):
+                continue
+            # Discovery admits canonical project-relative paths. Recheck the file
+            # before suggesting it: the source tree may have changed since discovery.
+            path = self.args.project / scenario
+            try:
+                if (not path.is_relative_to(self.args.project) or path.resolve(strict=True) != path
+                        or not path.is_file()):
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            seen.add(scenario)
+            reruns.append({"scenario": scenario, "command": [
+                str(self.args.engine), "feedback", "--project", str(self.args.project),
+                "--request", str(path), "--timeout-ms", str(min(self.args.timeout * 1000, 120000))]})
+        if not reruns:
+            return default
+        return {"summary": "After editing, run the affected native scenarios. Run verify again for complete coverage.",
+                "reruns": reruns}
+
     def record_failure(self, evidence):
         if self.stage == "native-feedback":
             self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
@@ -347,9 +416,9 @@ class Runner:
             "message": evidence["message"], "expected": "Completed passing evidence for the selected target",
             "actual": "Verification stopped; later stages remain unverified",
             "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", []),
-                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code")
+                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code", "causes_truncated")
                            if key in evidence}},
-            "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
+            "remediation": self.failure_remediation(evidence),
         })
 
     def finish_owned_fixture(self):
@@ -392,6 +461,7 @@ class Runner:
             raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
         self.report["suite_id"] = suite["suite_id"]
         self.report["scenario_count"] = suite["case_count"]
+        self.declared_scenarios = {case["path"] for case in suite["cases"]}
         native_sources = inventory(args.project)
         native_output = args.output / "native-feedback"
         self.report["native_feedback_report"] = str(native_output / "report.json")

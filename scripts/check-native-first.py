@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('native_gate', Path(__file__).with_name('verify-native-feedback.py'))
 gate = importlib.util.module_from_spec(spec)
@@ -13,6 +14,190 @@ spec.loader.exec_module(gate)
 
 
 class NativeGateTests(unittest.TestCase):
+    def failed_case(self, result, *, error=None, checkpoint=None):
+        row = {'id': '0', 'outcome': 'failed', 'result': result}
+        if error is not None:
+            row['error'] = error
+        group = [{'id': '0', 'scenario': {'checkpoint_at': checkpoint}}]
+        value = {'scope': 'native_feedback_batch', 'acceptance': False, 'passed': False,
+                 'case_count': 1, 'cases': [row]}
+        with self.assertRaises(gate.InvalidFeedback) as caught:
+            gate.check_result(value, group, {'0': 'tests/reward.json'})
+        return caught.exception
+
+    def assertion(self, **changes):
+        return {'path': '/resources/wallet/coins', 'op': 'eq', 'expected': 1,
+                'actual': 0, 'actual_exists': True, 'passed': False, **changes}
+
+    def test_exact_replay_fault_preserves_boundary_tick_and_hashes(self):
+        fault = {'code': 'playtest_divergence', 'input_boundary': 9, 'tick': 3,
+                 'expected': 'A' * 64, 'actual': 'b' * 64}
+        error = self.failed_case({'passed': False, 'fault': fault, 'assertions': [self.assertion()]})
+        cause, = error.diagnostics
+        self.assertEqual(cause['runtime'], 'native')
+        self.assertEqual({k: cause[k] for k in fault}, fault)
+        for invalid in [{'tick': True}, {'input_boundary': 3601}, {'expected': 'bad'}, {'actual': fault['expected']}]:
+            error = self.failed_case({'passed': False, 'fault': {**fault, **invalid}})
+            self.assertEqual(error.diagnostics[0]['code'], 'scenario_runtime_fault')
+
+    def ui_observation(self, **changes):
+        return {'index': 4, 'at': 12, 'tick': 3, 'passed': False,
+                'layout': {'viewport': [390, 844], 'elements': {'large': 'x' * 300000}},
+                'assertions': [self.assertion(path='/elements/button/text/plain_text',
+                                               expected='Ready', actual='Wait')], **changes}
+
+    def test_live_ui_keeps_observation_address_and_paused_boundary(self):
+        rows = [self.ui_observation(), self.ui_observation(index=1, at=15)]
+        error = self.failed_case({'passed': False, 'assertions': [], 'ui_observations': rows})
+        self.assertEqual(len(error.diagnostics), 2)
+        for cause, index, boundary in zip(error.diagnostics, [4, 1], [12, 15]):
+            self.assertEqual(cause['code'], 'scenario_ui_assertion_failed')
+            self.assertEqual(cause['observation_index'], index)
+            self.assertEqual(cause['input_boundary'], boundary)
+            self.assertEqual(cause['tick'], 3)
+            self.assertEqual(cause['viewport'], [390, 844])
+            self.assertEqual(cause['run'], 'original')
+            self.assertEqual(cause['path'], '/elements/button/text/plain_text')
+            self.assertEqual(cause['expected']['value'], 'Ready')
+            self.assertEqual(cause['actual']['value'], 'Wait')
+            self.assertNotIn('layout', cause)
+        self.assertLess(len(json.dumps(error.diagnostics)), 3000)
+
+    def test_restored_ui_failure_is_distinct_from_original(self):
+        error = self.failed_case({'passed': False, 'assertions': [],
+            'ui_observations': [self.ui_observation(passed=True, assertions=[])],
+            'continuation': {'passed': False, 'restored_ui_observations': [self.ui_observation()],
+                             'ui_observations_match': False}}, checkpoint=12)
+        cause = error.diagnostics[0]
+        self.assertEqual(cause['code'], 'scenario_ui_assertion_failed')
+        self.assertEqual(cause['run'], 'restored')
+        self.assertEqual(cause['input_boundary'], 12)
+        self.assertEqual([c['code'] for c in error.diagnostics[1:]],
+                         ['scenario_ui_continuation_mismatch', 'scenario_continuation_failed'])
+
+    def test_missing_ui_and_restore_mismatch_do_not_invent_assertion_values(self):
+        error = self.failed_case({'passed': False, 'assertions': [],
+            'ui_observation_summary': {'missing': 2},
+            'continuation': {'passed': False, 'ui_observations_match': False,
+                             'restored_ui_observation_summary': {'missing': 1}}}, checkpoint=0)
+        original, restored = error.diagnostics[:2]
+        self.assertEqual(original['code'], 'scenario_ui_observation_missing')
+        self.assertEqual(original['missing_count'], 2)
+        self.assertEqual(restored['missing_count'], 1)
+        self.assertEqual(restored['run'], 'restored')
+        self.assertNotIn('input_boundary', original)
+        self.assertNotIn('actual', original)
+
+    def test_observed_ui_failure_survives_later_fault_but_endpoint_does_not(self):
+        error = self.failed_case({'passed': False, 'fault': 'late fault',
+                                 'assertions': [self.assertion()],
+                                 'ui_observations': [self.ui_observation()]})
+        self.assertEqual([c['code'] for c in error.diagnostics],
+                         ['scenario_runtime_fault', 'scenario_ui_assertion_failed'])
+
+    def test_malformed_ui_metadata_falls_back_without_invented_context(self):
+        for change in [{'index': True}, {'index': 16}, {'at': -1}, {'tick': 2 ** 53},
+                       {'layout': {'viewport': [True, 844]}}, {'layout': {'viewport': [0, 844]}},
+                       {'layout': {'viewport': [390, float('inf')]}}, {'layout': None}]:
+            with self.subTest(change=change):
+                error = self.failed_case({'passed': False, 'ui_observations': [self.ui_observation(**change)]})
+                self.assertEqual(error.diagnostics[0]['code'], 'scenario_result_failed')
+
+    def test_ui_shares_the_eight_cause_budget_with_endpoint_assertions(self):
+        error = self.failed_case({'passed': False, 'assertions': [self.assertion()] * 7,
+            'ui_observations': [self.ui_observation()],
+            'continuation': {'passed': False, 'restored_ui_observations': [self.ui_observation()]}})
+        self.assertEqual(len(error.diagnostics), 8)
+        self.assertEqual(error.diagnostics[-1]['run'], 'original')
+        self.assertTrue(error.diagnostics_truncated)
+
+    def test_assertions_keep_exact_values_operators_and_missing_members(self):
+        assertions = [self.assertion(), self.assertion(path='', actual=None),
+                      self.assertion(path='/a~1b', op='exists', expected=True,
+                                     actual=None, actual_exists=False),
+                      self.assertion(op='gte', expected='1.5e300', actual='1e300', numeric='big')]
+        error = self.failed_case({'passed': False, 'assertions': assertions})
+        self.assertEqual(len(error.diagnostics), 4)
+        self.assertFalse(error.diagnostics_truncated)
+        first, root, missing, big = error.diagnostics
+        self.assertEqual(first['assertion_index'], 0)
+        self.assertEqual(first['path'], '/resources/wallet/coins')
+        self.assertEqual(first['expected']['value'], 1)
+        self.assertEqual(first['actual']['value'], 0)
+        self.assertEqual(root['path'], '')
+        self.assertEqual(root['actual']['type'], 'null')
+        self.assertEqual(missing['op'], 'exists')
+        self.assertEqual(missing['actual'], {'exists': False})
+        self.assertEqual(big['numeric'], 'big')
+        self.assertEqual(big['expected']['value'], '1.5e300')
+        self.assertIn('tests/reward.json', first['message'])
+
+    def test_fault_does_not_report_faulted_assertions_as_independent_failures(self):
+        error = self.failed_case({'passed': False, 'fault': 'system failed',
+                                 'assertions': [self.assertion()]})
+        self.assertEqual(len(error.diagnostics), 1)
+        self.assertEqual(error.diagnostics[0]['code'], 'scenario_runtime_fault')
+        self.assertIn('system failed', error.diagnostics[0]['message'])
+        error = self.failed_case(None, error={'code': 'timeout', 'message': 'worker timeout'})
+        self.assertEqual(error.diagnostics[0]['code'], 'scenario_execution_failed')
+
+    def test_continuation_failure_and_missing_evidence_remain_failures(self):
+        for continuation in [{'passed': False}, None]:
+            result = {'passed': False, 'assertions': []}
+            if continuation is not None:
+                result['continuation'] = continuation
+            error = self.failed_case(result, checkpoint=0)
+            self.assertEqual(error.diagnostics[0]['code'], 'scenario_continuation_failed')
+
+    def test_continuation_difference_is_diagnostic_not_a_new_verdict(self):
+        for restored, expected_status in [({'coins': 2}, 'different'), ({'coins': 1}, 'no_difference')]:
+            error = self.failed_case({'passed': False, 'snapshot': {'coins': 1},
+                'continuation': {'passed': False, 'restored_snapshot': restored}}, checkpoint=0)
+            cause = error.diagnostics[0]
+            self.assertEqual(cause['code'], 'scenario_continuation_failed')
+            self.assertEqual(cause['difference']['status'], expected_status)
+            self.assertEqual('final snapshots match' in cause['message'], expected_status == 'no_difference')
+            if expected_status == 'different':
+                self.assertEqual(cause['difference']['path'], '/coins')
+                self.assertEqual(cause['difference']['expected']['value'], 1)
+                self.assertEqual(cause['difference']['actual']['value'], 2)
+
+    def test_continuation_comparison_limit_does_not_hide_failure(self):
+        snapshot = {'values': list(range(10001))}
+        error = self.failed_case({'passed': False, 'snapshot': snapshot,
+            'continuation': {'passed': False, 'restored_snapshot': snapshot}}, checkpoint=0)
+        self.assertEqual(error.diagnostics[0]['difference']['status'], 'limit_reached')
+
+    def test_diagnostics_past_the_cause_limit_do_not_compare_snapshots(self):
+        with patch('verification_diagnostics.continuation_difference', side_effect=AssertionError('unneeded comparison')):
+            error = self.failed_case({'passed': False, 'assertions': [self.assertion()] * 8,
+                'snapshot': {}, 'continuation': {'passed': False, 'restored_snapshot': {}}}, checkpoint=0)
+        self.assertEqual(len(error.diagnostics), 8)
+        self.assertTrue(error.diagnostics_truncated)
+
+    def test_failure_details_are_bounded_without_copying_saves(self):
+        assertions = [self.assertion(path='/' + 'x' * 3000, expected='x' * 10000,
+                                     actual={'large': 'x' * 300000}) for _ in range(10)]
+        error = self.failed_case({'passed': False, 'assertions': assertions,
+                                 'continuation': {'passed': True, 'save': 'x' * 300000}})
+        self.assertEqual(len(error.diagnostics), 8)
+        self.assertTrue(error.diagnostics_truncated)
+        cause = error.diagnostics[0]
+        self.assertEqual(len(cause['path']), 1024)
+        self.assertTrue(cause['path_truncated'])
+        self.assertEqual(len(cause['expected']['value']), 256)
+        self.assertTrue(cause['expected']['truncated'])
+        self.assertEqual(cause['actual'], {'exists': True, 'type': 'object', 'size': 1, 'truncated': True})
+        self.assertLess(len(json.dumps(error.diagnostics)), 40000)
+        self.assertLess(len(str(error)), 2000)
+
+    def test_diagnostic_limit_is_shared_across_cases(self):
+        rows = [{'id': str(i), 'outcome': 'failed',
+                 'result': {'passed': False, 'assertions': [self.assertion()]}} for i in range(10)]
+        causes, truncated = gate.scenario_failure_causes(rows, {}, set())
+        self.assertEqual([c['scenario'] for c in causes], [str(i) for i in range(8)])
+        self.assertTrue(truncated)
+
     def test_batches_preserve_order_and_both_existing_bounds(self):
         cases = [{'id': str(i), 'scenario': {'ticks': 0}} for i in range(128)]
         groups = list(gate.batches(cases))

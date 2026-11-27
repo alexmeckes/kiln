@@ -41,6 +41,10 @@ engine scenario --project /absolute/game --request playtest-exact.scenario.json
 Check `result.passed`, not just the transport's `ok`. Exact replay failures report
 `fault.code: playtest_divergence`, `input_boundary`, simulation `tick`, and the
 expected/actual hashes. The final snapshot remains available for inspection.
+During `engine verify`, the compact finding carries the same `playtest_divergence`
+code, `input_boundary`, `tick`, `expected` and `actual` hashes in
+`findings[].details.causes[]`. Its `runtime` field identifies the native or Wasm
+replay that detected the first differing boundary.
 Pause-only boundaries need not advance the simulation tick. Corrupt, changed-scene
 or incompatible-catalog checkpoints fail normal runtime admission; they are never
 repinned or silently restarted. The normal debugger remains useful for isolated

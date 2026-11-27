@@ -68,6 +68,20 @@ def main():
         require(failed['error'].get('stage_report_status') == 'read'
                 and suite['cases'][0]['path'] in failed['error']['message'],
                 'Early failure must expose the failed scenario without opening compiler logs')
+        causes = failed['findings'][0]['details'].get('causes', [])
+        require(any(c.get('code') == 'scenario_assertion_failed'
+                    and c.get('scenario') == suite['cases'][0]['path']
+                    and c.get('assertion_index') == len(changed['assertions']) - 1
+                    and c.get('path') == '/tick' and c.get('op') == 'eq'
+                    and c.get('expected', {}).get('value') == -1
+                    and c.get('actual', {}).get('exists') is True
+                    for c in causes),
+                'The injected assertion must retain typed details in compact findings')
+        reruns = failed['findings'][0]['remediation'].get('reruns', [])
+        require(len(reruns) == 1 and reruns[0]['scenario'] == suite['cases'][0]['path']
+                and reruns[0]['command'] == [str(engine), 'feedback', '--project', str(project),
+                                              '--request', str(source), '--timeout-ms', '120000'],
+                'Expected one focused native rerun for the injected failure')
         native_failure = json.loads((output / 'native-failure/native-feedback/report.json').read_text())
         require(any(c.get('outcome') == 'failed' and c.get('result', {}).get('passed') is False
                     for c in native_failure.get('cases', [])), 'Expected an actual failed gameplay assertion')
@@ -87,6 +101,13 @@ def main():
         require(source.read_bytes() == replacement, 'Concurrent edit to modified source')
         source.write_bytes(original)
         expected = original
+        with (output / 'focused-feedback.json').open('w') as out, (output / 'focused-feedback.stderr.log').open('w') as err:
+            focused = desktop.run_owned(reruns[0]['command'], 3600, stdout=out, stderr=err)
+        feedback = json.loads((output / 'focused-feedback.json').read_text())
+        require(focused.returncode == 0 and feedback.get('ok') is True
+                and feedback['result']['passed'] is True and feedback['result']['acceptance'] is False,
+                'The suggested command must pass native feedback after the repair')
+        report['focused_rerun_passed'] = True
         code, passed, seconds = run('accepted')
         require(code == 0 and passed['passed'], 'Full iteration failed')
         stages = [s['stage'] for s in passed['stages']]

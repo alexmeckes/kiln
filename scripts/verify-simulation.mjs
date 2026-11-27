@@ -21,23 +21,56 @@ export function mismatch(a, b, path = '') {
     typeof b !== 'object' ||
     Array.isArray(a) !== Array.isArray(b)
   )
-    return path || '/';
+    return path;
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
   for (const key of keys) {
     const next = path + '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
     if (!Object.hasOwn(a, key) || !Object.hasOwn(b, key)) return next;
     const found = mismatch(a[key], b[key], next);
-    if (found) return found;
+    if (found !== null) return found;
   }
   return null;
 }
 export function same(expected, actual, label, retain = () => {}) {
   const path = mismatch(expected, actual);
-  if (path) {
+  if (path !== null) {
     retain(label + '-expected', expected);
     retain(label + '-actual', actual);
-    throw new Error(`${label}: exact snapshot mismatch at ${path}`);
+    const diagnostic = {
+      code: 'exact_snapshot_mismatch',
+      comparison: label.slice(0, 128),
+      comparison_truncated: label.length > 128,
+      path: path.slice(0, 1024),
+      path_truncated: path.length > 1024,
+      expected: mismatchValue(expected, path),
+      actual: mismatchValue(actual, path),
+    };
+    const error = new Error(
+      `${diagnostic.comparison}: exact snapshot mismatch at ${diagnostic.path || '<root>'}`,
+    );
+    error.diagnostic = diagnostic;
+    throw error;
   }
+}
+// Keep full values in the retained snapshots. Compact diagnostics expose scalars
+// and container sizes without serializing a potentially huge mismatching subtree.
+function mismatchValue(root, path) {
+  const { exists, value } = jsonPointer(root, path);
+  if (!exists) return { exists: false };
+  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  if (type === 'array' || type === 'object')
+    return {
+      exists: true,
+      type,
+      size: type === 'array' ? value.length : Object.keys(value).length,
+      truncated: true,
+    };
+  return {
+    exists: true,
+    type,
+    value: type === 'string' ? value.slice(0, 256) : value,
+    truncated: type === 'string' && value.length > 256,
+  };
 }
 function step(simulation, ticks, json, session) {
   simulation.action_step(ticks, json);
@@ -191,7 +224,23 @@ function observeUi(simulation, observation, expected, session, label, retain) {
     else same(first, layout, `${label}-repeat`, retain);
   }
 }
+function replayDivergence(runtime, fault) {
+  const message = `Playtest divergence at input boundary ${fault.input_boundary}`;
+  const error = new Error(message);
+  error.diagnostic = {
+    code: 'playtest_divergence',
+    message,
+    runtime,
+    input_boundary: fault.input_boundary,
+    tick: fault.tick,
+    expected: fault.expected,
+    actual: fault.actual,
+  };
+  return error;
+}
 export function replayCase(Simulation, source, request, native, retain, { mode = 'batched' } = {}) {
+  if (native.passed === false && native.fault?.code === 'playtest_divergence')
+    throw replayDivergence('native', native.fault);
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
@@ -222,12 +271,17 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
         if (pause.at === frame)
           for (const owner of [simulation, ...restored]) owner.set_player_paused(pause.paused);
       }
-      if (request.playtest?.hashes)
-        assert.equal(
-          state(simulation).state_hash,
-          request.playtest.hashes[frame],
-          `Playtest divergence at input boundary ${frame}`,
-        );
+      if (request.playtest?.hashes) {
+        const snapshot = state(simulation);
+        const expected = request.playtest.hashes[frame];
+        if (snapshot.state_hash !== expected)
+          throw replayDivergence('wasm', {
+            input_boundary: frame,
+            tick: snapshot.tick,
+            expected,
+            actual: snapshot.state_hash,
+          });
+      }
       if (frame === request.checkpoint_at) {
         const saved = JSON.stringify(JSON.parse(simulation.save_game('Verifier continuation')));
         retain('wasm-save', JSON.parse(saved));
@@ -509,6 +563,15 @@ async function main() {
         row.stage = 'complete';
       } catch (error) {
         row.error = String(error);
+        if (error.diagnostic) {
+          row.diagnostic = {
+            ...error.diagnostic,
+            scenario: item.path.slice(0, 1024),
+            scenario_truncated: item.path.length > 1024,
+            stage: row.stage,
+          };
+          report.diagnostic = row.diagnostic;
+        }
         throw new Error(`${item.path} (${row.stage}): ${error}`);
       } finally {
         row.seconds = (performance.now() - started) / 1000;
@@ -543,6 +606,7 @@ async function main() {
       passed: report.passed,
       report: join(output, 'report.json'),
       error: report.error,
+      diagnostic: report.diagnostic,
     }),
   );
 }

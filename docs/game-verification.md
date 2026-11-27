@@ -68,10 +68,92 @@ oversized reports fall back to a bounded stderr tail; the original failure stays
 failed. An attempted failing browser/UI/parity check is `failed`, while later
 checks remain `not_completed`.
 
+Exact state, save-continuation and live-UI comparison failures also expose
+`code: "exact_snapshot_mismatch"` in `findings[].details.causes`. The cause includes
+the scenario, comparison label, stage, JSON Pointer `path`, and `expected`/`actual`
+previews. `exists:false` means a missing member, distinct from a present JSON
+`null`. The root pointer is `""`; `"/"` addresses an empty property name. Numeric
+comparisons remain exact, with JSON-equivalent signed zero treated as equal.
+
+Scalar previews retain numbers, booleans and null; strings stop at 256 characters.
+Containers report their type and size instead of copying the subtree. Paths and
+scenario names stop at 1,024 characters, comparison labels at 128; each shortened
+field is marked with its corresponding `_truncated` flag. Value previews have a
+`truncated` flag. The simulation report retains the same `diagnostic` at the top
+level and on the failed case, alongside complete `*-expected.json` and
+`*-actual.json` snapshots. This identifies a mismatch at a checked boundary,
+not necessarily the first frame where the runtimes diverged. It does not rerun
+gameplay, weaken equality or replace the full evidence.
+
+The early native gameplay gate exposes up to eight structured causes from its
+failed batch through the same `findings[].details.causes` field. An endpoint
+assertion failure has `code: "scenario_assertion_failed"`, the scenario source,
+zero-based `assertion_index`, JSON Pointer `path`, `op`, and bounded
+`expected`/`actual` previews. Big-number comparisons preserve `numeric: "big"`
+and the original string values. For `exists`, the expected boolean is the
+assertion operand; `actual.exists` reports whether the member was present.
+
+`scenario_runtime_fault`, `scenario_execution_failed` and
+`scenario_continuation_failed` distinguish a faulted runtime, failed worker and
+failed or missing requested save evidence. A fault suppresses the original run's
+assertion diagnostics because the engine marks every assertion failed when it
+faults. Unsupported failure shapes retain `scenario_result_failed` and the batch
+evidence link. The native report keeps `diagnostics` and
+`diagnostics_truncated`; compact findings preserve the limit as
+`details.causes_truncated`. Complete results remain in `batch-N.json`. Failed
+feedback never creates a reusable evidence receipt or proceeds to the paired build.
+
+Live UI assertion failures use `scenario_ui_assertion_failed` with the same
+assertion fields plus `run` (`original` or `restored`), `observation_index`,
+`input_boundary`, simulation `tick`, and `viewport`. Their pointers address the
+layout report, not the simulation snapshot. Observation indices retain authored
+order; paused input boundaries can share a tick. Already observed UI failures
+remain visible after a later runtime fault because they were evaluated when the
+layout was sampled.
+
+`scenario_ui_observation_missing` reports `run` and `missing_count` without
+inventing a boundary or value for unobserved layouts.
+`scenario_ui_continuation_mismatch` identifies the engine's failed complete-row
+comparison after restoration. UI causes share the eight-cause limit with other native failures. These
+diagnostics read existing evidence, never rerun layout, reinterpret assertions,
+or establish pixel/device rendering correctness.
+
+Save and complete-UI restoration failures include a bounded `difference`:
+
+- `comparison: "snapshot"` compares the recorded original final snapshot with
+  `continuation.restored_snapshot`. Its `path` addresses that snapshot.
+- `comparison: "ui_observations"` compares original observations at or after
+  `checkpoint_at` with `continuation.restored_ui_observations`, preserving authored
+  order. Its `path` addresses the filtered observation array: for example,
+  `/0/layout/elements/ID/text/plain_text`. Earlier observations are excluded using
+  input boundaries, never simulation ticks.
+
+`status: "different"` includes the JSON pointer and bounded expected/actual
+previews. `no_difference` only means those recorded values matched; the engine's
+failed verdict remains failed (for example, an assertion or missing observation
+can fail without changing the final snapshot). Missing evidence or faulted runs
+produce `unavailable`. `limit_reached` identifies a node, depth or key-work limit;
+it never means the remainder matched. Comparisons visit at most 10,000 values,
+descend 64 levels and inspect at most 1,048,576 key characters, with bounded key
+sorting. They stop at the first differing field in deterministic key/array order,
+not the first divergent gameplay frame. Causes beyond the shared eight-cause
+limit do not trigger comparison work. Full batch evidence remains authoritative.
+
 An error such as `listen EPERM` can indicate execution-environment permissions,
 not a broken game. Inspect the cause, obtain the normal authorized execution
 access if needed, and rerun into fresh evidence. Verification does not elevate
 permissions or retry automatically. Preserve the failed report separately.
+
+After fixing a native gameplay failure, read the finding's
+`remediation.reruns`. Each entry identifies a declared scenario and gives
+`command` as an argument array for `engine feedback`. Pass that array directly
+to a subprocess. It uses the current project sources and the verifier's native
+worker timeout. Several assertion failures in one case produce one command.
+Only complete scenario paths that still resolve to their declared project file
+qualify. Check the exit status and `result.passed`, then run `engine verify` for
+the target to check the full suite.
+
+For a measured example, see the [Workshop gameplay repair trial](agent-repair-evaluation.md#workshop-gameplay-repair).
 
 Progress identifies each stage, elapsed seconds and its retained stderr log.
 While a command runs, the coordinator emits a heartbeat every 15 seconds. Build

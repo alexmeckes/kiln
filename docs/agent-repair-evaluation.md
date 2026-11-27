@@ -124,3 +124,36 @@ Final guarded cleanup removed approximately 10.3 GiB of disposable compiler
 caches and an obsolete publication. The retained trial occupies about 799 MiB;
 the shared SDK target remained at 7.7 GiB. No new game or duplicate project cache
 was created.
+
+## Workshop gameplay repair
+
+On November 27, 2026, a fresh Sol agent received a failed iteration report,
+the SDK quickstart and a disposable Workshop project. The coordinator had
+increased the Focus duration from 180 to 181 ticks. The participant could read
+the game and its declared scenarios and received no hint about the injected
+change. The verifier under test was `db625240`.
+
+| Milestone | Wall time from report handoff |
+| --- | ---: |
+| Agent restored the intended duration in game code | 27 s |
+| Agent passed a native feedback batch covering all seven Focus scenarios and their save continuations | 44 s |
+| Coordinator passed iteration verification across all 12 declared scenarios | 7 min 21 s |
+
+The initial cold native run took 9 min 58 s to produce the failing report,
+before handoff. That report identified the assertion on `focus_active_ticks`
+and suggested focused rerun commands. The participant used a single batch to
+cover the related Focus cases. The independent iteration run took 6 min 26 s,
+including 5 min 41 s in the paired build with a cold Wasm cache. Rust tests,
+authored UI checks, exact native/Wasm state, native and Wasm save continuation,
+and loading native saves in Wasm passed. Only `game/src/lib.rs` changed among
+the 36 inventoried files. The repaired file matched the original game byte for
+byte. These timings cover one agent, one seeded defect and headless development
+builds.
+
+The participant's only diagnostic detour was a failed continuation whose
+original and restored snapshots matched. A restored run also evaluates gameplay
+and UI assertions. The verifier now calls out matching final snapshots and
+points the reader to those assertions. The original failed batch reproduces
+this case. The trial also exposed a stale Workshop lockfile during setup.
+The corrected lockfile resolves offline with `--locked`. Cleanup reclaimed
+6.48 GiB from the disposable compiler cache.

@@ -16,6 +16,7 @@ import time
 
 from verify_resume import atomic_json, digest
 from verification_sources import Failure, inventory, require_same
+from verification_diagnostics import scenario_failure_causes
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('desktop_proof', ROOT / 'scripts/check-desktop-export.py')
@@ -24,7 +25,10 @@ spec.loader.exec_module(desktop)
 
 
 class InvalidFeedback(ValueError):
-    pass
+    def __init__(self, message, diagnostics=None, truncated=False):
+        super().__init__(message)
+        self.diagnostics = diagnostics or []
+        self.diagnostics_truncated = truncated
 
 
 def require(condition, message):
@@ -82,16 +86,25 @@ def check_result(value, group, paths=None):
     require(value.get('scope') == 'native_feedback_batch' and value.get('acceptance') is False,
             'Expected native feedback evidence, not acceptance')
     rows = value.get('cases', [])
-    require(value.get('case_count') == len(group) and [r.get('id') for r in rows] == [c['id'] for c in group],
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+            and value.get('case_count') == len(group)
+            and [r.get('id') for r in rows] == [c['id'] for c in group],
             'Native feedback omitted or reordered cases')
+    require(all(row.get('result') is None or isinstance(row['result'], dict) for row in rows),
+            'Native feedback returned a malformed result')
+    checkpoints = {case['id'] for case in group if case['scenario'].get('checkpoint_at') is not None}
+    diagnostics, truncated = scenario_failure_causes(rows, paths or {}, checkpoints)
     for row, case in zip(rows, group):
-        result = row.get('result', {})
+        result = row.get('result') or {}
         label = (paths or {}).get(case['id'], case['id'])
-        require(row.get('outcome') == 'passed' and result.get('passed') is True,
-                f"Native scenario {label} failed: {row.get('error') or result.get('assertions')}")
+        if row.get('outcome') != 'passed' or result.get('passed') is not True:
+            raise InvalidFeedback(f"Native scenario {label[:1024]} failed; inspect retained batch evidence",
+                                  diagnostics, truncated)
         if case['scenario'].get('checkpoint_at') is not None:
-            require(result.get('continuation', {}).get('passed') is True,
-                    f"Native scenario {label} did not pass save continuation")
+            continuation = result.get('continuation')
+            if not isinstance(continuation, dict) or continuation.get('passed') is not True:
+                raise InvalidFeedback(f"Native scenario {label[:1024]} did not pass save continuation",
+                                      diagnostics, truncated)
     require(value.get('passed') is True, 'Native feedback did not pass')
 
 
@@ -171,6 +184,9 @@ def main():
         report['evidence_sha256'] = digest(args.output / 'evidence.json')
     except (Failure, OSError, ValueError, KeyError, TypeError, IndexError, KeyboardInterrupt, subprocess.SubprocessError) as error:
         report['error'] = {'code': 'native_feedback_failed', 'message': str(error)[:2000]}
+        if isinstance(error, InvalidFeedback) and error.diagnostics:
+            report['diagnostics'] = error.diagnostics
+            report['diagnostics_truncated'] = error.diagnostics_truncated
     finally:
         report['seconds'] = time.monotonic() - started
         atomic_json(args.output / 'report.json', report)
