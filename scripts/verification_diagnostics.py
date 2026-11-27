@@ -1,9 +1,10 @@
 """Bounded native failure context; never evaluates assertions or grants acceptance."""
+import re
 import sys
 
 MAX_CAUSES = 8
 OPERATORS = ('eq', 'exists', 'lt', 'lte', 'gt', 'gte')
-CODES = ('scenario_assertion_failed', 'scenario_runtime_fault', 'scenario_execution_failed',
+CODES = ('playtest_divergence', 'scenario_assertion_failed', 'scenario_runtime_fault', 'scenario_execution_failed',
          'scenario_continuation_failed', 'scenario_result_failed', 'scenario_ui_assertion_failed',
          'scenario_ui_observation_missing', 'scenario_ui_continuation_mismatch')
 MAX_DIFF_NODES = 10000
@@ -169,6 +170,17 @@ def checked_difference(value):
     return difference
 
 
+def replay_location(value):
+    boundary, tick = value.get('input_boundary'), value.get('tick')
+    expected, actual = value.get('expected'), value.get('actual')
+    if (type(boundary) is not int or not 0 <= boundary <= 3600
+            or type(tick) is not int or not 0 <= tick <= 2 ** 53 - 1
+            or not all(isinstance(h, str) and re.fullmatch(r'[0-9a-fA-F]{64}', h) for h in (expected, actual))
+            or expected == actual):
+        return None
+    return {'input_boundary': boundary, 'tick': tick, 'expected': expected, 'actual': actual}
+
+
 def checked_scenario_cause(value):
     if not isinstance(value, dict) or value.get('code') not in CODES:
         return None
@@ -179,6 +191,11 @@ def checked_scenario_cause(value):
             return None
         cause[field] = text[:limit]
         cause[field + '_truncated'] = len(text) > limit or value.get(field + '_truncated') is True
+    if value['code'] == 'playtest_divergence':
+        location = replay_location(value)
+        if location is None or value.get('runtime') not in ('native', 'wasm'):
+            return None
+        cause.update(location, runtime=value['runtime'])
     if value['code'] in ('scenario_assertion_failed', 'scenario_ui_assertion_failed'):
         path, op, index = value.get('path'), value.get('op'), value.get('assertion_index')
         if not isinstance(path, str) or op not in OPERATORS or type(index) is not int or not 0 <= index < 128:
@@ -302,8 +319,13 @@ def scenario_failure_causes(rows, paths, checkpoints):
             continue
         fault = result.get('fault')
         if fault is not None:
-            message = fault.get('message') if isinstance(fault, dict) else fault
-            add('scenario_runtime_fault', path, message if isinstance(message, str) else 'Scenario runtime fault; inspect batch evidence')
+            location = replay_location(fault) if isinstance(fault, dict) and fault.get('code') == 'playtest_divergence' else None
+            if location is not None:
+                add('playtest_divergence', path, f"Replay diverged at input boundary {location['input_boundary']}",
+                    runtime='native', **location)
+            else:
+                message = fault.get('message') if isinstance(fault, dict) else fault
+                add('scenario_runtime_fault', path, message if isinstance(message, str) else 'Scenario runtime fault; inspect batch evidence')
         else:
             for assertion in failed_assertions(result.get('assertions')):
                 add('scenario_assertion_failed', path,

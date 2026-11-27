@@ -54,6 +54,36 @@ const native = {
   continuation: { passed: true, checkpoint_at: 2, save: saved, restored_snapshot: snapshot },
 };
 assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
+// A recorded hash mismatch must retain the runtime and the input boundary even
+// when the simulation clock stands still between inputs.
+{
+  const actual = '1'.repeat(64);
+  const expected = '0'.repeat(64);
+  class PausedSimulation extends Simulation {
+    action_step() {}
+    state_json() {
+      return JSON.stringify({ tick: 0, state_hash: actual });
+    }
+  }
+  const tape = { ...request, playtest: { hashes: [actual, expected, actual, actual, actual] } };
+  const fault = { code: 'playtest_divergence', input_boundary: 1, tick: 0, expected, actual };
+  for (const [runtime, observation] of [
+    ['native', { passed: false, fault }],
+    ['wasm', native],
+  ]) {
+    assert.throws(
+      () => replayCase(PausedSimulation, '{}', tape, observation, () => {}),
+      (error) => {
+        assert.deepEqual(error.diagnostic, {
+          ...fault,
+          runtime,
+          message: 'Playtest divergence at input boundary 1',
+        });
+        return true;
+      },
+    );
+  }
+}
 // A platform scenario replays the native run's resolved tape, not the authored request: the
 // tape carries the moves the mock host merged in. Replaying the authored request alone
 // diverges from the native snapshot.

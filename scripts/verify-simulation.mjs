@@ -224,7 +224,23 @@ function observeUi(simulation, observation, expected, session, label, retain) {
     else same(first, layout, `${label}-repeat`, retain);
   }
 }
+function replayDivergence(runtime, fault) {
+  const message = `Playtest divergence at input boundary ${fault.input_boundary}`;
+  const error = new Error(message);
+  error.diagnostic = {
+    code: 'playtest_divergence',
+    message,
+    runtime,
+    input_boundary: fault.input_boundary,
+    tick: fault.tick,
+    expected: fault.expected,
+    actual: fault.actual,
+  };
+  return error;
+}
 export function replayCase(Simulation, source, request, native, retain, { mode = 'batched' } = {}) {
+  if (native.passed === false && native.fault?.code === 'playtest_divergence')
+    throw replayDivergence('native', native.fault);
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
@@ -255,12 +271,17 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
         if (pause.at === frame)
           for (const owner of [simulation, ...restored]) owner.set_player_paused(pause.paused);
       }
-      if (request.playtest?.hashes)
-        assert.equal(
-          state(simulation).state_hash,
-          request.playtest.hashes[frame],
-          `Playtest divergence at input boundary ${frame}`,
-        );
+      if (request.playtest?.hashes) {
+        const snapshot = state(simulation);
+        const expected = request.playtest.hashes[frame];
+        if (snapshot.state_hash !== expected)
+          throw replayDivergence('wasm', {
+            input_boundary: frame,
+            tick: snapshot.tick,
+            expected,
+            actual: snapshot.state_hash,
+          });
+      }
       if (frame === request.checkpoint_at) {
         const saved = JSON.stringify(JSON.parse(simulation.save_game('Verifier continuation')));
         retain('wasm-save', JSON.parse(saved));

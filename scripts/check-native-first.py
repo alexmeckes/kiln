@@ -29,6 +29,17 @@ class NativeGateTests(unittest.TestCase):
         return {'path': '/resources/wallet/coins', 'op': 'eq', 'expected': 1,
                 'actual': 0, 'actual_exists': True, 'passed': False, **changes}
 
+    def test_exact_replay_fault_preserves_boundary_tick_and_hashes(self):
+        fault = {'code': 'playtest_divergence', 'input_boundary': 9, 'tick': 3,
+                 'expected': 'A' * 64, 'actual': 'b' * 64}
+        error = self.failed_case({'passed': False, 'fault': fault, 'assertions': [self.assertion()]})
+        cause, = error.diagnostics
+        self.assertEqual(cause['runtime'], 'native')
+        self.assertEqual({k: cause[k] for k in fault}, fault)
+        for invalid in [{'tick': True}, {'input_boundary': 3601}, {'expected': 'bad'}, {'actual': fault['expected']}]:
+            error = self.failed_case({'passed': False, 'fault': {**fault, **invalid}})
+            self.assertEqual(error.diagnostics[0]['code'], 'scenario_runtime_fault')
+
     def ui_observation(self, **changes):
         return {'index': 4, 'at': 12, 'tick': 3, 'passed': False,
                 'layout': {'viewport': [390, 844], 'elements': {'large': 'x' * 300000}},

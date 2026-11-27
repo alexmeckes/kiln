@@ -138,7 +138,10 @@ def child_failure(report_path, stderr_path):
             if not isinstance(report, dict):
                 raise ValueError("Report is not an object")
             details["stage_report_status"] = "read"
-            parity_cause = parity_failure_cause(report.get("diagnostic"))
+            diagnostic = report.get("diagnostic")
+            parity_cause = parity_failure_cause(diagnostic)
+            if isinstance(diagnostic, dict) and diagnostic.get("code") == "playtest_divergence":
+                parity_cause = checked_scenario_cause(diagnostic)
             if parity_cause:
                 details["causes"].append(parity_cause)
             native_causes = report.get("diagnostics")

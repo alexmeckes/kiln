@@ -513,6 +513,20 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(cause['message'], 'original native failure')
                 self.assertEqual(cause['code'], 'child_check_failed')
 
+    def test_playtest_divergence_reaches_findings_on_both_routes(self):
+        fault = {'code': 'playtest_divergence', 'input_boundary': 1, 'tick': 0,
+                 'expected': '0' * 64, 'actual': 'f' * 64}
+        details = self.run_failed_native_case({'passed': False, 'fault': fault})
+        cause = details['causes'][0]
+        self.assertEqual({k: cause[k] for k in fault}, fault)
+        self.assertEqual(cause['runtime'], 'native')
+        report = self.output / 'wasm-report.json'
+        report.write_text(json.dumps({'diagnostic': {**fault, 'message': 'Replay diverged',
+            'scenario': 'test.json', 'stage': 'wasm_parity_and_saves', 'runtime': 'wasm'}}))
+        cause, = workflow.child_failure(report, self.output / 'missing.log')['causes']
+        self.assertEqual({k: cause[k] for k in fault}, fault)
+        self.assertEqual(cause['runtime'], 'wasm')
+
     def test_save_and_ui_differences_reach_compact_findings(self):
         original_ui = [{'index': 0, 'at': 2, 'layout': {'width': 99}},
                        {'index': 1, 'at': 12, 'layout': {'width': 10}}]
