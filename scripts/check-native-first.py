@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('native_gate', Path(__file__).with_name('verify-native-feedback.py'))
 gate = importlib.util.module_from_spec(spec)
@@ -136,6 +137,31 @@ class NativeGateTests(unittest.TestCase):
                 result['continuation'] = continuation
             error = self.failed_case(result, checkpoint=0)
             self.assertEqual(error.diagnostics[0]['code'], 'scenario_continuation_failed')
+
+    def test_continuation_difference_is_diagnostic_not_a_new_verdict(self):
+        for restored, expected_status in [({'coins': 2}, 'different'), ({'coins': 1}, 'no_difference')]:
+            error = self.failed_case({'passed': False, 'snapshot': {'coins': 1},
+                'continuation': {'passed': False, 'restored_snapshot': restored}}, checkpoint=0)
+            cause = error.diagnostics[0]
+            self.assertEqual(cause['code'], 'scenario_continuation_failed')
+            self.assertEqual(cause['difference']['status'], expected_status)
+            if expected_status == 'different':
+                self.assertEqual(cause['difference']['path'], '/coins')
+                self.assertEqual(cause['difference']['expected']['value'], 1)
+                self.assertEqual(cause['difference']['actual']['value'], 2)
+
+    def test_continuation_comparison_limit_does_not_hide_failure(self):
+        snapshot = {'values': list(range(10001))}
+        error = self.failed_case({'passed': False, 'snapshot': snapshot,
+            'continuation': {'passed': False, 'restored_snapshot': snapshot}}, checkpoint=0)
+        self.assertEqual(error.diagnostics[0]['difference']['status'], 'limit_reached')
+
+    def test_diagnostics_past_the_cause_limit_do_not_compare_snapshots(self):
+        with patch('verification_diagnostics.continuation_difference', side_effect=AssertionError('unneeded comparison')):
+            error = self.failed_case({'passed': False, 'assertions': [self.assertion()] * 8,
+                'snapshot': {}, 'continuation': {'passed': False, 'restored_snapshot': {}}}, checkpoint=0)
+        self.assertEqual(len(error.diagnostics), 8)
+        self.assertTrue(error.diagnostics_truncated)
 
     def test_failure_details_are_bounded_without_copying_saves(self):
         assertions = [self.assertion(path='/' + 'x' * 3000, expected='x' * 10000,

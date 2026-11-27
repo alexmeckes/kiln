@@ -513,6 +513,28 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(cause['message'], 'original native failure')
                 self.assertEqual(cause['code'], 'child_check_failed')
 
+    def test_save_and_ui_differences_reach_compact_findings(self):
+        original_ui = [{'index': 0, 'at': 2, 'layout': {'width': 99}},
+                       {'index': 1, 'at': 12, 'layout': {'width': 10}}]
+        restored_ui = [{'index': 1, 'at': 12, 'layout': {'width': 11}}]
+        details = self.run_failed_native_case({'passed': False, 'snapshot': {'coins': 1},
+            'ui_observations': original_ui, 'continuation': {'passed': False, 'checkpoint_at': 12,
+                'restored_snapshot': {'coins': 2}, 'ui_observations_match': False,
+                'restored_ui_observations': restored_ui}},
+            source={'path': 'scene.json', 'ticks': 12, 'checkpoint_at': 12,
+                    'assertions': [{'path': '/fault', 'op': 'eq', 'value': None}]})
+        ui, snapshot = details['causes']
+        self.assertEqual(ui['code'], 'scenario_ui_continuation_mismatch')
+        self.assertEqual(ui['difference']['comparison'], 'ui_observations')
+        self.assertEqual(ui['difference']['path'], '/0/layout/width')
+        self.assertEqual(ui['difference']['expected']['value'], 10)
+        self.assertEqual(ui['difference']['actual']['value'], 11)
+        self.assertEqual(snapshot['code'], 'scenario_continuation_failed')
+        self.assertEqual(snapshot['difference']['comparison'], 'snapshot')
+        self.assertEqual(snapshot['difference']['path'], '/coins')
+        self.assertEqual(snapshot['difference']['expected']['value'], 1)
+        self.assertEqual(snapshot['difference']['actual']['value'], 2)
+
     def test_parity_diagnostic_is_bounded_and_malformed_data_falls_back(self):
         report = self.output / 'report.json'
         stderr = self.output / 'stderr.log'

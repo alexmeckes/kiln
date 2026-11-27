@@ -114,10 +114,30 @@ layout was sampled.
 `scenario_ui_observation_missing` reports `run` and `missing_count` without
 inventing a boundary or value for unobserved layouts.
 `scenario_ui_continuation_mismatch` identifies the engine's failed complete-row
-comparison after restoration; inspect retained batch evidence for the differing
-rows. UI causes share the eight-cause limit with other native failures. These
+comparison after restoration. UI causes share the eight-cause limit with other native failures. These
 diagnostics read existing evidence, never rerun layout, reinterpret assertions,
 or establish pixel/device rendering correctness.
+
+Save and complete-UI restoration failures include a bounded `difference`:
+
+- `comparison: "snapshot"` compares the recorded original final snapshot with
+  `continuation.restored_snapshot`. Its `path` addresses that snapshot.
+- `comparison: "ui_observations"` compares original observations at or after
+  `checkpoint_at` with `continuation.restored_ui_observations`, preserving authored
+  order. Its `path` addresses the filtered observation array: for example,
+  `/0/layout/elements/ID/text/plain_text`. Earlier observations are excluded using
+  input boundaries, never simulation ticks.
+
+`status: "different"` includes the JSON pointer and bounded expected/actual
+previews. `no_difference` only means those recorded values matched; the engine's
+failed verdict remains failed (for example, an assertion or missing observation
+can fail without changing the final snapshot). Missing evidence or faulted runs
+produce `unavailable`. `limit_reached` identifies a node, depth or key-work limit;
+it never means the remainder matched. Comparisons visit at most 10,000 values,
+descend 64 levels and inspect at most 1,048,576 key characters, with bounded key
+sorting. They stop at the first differing field in deterministic key/array order,
+not the first divergent gameplay frame. Causes beyond the shared eight-cause
+limit do not trigger comparison work. Full batch evidence remains authoritative.
 
 An error such as `listen EPERM` can indicate execution-environment permissions,
 not a broken game. Inspect the cause, obtain the normal authorized execution
