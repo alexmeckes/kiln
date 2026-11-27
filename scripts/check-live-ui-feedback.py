@@ -20,6 +20,7 @@ import statistics
 import time
 
 from build_storage import finish_proof, require_build_space
+from verification_diagnostics import scenario_failure_causes
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('native_ui_layout_proof', ROOT / 'scripts/check-native-ui-layout.py')
@@ -204,8 +205,18 @@ class Proof(native.Proof):
             validate_compact(left, right)
             require(left['ui_observations'][0]['assertions'][0]['passed'] is False,
                     name + ': negative control did not fail its UI assertion')
+            causes, truncated = scenario_failure_causes([original], {original['id']: name}, set())
+            observation = left['ui_observations'][0]
+            require(not truncated and any(
+                cause['code'] == 'scenario_ui_assertion_failed' and cause['run'] == 'original'
+                and cause['observation_index'] == observation['index']
+                and cause['input_boundary'] == observation['at'] and cause['tick'] == observation['tick']
+                and cause['viewport'] == observation['layout']['viewport']
+                and cause['path'] == observation['assertions'][0]['path'] for cause in causes),
+                name + ': failed live UI context was not preserved')
             self.report['controls'][name] = {'full_failed': True, 'compact_failed': True,
-                                            'same_ui_summary': True, 'nonzero_exit': True}
+                                            'same_ui_summary': True, 'nonzero_exit': True,
+                                            'structured_ui_failure': True}
 
     def measure(self):
         request = copy.deepcopy(self.requests[0])

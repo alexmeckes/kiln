@@ -103,6 +103,22 @@ evidence link. The native report keeps `diagnostics` and
 `details.causes_truncated`. Complete results remain in `batch-N.json`. Failed
 feedback never creates a reusable evidence receipt or proceeds to the paired build.
 
+Live UI assertion failures use `scenario_ui_assertion_failed` with the same
+assertion fields plus `run` (`original` or `restored`), `observation_index`,
+`input_boundary`, simulation `tick`, and `viewport`. Their pointers address the
+layout report, not the simulation snapshot. Observation indices retain authored
+order; paused input boundaries can share a tick. Already observed UI failures
+remain visible after a later runtime fault because they were evaluated when the
+layout was sampled.
+
+`scenario_ui_observation_missing` reports `run` and `missing_count` without
+inventing a boundary or value for unobserved layouts.
+`scenario_ui_continuation_mismatch` identifies the engine's failed complete-row
+comparison after restoration; inspect retained batch evidence for the differing
+rows. UI causes share the eight-cause limit with other native failures. These
+diagnostics read existing evidence, never rerun layout, reinterpret assertions,
+or establish pixel/device rendering correctness.
+
 An error such as `listen EPERM` can indicate execution-environment permissions,
 not a broken game. Inspect the cause, obtain the normal authorized execution
 access if needed, and rerun into fresh evidence. Verification does not elevate

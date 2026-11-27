@@ -424,10 +424,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(summary['passed'])
         self.assertFalse(summary['full_acceptance'])
 
-    def test_native_assertion_process_reaches_compact_findings_before_build(self):
+    def run_failed_native_case(self, scenario_result, source=None):
         import hashlib
-        source = {'path': 'scene.json', 'ticks': 2,
-                  'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
+        source = source or {'path': 'scene.json', 'ticks': 2,
+                            'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
         raw = json.dumps(source)
         (self.project / 'test.json').write_text(raw)
         suite = self.output / 'suite.json'
@@ -435,10 +435,7 @@ class WorkflowTests(unittest.TestCase):
             'case_count': 1, 'cases': [{'path': 'test.json', 'revision': hashlib.sha256(raw.encode()).hexdigest()}]}}))
         failed = {'scope': 'native_feedback_batch', 'acceptance': False, 'passed': False,
                   'case_count': 1, 'source_hash': 'source', 'native_sha256': 'native',
-                  'cases': [{'id': '0', 'outcome': 'failed', 'result': {'passed': False,
-                    'assertions': [{'path': '/tick', 'op': 'eq', 'expected': -1, 'actual': 2,
-                                    'actual_exists': True, 'passed': False} for _ in range(10)],
-                    'continuation': {'passed': True, 'save': 'x' * 300000}}}]}
+                  'cases': [{'id': '0', 'outcome': 'failed', 'result': scenario_result}]}
         # A real subprocess emits the same wire result as the native worker.
         # This tests report transport only; no compiler or simulated game is needed.
         engine = self.project / 'fake-engine'
@@ -454,15 +451,6 @@ class WorkflowTests(unittest.TestCase):
         runner.record_failure(error.exception.evidence)
         summary = runner.summary()
         details = summary['findings'][0]['details']
-        self.assertEqual(len(details['causes']), 8)
-        self.assertTrue(details['causes_truncated'])
-        cause = details['causes'][0]
-        self.assertEqual(cause['code'], 'scenario_assertion_failed')
-        self.assertEqual(cause['scenario'], 'test.json')
-        self.assertEqual(cause['path'], '/tick')
-        self.assertEqual(cause['op'], 'eq')
-        self.assertEqual(cause['expected']['value'], -1)
-        self.assertEqual(cause['actual']['value'], 2)
         self.assertIn('test.json', summary['error']['message'])
         self.assertEqual(summary['coverage']['native_gameplay'], 'failed')
         self.assertEqual(summary['coverage']['simulation_parity_and_saves'], 'not_completed')
@@ -474,6 +462,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.output / 'native-feedback/evidence.json').exists())
         retained = json.loads((self.output / 'native-feedback/batch-0.json').read_text())
         self.assertEqual(retained['result'], failed)
+
+        return details
+
+    def test_native_assertion_process_reaches_compact_findings_before_build(self):
+        details = self.run_failed_native_case({'passed': False,
+            'assertions': [{'path': '/tick', 'op': 'eq', 'expected': -1, 'actual': 2,
+                            'actual_exists': True, 'passed': False} for _ in range(10)],
+            'continuation': {'passed': True, 'save': 'x' * 300000}})
+        self.assertEqual(len(details['causes']), 8)
+        self.assertTrue(details['causes_truncated'])
+        cause = details['causes'][0]
+        self.assertEqual(cause['code'], 'scenario_assertion_failed')
+        self.assertEqual(cause['scenario'], 'test.json')
+        self.assertEqual(cause['path'], '/tick')
+        self.assertEqual(cause['op'], 'eq')
+        self.assertEqual(cause['expected']['value'], -1)
+        self.assertEqual(cause['actual']['value'], 2)
+
+    def test_restored_ui_failure_reaches_compact_findings_before_build(self):
+        details = self.run_failed_native_case({'passed': False, 'assertions': [],
+            'ui_observations': [], 'continuation': {'passed': False, 'save': 'x' * 300000,
+                'restored_ui_observations': [{'index': 0, 'at': 12, 'tick': 3, 'passed': False,
+                    'layout': {'viewport': [390.5, 844]}, 'assertions': [
+                        {'path': '/elements/button', 'op': 'exists', 'expected': True,
+                         'actual': None, 'actual_exists': False, 'passed': False}]}]}},
+            source={'path': 'scene.json', 'ticks': 12, 'checkpoint_at': 12,
+                    'assertions': [{'path': '/fault', 'op': 'eq', 'value': None}],
+                    'ui_observations': [{'at': 12, 'viewport': [390.5, 844],
+                                         'assertions': [{'path': '/elements/button', 'op': 'exists'}]}]})
+        cause = details['causes'][0]
+        self.assertEqual(cause['code'], 'scenario_ui_assertion_failed')
+        self.assertEqual(cause['scenario'], 'test.json')
+        self.assertEqual(cause['run'], 'restored')
+        self.assertEqual(cause['observation_index'], 0)
+        self.assertEqual(cause['input_boundary'], 12)
+        self.assertEqual(cause['tick'], 3)
+        self.assertEqual(cause['viewport'], [390.5, 844])
+        self.assertEqual(cause['expected']['value'], True)
+        self.assertEqual(cause['actual'], {'exists': False})
+        self.assertEqual(cause['path'], '/elements/button')
+        self.assertEqual(cause['op'], 'exists')
 
     def test_invalid_native_diagnostics_fall_back_to_original_error(self):
         report = self.output / 'report.json'

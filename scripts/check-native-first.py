@@ -28,6 +28,77 @@ class NativeGateTests(unittest.TestCase):
         return {'path': '/resources/wallet/coins', 'op': 'eq', 'expected': 1,
                 'actual': 0, 'actual_exists': True, 'passed': False, **changes}
 
+    def ui_observation(self, **changes):
+        return {'index': 4, 'at': 12, 'tick': 3, 'passed': False,
+                'layout': {'viewport': [390, 844], 'elements': {'large': 'x' * 300000}},
+                'assertions': [self.assertion(path='/elements/button/text/plain_text',
+                                               expected='Ready', actual='Wait')], **changes}
+
+    def test_live_ui_keeps_observation_address_and_paused_boundary(self):
+        rows = [self.ui_observation(), self.ui_observation(index=1, at=15)]
+        error = self.failed_case({'passed': False, 'assertions': [], 'ui_observations': rows})
+        self.assertEqual(len(error.diagnostics), 2)
+        for cause, index, boundary in zip(error.diagnostics, [4, 1], [12, 15]):
+            self.assertEqual(cause['code'], 'scenario_ui_assertion_failed')
+            self.assertEqual(cause['observation_index'], index)
+            self.assertEqual(cause['input_boundary'], boundary)
+            self.assertEqual(cause['tick'], 3)
+            self.assertEqual(cause['viewport'], [390, 844])
+            self.assertEqual(cause['run'], 'original')
+            self.assertEqual(cause['path'], '/elements/button/text/plain_text')
+            self.assertEqual(cause['expected']['value'], 'Ready')
+            self.assertEqual(cause['actual']['value'], 'Wait')
+            self.assertNotIn('layout', cause)
+        self.assertLess(len(json.dumps(error.diagnostics)), 3000)
+
+    def test_restored_ui_failure_is_distinct_from_original(self):
+        error = self.failed_case({'passed': False, 'assertions': [],
+            'ui_observations': [self.ui_observation(passed=True, assertions=[])],
+            'continuation': {'passed': False, 'restored_ui_observations': [self.ui_observation()],
+                             'ui_observations_match': False}}, checkpoint=12)
+        cause = error.diagnostics[0]
+        self.assertEqual(cause['code'], 'scenario_ui_assertion_failed')
+        self.assertEqual(cause['run'], 'restored')
+        self.assertEqual(cause['input_boundary'], 12)
+        self.assertEqual([c['code'] for c in error.diagnostics[1:]],
+                         ['scenario_ui_continuation_mismatch', 'scenario_continuation_failed'])
+
+    def test_missing_ui_and_restore_mismatch_do_not_invent_assertion_values(self):
+        error = self.failed_case({'passed': False, 'assertions': [],
+            'ui_observation_summary': {'missing': 2},
+            'continuation': {'passed': False, 'ui_observations_match': False,
+                             'restored_ui_observation_summary': {'missing': 1}}}, checkpoint=0)
+        original, restored = error.diagnostics[:2]
+        self.assertEqual(original['code'], 'scenario_ui_observation_missing')
+        self.assertEqual(original['missing_count'], 2)
+        self.assertEqual(restored['missing_count'], 1)
+        self.assertEqual(restored['run'], 'restored')
+        self.assertNotIn('input_boundary', original)
+        self.assertNotIn('actual', original)
+
+    def test_observed_ui_failure_survives_later_fault_but_endpoint_does_not(self):
+        error = self.failed_case({'passed': False, 'fault': 'late fault',
+                                 'assertions': [self.assertion()],
+                                 'ui_observations': [self.ui_observation()]})
+        self.assertEqual([c['code'] for c in error.diagnostics],
+                         ['scenario_runtime_fault', 'scenario_ui_assertion_failed'])
+
+    def test_malformed_ui_metadata_falls_back_without_invented_context(self):
+        for change in [{'index': True}, {'index': 16}, {'at': -1}, {'tick': 2 ** 53},
+                       {'layout': {'viewport': [True, 844]}}, {'layout': {'viewport': [0, 844]}},
+                       {'layout': {'viewport': [390, float('inf')]}}, {'layout': None}]:
+            with self.subTest(change=change):
+                error = self.failed_case({'passed': False, 'ui_observations': [self.ui_observation(**change)]})
+                self.assertEqual(error.diagnostics[0]['code'], 'scenario_result_failed')
+
+    def test_ui_shares_the_eight_cause_budget_with_endpoint_assertions(self):
+        error = self.failed_case({'passed': False, 'assertions': [self.assertion()] * 7,
+            'ui_observations': [self.ui_observation()],
+            'continuation': {'passed': False, 'restored_ui_observations': [self.ui_observation()]}})
+        self.assertEqual(len(error.diagnostics), 8)
+        self.assertEqual(error.diagnostics[-1]['run'], 'original')
+        self.assertTrue(error.diagnostics_truncated)
+
     def test_assertions_keep_exact_values_operators_and_missing_members(self):
         assertions = [self.assertion(), self.assertion(path='', actual=None),
                       self.assertion(path='/a~1b', op='exists', expected=True,
