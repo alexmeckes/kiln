@@ -195,6 +195,7 @@ def child_failure(report_path, stderr_path):
 class Runner:
     def __init__(self, args):
         self.args = args
+        self.declared_scenarios = set()
         self.stage = "preflight"
         self.receipts = None
         self.fixture_ownership_admitted = False
@@ -365,6 +366,35 @@ class Runner:
             if release.get("build_id") != release_id or release.get("stale") is not False:
                 raise Failure("release_changed", "Exported release is no longer the current retained release")
 
+    def failure_remediation(self, evidence):
+        default = {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."}
+        if self.stage != "native-feedback":
+            return default
+        reruns = []
+        seen = set()
+        for cause in evidence.get("causes", []):
+            scenario = cause.get("scenario")
+            if (not isinstance(scenario, str) or Path(scenario).is_absolute() or cause.get("scenario_truncated")
+                    or scenario not in self.declared_scenarios or scenario in seen):
+                continue
+            # Discovery admits canonical project-relative paths. Recheck the file
+            # before suggesting it: the source tree may have changed since discovery.
+            path = self.args.project / scenario
+            try:
+                if (not path.is_relative_to(self.args.project) or path.resolve(strict=True) != path
+                        or not path.is_file()):
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            seen.add(scenario)
+            reruns.append({"scenario": scenario, "command": [
+                str(self.args.engine), "feedback", "--project", str(self.args.project),
+                "--request", str(path), "--timeout-ms", str(min(self.args.timeout * 1000, 120000))]})
+        if not reruns:
+            return default
+        return {"summary": "After editing, run the affected native scenarios. Run verify again for complete coverage.",
+                "reruns": reruns}
+
     def record_failure(self, evidence):
         if self.stage == "native-feedback":
             self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
@@ -388,7 +418,7 @@ class Runner:
             "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", []),
                         **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code", "causes_truncated")
                            if key in evidence}},
-            "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
+            "remediation": self.failure_remediation(evidence),
         })
 
     def finish_owned_fixture(self):
@@ -431,6 +461,7 @@ class Runner:
             raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
         self.report["suite_id"] = suite["suite_id"]
         self.report["scenario_count"] = suite["case_count"]
+        self.declared_scenarios = {case["path"] for case in suite["cases"]}
         native_sources = inventory(args.project)
         native_output = args.output / "native-feedback"
         self.report["native_feedback_report"] = str(native_output / "report.json")

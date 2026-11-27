@@ -144,6 +144,15 @@ not a broken game. Inspect the cause, obtain the normal authorized execution
 access if needed, and rerun into fresh evidence. Verification does not elevate
 permissions or retry automatically. Preserve the failed report separately.
 
+After fixing a native gameplay failure, read the finding's
+`remediation.reruns`. Each entry identifies a declared scenario and gives
+`command` as an argument array for `engine feedback`. Pass that array directly
+to a subprocess. It uses the current project sources and the verifier's native
+worker timeout. Several assertion failures in one case produce one command.
+Only complete scenario paths that still resolve to their declared project file
+qualify. Check the exit status and `result.passed`, then run `engine verify` for
+the target to check the full suite.
+
 Progress identifies each stage, elapsed seconds and its retained stderr log.
 While a command runs, the coordinator emits a heartbeat every 15 seconds. Build
 children report lock waiting, dependency resolution, source observation, artifact

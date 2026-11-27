@@ -122,7 +122,7 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.temp.name).resolve()
         self.project, self.output = root / "project", root / "evidence"
         self.project.mkdir()
         self.output.mkdir()
@@ -139,6 +139,33 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('build', runner.calls)
             self.assertNotIn('test', runner.calls)
             self.assertNotIn('simulation', runner.calls)
+
+    def test_native_rerun_uses_discovered_paths_and_keeps_arguments_separate(self):
+        case = 'tests/shop counter $(trial).json'
+        (self.project / 'tests').mkdir()
+        (self.project / case).write_text('{}')
+        runner = FakeRunner(self.args, 'native_early')
+        runner.paths = [case, 'test.json']
+        with self.assertRaisesRegex(workflow.Failure, 'Native assertion failed'):
+            runner.run()
+        runner.stage = 'native-feedback'
+        runner.record_failure({'code': 'failed', 'message': 'scenario failed', 'causes': [
+            {'scenario': 'undeclared.json'}, {'scenario': 'test.json', 'scenario_truncated': True},
+            {'scenario': case, 'command': ['untrusted']}, {'scenario': case}, {'scenario': 'test.json'}]})
+        reruns = runner.summary()['findings'][-1]['remediation']['reruns']
+        self.assertEqual(reruns, [{'scenario': name, 'command': [str(self.args.engine), 'feedback',
+            '--project', str(self.project), '--request', str(self.project / name), '--timeout-ms', '1000']}
+            for name in (case, 'test.json')])
+        # A report cannot select another file by substituting a symlink after discovery.
+        (self.project / case).unlink()
+        (self.project / case).symlink_to(self.project / 'test.json')
+        evidence = {'causes': [{'scenario': case}]}
+        self.assertNotIn('reruns', runner.failure_remediation(evidence))
+        (self.project / case).unlink()
+        self.assertNotIn('reruns', runner.failure_remediation(evidence))
+        (self.project / case).write_text('{}')
+        runner.stage = 'simulation'
+        self.assertNotIn('reruns', runner.failure_remediation(evidence))
 
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
