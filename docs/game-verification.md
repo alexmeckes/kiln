@@ -153,6 +153,8 @@ Only complete scenario paths that still resolve to their declared project file
 qualify. Check the exit status and `result.passed`, then run `engine verify` for
 the target to check the full suite.
 
+For a measured example, see the [Workshop gameplay repair trial](agent-repair-evaluation.md#workshop-gameplay-repair).
+
 Progress identifies each stage, elapsed seconds and its retained stderr log.
 While a command runs, the coordinator emits a heartbeat every 15 seconds. Build
 children report lock waiting, dependency resolution, source observation, artifact

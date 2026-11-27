@@ -156,6 +156,7 @@ class NativeGateTests(unittest.TestCase):
             cause = error.diagnostics[0]
             self.assertEqual(cause['code'], 'scenario_continuation_failed')
             self.assertEqual(cause['difference']['status'], expected_status)
+            self.assertEqual('final snapshots match' in cause['message'], expected_status == 'no_difference')
             if expected_status == 'different':
                 self.assertEqual(cause['difference']['path'], '/coins')
                 self.assertEqual(cause['difference']['expected']['value'], 1)

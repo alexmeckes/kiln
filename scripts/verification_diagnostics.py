@@ -298,6 +298,9 @@ def scenario_failure_causes(rows, paths, checkpoints):
             return
         if compare is not None:
             context['difference'] = continuation_difference(*compare)
+            if code == 'scenario_continuation_failed' and context['difference']['status'] == 'no_difference':
+                message = ('Original and restored final snapshots match. Check gameplay assertions '
+                           'and UI observations for the failed continuation.')
         cause = checked_scenario_cause({'code': code, 'scenario': scenario, 'stage': 'native-feedback',
                                         'message': f'Native scenario {scenario[:1024]}: {message}', **context})
         if cause:
