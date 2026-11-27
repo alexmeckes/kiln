@@ -2,6 +2,7 @@
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
 mod capture;
+mod case_progress;
 #[cfg(target_os = "macos")]
 mod launch;
 pub(crate) mod session;
@@ -650,6 +651,13 @@ fn execute_cases_observed(
     batch: bool,
     observer: &mut capture::Observer,
 ) -> Result<Vec<Value>, CliError> {
+    // The verifier owns this private, per-batch directory. Progress is advisory:
+    // source rechecks and the final batch envelope still decide the result.
+    let mut progress = if batch {
+        std::env::var_os("ENGINE_VERIFY_CASE_PROGRESS_DIR").map(PathBuf::from)
+    } else {
+        None
+    };
     let mut reports = Vec::with_capacity(cases.len());
     let mut evidence_bytes = super::test_suite::EvidenceBytes::default();
     for (case, scenario) in cases.iter().zip(prepared) {
@@ -678,6 +686,12 @@ fn execute_cases_observed(
                 "Batch evidence exceeds 96 MiB; select compact scenario responses",
                 json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
             ));
+        }
+        if let Some(directory) = &progress
+            && let Err(error) = case_progress::publish(directory, reports.len(), &report)
+        {
+            eprintln!("Could not publish live scenario progress: {error}");
+            progress = None;
         }
         reports.push(report);
     }

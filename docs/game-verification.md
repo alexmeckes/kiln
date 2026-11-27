@@ -194,6 +194,30 @@ An assertion, startup or save-continuation failure stops the run at
 The report exposes `first_gameplay_result_seconds` and `native_feedback_report`.
 This measures the completed native gate, including preparation and compilation,
 not first frame latency. It is not full acceptance.
+While the batch runs, stderr emits a JSON progress event for each completed
+native scenario (`stage: "native-feedback"`, `child.phase: "native_scenario"`).
+`child.scenario` names the declared case. For a failure, `child.cause` gives
+the first available diagnostic, including the assertion path and expected and
+actual value previews when available. `child.rerun` is an argument array for
+replaying that case. Oversized details are marked `details_truncated`; the final
+report retains the full diagnostic route. These notices are provisional until
+the batch exits and the verifier rechecks its source guards.
+
+The summary records `first_native_case_seconds` and `first_native_failure_seconds`
+from invocation to the first forwarded notice of each kind. A missing notice
+leaves that clock null, including when resuming an already accepted native stage.
+An ordinary gameplay failure lets the rest of the native suite finish. A passing
+gate continues through the usual Wasm and save checks. Editing guarded sources during verification
+invalidates that run. Verify the repaired sources in a fresh run.
+
+On a busy Mac, a warm Workshop run reported a deliberately broken launch
+assertion at 2.72s and completed its 12-case native gate at 13.14s. The live
+notice and final finding both reported `/tick`, expected `-1`, actual `120`,
+and the same focused rerun command. With all cases passing, two runs of the
+previous native gate took 12.66s and 12.25s. Two runs with notices enabled
+took 12.22s and 12.17s on the same warm worker build, with the comparison
+order reversed for the second pair.
+
 The gate report keeps bounded case summaries; each case links to its complete
 batch evidence, including assertions and save-continuation witnesses. This keeps
 large saves from hiding the failed scenario in the command's compact diagnostics.

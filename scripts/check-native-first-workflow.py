@@ -26,6 +26,19 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def live_cases(stderr):
+    notices = []
+    for line in stderr.read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        child = event.get('child', {}) if isinstance(event, dict) else {}
+        if isinstance(child, dict) and child.get('phase') == 'native_scenario':
+            notices.append(child)
+    return notices
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, required=True)
@@ -82,6 +95,17 @@ def main():
                 and reruns[0]['command'] == [str(engine), 'feedback', '--project', str(project),
                                               '--request', str(source), '--timeout-ms', '120000'],
                 'Expected one focused native rerun for the injected failure')
+        expected_paths = [case['path'] for case in suite['cases']]
+        notices = live_cases(output / 'native-failure.stderr.log')
+        require([n['scenario'] for n in notices] == expected_paths and all(n['provisional'] for n in notices),
+                'Expected one ordered live notification for every native scenario')
+        require(notices[0]['status'] == 'failed' and notices[0]['cause'] in causes
+                and notices[0]['rerun'] == reruns[0]['command']
+                and all(n['status'] == 'passed' for n in notices[1:]),
+                'Live failure must match the final diagnostic and leave later scenarios running')
+        require(failed['first_native_failure_seconds'] <= failed['first_gameplay_result_seconds'],
+                'Live assertion arrived after the final gate result')
+        report['first_live_failure_seconds'] = failed['first_native_failure_seconds']
         native_failure = json.loads((output / 'native-failure/native-feedback/report.json').read_text())
         require(any(c.get('outcome') == 'failed' and c.get('result', {}).get('passed') is False
                     for c in native_failure.get('cases', [])), 'Expected an actual failed gameplay assertion')
@@ -110,6 +134,9 @@ def main():
         report['focused_rerun_passed'] = True
         code, passed, seconds = run('accepted')
         require(code == 0 and passed['passed'], 'Full iteration failed')
+        notices = live_cases(output / 'accepted.stderr.log')
+        require([n['scenario'] for n in notices] == expected_paths and all(n['status'] == 'passed' for n in notices),
+                'Passing suite must emit one live pass per case')
         stages = [s['stage'] for s in passed['stages']]
         require(stages.index('native-feedback') < stages.index('build') < stages.index('simulation'), 'Wrong verification order')
         build = json.loads((output / 'accepted/build.json').read_text())['result']

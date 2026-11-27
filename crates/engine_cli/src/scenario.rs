@@ -15,6 +15,7 @@ mod ui;
 pub use numeric::NumericMode;
 pub use platform::PlatformScenario;
 pub use response::ScenarioResponse;
+pub(crate) use response::compact_result;
 pub use ui::UiObservation;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

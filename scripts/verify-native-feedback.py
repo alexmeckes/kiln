@@ -16,7 +16,8 @@ import time
 
 from verify_resume import atomic_json, digest
 from verification_sources import Failure, inventory, require_same
-from verification_diagnostics import scenario_failure_causes
+from verification_case_progress import watch_cases
+from verification_diagnostics import MAX_CAUSES, scenario_failure_causes
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('desktop_proof', ROOT / 'scripts/check-desktop-export.py')
@@ -146,6 +147,7 @@ def main():
                     'cases': [{'id': str(i), 'path': row['path'], 'revision': row['revision']}
                               for i, row in enumerate(suite['cases'])], 'batches': []}
         identity = None
+        failed_cases = None
         for index, group in enumerate(batches(cases)):
             recheck(args.project, pins)
             request = args.output / f'batch-{index}.request.json'
@@ -157,9 +159,10 @@ def main():
                                  ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             require(len(payload) <= 16 * 1024 * 1024, 'Native feedback request exceeds the CLI 16 MiB bound')
             request.write_bytes(payload)
-            with result_path.open('w') as output:
+            with result_path.open('w') as output, watch_cases(
+                    group, paths, args.engine, args.project, args.timeout) as env:
                 completed = desktop.run_owned([args.engine, 'feedback', '--project', args.project,
-                                               '--batch', '--request', request], args.timeout, stdout=output)
+                                               '--batch', '--request', request], args.timeout, stdout=output, env=env)
             envelope = json.loads(result_path.read_text())
             require(envelope.get('ok') is True, f"Native feedback rejected: {envelope.get('error')}")
             value = envelope['result']
@@ -170,15 +173,30 @@ def main():
             current = (value.get('source_hash'), value.get('native_sha256'))
             require(all(current) and (identity is None or current == identity), 'Native build changed between batches')
             identity = current
-            check_result(value, group, paths)
-            require(completed.returncode == 0, 'Native feedback process failed')
+            try:
+                check_result(value, group, paths)
+                require(completed.returncode == 0, 'Native feedback process failed')
+            except InvalidFeedback as error:
+                if not error.diagnostics:
+                    raise
+                # Finish the remaining declared native batches. Failed suites
+                # never publish the reusable evidence index.
+                if failed_cases is None:
+                    failed_cases = error
+                else:
+                    combined = failed_cases.diagnostics + error.diagnostics
+                    failed_cases.diagnostics = combined[:MAX_CAUSES]
+                    failed_cases.diagnostics_truncated |= error.diagnostics_truncated or len(combined) > MAX_CAUSES
             recheck(args.project, pins)
             evidence['batches'].append({'request': request.name, 'request_sha256': digest(request),
                                         'result': result_path.name, 'result_sha256': digest(result_path)})
-            print(json.dumps({'engine_progress': True, 'phase': 'native_feedback', 'status': 'passed',
+            print(json.dumps({'engine_progress': True, 'phase': 'native_feedback',
+                              'status': 'passed' if failed_cases is None else 'failed',
                               'completed': len(report['cases']), 'total': len(cases)}), file=sys.stderr, flush=True)
-        report.update(passed=True, source_hash=identity[0])
         require_same(sources, inventory(args.project))
+        if failed_cases is not None:
+            raise failed_cases
+        report.update(passed=True, source_hash=identity[0])
         evidence.update(source_hash=identity[0], native_sha256=identity[1], sources=sources)
         atomic_json(args.output / 'evidence.json', evidence)
         report['evidence_sha256'] = digest(args.output / 'evidence.json')

@@ -14,6 +14,52 @@ spec.loader.exec_module(gate)
 
 
 class NativeGateTests(unittest.TestCase):
+    def test_notice_is_visible_before_the_next_case_or_batch_exit(self):
+        import contextlib
+        import io
+        import threading
+        from verification_case_progress import watch_cases
+        delivered = threading.Event()
+
+        class Sink(io.StringIO):
+            def flush(self):
+                delivered.set()
+
+        cases = [{'id': str(i), 'scenario': {}} for i in range(2)]
+        paths = {'0': 'first.json', '1': 'second.json'}
+        sink = Sink()
+        with contextlib.redirect_stderr(sink):
+            with watch_cases(cases, paths, 'engine', Path.cwd(), 60) as env:
+                root = Path(env['ENGINE_VERIFY_CASE_PROGRESS_DIR'])
+                first = root / 'first.partial'
+                first.write_text(json.dumps({'id': '0', 'outcome': 'passed'}))
+                first.rename(root / '0.json')
+                self.assertTrue(delivered.wait(5), 'No progress while the worker is still active')
+                row = json.loads(sink.getvalue())
+                self.assertEqual(row['scenario'], 'first.json')
+                self.assertTrue(row['provisional'])
+            self.assertFalse(root.exists())
+
+    def test_live_notice_matches_final_assertion_after_compact_reordering(self):
+        from verification_case_progress import case_event, encoded_notice
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary).resolve()
+            (project / 'launch.json').touch()
+            assertion = self.assertion()
+            full = {'passed': False, 'assertions': [{'passed': True}, assertion]}
+            expected = self.failed_case(full).diagnostics[0]
+            row = {'id': '0', 'outcome': 'failed', 'result': {
+                'passed': False, 'assertions': [dict(assertion, index=1)]}}
+            event = case_event(row, {'id': '0', 'scenario': {}}, {'0': 'launch.json'},
+                               'engine', project, 1800)
+            self.assertEqual(event['cause']['assertion_index'], expected['assertion_index'])
+            self.assertEqual(event['cause']['expected'], expected['expected'])
+            self.assertEqual(event['cause']['actual'], expected['actual'])
+            self.assertEqual(event['rerun'][5], str(project / 'launch.json'))
+            self.assertTrue(event['provisional'])
+            event['cause']['message'] = '界' * 8000
+            self.assertLessEqual(len(encoded_notice(event).encode()), 8192)
+
     def failed_case(self, result, *, error=None, checkpoint=None):
         row = {'id': '0', 'outcome': 'failed', 'result': result}
         if error is not None:
