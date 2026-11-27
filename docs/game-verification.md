@@ -85,6 +85,24 @@ level and on the failed case, alongside complete `*-expected.json` and
 not necessarily the first frame where the runtimes diverged. It does not rerun
 gameplay, weaken equality or replace the full evidence.
 
+The early native gameplay gate exposes up to eight structured causes from its
+failed batch through the same `findings[].details.causes` field. An endpoint
+assertion failure has `code: "scenario_assertion_failed"`, the scenario source,
+zero-based `assertion_index`, JSON Pointer `path`, `op`, and bounded
+`expected`/`actual` previews. Big-number comparisons preserve `numeric: "big"`
+and the original string values. For `exists`, the expected boolean is the
+assertion operand; `actual.exists` reports whether the member was present.
+
+`scenario_runtime_fault`, `scenario_execution_failed` and
+`scenario_continuation_failed` distinguish a faulted runtime, failed worker and
+failed or missing requested save evidence. A fault suppresses the original run's
+assertion diagnostics because the engine marks every assertion failed when it
+faults. Unsupported failure shapes retain `scenario_result_failed` and the batch
+evidence link. The native report keeps `diagnostics` and
+`diagnostics_truncated`; compact findings preserve the limit as
+`details.causes_truncated`. Complete results remain in `batch-N.json`. Failed
+feedback never creates a reusable evidence receipt or proceeds to the paired build.
+
 An error such as `listen EPERM` can indicate execution-environment permissions,
 not a broken game. Inspect the cause, obtain the normal authorized execution
 access if needed, and rerun into fresh evidence. Verification does not elevate

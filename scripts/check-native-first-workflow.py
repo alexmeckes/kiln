@@ -68,6 +68,15 @@ def main():
         require(failed['error'].get('stage_report_status') == 'read'
                 and suite['cases'][0]['path'] in failed['error']['message'],
                 'Early failure must expose the failed scenario without opening compiler logs')
+        causes = failed['findings'][0]['details'].get('causes', [])
+        require(any(c.get('code') == 'scenario_assertion_failed'
+                    and c.get('scenario') == suite['cases'][0]['path']
+                    and c.get('assertion_index') == len(changed['assertions']) - 1
+                    and c.get('path') == '/tick' and c.get('op') == 'eq'
+                    and c.get('expected', {}).get('value') == -1
+                    and c.get('actual', {}).get('exists') is True
+                    for c in causes),
+                'The injected assertion must retain typed details in compact findings')
         native_failure = json.loads((output / 'native-failure/native-feedback/report.json').read_text())
         require(any(c.get('outcome') == 'failed' and c.get('result', {}).get('passed') is False
                     for c in native_failure.get('cases', [])), 'Expected an actual failed gameplay assertion')

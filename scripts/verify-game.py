@@ -19,6 +19,7 @@ import time
 
 from verify_resume import Receipts, ResumeError, atomic_json, run_lock
 from verification_sources import EXCLUDED, Failure, inventory, require_same
+from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES
 
 ROOT = Path(__file__).resolve().parent.parent
 HEARTBEAT_SECONDS = 15
@@ -111,27 +112,8 @@ def parity_failure_cause(diagnostic):
         cause[field] = value[:limit]
         cause[field + "_truncated"] = len(value) > limit or diagnostic.get(field + "_truncated") is True
     for field in ("expected", "actual"):
-        value = diagnostic.get(field)
-        if not isinstance(value, dict) or type(value.get("exists")) is not bool:
-            return None
-        if not value["exists"]:
-            cause[field] = {"exists": False}
-            continue
-        kind, scalar = value.get("type"), value.get("value")
-        preview = {"exists": True, "type": kind, "truncated": value.get("truncated") is True}
-        if kind in ("object", "array"):
-            size = value.get("size")
-            if type(size) is not int or not 0 <= size <= 2 ** 53 - 1:
-                return None
-            preview.update(size=size, truncated=True)
-        elif kind == "string" and isinstance(scalar, str):
-            preview.update(value=scalar[:256], truncated=preview["truncated"] or len(scalar) > 256)
-        elif ((kind == "null" and "value" in value and scalar is None)
-              or (kind == "boolean" and type(scalar) is bool)
-              or (kind == "number" and type(scalar) in (int, float)
-                  and -sys.float_info.max <= scalar <= sys.float_info.max)):
-            preview["value"] = scalar
-        else:
+        preview = checked_preview(diagnostic.get(field))
+        if preview is None:
             return None
         cause[field] = preview
     cause["message"] = f'{cause["comparison"]}: exact snapshot mismatch at {cause["path"] or "<root>"}'
@@ -159,10 +141,21 @@ def child_failure(report_path, stderr_path):
             parity_cause = parity_failure_cause(report.get("diagnostic"))
             if parity_cause:
                 details["causes"].append(parity_cause)
+            native_causes = report.get("diagnostics")
+            if isinstance(native_causes, list):
+                for diagnostic in native_causes[:MAX_CAUSES]:
+                    cause = checked_scenario_cause(diagnostic)
+                    if cause:
+                        if len(details["causes"]) == MAX_CAUSES:
+                            details["causes_truncated"] = True
+                            break
+                        details["causes"].append(cause)
+                if len(native_causes) > MAX_CAUSES or report.get("diagnostics_truncated") is True:
+                    details["causes_truncated"] = True
             error = report.get("error")
             # Browser checks retain a string; native checks retain a typed error.
             message = error.get("message") if isinstance(error, dict) else error
-            if not parity_cause and isinstance(message, str) and message:
+            if not details["causes"] and isinstance(message, str) and message:
                 cause = {"code": str(error.get("code", "child_check_failed"))[:128]
                          if isinstance(error, dict) else "child_check_failed",
                          "message": message[:2000], "message_truncated": len(message) > 2000}
@@ -390,7 +383,7 @@ class Runner:
             "message": evidence["message"], "expected": "Completed passing evidence for the selected target",
             "actual": "Verification stopped; later stages remain unverified",
             "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", []),
-                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code")
+                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code", "causes_truncated")
                            if key in evidence}},
             "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
         })

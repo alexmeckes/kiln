@@ -424,6 +424,66 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(summary['passed'])
         self.assertFalse(summary['full_acceptance'])
 
+    def test_native_assertion_process_reaches_compact_findings_before_build(self):
+        import hashlib
+        source = {'path': 'scene.json', 'ticks': 2,
+                  'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
+        raw = json.dumps(source)
+        (self.project / 'test.json').write_text(raw)
+        suite = self.output / 'suite.json'
+        suite.write_text(json.dumps({'result': {'suite_id': 'suite', 'manifest_revision': 'manifest',
+            'case_count': 1, 'cases': [{'path': 'test.json', 'revision': hashlib.sha256(raw.encode()).hexdigest()}]}}))
+        failed = {'scope': 'native_feedback_batch', 'acceptance': False, 'passed': False,
+                  'case_count': 1, 'source_hash': 'source', 'native_sha256': 'native',
+                  'cases': [{'id': '0', 'outcome': 'failed', 'result': {'passed': False,
+                    'assertions': [{'path': '/tick', 'op': 'eq', 'expected': -1, 'actual': 2,
+                                    'actual_exists': True, 'passed': False} for _ in range(10)],
+                    'continuation': {'passed': True, 'save': 'x' * 300000}}}]}
+        # A real subprocess emits the same wire result as the native worker.
+        # This tests report transport only; no compiler or simulated game is needed.
+        engine = self.project / 'fake-engine'
+        engine.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps({{"ok": True, "result": {failed!r}}}))\n')
+        engine.chmod(0o755)
+        self.args.timeout = 30
+        runner = workflow.Runner(self.args)
+        with self.assertRaises(workflow.Failure) as error:
+            runner.command('native-feedback', [sys.executable,
+                str(Path(__file__).with_name('verify-native-feedback.py')), '--project', str(self.project),
+                '--engine', str(engine), '--suite', str(suite),
+                '--output', str(self.output / 'native-feedback')], envelope=False)
+        runner.record_failure(error.exception.evidence)
+        summary = runner.summary()
+        details = summary['findings'][0]['details']
+        self.assertEqual(len(details['causes']), 8)
+        self.assertTrue(details['causes_truncated'])
+        cause = details['causes'][0]
+        self.assertEqual(cause['code'], 'scenario_assertion_failed')
+        self.assertEqual(cause['scenario'], 'test.json')
+        self.assertEqual(cause['path'], '/tick')
+        self.assertEqual(cause['op'], 'eq')
+        self.assertEqual(cause['expected']['value'], -1)
+        self.assertEqual(cause['actual']['value'], 2)
+        self.assertIn('test.json', summary['error']['message'])
+        self.assertEqual(summary['coverage']['native_gameplay'], 'failed')
+        self.assertEqual(summary['coverage']['simulation_parity_and_saves'], 'not_completed')
+        self.assertFalse(summary['passed'])
+        self.assertFalse(summary['full_acceptance'])
+        self.assertEqual([s['stage'] for s in runner.report['stages']], ['native-feedback'])
+        report = json.loads((self.output / 'native-feedback/report.json').read_text())
+        self.assertEqual(report['diagnostics'], details['causes'])
+        self.assertFalse((self.output / 'native-feedback/evidence.json').exists())
+        retained = json.loads((self.output / 'native-feedback/batch-0.json').read_text())
+        self.assertEqual(retained['result'], failed)
+
+    def test_invalid_native_diagnostics_fall_back_to_original_error(self):
+        report = self.output / 'report.json'
+        for diagnostics in [None, {}, [{'code': 'scenario_assertion_failed'}]]:
+            with self.subTest(diagnostics=diagnostics):
+                report.write_text(json.dumps({'error': 'original native failure', 'diagnostics': diagnostics}))
+                cause = workflow.child_failure(report, self.output / 'missing.log')['causes'][0]
+                self.assertEqual(cause['message'], 'original native failure')
+                self.assertEqual(cause['code'], 'child_check_failed')
+
     def test_parity_diagnostic_is_bounded_and_malformed_data_falls_back(self):
         report = self.output / 'report.json'
         stderr = self.output / 'stderr.log'
