@@ -266,6 +266,53 @@ The supported [physics selection setting](build-identities.md#omit-2d-physics-fr
 now carries this choice through native and Wasm builds. The historical experiment
 above measured native CPU feedback on its pinned SDK revision.
 
+### Measure first Wasm verification with 3D-only physics
+
+`scripts/check-workshop-wasm-physics.py` compares the supported manifest setting
+on two source-only copies of Workshop. Each copy starts by playing the Focus
+scenario natively. Timing begins once native feedback passes and the private
+target still has no Wasm artifacts. The timed command is `engine verify --mode
+iteration`, including compilation, tests, UI checks, replay and final freshness.
+The Cargo phase clock and per-package Wasm compiler CPU times are recorded
+separately. CPU times include compiler threads and do not add up to wall time.
+
+Run both orders on the same checkout with the pinned Rust, wasm-bindgen and Node
+tools. On macOS use a non-system Python so the compiler profiler preserves the
+linker's library search path. The commands use offline Cargo, two build jobs,
+and one disposable target at a time.
+
+```sh
+python3 scripts/check-workshop-wasm-physics.py --output test-results/NEW_FORWARD
+python3 scripts/check-workshop-wasm-physics.py --reverse --output test-results/NEW_REVERSE
+```
+
+Each pair checks the actual solver crates compiled, the warm native executable,
+all declared gameplay scenarios, original and restored HUD observations, and
+exact native/Wasm save continuation within each build. It also compares request
+and snapshot hashes across configurations. Check `passed` and `seconds_saved`
+in both reports before adopting the setting. Each proof cleans its compiler
+target after recording its size.
+
+On November 27, 2026, both run orders favored 3D-only on the same busy Mac.
+Measurements used the engine at `17b2f23a` and a separate private target for each run.
+
+| Run order | First passing verification, both solvers → 3D-only | Wall time saved | Wasm Cargo, both → 3D-only | Wasm compiler CPU, both → 3D-only |
+| --- | ---: | ---: | ---: | ---: |
+| Both solvers first | 690.4s → 475.3s | 215.2s (31%) | 607.0s → 412.9s | 729.8s → 614.3s |
+| 3D-only first | 550.9s → 470.5s | 80.4s (15%) | 486.9s → 408.2s | 709.6s → 613.4s |
+
+All four builds passed the 12 declared scenarios, including same-build save
+continuation on native and Wasm and loading a native save in Wasm. Gameplay
+snapshot hashes matched across all four builds, as did original and restored
+HUD observations. Each 3D-only target used about 5.64 GiB, down from 6.48 GiB.
+All four private compiler targets were removed after measurement.
+
+Workshop now selects 3D-only in its checked-in manifests. The engine default
+still includes both solvers. Changing solver selection changes exact checkpoint
+identity. Host load varied enough that the two savings differ substantially.
+The clock measures development verification, excluding the initial native warmup,
+release packaging, and browser or device execution.
+
 ## First browser submission
 
 The build harness does not include browser launch in its compiler timing. For
