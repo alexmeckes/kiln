@@ -88,6 +88,45 @@ assert.throws(
 );
 assert.equal(retained.length, 2);
 same({ x: 0 }, { x: -0 }, 'JSON numeric equality');
+// Locations use JSON Pointer, including distinct root and empty-key paths.
+function difference(expected, actual) {
+  let diagnostic;
+  assert.throws(
+    () => same(expected, actual, 'diagnostic'),
+    (error) => {
+      diagnostic = error.diagnostic;
+      return diagnostic?.code === 'exact_snapshot_mismatch';
+    },
+  );
+  return diagnostic;
+}
+assert.equal(difference(1, 2).path, '');
+assert.equal(difference({ '': 1 }, { '': 2 }).path, '/');
+const escaped = difference({ 'a~/b': 1 }, { 'a~/b': 2 });
+assert.equal(escaped.path, '/a~0~1b');
+assert.deepEqual(escaped.expected, { exists: true, type: 'number', value: 1, truncated: false });
+assert.equal(escaped.actual.value, 2);
+const missing = difference({}, { x: null });
+assert.deepEqual(missing.expected, { exists: false });
+assert.deepEqual(missing.actual, { exists: true, type: 'null', value: null, truncated: false });
+assert.deepEqual(difference({ x: null }, {}).actual, { exists: false });
+assert.equal(difference([1], [1, 2]).path, '/1');
+const container = difference({ x: [1, 2] }, { x: false });
+assert.deepEqual(container.expected, { exists: true, type: 'array', size: 2, truncated: true });
+assert.equal(container.actual.value, false);
+assert.deepEqual(difference({}, 1).expected, {
+  exists: true,
+  type: 'object',
+  size: 0,
+  truncated: true,
+});
+const long = difference('a'.repeat(10000), 'b'.repeat(10000));
+assert.equal(long.expected.value.length, 256);
+assert.equal(long.expected.truncated, true);
+const longPath = difference({ ['x'.repeat(2000)]: 1 }, { ['x'.repeat(2000)]: 2 });
+assert.equal(longPath.path.length, 1024);
+assert.equal(longPath.path_truncated, true);
+assert.equal(longPath.expected.value, 1); // Resolve the complete pointer before clipping it.
 for (const changed of [
   { ...native, passed: false },
   { ...native, continuation: { ...native.continuation, passed: false } },
@@ -190,6 +229,31 @@ try {
   assert.equal(events.filter((e) => e.status === 'passed').length, 13);
   assert(
     events.some((e) => e.index === 13 && e.total === 13 && e.stage === 'wasm_parity_and_saves'),
+  );
+  const wrongNative = { ...native, snapshot: { ...snapshot, resources: { n: 11 } } };
+  writeFileSync(
+    join(root, 'native'),
+    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: wrongNative })}));\n`,
+  );
+  result = run('parity-failure');
+  assert.notEqual(result.status, 0);
+  report = JSON.parse(readFileSync(join(root, 'parity-failure/report.json')));
+  assert.equal(report.passed, false);
+  assert.equal(report.diagnostic.code, 'exact_snapshot_mismatch');
+  assert.equal(report.diagnostic.comparison, 'native-wasm-final');
+  assert.equal(report.diagnostic.scenario, 'test-0.json');
+  assert.equal(report.diagnostic.path, '/resources/n');
+  assert.equal(report.diagnostic.expected.value, 11);
+  assert.equal(report.diagnostic.actual.value, 10);
+  assert.deepEqual(report.cases[0].diagnostic, report.diagnostic);
+  assert.deepEqual(JSON.parse(result.stdout).diagnostic, report.diagnostic);
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(root, 'parity-failure/case-000-native-wasm-final-expected.json'))),
+    wrongNative.snapshot,
+  );
+  writeFileSync(
+    join(root, 'native'),
+    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
   );
   // A changed final scenario is never silently accepted, even with a stale pin.
   writeFileSync(join(root, 'test-12.json'), '{}');

@@ -99,6 +99,46 @@ def ui_failure_causes(cases):
             yield cause
 
 
+def parity_failure_cause(diagnostic):
+    """Accept only bounded typed mismatch context from a child report."""
+    if not isinstance(diagnostic, dict) or diagnostic.get("code") != "exact_snapshot_mismatch":
+        return None
+    cause = {"code": "exact_snapshot_mismatch"}
+    for field, limit in (("comparison", 128), ("path", 1024), ("scenario", 1024), ("stage", 128)):
+        value = diagnostic.get(field)
+        if not isinstance(value, str):
+            return None
+        cause[field] = value[:limit]
+        cause[field + "_truncated"] = len(value) > limit or diagnostic.get(field + "_truncated") is True
+    for field in ("expected", "actual"):
+        value = diagnostic.get(field)
+        if not isinstance(value, dict) or type(value.get("exists")) is not bool:
+            return None
+        if not value["exists"]:
+            cause[field] = {"exists": False}
+            continue
+        kind, scalar = value.get("type"), value.get("value")
+        preview = {"exists": True, "type": kind, "truncated": value.get("truncated") is True}
+        if kind in ("object", "array"):
+            size = value.get("size")
+            if type(size) is not int or not 0 <= size <= 2 ** 53 - 1:
+                return None
+            preview.update(size=size, truncated=True)
+        elif kind == "string" and isinstance(scalar, str):
+            preview.update(value=scalar[:256], truncated=preview["truncated"] or len(scalar) > 256)
+        elif ((kind == "null" and "value" in value and scalar is None)
+              or (kind == "boolean" and type(scalar) is bool)
+              or (kind == "number" and type(scalar) in (int, float)
+                  and -sys.float_info.max <= scalar <= sys.float_info.max)):
+            preview["value"] = scalar
+        else:
+            return None
+        cause[field] = preview
+    cause["message"] = f'{cause["comparison"]}: exact snapshot mismatch at {cause["path"] or "<root>"}'
+    cause["message_truncated"] = cause["comparison_truncated"] or cause["path_truncated"]
+    return cause
+
+
 def child_failure(report_path, stderr_path):
     """Surface a bounded cause without requiring agents to chase nested logs.
 
@@ -116,10 +156,13 @@ def child_failure(report_path, stderr_path):
             if not isinstance(report, dict):
                 raise ValueError("Report is not an object")
             details["stage_report_status"] = "read"
+            parity_cause = parity_failure_cause(report.get("diagnostic"))
+            if parity_cause:
+                details["causes"].append(parity_cause)
             error = report.get("error")
             # Browser checks retain a string; native checks retain a typed error.
             message = error.get("message") if isinstance(error, dict) else error
-            if isinstance(message, str) and message:
+            if not parity_cause and isinstance(message, str) and message:
                 cause = {"code": str(error.get("code", "child_check_failed"))[:128]
                          if isinstance(error, dict) else "child_check_failed",
                          "message": message[:2000], "message_truncated": len(message) > 2000}

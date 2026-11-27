@@ -68,6 +68,23 @@ oversized reports fall back to a bounded stderr tail; the original failure stays
 failed. An attempted failing browser/UI/parity check is `failed`, while later
 checks remain `not_completed`.
 
+Exact state, save-continuation and live-UI comparison failures also expose
+`code: "exact_snapshot_mismatch"` in `findings[].details.causes`. The cause includes
+the scenario, comparison label, stage, JSON Pointer `path`, and `expected`/`actual`
+previews. `exists:false` means a missing member, distinct from a present JSON
+`null`. The root pointer is `""`; `"/"` addresses an empty property name. Numeric
+comparisons remain exact, with JSON-equivalent signed zero treated as equal.
+
+Scalar previews retain numbers, booleans and null; strings stop at 256 characters.
+Containers report their type and size instead of copying the subtree. Paths and
+scenario names stop at 1,024 characters, comparison labels at 128; each shortened
+field is marked with its corresponding `_truncated` flag. Value previews have a
+`truncated` flag. The simulation report retains the same `diagnostic` at the top
+level and on the failed case, alongside complete `*-expected.json` and
+`*-actual.json` snapshots. This identifies a mismatch at a checked boundary,
+not necessarily the first frame where the runtimes diverged. It does not rerun
+gameplay, weaken equality or replace the full evidence.
+
 An error such as `listen EPERM` can indicate execution-environment permissions,
 not a broken game. Inspect the cause, obtain the normal authorized execution
 access if needed, and rerun into fresh evidence. Verification does not elevate

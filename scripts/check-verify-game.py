@@ -400,6 +400,57 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(summary['coverage']['browser'], 'failed')
                 self.assertEqual(summary['coverage']['final_freshness'], 'not_completed')
 
+    def test_parity_failure_reaches_compact_findings(self):
+        folder = self.output / 'simulation'
+        folder.mkdir()
+        diagnostic = {'code': 'exact_snapshot_mismatch', 'comparison': 'native-wasm-final',
+                      'path': '/resources/wallet/coins', 'scenario': 'tests/reward.json',
+                      'stage': 'wasm_parity_and_saves',
+                      'expected': {'exists': True, 'type': 'number', 'value': 1},
+                      'actual': {'exists': False}}
+        (folder / 'report.json').write_text(json.dumps({
+            'passed': False, 'error': 'Human-readable mismatch', 'diagnostic': diagnostic}))
+        runner = workflow.Runner(self.args)
+        with self.assertRaises(workflow.Failure) as error:
+            runner.command('simulation', [sys.executable, '-c', 'raise SystemExit(1)'], envelope=False)
+        runner.record_failure(error.exception.evidence)
+        summary = runner.summary()
+        causes = summary['findings'][0]['details']['causes']
+        self.assertEqual(len(causes), 1)
+        self.assertEqual(causes[0]['code'], 'exact_snapshot_mismatch')
+        self.assertEqual(causes[0]['path'], diagnostic['path'])
+        self.assertEqual(causes[0]['expected']['value'], 1)
+        self.assertEqual(causes[0]['actual'], {'exists': False})
+        self.assertFalse(summary['passed'])
+        self.assertFalse(summary['full_acceptance'])
+
+    def test_parity_diagnostic_is_bounded_and_malformed_data_falls_back(self):
+        report = self.output / 'report.json'
+        stderr = self.output / 'stderr.log'
+        diagnostic = {'code': 'exact_snapshot_mismatch', 'comparison': 'x' * 300,
+                      'path': '/' + 'x' * 2000, 'scenario': 'x' * 2000, 'stage': 'simulation',
+                      'expected': {'exists': True, 'type': 'string', 'value': 'x' * 10000},
+                      'actual': {'exists': True, 'type': 'null', 'value': None}}
+        report.write_text(json.dumps({'error': 'fallback', 'diagnostic': diagnostic}))
+        cause = workflow.child_failure(report, stderr)['causes'][0]
+        self.assertEqual(len(cause['comparison']), 128)
+        self.assertEqual(len(cause['path']), 1024)
+        self.assertEqual(len(cause['scenario']), 1024)
+        self.assertEqual(len(cause['expected']['value']), 256)
+        self.assertTrue(cause['path_truncated'])
+        self.assertTrue(cause['expected']['truncated'])
+        self.assertEqual(cause['actual']['value'], None)
+        for invalid in [[], {'exists': 'yes'}, {'exists': True, 'type': 'number', 'value': True},
+                        {'exists': True, 'type': 'number', 'value': 10 ** 400},
+                        {'exists': True, 'type': 'object', 'size': -1},
+                        {'exists': True, 'type': 'null'}]:
+            with self.subTest(invalid=invalid):
+                diagnostic['actual'] = invalid
+                report.write_text(json.dumps({'error': 'fallback', 'diagnostic': diagnostic}))
+                cause = workflow.child_failure(report, stderr)['causes'][0]
+                self.assertEqual(cause['message'], 'fallback')
+                self.assertEqual(cause['code'], 'child_check_failed')
+
     def test_ui_failures_retain_entity_scene_and_viewport_with_empty_stderr(self):
         folder = self.output / 'ui'
         folder.mkdir()
