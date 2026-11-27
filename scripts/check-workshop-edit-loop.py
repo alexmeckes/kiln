@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -32,11 +33,24 @@ def require(condition, message):
 
 def copy_workshop(project, sdk=ROOT):
     shutil.copytree(SOURCE, project, ignore=shutil.ignore_patterns('.engine', 'target', 'exports'))
+    manifest = project / 'engine.toml'
+    config = manifest.read_text()
+    pinned = sdk / 'examples/workshop-game'
+    if sdk != ROOT and (pinned / 'engine.toml').is_file():
+        # Older comparison SDKs have their own solver graph and lockfile.
+        # Keep today's game, scenes and suite while using that SDK's build inputs.
+        for relative in ('app_native/Cargo.toml', 'app_web/Cargo.toml', 'Cargo.lock'):
+            shutil.copyfile(pinned / relative, project / relative)
+        build_table = re.compile(r'^\[build\][ \t]*\n.*?(?=^\[|\Z)', re.M | re.S)
+        pinned_build = build_table.search((pinned / 'engine.toml').read_text())
+        config = build_table.sub('', config).rstrip() + '\n'
+        if pinned_build:
+            config += '\n' + pinned_build[0]
+    if '[build]' not in config:
+        config += '\n[build]\njobs = 2\n'
+    manifest.write_text(config.replace('engine_path = "../.."', f'engine_path = "{sdk}"'))
     for manifest in project.glob('*/Cargo.toml'):
         manifest.write_text(manifest.read_text().replace('../../../crates/', str(sdk / 'crates') + '/'))
-    manifest = project / 'engine.toml'
-    manifest.write_text(manifest.read_text().replace('engine_path = "../.."', f'engine_path = "{sdk}"')
-                        + '\n[build]\njobs = 2\n')
 
 
 def workload(kind, index, originals):

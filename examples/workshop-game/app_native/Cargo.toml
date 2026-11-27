@@ -10,5 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 game = { path = "../game" }
-engine_runtime = { path = "../../../crates/engine_runtime" }
+engine_runtime = { path = "../../../crates/engine_runtime", default-features = false }
 engine_cli = { path = "../../../crates/engine_cli", default-features = false }

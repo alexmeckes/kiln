@@ -106,11 +106,6 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
     report = {'load_before': os.getloadavg()}
     try:
         workshop['copy_workshop'](project, sdk)
-        if comparison == 'physics3d-only':
-            # The variant removes SDK dependency edges. Use its reviewed fixture
-            # lock before timing; the actual feedback command still builds locked.
-            lock = sdk / 'examples/workshop-game/Cargo.lock'
-            (project / 'Cargo.lock').write_bytes(lock.read_bytes())
         compact_cache = configure_profile(project / 'Cargo.toml', comparison, label == 'candidate')
         env = {**os.environ, 'CARGO_NET_OFFLINE': 'true', 'RUSTC_WRAPPER': str(wrapper),
                'WORKSHOP_COMPILER_LOG': str(directory / 'compiler.jsonl')}
