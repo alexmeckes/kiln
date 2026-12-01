@@ -4,7 +4,7 @@
 This is an early gameplay gate, not paired-build or device acceptance. Requests
 retain assertions and save boundaries; full results can serve later exact checks.
 Each batch's worker deadline is sized from its ticks, within --timeout and the
-worker ceiling.
+worker ceiling. A batch the worker's output bound rejects is retried as two halves.
 """
 import argparse
 import hashlib
@@ -84,6 +84,13 @@ def batches(cases):
         yield group
 
 
+def split_on_output_limit(envelope, group):
+    """True when the worker's output bound rejected a batch that can still be halved."""
+    error = envelope.get('error')
+    return (envelope.get('ok') is not True and len(group) > 1 and isinstance(error, dict)
+            and error.get('code') == 'debug_worker_output_limit')
+
+
 def recheck(project, pins):
     for path, expected in pins.items():
         require(hashlib.sha256((project / path).read_bytes()).hexdigest() == expected,
@@ -155,7 +162,10 @@ def main():
                               for i, row in enumerate(suite['cases'])], 'batches': []}
         identity = None
         failed_cases = None
-        for index, group in enumerate(batches(cases)):
+        pending = list(batches(cases))
+        index = 0
+        while pending:
+            group = pending.pop(0)
             recheck(args.project, pins)
             request = args.output / f'batch-{index}.request.json'
             result_path = args.output / f'batch-{index}.json'
@@ -172,6 +182,13 @@ def main():
                 completed = desktop.run_owned([args.engine, 'feedback', '--project', args.project,
                                                '--batch', '--request', request], args.timeout, stdout=output, env=env)
             envelope = json.loads(result_path.read_text())
+            if split_on_output_limit(envelope, group):
+                # The worker's stdout is bounded (128 MiB) and its size depends on the
+                # cases' evidence, not on ticks. Retry the batch as two halves; the
+                # failed attempt's files are overwritten by the first half.
+                half = len(group) // 2
+                pending[:0] = [group[:half], group[half:]]
+                continue
             require(envelope.get('ok') is True, f"Native feedback rejected: {envelope.get('error')}")
             value = envelope['result']
             report['batches'].append({k: value.get(k) for k in (
@@ -197,6 +214,7 @@ def main():
                     failed_cases.diagnostics = combined[:MAX_CAUSES]
                     failed_cases.diagnostics_truncated |= error.diagnostics_truncated or len(combined) > MAX_CAUSES
             recheck(args.project, pins)
+            index += 1
             evidence['batches'].append({'request': request.name, 'request_sha256': digest(request),
                                         'result': result_path.name, 'result_sha256': digest(result_path)})
             print(json.dumps({'engine_progress': True, 'phase': 'native_feedback',

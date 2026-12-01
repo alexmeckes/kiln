@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -524,6 +525,42 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(request['timeout_ms'], expected)
                 report = json.loads((native / 'report.json').read_text())
                 self.assertEqual([b['timeout_ms'] for b in report['batches']], [expected])
+
+    def test_native_gate_halves_a_batch_the_worker_output_limit_rejects(self):
+        import hashlib
+        raw = json.dumps({'path': 'scene.json', 'ticks': 2})
+        names = [f'test{i}.json' for i in range(4)]
+        for name in names:
+            (self.project / name).write_text(raw)
+        suite = self.output / 'suite.json'
+        suite.write_text(json.dumps({'result': {'suite_id': 'suite', 'manifest_revision': 'manifest',
+            'case_count': 4, 'cases': [{'path': n, 'revision': hashlib.sha256(raw.encode()).hexdigest()}
+                                       for n in names]}}))
+        # The fake engine rejects any request of more than two cases with the worker's
+        # output-limit error and passes smaller ones.
+        engine = self.project / 'fake-engine'
+        engine.write_text(f'#!{sys.executable}\nimport json, sys\n'
+            'cases = json.load(open(sys.argv[sys.argv.index("--request") + 1]))["cases"]\n'
+            'if len(cases) > 2:\n'
+            '    print(json.dumps({"ok": False, "error": {"code": "debug_worker_output_limit", "details": {},'
+            ' "message": "Worker output exceeded its byte limit"}})); sys.exit(1)\n'
+            'print(json.dumps({"ok": True, "result": {"scope": "native_feedback_batch", "acceptance": False,'
+            ' "passed": True, "case_count": len(cases), "source_hash": "s", "native_sha256": "n",'
+            ' "cases": [{"id": c["id"], "outcome": "passed", "result": {"passed": True}} for c in cases]}}))\n')
+        engine.chmod(0o755)
+        native = self.output / 'native-feedback'
+        completed = subprocess.run([sys.executable, str(Path(__file__).with_name('verify-native-feedback.py')),
+            '--project', str(self.project), '--engine', str(engine), '--suite', str(suite),
+            '--output', str(native)], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        report = json.loads((native / 'report.json').read_text())
+        self.assertTrue(report['passed'])
+        self.assertEqual([c['id'] for c in report['cases']], ['0', '1', '2', '3'])
+        self.assertEqual(len(report['batches']), 2)
+        evidence = json.loads((native / 'evidence.json').read_text())
+        self.assertEqual([b['request'] for b in evidence['batches']], ['batch-0.request.json', 'batch-1.request.json'])
+        self.assertEqual([[c['id'] for c in json.loads((native / b['request']).read_text())['cases']]
+                          for b in evidence['batches']], [['0', '1'], ['2', '3']])
 
     def test_native_assertion_process_reaches_compact_findings_before_build(self):
         details = self.run_failed_native_case({'passed': False,
