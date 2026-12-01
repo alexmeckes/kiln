@@ -4,7 +4,8 @@
 This is an early gameplay gate, not paired-build or device acceptance. Requests
 retain assertions and save boundaries; full results can serve later exact checks.
 Each batch's worker deadline is sized from its ticks, within --timeout and the
-worker ceiling. A batch the worker's output bound rejects is retried as two halves.
+worker ceiling. A batch the worker's output bound rejects is retried as two halves,
+and each batch summary names the planned batch it came from.
 """
 import argparse
 import hashlib
@@ -162,10 +163,11 @@ def main():
                               for i, row in enumerate(suite['cases'])], 'batches': []}
         identity = None
         failed_cases = None
-        pending = list(batches(cases))
+        # (planned batch index, cases): halves of a rejected batch keep its planned index.
+        pending = list(enumerate(batches(cases)))
         index = 0
         while pending:
-            group = pending.pop(0)
+            planned, group = pending.pop(0)
             recheck(args.project, pins)
             request = args.output / f'batch-{index}.request.json'
             result_path = args.output / f'batch-{index}.json'
@@ -184,16 +186,17 @@ def main():
             envelope = json.loads(result_path.read_text())
             if split_on_output_limit(envelope, group):
                 # The worker's stdout is bounded (128 MiB) and its size depends on the
-                # cases' evidence, not on ticks. Retry the batch as two halves; the
+                # cases' evidence, not on ticks; the worker pretty-prints it, about four
+                # times its compact size (EI-904). Retry the batch as two halves; the
                 # failed attempt's files are overwritten by the first half.
                 half = len(group) // 2
-                pending[:0] = [group[:half], group[half:]]
+                pending[:0] = [(planned, group[:half]), (planned, group[half:])]
                 continue
             require(envelope.get('ok') is True, f"Native feedback rejected: {envelope.get('error')}")
             value = envelope['result']
             report['batches'].append({k: value.get(k) for k in (
                 'source_hash', 'identities', 'native_sha256', 'build_route', 'cargo_output', 'timings_ms')}
-                                    | {'timeout_ms': timeout_ms})
+                                    | {'timeout_ms': timeout_ms, 'planned_batch': planned})
             for row in value.get('cases', []):
                 report['cases'].append(summarize_case(row, paths[row['id']], result_path.name))
             current = (value.get('source_hash'), value.get('native_sha256'))

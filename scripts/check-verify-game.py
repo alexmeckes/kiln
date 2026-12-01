@@ -528,14 +528,15 @@ class WorkflowTests(unittest.TestCase):
 
     def test_native_gate_halves_a_batch_the_worker_output_limit_rejects(self):
         import hashlib
-        raw = json.dumps({'path': 'scene.json', 'ticks': 2})
-        names = [f'test{i}.json' for i in range(4)]
-        for name in names:
+        # Four short cases plan as batch 0; the last case's ticks fill batch 1 alone.
+        raws = [json.dumps({'path': 'scene.json', 'ticks': 2})] * 4 + [json.dumps({'path': 'scene.json', 'ticks': 72000})]
+        names = [f'test{i}.json' for i in range(5)]
+        for name, raw in zip(names, raws):
             (self.project / name).write_text(raw)
         suite = self.output / 'suite.json'
         suite.write_text(json.dumps({'result': {'suite_id': 'suite', 'manifest_revision': 'manifest',
-            'case_count': 4, 'cases': [{'path': n, 'revision': hashlib.sha256(raw.encode()).hexdigest()}
-                                       for n in names]}}))
+            'case_count': 5, 'cases': [{'path': n, 'revision': hashlib.sha256(raw.encode()).hexdigest()}
+                                       for n, raw in zip(names, raws)]}}))
         # The fake engine rejects any request of more than two cases with the worker's
         # output-limit error and passes smaller ones.
         engine = self.project / 'fake-engine'
@@ -555,12 +556,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         report = json.loads((native / 'report.json').read_text())
         self.assertTrue(report['passed'])
-        self.assertEqual([c['id'] for c in report['cases']], ['0', '1', '2', '3'])
-        self.assertEqual(len(report['batches']), 2)
+        self.assertEqual([c['id'] for c in report['cases']], ['0', '1', '2', '3', '4'])
+        # Both halves name planned batch 0, so the tick plan stays auditable after a split.
+        self.assertEqual([b['planned_batch'] for b in report['batches']], [0, 0, 1])
+        self.assertEqual([b['timeout_ms'] for b in report['batches']], [120000, 120000, 1800000])
         evidence = json.loads((native / 'evidence.json').read_text())
-        self.assertEqual([b['request'] for b in evidence['batches']], ['batch-0.request.json', 'batch-1.request.json'])
+        self.assertEqual([b['request'] for b in evidence['batches']],
+                         ['batch-0.request.json', 'batch-1.request.json', 'batch-2.request.json'])
         self.assertEqual([[c['id'] for c in json.loads((native / b['request']).read_text())['cases']]
-                          for b in evidence['batches']], [['0', '1'], ['2', '3']])
+                          for b in evidence['batches']], [['0', '1'], ['2', '3'], ['4']])
 
     def test_native_assertion_process_reaches_compact_findings_before_build(self):
         details = self.run_failed_native_case({'passed': False,
