@@ -88,6 +88,13 @@ and batches report `build_route: "publication"`, the `build_id` and zero
 requests on the same worker report `"reused"` with the pinned build ID.
 The game's current scene and inputs are read on every request.
 
+A warm session checks the compiled inputs and retained publication concurrently
+when multiple cores are available. On the same Workshop publication, a one-tick
+assertion with checkpoint continuation went from **445 to 401 ms**, and the
+30-tick Focus scenario went from **494 to 450 ms**. Each median uses eleven
+paired requests after warmup on one Mac. Changing either a Rust source or a
+packaged stylesheet while preserving its size and timestamp rejected reuse.
+
 Reuse requires an exact source match and a complete, verified dev bundle. A
 missing or damaged bundle, changed build inputs, or conservative dependency
 tracking takes the ordinary Cargo path. A change detected during gameplay
