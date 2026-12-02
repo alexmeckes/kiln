@@ -450,11 +450,17 @@ Run the focused acceptance after freezing and rebuilding the SDK:
 python3 scripts/check-build-domains.py --output test-results/build-domains/FRESH_RUN
 ```
 
-The harness copies a private SDK and scaffolds a private game. It records actual
-Cargo invocations and elapsed time, tests each domain edit, compares complete
-native/Wasm state, continues an original checkpoint through compatible builds,
-rejects stale authoring observations and incompatible saves, and exercises failed
-and concurrent publication. A separate optional `--cache-from` names a passed
+The harness copies a private SDK and exercises the existing game template.
+It counts actual Cargo builds by package and caller, regardless of launch
+order. Studio and player CSS edits reuse both wrappers. A CLI edit compiles
+the native wrapper and invalidates the original authoring observation. All
+three continue the original checkpoint. In the current SDK, both a renderer
+shader edit and a gameplay edit compile both wrappers and reject that checkpoint.
+Each phase compares the complete native and Wasm state.
+
+The verifier also changes source during compilation, recovers after a compiler
+failure, and checks that two concurrent callers share one publication and one
+pair of compile invocations. A separate optional `--cache-from` names a passed
 owned test fixture whose private Cargo target can be copied; selection/provenance
 are never copied. That prior run must use `--keep-build-cache`; the default now
 cleans private Cargo caches on success and failure after children exit, retaining

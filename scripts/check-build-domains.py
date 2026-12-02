@@ -42,7 +42,7 @@ def copy_sources(source, destination):
 CARGO_SHIM = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 arguments = sys.argv[1:]
-record = {"arguments": arguments, "cwd": os.getcwd(), "pid": os.getpid(),
+record = {"arguments": arguments, "cwd": os.getcwd(), "pid": os.getpid(), "caller": os.environ.get("BUILD_PROOF_CALLER"),
           "simulation_identity": os.environ.get("ENGINE_PROJECT_BUILD_ID")}
 with open(os.environ["BUILD_PROOF_CARGO_LOG"], "a") as output:
     output.write(json.dumps(record) + "\n")
@@ -131,7 +131,7 @@ class Harness:
         self.sdk.mkdir()
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
             shutil.copy2(ROOT / name, self.sdk / name)
-        for name in ("crates", "web", "examples", "assets", "test-assets", ".tools", ".cargo"):
+        for name in ("crates", "web", "examples", "assets", "test-assets", "scripts", "docs", "hosts", ".tools", ".cargo"):
             if (ROOT / name).exists():
                 copy_sources(ROOT / name, self.sdk / name)
         copied = {str(path.relative_to(self.sdk)):digest(path)
@@ -234,7 +234,7 @@ class Harness:
         actual_packages = [record["arguments"][record["arguments"].index("-p") + 1]
                            for record in builds]
         expected = (["engine_project_native"] if native else []) + (["engine_project_web"] if wasm else [])
-        require(actual_packages == expected, {"phase":name, "expected":expected, "observed":actual_packages})
+        require(sorted(actual_packages) == sorted(expected), {"phase":name, "expected":expected, "observed":actual_packages})
         require(value["artifact_actions"]["native"] == ("compiled" if native else "reused"), value)
         require(value["artifact_actions"]["wasm"] == ("compiled" if wasm else "reused"), value)
         require(value["artifact_actions"]["web"] == "packaged", value)
@@ -274,6 +274,7 @@ class Harness:
 
     def start_build(self, label, gate=None):
         environment = dict(self.environment)
+        environment["BUILD_PROOF_CALLER"] = label
         if gate:
             environment["BUILD_PROOF_CARGO_GATE"] = str(gate)
         stdout = (self.output / f"{label}.stdout.json").open("w")
@@ -351,11 +352,12 @@ class Harness:
         second = None
         try:
             self.await_gate(first, gate)
-            observed = len(self.cargo_records())
             second = self.start_build("concurrent-second")
             time.sleep(0.3)
             require(second["process"].poll() is None, "Second build did not wait for the owned build lock")
-            require(len(self.cargo_records()) == observed, "Second build entered Cargo before the first publication")
+            require(not any(record["caller"] == "concurrent-second" and "build" in record["arguments"]
+                            for record in self.cargo_records()[before:]),
+                    "Second caller compiled before the first publication")
         finally:
             gate.touch()
         one = self.finish_build(first)
@@ -368,7 +370,10 @@ class Harness:
                 "Second builder must report reuse in its own attempt")
         commands = self.cargo_records()[before:]
         builds = [record for record in commands if "build" in record["arguments"]]
-        require(len(builds) == 2, {"expected":"one native and one Wasm compilation", "observed":builds})
+        compiled = sorted(record["arguments"][record["arguments"].index("-p") + 1] for record in builds)
+        require(compiled == ["engine_project_native", "engine_project_web"] and
+                all(record["caller"] == "concurrent-first" for record in builds),
+                {"expected":"one compile pair owned by the first caller", "observed":builds})
         self.report["phases"].append({"name":"concurrent_publication", "build_id":two["build_id"],
             "identities":two["identities"], "cargo_commands":commands,
             "cargo_compile_invocations":len(builds)})
@@ -401,12 +406,12 @@ class Harness:
         require(editor["identities"]["authoring"] == first["identities"]["authoring"], editor)
         self.request("query", {"operation":"guards", "observation":self.original_observation})
 
-        shader = self.sdk / "crates/engine_render/src/arena.wgsl"
-        require(shader.is_file(), "Expected the independent engine_render shader source")
-        shader.write_text(shader.read_text() + "\n// Private build-domain renderer proof.\n")
-        self.assert_plan(self.call("build-status", "--project", self.project), False, True, True)
-        rendered = self.build("renderer_only", False, True, editor)
-        require(rendered["identities"]["simulation"] == first["identities"]["simulation"], rendered)
+        player_css = self.sdk / "web/player.css"
+        player_css.write_text(player_css.read_text() + "\n/* Private packaged presentation proof. */\n")
+        self.assert_plan(self.call("build-status", "--project", self.project), False, False, True)
+        styled = self.build("player_style", False, False, editor)
+        require(styled["identities"]["presentation"] != editor["identities"]["presentation"] and
+                styled["identities"]["authoring"] == editor["identities"]["authoring"], styled)
         self.request("query", {"operation":"guards", "observation":self.original_observation})
 
         authoring = self.sdk / "crates/engine_cli/src/authoring.rs"
@@ -414,9 +419,20 @@ class Harness:
         status = self.call("build-status", "--project", self.project)
         self.assert_plan(status, True, False, True)
         require(status["rebuild_plan"]["authoring_compatible"] is False, status)
-        authored = self.build("authoring_only", True, False, rendered)
+        authored = self.build("authoring_only", True, False, styled)
         require(authored["identities"]["simulation"] == first["identities"]["simulation"], authored)
         self.request("query", {"operation":"guards", "observation":self.original_observation},
+                     failure="stale_query_observation")
+
+        # The mobile adapters reach engine_render through engine_desktop. A shader
+        # edit crosses the actual simulation boundary of this SDK and fixture.
+        current_observation = self.request("query", {"operation":"entities", "limit":1})["observation"]
+        shader = self.sdk / "crates/engine_render/src/arena.wgsl"
+        shader.write_text(shader.read_text() + "\n// Private build-domain renderer proof.\n")
+        self.assert_plan(self.call("build-status", "--project", self.project), True, True, False)
+        rendered = self.build("renderer_dependency", True, True, authored, mode="reject")
+        require(rendered["identities"]["simulation"] != authored["identities"]["simulation"], rendered)
+        self.request("query", {"operation":"guards", "observation":current_observation},
                      failure="stale_query_observation")
 
         game = self.project / "game/src/lib.rs"
@@ -425,7 +441,7 @@ class Harness:
         require(changed != original, "Expected generated counter movement code")
         game.write_text(changed)
         self.assert_plan(self.call("build-status", "--project", self.project), True, True, False)
-        gameplay = self.build("gameplay", True, True, authored, mode="reject")
+        gameplay = self.build("gameplay", True, True, rendered, mode="reject")
         game.write_text(changed + "\nfn broken( {\n")
         self.call("build", "--project", self.project, "--profile", "dev", failure="build_failed")
         failed = self.call("build-status", "--project", self.project)
