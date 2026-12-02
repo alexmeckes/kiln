@@ -12,45 +12,17 @@ Exported games run without Studio, an engine service, an agent or model credenti
 See [runtime support](#choose-a-runtime) for host-specific limits and
 [architecture](docs/agent-first-architecture.md) for the shared project model.
 
-| Task | Start here |
-| --- | --- |
-| Play without the editor | [`engine play`](#play-without-the-editor) |
-| Run the editor | [Bundled Studio](#run-the-bundled-studio) |
-| Build a game | [Independent project](#create-an-independent-game) → [agent quickstart](docs/agent-quickstart.md) |
-| Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
-| Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
-| Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
-| Keep a game independent of the bundled arena | [Feature selection and API migration](docs/arena-isolation.md) |
-| Select UI, input, tweens and audio without the full feature bundle | [Focused feature composition](docs/feature-bundles.md) |
-| Understand engine layers | [Primitives, composition and game policy](docs/architecture.md) |
-| Choose a gameplay primitive | [Runtime primitive guide](#choose-a-runtime-primitive) |
-| Iterate on gameplay | [Fast feedback](#fast-feedback) → [native feedback and batches](docs/native-feedback.md) |
-| Test, debug or ship | [Verify and export](#verify-and-export) → [script prerequisites](scripts/README.md) |
-| Investigate performance | [Profiling API](docs/performance-api.md) → [measured evidence](docs/performance.md) |
-
-Use the [agent quickstart](docs/agent-quickstart.md) for the short entry path and
-[workflow reference](docs/agent-workflows.md) for full requests and recovery rules.
-The [design](docs/design.md) describes direction; [implementation status](docs/implementation-status.md)
-records executable features and limits. Acceptance records describe their tested
-source, workload and host, rather than certifying later builds or every game.
-
 ## Start an agent task
 
-For an existing project, first read its instructions and inspect `git status` so
-unrelated work stays intact. Select the correct `engine.toml` application, then
-check freshness with `engine build-status` and inspect authored content with
-`engine inspect --source-only`. These operations do not compile or run startup;
-[the quickstart](docs/agent-quickstart.md#find-the-right-application) provides the
-exact commands and application-selection rules. Build explicitly when needed,
-then discover only the contracts relevant to the edit.
-
-For engine changes, use [AGENTS.md](AGENTS.md) and one
-[code-map row](docs/code-map.md#where-to-make-a-change) to find the owner,
-[domain invariants](docs/engine-contracts.md) and focused checks. Keep game policy
-in game crates. Run the smallest relevant fixture first, preserve exact save and
-native/Wasm comparisons, and rebuild both runtime artifacts after simulation
-changes. Keep one warm build cache per project and retain evidence separately;
-[storage discipline](docs/build-storage.md) explains safe cleanup.
+| What are you working on? | Start here |
+| --- | --- |
+| An existing game | [Find its entry scene, build status and declared scenarios](docs/agent-quickstart.md#find-the-right-application), then [make a guarded edit](docs/agent-quickstart.md#discover-edit-check). |
+| A new game | [Create an independent project](#create-an-independent-game) and run its first native scenario. |
+| Playing or editing by hand | [Launch a standalone player](#play-without-the-editor) or [open Studio](#run-the-bundled-studio). |
+| A gameplay regression | [Run one scenario](#fast-feedback), [read a failure](docs/agent-quickstart.md#read-failure-evidence), then [verify the target](#verify-and-export). |
+| Choosing game systems | [Find a primitive](#choose-a-runtime-primitive), check [implementation status](docs/implementation-status.md) and [select the plugins](docs/feature-bundles.md) for the game's factory. |
+| An engine change | Read [AGENTS.md](AGENTS.md), use the [code map](docs/code-map.md#where-to-make-a-change) to find the owner and run its focused tests. [Architecture](docs/architecture.md) explains where primitives, composition and game rules belong. |
+| Performance | [Collect a profile](docs/performance-api.md) and compare it with the [published measurements](docs/performance.md). |
 
 ## Building a complete game
 
@@ -82,7 +54,7 @@ application's `discover` output determines which contracts are registered.
 | --- | --- | --- |
 | Presentation | [Stylized UI](docs/ui-stylized.md), [instances/bursts](docs/instance-rendering.md), [toon palettes](docs/toon-materials.md), [material silhouettes](docs/material-outlines.md), [world resolution and compensated camera scrolling](docs/render-resolution.md) | Complete pixel-world pipeline, crease effects and palette-exact LDR |
 | Runtime recovery | [Browser and native desktop GPU reconstruction](docs/device-recovery.md), retaining the running session within the host's documented bounds | Replacement mobile embedding hosts |
-| Distribution | [Standalone play](#play-without-the-editor), web/desktop exports and bounded Android/iOS development packages | Platform SDK services (ads, purchases and consent), store release automation |
+| Distribution | [Standalone play](#play-without-the-editor), web/desktop exports, bounded Android/iOS development packages and [web consent and analytics](docs/web-shipping.md#platform) | Additional production provider integrations and store release automation |
 
 Approved designs and merged design PRs do not establish shipping support. Check
 [implementation status](docs/implementation-status.md#recent-integration-and-design-status)
@@ -286,16 +258,11 @@ Use `engine dev` for Studio's watched authoring loop. For distribution, use
 
 ## Build games through the agent interface
 
-Start with the [agent quickstart](docs/agent-quickstart.md). The authoring loop is:
-
-1. **Discover** registered components, actions and operation contracts with
-   [focused discovery](docs/discovery.md).
-2. **Observe** a scene or [query authored entities and asset consumers](docs/project-query.md).
-3. **Prepare** a candidate using those original document/catalog guards.
-4. **Verify** scenarios or a [declared change-plan suite](docs/changes.md); check
-   `result.passed`, not just transport success.
-5. **Publish** the exact candidate through guarded scene or
-   [project transactions](docs/project-transactions.md).
+For a scene edit, discover the registered contract, inspect the entity, then
+apply the change with the original document and catalog guards. Run a declared
+scenario to verify its effect. For a change that must pass tests before it reaches
+the scene, evaluate a [change plan](docs/changes.md) and publish its tested writes.
+[Authoring walkthrough](docs/agent-quickstart.md#discover-edit-check)
 
 Stable UUIDs identify entities. A stale revision is a conflict to reconsider;
 an uncertain mutation is retried with the same request ID and payload. Typed
@@ -367,26 +334,11 @@ then [full target verification](#verify-and-export) for packaging and devices.
 An explicit feedback batch does not claim coverage of the whole declared suite.
 Use `result.passed`, not just `ok` or a successful compile.
 
-Choose the smallest tool that answers the question:
-
-| Question | Tool |
-| --- | --- |
-| Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
-| Am I tuning a scene over several edits? | [Feedback session](docs/native-feedback.md#check-successive-scene-edits) uses one supervised worker and rereads the scene on each request |
-| Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
-| Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
-| Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
-| Does gameplay update the HUD correctly? | [Live scenario UI observations](docs/scenario-feedback.md#observe-live-ui-at-input-boundaries): bound text, layout and eligibility assertions, including save restoration |
-| Need a screenshot of an engine-only scene fixture? | [Guarded scene capture](docs/scene-capture.md): shared player rendering/UI, exact native/Wasm state checks, no game build or export |
-| Need to see a gameplay edit before building Wasm? | [Native feedback screenshots](docs/native-feedback-capture.md): current-state frames with source and unchanged-state evidence |
-| Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
-| Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
-| Need many replay frames? | [Headless batch capture](docs/batch-capture.md) or [native offscreen capture](docs/native-offscreen.md) |
-| Is the target ready to ship? | [Full target-aware verification](docs/game-verification.md) |
-
-Keep request drafts in `.engine/scratch/`, project reports in `.engine/evidence/`,
-and reusable game code/scenarios in their source directories. Scratch and evidence
-are excluded from source scans; game source belongs in tracked directories.
+The [quickstart check table](docs/agent-quickstart.md#choose-the-smallest-useful-check)
+covers successive scene edits, HUD assertions, frame captures and target acceptance.
+Use [isolated debugger experiments](docs/debugger.md) to inspect runtime state,
+[promote a playtest recording](docs/playtest-recording.md) for a reproducible bug,
+or [batch captures](docs/batch-capture.md) when you need many frames.
 
 ## Capabilities
 
@@ -589,7 +541,9 @@ Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked -j2
+cargo test --workspace --lib --bins --tests --locked -j2
+cargo test --workspace --doc --locked -j2
+cargo check --workspace --examples --locked -j2
 cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 npm ci
 npm run format:check

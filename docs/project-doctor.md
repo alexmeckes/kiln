@@ -116,7 +116,7 @@ The small fault-injection fixture is repeatable without building a new game:
 
 ```sh
 cargo test -p engine_cli --lib doctor::tests --locked
-cargo test -p engine_cli --test project_doctor --locked
+cargo test -p engine_cli --test it --locked -j2 -- project_doctor::
 ```
 
 It covers custom registry validation without startup, independent invalid scenes,

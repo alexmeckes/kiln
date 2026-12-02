@@ -4,7 +4,7 @@ use crate::{CliError, toolchain};
 use clap::{Args, ValueEnum};
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -15,21 +15,7 @@ impl crate::project::Project {
         let _guard = self.observation_guard()?;
         let pin = crate::regression_suite::observe(self.root())?;
         for case in &pin.scenarios {
-            let validate = || {
-                engine_core::canonical_hash(&case.request).map_err(|cause| {
-                    CliError::new("invalid_verification_suite", cause, json!({}))
-                })?;
-                crate::scenario::validate_request(&case.request)?;
-                if case.request.seed > u64::from(u32::MAX) {
-                    return Err(CliError::new(
-                        "invalid_seed",
-                        "Verification seeds must fit in unsigned 32 bits",
-                        json!({}),
-                    ));
-                }
-                Ok::<(), CliError>(())
-            };
-            validate().map_err(|cause| {
+            validate_suite_request(&case.request).map_err(|cause| {
                 crate::regression_suite::bound_diagnostic(CliError::new(
                     "invalid_verification_suite",
                     "Declared scenario is not valid for native/Wasm verification",
@@ -39,6 +25,21 @@ impl crate::project::Project {
         }
         Ok(pin.summary())
     }
+}
+
+/// The paired verifier needs a canonical request and a seed representable by both hosts.
+fn validate_suite_request(request: &crate::scenario::ScenarioRequest) -> Result<(), CliError> {
+    engine_core::canonical_hash(request)
+        .map_err(|cause| CliError::new("invalid_verification_suite", cause, json!({})))?;
+    crate::scenario::validate_request(request)?;
+    if request.seed > u64::from(u32::MAX) {
+        return Err(CliError::new(
+            "invalid_seed",
+            "Verification seeds must fit in unsigned 32 bits",
+            json!({}),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -148,35 +149,87 @@ pub fn capabilities() -> Value {
     })
 }
 
+impl VerifyArgs {
+    fn validated_backend(&self) -> Result<&str, CliError> {
+        let backend = self.backend.as_deref().unwrap_or(match self.target {
+            VerifyTarget::Web => "both",
+            VerifyTarget::Macos => "native",
+        });
+        if (self.target == VerifyTarget::Web && backend == "native")
+            || (self.target == VerifyTarget::Macos
+                && (backend != "native" || self.browser_check.is_some()))
+        {
+            return Err(CliError::new(
+                "invalid_verification_options",
+                "Web verification requires a browser backend; macOS requires native and does not accept --browser-check",
+                json!({"target":self.target.as_str(),"backend":backend}),
+            ));
+        }
+        if std::fs::symlink_metadata(&self.output).is_ok() {
+            return Err(CliError::new(
+                "verification_output_exists",
+                "Verification needs a new output directory; choose another --output or move the old one aside",
+                json!({"path": self.output}),
+            ));
+        }
+        if !(0.1..=24.0).contains(&self.cache_retention_hours) {
+            return Err(CliError::new(
+                "invalid_verification_options",
+                "Cache retention must be between 0.1 and 24 hours",
+                json!({}),
+            ));
+        }
+        Ok(backend)
+    }
+
+    fn sdk_command(
+        &self,
+        script: &Path,
+        project: &Path,
+        executable: &Path,
+        backend: &str,
+    ) -> Command {
+        let mut command = Command::new(&self.python);
+        command
+            .arg(script)
+            .arg("--project")
+            .arg(project)
+            .arg("--engine")
+            .arg(executable)
+            .arg("--output")
+            .arg(&self.output)
+            .args(["--mode", self.mode.as_str()])
+            .args(["--target", self.target.as_str()])
+            .args(["--node", &self.node])
+            .args(["--backend", backend])
+            .arg("--timeout")
+            .arg(self.timeout.to_string())
+            .arg("--browser-timeout")
+            .arg(self.browser_timeout.to_string());
+        if let Some(path) = &self.resume {
+            command.arg("--resume").arg(path);
+        }
+        if self.owned_fixture {
+            command.arg("--owned-fixture");
+        }
+        // Preserve default verification against SDKs predating resume support.
+        if self.owned_fixture || self.cache_retention_hours != 1.0 {
+            command
+                .arg("--cache-retention-hours")
+                .arg(self.cache_retention_hours.to_string());
+        }
+        if let Some(path) = &self.config {
+            command.arg("--config").arg(path);
+        }
+        if let Some(path) = &self.browser_check {
+            command.arg("--browser-check").arg(path);
+        }
+        command
+    }
+}
+
 pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
-    let backend = args.backend.as_deref().unwrap_or(match args.target {
-        VerifyTarget::Web => "both",
-        VerifyTarget::Macos => "native",
-    });
-    if (args.target == VerifyTarget::Web && backend == "native")
-        || (args.target == VerifyTarget::Macos
-            && (backend != "native" || args.browser_check.is_some()))
-    {
-        return Err(CliError::new(
-            "invalid_verification_options",
-            "Web verification requires a browser backend; macOS requires native and does not accept --browser-check",
-            json!({"target":args.target.as_str(),"backend":backend}),
-        ));
-    }
-    if std::fs::symlink_metadata(&args.output).is_ok() {
-        return Err(CliError::new(
-            "verification_output_exists",
-            "Verification needs a new output directory; choose another --output or move the old one aside",
-            json!({"path": args.output}),
-        ));
-    }
-    if !(0.1..=24.0).contains(&args.cache_retention_hours) {
-        return Err(CliError::new(
-            "invalid_verification_options",
-            "Cache retention must be between 0.1 and 24 hours",
-            json!({}),
-        ));
-    }
+    let backend = args.validated_backend()?;
     let (root, manifest) = toolchain::manifest(&args.project)?;
     let script = manifest.engine_path.join("scripts/verify-game.py");
     if !script.is_file() {
@@ -187,45 +240,7 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
         ));
     }
     let executable = std::env::current_exe().map_err(|error| CliError::io(&root, error))?;
-    let mut command = Command::new(&args.python);
-    command
-        .arg(&script)
-        .arg("--project")
-        .arg(root)
-        .arg("--engine")
-        .arg(executable)
-        .arg("--output")
-        .arg(&args.output)
-        .arg("--mode")
-        .arg(args.mode.as_str())
-        .arg("--target")
-        .arg(args.target.as_str())
-        .arg("--node")
-        .arg(args.node)
-        .arg("--backend")
-        .arg(backend)
-        .arg("--timeout")
-        .arg(args.timeout.to_string())
-        .arg("--browser-timeout")
-        .arg(args.browser_timeout.to_string());
-    if let Some(path) = args.resume {
-        command.arg("--resume").arg(path);
-    }
-    if args.owned_fixture {
-        command.arg("--owned-fixture");
-    }
-    // Preserve default verification against SDKs predating resume support.
-    if args.owned_fixture || args.cache_retention_hours != 1.0 {
-        command
-            .arg("--cache-retention-hours")
-            .arg(args.cache_retention_hours.to_string());
-    }
-    if let Some(path) = args.config {
-        command.arg("--config").arg(path);
-    }
-    if let Some(path) = args.browser_check {
-        command.arg("--browser-check").arg(path);
-    }
+    let mut command = args.sdk_command(&script, &root, &executable, backend);
     // The SDK script owns bounded child lifetimes and per-stage evidence. Its
     // stdout is one compact summary; progress streams directly to stderr.
     let output = command.stderr(Stdio::inherit()).output().map_err(|error| {
@@ -256,7 +271,6 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
 mod tests {
     use super::*;
     use clap::Parser;
-    use std::path::Path;
 
     #[test]
     fn rust_test_scope_is_explicit_and_default_keeps_scenarios() {
@@ -410,6 +424,76 @@ mod tests {
                 "engine", "verify", "--output", "unused", "--target", "ios"
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn sdk_command_preserves_paths_and_omits_opt_in_flags_by_default() {
+        let command_args = |options: &[&str]| {
+            let argv = ["engine", "verify", "--output", "new evidence"];
+            let parsed =
+                crate::Cli::try_parse_from(argv.into_iter().chain(options.iter().copied()))
+                    .unwrap();
+            let crate::Command::Verify(args) = parsed.command else {
+                panic!("expected verify");
+            };
+            args.sdk_command(
+                Path::new("verify-game.py"),
+                Path::new("game root"),
+                Path::new("engine"),
+                "both",
+            )
+            .get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+        };
+        let defaults = command_args(&[]);
+        assert_eq!(
+            defaults,
+            [
+                "verify-game.py",
+                "--project",
+                "game root",
+                "--engine",
+                "engine",
+                "--output",
+                "new evidence",
+                "--mode",
+                "full",
+                "--target",
+                "web",
+                "--node",
+                "node",
+                "--backend",
+                "both",
+                "--timeout",
+                "1800",
+                "--browser-timeout",
+                "120"
+            ]
+        );
+        let owned = command_args(&[
+            "--resume",
+            "old report.json",
+            "--owned-fixture",
+            "--config",
+            "test config.json",
+            "--browser-check",
+            "play hook.mjs",
+        ]);
+        assert_eq!(
+            &owned[defaults.len()..],
+            [
+                "--resume",
+                "old report.json",
+                "--owned-fixture",
+                "--cache-retention-hours",
+                "1",
+                "--config",
+                "test config.json",
+                "--browser-check",
+                "play hook.mjs"
+            ]
         );
     }
 
