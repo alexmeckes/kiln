@@ -223,8 +223,11 @@ batch evidence, including assertions and save-continuation witnesses. This keeps
 large saves from hiding the failed scenario in the command's compact diagnostics.
 
 The gate pins the discovered scenario bytes, preserves assertions, input and
-checkpoint boundaries, and retains full output for reuse. Batches obey the existing
-50-case/100,000-total-tick bounds and at most a 120-second worker deadline.
+checkpoint boundaries, and retains full output for reuse. Batches hold at most 50 cases and 72,000 ticks,
+and each declared scenario at most 100,000 ticks. Each batch's worker deadline is 25 ms per tick, at least
+120 seconds, and at most the smaller of `--timeout` and the worker's 30-minute ceiling. The whole native gate
+still runs within one `--timeout`, so a suite whose batches need longer than the default 1,800 seconds needs
+a larger `--timeout`.
 Each case gets a fresh runtime. Complete verification still runs Rust tests,
 declared scenarios and exact Wasm/save comparisons. The paired dev build
 uses the same private Cargo cache as native feedback; it should not recompile

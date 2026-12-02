@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -166,6 +167,22 @@ class WorkflowTests(unittest.TestCase):
         (self.project / case).write_text('{}')
         runner.stage = 'simulation'
         self.assertNotIn('reruns', runner.failure_remediation(evidence))
+
+    def test_native_rerun_deadline_follows_scenario_ticks(self):
+        runner = FakeRunner(self.args)
+        runner.stage = 'native-feedback'
+        runner.paths = ['test.json']
+        runner.declared_scenarios = {'test.json'}
+        self.args.timeout = 1800
+        evidence = {'causes': [{'scenario': 'test.json'}]}
+        (self.project / 'test.json').write_text('{"ticks": 10000}')
+        command = runner.failure_remediation(evidence)['reruns'][0]['command']
+        self.assertEqual(command[-2:], ['--timeout-ms', '250000'])
+        # Valid JSON that is not a scenario object, or non-integer ticks, gets no rerun.
+        for raw in ('{"ticks": "x"}', 'null', '[1]', '7'):
+            with self.subTest(raw=raw):
+                (self.project / 'test.json').write_text(raw)
+                self.assertNotIn('reruns', runner.failure_remediation(evidence))
 
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
@@ -451,7 +468,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(summary['passed'])
         self.assertFalse(summary['full_acceptance'])
 
-    def run_failed_native_case(self, scenario_result, source=None):
+    def run_failed_native_case(self, scenario_result, source=None, timeout=30):
         import hashlib
         source = source or {'path': 'scene.json', 'ticks': 2,
                             'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
@@ -468,12 +485,12 @@ class WorkflowTests(unittest.TestCase):
         engine = self.project / 'fake-engine'
         engine.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps({{"ok": True, "result": {failed!r}}}))\n')
         engine.chmod(0o755)
-        self.args.timeout = 30
+        self.args.timeout = timeout
         runner = workflow.Runner(self.args)
         with self.assertRaises(workflow.Failure) as error:
             runner.command('native-feedback', [sys.executable,
                 str(Path(__file__).with_name('verify-native-feedback.py')), '--project', str(self.project),
-                '--engine', str(engine), '--suite', str(suite),
+                '--engine', str(engine), '--suite', str(suite), '--timeout', str(timeout),
                 '--output', str(self.output / 'native-feedback')], envelope=False)
         runner.record_failure(error.exception.evidence)
         summary = runner.summary()
@@ -491,6 +508,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(retained['result'], failed)
 
         return details
+
+    def test_native_gate_requests_the_batch_deadline(self):
+        # Asserts on the retained request file and the report's batch summary.
+        source = {'path': 'scene.json', 'ticks': 10000,
+                  'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
+        for timeout, expected in ((1800, 250000), (1, 1000)):
+            with self.subTest(timeout=timeout):
+                shutil.rmtree(self.output / 'native-feedback', ignore_errors=True)
+                self.run_failed_native_case({'passed': False, 'assertions': [
+                    {'path': '/tick', 'op': 'eq', 'expected': -1, 'actual': 2,
+                     'actual_exists': True, 'passed': False}]}, source=source, timeout=timeout)
+                native = self.output / 'native-feedback'
+                request = json.loads((native / 'batch-0.request.json').read_text())
+                self.assertEqual(request['timeout_ms'], expected)
+                report = json.loads((native / 'report.json').read_text())
+                self.assertEqual([b['timeout_ms'] for b in report['batches']], [expected])
 
     def test_native_assertion_process_reaches_compact_findings_before_build(self):
         details = self.run_failed_native_case({'passed': False,

@@ -3,6 +3,8 @@
 
 This is an early gameplay gate, not paired-build or device acceptance. Requests
 retain assertions and save boundaries; full results can serve later exact checks.
+Each batch's worker deadline is sized from its ticks, within --timeout and the
+worker ceiling.
 """
 import argparse
 import hashlib
@@ -17,7 +19,8 @@ import time
 from verify_resume import atomic_json, digest
 from verification_sources import Failure, inventory, require_same
 from verification_case_progress import watch_cases
-from verification_diagnostics import MAX_CAUSES, scenario_failure_causes
+from verification_diagnostics import (MAX_CAUSES, MAX_DEADLINE_MS, MS_PER_TICK, deadline_ms,
+                                     scenario_failure_causes)
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('desktop_proof', ROOT / 'scripts/check-desktop-export.py')
@@ -64,11 +67,15 @@ def prepare(project, suite):
     return cases, pins
 
 
+# Most ticks one batch can hold and still be budgeted under the worker ceiling.
+BATCH_TICKS = MAX_DEADLINE_MS // MS_PER_TICK
+
+
 def batches(cases):
     group, ticks = [], 0
     for case in cases:
         count = case['scenario'].get('ticks', 1)
-        if group and (len(group) == 50 or ticks + count > 100000):
+        if group and (len(group) == 50 or ticks + count > BATCH_TICKS):
             yield group
             group, ticks = [], 0
         group.append(case)
@@ -155,7 +162,8 @@ def main():
             # Pretty printing large input tapes can exceed the CLI's 16 MiB
             # document bound despite a small authored suite. This owned request
             # is closed before the child starts, so it needs no publication step.
-            payload = json.dumps({'cases': group, 'timeout_ms': min(args.timeout * 1000, 120000)},
+            timeout_ms = deadline_ms(sum(c['scenario'].get('ticks', 1) for c in group), args.timeout)
+            payload = json.dumps({'cases': group, 'timeout_ms': timeout_ms},
                                  ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             require(len(payload) <= 16 * 1024 * 1024, 'Native feedback request exceeds the CLI 16 MiB bound')
             request.write_bytes(payload)
@@ -167,7 +175,8 @@ def main():
             require(envelope.get('ok') is True, f"Native feedback rejected: {envelope.get('error')}")
             value = envelope['result']
             report['batches'].append({k: value.get(k) for k in (
-                'source_hash', 'identities', 'native_sha256', 'build_route', 'cargo_output', 'timings_ms')})
+                'source_hash', 'identities', 'native_sha256', 'build_route', 'cargo_output', 'timings_ms')}
+                                    | {'timeout_ms': timeout_ms})
             for row in value.get('cases', []):
                 report['cases'].append(summarize_case(row, paths[row['id']], result_path.name))
             current = (value.get('source_hash'), value.get('native_sha256'))

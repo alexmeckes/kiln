@@ -26,7 +26,7 @@ def case_event(row, case, paths, engine, project, timeout):
             event['details_truncated'] = True
         if causes:
             event['cause'] = causes[0]
-        rerun = scenario_rerun(engine, project, path, timeout)
+        rerun = scenario_rerun(engine, project, path, timeout, case['scenario'].get('ticks', 1))
         if rerun:
             event['rerun'] = rerun['command']
     return event
