@@ -1,5 +1,8 @@
 //! Native-only authoring feedback never selects a publication or refreshes edit guards.
-use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
+use super::{
+    identity::{BuildInputs, NativeObservation},
+    manifest,
+};
 use crate::{
     CliError,
     discovery::DiscoveryRequest,
@@ -344,7 +347,8 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         } else {
             None
         };
-        verify(
+        recheck_sources(project, &build.sources)?;
+        verify_executable(
             project,
             &build.sources.inputs,
             &build.executable_hash,
@@ -388,21 +392,21 @@ fn worker_error(error: CliError) -> CliError {
     error
 }
 
-fn verify(
+fn recheck_sources(project: &Project, observed: &NativeObservation) -> Result<(), CliError> {
+    let (_, manifest) = manifest(project.root())?;
+    if !observed.same_sdk(&manifest) || manifest.build != observed.inputs.build_settings {
+        return Err(conflict("manifest_build_inputs_changed"));
+    }
+    observed.verify().map_err(conflict)
+}
+
+fn verify_executable(
     project: &Project,
     inputs: &BuildInputs,
     executable_hash: &str,
     native: &Path,
     publication_id: Option<&str>,
 ) -> Result<(), CliError> {
-    let (_, manifest) = manifest(project.root())?;
-    require_unchanged_inputs(
-        project.root(),
-        &manifest,
-        BuildProfile::Dev,
-        &inputs.source_hash,
-    )
-    .map_err(conflict)?;
     if let Some(id) = publication_id {
         if !super::native_build::matches_published_native(
             project.root(),
@@ -470,8 +474,8 @@ pub(crate) fn worker(
     }
     let project = Project::open(&request.project)?;
     let native = std::env::current_exe().map_err(|error| CliError::io(project.root(), error))?;
-    let check = || {
-        verify(
+    let verify_application = || {
+        verify_executable(
             &project,
             &request.inputs,
             &request.executable_hash,
@@ -484,7 +488,22 @@ pub(crate) fn worker(
         )
     };
     let _guard = project.observation_guard()?;
-    check()?;
+    // The worker resolves its own dependencies before reading or editing a scene.
+    // Each later boundary rehashes those inputs and repeats filesystem lookups.
+    let (_, manifest) = manifest(project.root())?;
+    let observed = NativeObservation::resolve(project.root(), &manifest).map_err(conflict)?;
+    if observed.inputs.source_hash != request.inputs.source_hash {
+        return Err(conflict(CliError::new(
+            "build_inputs_changed",
+            "Source changed before native authoring admission",
+            json!({"before":request.inputs.source_hash,"after":observed.inputs.source_hash}),
+        )));
+    }
+    verify_application()?;
+    let check = || {
+        recheck_sources(&project, &observed)?;
+        verify_application()
+    };
     LOCAL_PROJECT.with(|root| *root.borrow_mut() = Some(project.root().to_path_buf()));
     let _local = LocalApplication;
     match request.request {

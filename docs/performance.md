@@ -17,6 +17,16 @@ inspection rejected the in-flight operation. The original scene and build
 selection were restored and the native/Wasm save continuation passed.
 See the [native authoring contract](native-authoring.md) for reuse conditions.
 
+For repeated authoring commands on the same retained Workshop worker, the SDK
+now rechecks the dependency graph it resolved on entry. Median Focus discovery
+fell from **950 to 812 ms**, and scene inspection from **944 to 808 ms**. These
+were six warm measurements per command and SDK after one warmup, alternating
+order on one Mac. Both SDKs returned identical results and authoring contexts.
+The worker independently resolves the graph on entry and rechecks source bytes,
+file membership, path lookups, environment and executable identity before
+returning a read or committing an edit. A Rust edit that preserved size and
+mtime after worker admission rejected both operations and left the scene intact.
+
 ## Idle Studio watcher CPU
 
 On Workshop, the dev watcher used **1.33 CPU seconds per ten wall seconds**
