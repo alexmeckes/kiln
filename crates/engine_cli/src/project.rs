@@ -137,10 +137,9 @@ impl Project {
                 result => return result,
             }
         }
-        let observed = self.observe_authoring_scene(relative)?;
+        let (observed, source) = self.observe_authoring_document(relative)?;
         let mut response = observed.response(relative, "authored_source_without_startup");
-        response["scene"] =
-            serde_json::to_value(&observed.model).map_err(crate::serialization_error)?;
+        response["scene"] = source;
         response["registry_validation"] = json!({"status": "passed"});
         Ok(response)
     }

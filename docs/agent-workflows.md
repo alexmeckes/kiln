@@ -64,7 +64,10 @@ not a complete validated guard set for preparation or publication. Build
 explicitly, inspect again with the selected registry, and reconsider the candidate
 against the original observation before using the new catalog. With a current
 application the existing validated source observation remains available and reports
-`registry_validation.status:"passed"`. Source-only inspection always refuses
+`registry_validation.status:"passed"`. Both paths return the authored JSON
+values, including the distinction between an omitted parent and an explicit
+`"parent": null`. The document revision covers the original file bytes.
+Source-only inspection always refuses
 pending scene/group recovery and runs no game startup.
 
 Engine commands use `engine.toml` `[build].jobs` (default **2**, range 1–64), so
