@@ -92,6 +92,14 @@ embedded scenario.
 This saves response transport and agent context. It is not a promise of faster
 simulation: snapshot construction, assertions and continuation checks still run.
 
+On 12 archived Workshop cases, compact evidence assembly took 1.10 ms for
+the suite, down from 9.99 ms across eight alternating warm pairs. The projector
+accounts for each encoded row once and checks the final response against the
+64 KiB limit. All 12 compact results matched the previous output exactly. With
+Rust tests and gameplay included, the public suite measured 9.03 s before and
+8.86 s after on the shared host. A single zero-tick case with 128 final assertions
+and 128 UI assertions at the save boundary measured 147 ms before and 150 ms after.
+
 ## Observe live UI at input boundaries
 
 Add `ui_observations` to an ordinary scenario to check the UI produced by gameplay,
