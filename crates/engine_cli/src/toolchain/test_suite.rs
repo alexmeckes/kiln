@@ -61,8 +61,10 @@ pub(super) fn compact_worker_report(report: &mut Value) -> Result<(), CliError> 
 }
 
 pub(super) fn invalidated(args: &Value, cause: CliError, reports: Vec<Value>) -> Value {
-    json!({"passed":null,"outcome":"invalidated","build_id":args["build_id"],
-        "suite_id":args["suite_id"],"invalidation":cause,"tests":reports})
+    let mut result = json!({"passed":null,"outcome":"invalidated","build_id":args["build_id"],
+        "suite_id":args["suite_id"],"invalidation":cause});
+    result["tests"] = Value::Array(reports);
+    result
 }
 
 pub(super) fn failure(args: &Value, cause: CliError) -> Value {
@@ -191,14 +193,11 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
             "passed":result.as_ref().ok().map(|value| value["passed"] == true),
             "outcome":outcome,"error":result.as_ref().err()}),
         );
-        let report = match result {
-            Ok(result) => {
-                json!({"path":case.path(),"seconds":seconds,"outcome":outcome,"result":result})
-            }
-            Err(error) => {
-                json!({"path":case.path(),"seconds":seconds,"outcome":"error","error":error})
-            }
-        };
+        let mut report = json!({"path":case.path(),"seconds":seconds,"outcome":outcome});
+        match result {
+            Ok(value) => report["result"] = value,
+            Err(error) => report["error"] = json!(error),
+        }
         if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
             let mut failed = failure(
                 args,
@@ -208,7 +207,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
                     json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
                 ),
             );
-            failed["tests"] = json!(reports);
+            failed["tests"] = Value::Array(reports);
             return Ok(failed);
         }
         reports.push(report);
@@ -224,11 +223,14 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
     }
     let errored = reports.iter().any(|case| case["outcome"] == "error");
     let passed = !reports.is_empty() && reports.iter().all(|case| case["result"]["passed"] == true);
-    Ok(
-        json!({"passed":if errored {Value::Null} else {json!(passed)},
-        "outcome":if errored {"error"} else if passed {"passed"} else {"failed"},
-        "build_id":args["build_id"],"suite_id":suite.suite_id,"tests":reports}),
-    )
+    let mut result = json!({
+        "passed": if errored { Value::Null } else { Value::Bool(passed) },
+        "outcome": if errored { "error" } else if passed { "passed" } else { "failed" },
+        "build_id": args["build_id"],
+        "suite_id": suite.suite_id
+    });
+    result["tests"] = Value::Array(reports);
+    Ok(result)
 }
 
 // Count serialized evidence without allocating another copy of large snapshots.

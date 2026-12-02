@@ -18,6 +18,15 @@ Both implementations returned identical full and compact evidence, including
 failed assertions, a reordered UI request and save continuation. These timings
 cover the scenario worker and exclude Cargo tests.
 
+Moving completed case results directly into the suite report reduced peak
+resident memory for the full public Workshop test from **152.5 to 100.9 MiB**.
+Elapsed time was essentially flat at 9.20 s before and 9.19 s after. The full
+scenario worker alone went from 152.2 to 100.2 MiB. The compact worker used
+about 51 MiB in both versions. These are medians of five alternating warm pairs
+on one Mac, measured with `/usr/bin/time -l`. All 12 case results matched. A
+declaration edit during the second case invalidated the run and returned the
+same 12 completed case results under the original suite ID.
+
 ## Rebuilding after a CLI-only SDK edit
 
 A warm Workshop dev build after an edit confined to CLI code took **5.53 s**,
