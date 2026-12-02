@@ -62,6 +62,14 @@ dies when the coordinator disappears. Trusted game code can retain Rust globals
 in that process. Use the one-shot command for games that need fresh process
 globals on every edit, and for GPU captures.
 
+The worker releases the project lock while the game factory reports its compiled
+identities. An edit that finishes during the first check can enter the scenario
+about to be prepared. After preparation, an edit to a pinned scene rejects the
+request with `feedback_source_changed` in the worker error. Rerun against the
+new revision. In a Workshop trial a guarded rename completed in 0.50–0.59 s
+during each of the three held identity checks. Previously each writer was still
+waiting when the test released the check after three seconds.
+
 Close stdin to finish. The session also exits after 64 requests or two minutes
 waiting for the next line. It releases the build lock between requests and uses
 the project's existing native build cache. To measure first-request time and 12
