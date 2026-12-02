@@ -1107,8 +1107,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     json!({ "requested": ticks, "maximum": 100_000 }),
                 ));
             }
-            let store = SceneStore::open(&scene)?;
-            let loaded = store.read_scene()?;
+            let (original_scene_path, loaded) = {
+                let store = SceneStore::open(&scene)?;
+                (store.scene_path().to_path_buf(), store.read_scene()?)
+            };
             let frames: Vec<InputFrame> = match inputs {
                 Some(path) => serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?)
                     .map_err(|error| {
@@ -1127,9 +1129,6 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let document_revision = loaded.document_revision;
             let mut simulation = Simulation::new(loaded.model, seed).map_err(runtime_error)?;
             let mut frames = frames.into_iter();
-            // The input snapshot is now immutable; simulation does not hold an authoring lock.
-            let original_scene_path = store.scene_path().to_path_buf();
-            drop(store);
             for _ in 0..ticks {
                 simulation
                     .step(frames.next().unwrap_or_default())
@@ -1221,30 +1220,51 @@ fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
 }
 
 /// Shared inspection envelope; discovery may omit expensive runtime composition.
-fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError> {
-    let store = if include_runtime {
-        SceneStore::open(scene)?
-    } else {
-        SceneStore::open_for_observation(scene)?
-    };
-    let loaded = store.read_scene()?;
-    let mut result = json!({
-        "path": store.scene_path(),
-        "document_id": loaded.document_id,
-        "document_revision": loaded.document_revision,
-        "scene_revision": loaded.model.revision(),
-        "validation_catalog": catalog_revision(),
-        "scene": loaded.value,
-    });
-    // Composition is read-only and must not keep authoring clients locked out.
-    drop(store);
-    if include_runtime {
-        match Simulation::new(loaded.model, 1) {
-            Ok(simulation) => result["runtime_catalog"] = simulation.catalog(),
-            Err(error) => result["runtime_diagnostic"] = json!(error),
-        }
+/// An authored scene and its original guards travel together after source admission.
+struct SceneInspection {
+    model: engine_model::Scene,
+    report: Value,
+}
+
+impl SceneInspection {
+    fn read(store: &SceneStore, display_path: &Path) -> Result<Self, CliError> {
+        let loaded = store.read_scene()?;
+        let report = json!({
+            "path": display_path,
+            "document_id": loaded.document_id,
+            "document_revision": loaded.document_revision,
+            "scene_revision": loaded.model.revision(),
+            "validation_catalog": catalog_revision(),
+            "scene": loaded.value,
+        });
+        Ok(Self {
+            model: loaded.model,
+            report,
+        })
     }
-    Ok(result)
+
+    /// Startup executes trusted game code. Call after releasing all source guards.
+    fn finish(mut self, include_runtime: bool) -> Value {
+        if include_runtime {
+            match Simulation::new(self.model, 1) {
+                Ok(simulation) => self.report["runtime_catalog"] = simulation.catalog(),
+                Err(error) => self.report["runtime_diagnostic"] = json!(error),
+            }
+        }
+        self.report
+    }
+}
+
+fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError> {
+    let inspection = {
+        let store = if include_runtime {
+            SceneStore::open(scene)?
+        } else {
+            SceneStore::open_for_observation(scene)?
+        };
+        SceneInspection::read(&store, store.scene_path())?
+    };
+    Ok(inspection.finish(include_runtime))
 }
 
 fn serialization_error(error: serde_json::Error) -> CliError {

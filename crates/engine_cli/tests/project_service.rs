@@ -562,6 +562,115 @@ fn project_identity_is_stable_for_one_root_and_distinguishes_copied_scene_projec
     assert_eq!(first["project_id"].as_str().unwrap().len(), 64);
 }
 
+// Hold real game startup while a second author updates the same scene. A bounded
+// wait lets the callback finish even if a regression keeps a source lock.
+fn startup_allows_edit(
+    relative: &str,
+    run: impl FnOnce(&Project, &std::path::Path) -> Value + Send,
+) {
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    thread_local! {
+        static STARTUP: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    }
+    fn application() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_startup_system(
+            engine_core::SystemDescriptor::new("fixture.wait"),
+            |_, _| {
+                STARTUP.with(|slot| {
+                    let (entered, resume) = slot.borrow_mut().take().ok_or("unexpected startup")?;
+                    entered.send(()).map_err(|e| e.to_string())?;
+                    resume
+                        .recv_timeout(Duration::from_secs(15))
+                        .map_err(|e| e.to_string())
+                })
+            },
+        )?;
+        Ok(builder)
+    }
+    let fixture = Fixture::new();
+    let project = &fixture.project;
+    let path = fixture.root.join(relative);
+    let (entered, startup) = channel();
+    let (resume, release) = channel();
+    std::thread::scope(|scope| {
+        let inspection = scope.spawn(|| {
+            engine_runtime::install_application(application).unwrap();
+            STARTUP.with(|slot| slot.replace(Some((entered, release))));
+            run(project, &path)
+        });
+        startup
+            .recv_timeout(Duration::from_secs(15))
+            .expect("runtime did not enter startup");
+        let before = fs::read(&path).unwrap();
+        let authored: Value = serde_json::from_slice(&before).unwrap();
+        let revision = engine_cli::store::digest(&before);
+        let request = serde_json::from_value(json!({
+            "protocol_version":"1.0", "request_id":"during-startup", "method":"project.apply",
+            "params":{"documents":{authored["id"].as_str().unwrap():revision},"operations":[{
+                "op":"entity.create","document_id":authored["id"],"entity_id":CHILD,
+                "entity":entity("Published during startup",Value::Null)
+            }]}
+        }))
+        .unwrap();
+        let (sent, finished) = channel();
+        let writer = scope.spawn(move || sent.send(project.apply(relative, request)).unwrap());
+        let concurrent = finished.recv_timeout(Duration::from_secs(4));
+        resume.send(()).unwrap();
+        let observed = inspection.join().unwrap();
+        writer.join().unwrap();
+        concurrent
+            .expect("authored edit waited on game startup")
+            .unwrap();
+        assert_eq!(observed["document_revision"], revision);
+        if let Some(scene) = observed.get("scene") {
+            assert_eq!(scene, &authored);
+            assert!(observed["runtime_catalog"].is_object());
+        } else {
+            assert_eq!(observed["ticks"], 1);
+        }
+        let edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            edited["entities"][CHILD]["label"],
+            "Published during startup"
+        );
+    });
+}
+
+#[test]
+fn project_inspect_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/test.scene.json", |project, _| {
+        project.inspect("scenes/test.scene.json").unwrap()
+    });
+}
+
+#[test]
+fn scene_creation_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/new.scene.json", |project, _| {
+        project
+            .create_scene("scenes/new.scene.json", "empty")
+            .unwrap()
+    });
+}
+
+#[test]
+fn file_simulation_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/test.scene.json", |_, path| {
+        engine_cli::execute(engine_cli::Cli {
+            command: engine_cli::Command::Simulate {
+                scene: path.to_owned(),
+                ticks: 1,
+                seed: 1,
+                inputs: None,
+                output: None,
+            },
+        })
+        .unwrap()
+    });
+}
+
 #[test]
 fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
     let fixture = Fixture::new();

@@ -76,16 +76,18 @@ impl Project {
         {
             return result;
         }
-        let _guard = self.authored_guard()?;
-        let mut result = execute(Cli {
-            command: Command::Inspect {
-                project: None,
-                source_only: false,
-                scene: self.scene_path(relative)?,
-            },
-        })?;
-        result["path"] = json!(relative);
-        Ok(result)
+        let inspection = {
+            let _guard = self.authored_guard()?;
+            self.read_inspection(relative)?
+        };
+        Ok(inspection.finish(true))
+    }
+
+    /// Read once while the caller owns the project guard. Creation and inspection
+    /// both return the revision they admitted, even if an edit lands during startup.
+    fn read_inspection(&self, relative: &str) -> Result<crate::SceneInspection, CliError> {
+        let store = SceneStore::open(&self.scene_path(relative)?)?;
+        crate::SceneInspection::read(&store, Path::new(relative))
     }
 
     /// Original authored observation without build, recovery or game startup.
@@ -229,7 +231,7 @@ impl Project {
         ) {
             return result;
         }
-        let _guard = self.authored_guard()?;
+        let guard = self.authored_guard()?;
         require_scene_extension(relative)?;
         let path = confined_path(&self.root, relative, true)?;
         let mut scene = match template {
@@ -261,7 +263,9 @@ impl Project {
                 .map_err(crate::serialization_error)?
                 .as_bytes(),
         )?;
-        self.inspect(relative)
+        let inspection = self.read_inspection(relative)?;
+        drop(guard);
+        Ok(inspection.finish(true))
     }
 
     /// Debug coordination runs outside the selected game's worker process.
