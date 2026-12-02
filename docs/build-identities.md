@@ -221,6 +221,13 @@ Missing, stale or swapped bindings fail with
 `application_identity_mismatch` and an explicit repair, retaining the last good
 publication. Direct legacy builders outside manifest project builds still work.
 
+The native identity check used by build and native Play allows 30 seconds for
+the factory to exit and 250 ms for inherited output pipes to close after exit.
+`application_identity_probe` reports `reason: timeout` or
+`reason: output_deadline` when either deadline expires. Inspect its stdout
+and stderr tails (up to 16 KiB each). Fix the factory or its helper's output
+redirection and retry. The last successful publication remains selected.
+
 ## Understand the requested work
 
 `stale_domains` names changed identities. `rebuild_plan` reports `native`, `wasm`
