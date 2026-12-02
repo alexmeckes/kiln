@@ -198,6 +198,9 @@ struct WorkerRequest {
     /// Cargo's authoritative output when a macOS worker launches through a verified link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cargo_executable: Option<PathBuf>,
+    /// A retained worker can overlap independent reads at each guard boundary.
+    #[serde(default)]
+    published: bool,
     cases: Vec<FeedbackCase>,
     batch: bool,
     captures: Vec<FeedbackCapture>,
@@ -342,6 +345,7 @@ fn execute_build(
         inputs: inputs.clone(),
         executable_hash: executable_hash.clone(),
         cargo_executable: link.map(|_| native.clone()),
+        published: build.publication_id.is_some(),
         cases,
         batch,
         captures,
@@ -512,7 +516,7 @@ fn execute_request(
         ));
     }
     let mut identity_ms = 0.;
-    let warm = observation.is_some();
+    let overlap_build_checks = observation.is_some() || request.published;
     let binaries = || verify_executables(&native, cargo_executable, &request.executable_hash);
     let mut verify_identity = || {
         let started = Instant::now();
@@ -526,7 +530,7 @@ fn execute_request(
     let sources = {
         let _guard = project.observation_guard()?;
         let sources = verify_build_boundary(
-            warm,
+            overlap_build_checks,
             || match observation {
                 Some(sources) => {
                     if !sources.same_sdk(&manifest) {
@@ -567,7 +571,7 @@ fn execute_request(
     let identity = verify_identity();
     let admission_recheck_ms = {
         let _guard = project.observation_guard()?;
-        verify_build_boundary(warm, || sources.verify(), binaries)?;
+        verify_build_boundary(overlap_build_checks, || sources.verify(), binaries)?;
         identity?;
         let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
@@ -590,7 +594,7 @@ fn execute_request(
     let identity = verify_identity();
     {
         let _guard = project.observation_guard()?;
-        verify_build_boundary(warm, || sources.verify(), binaries)?;
+        verify_build_boundary(overlap_build_checks, || sources.verify(), binaries)?;
         identity?;
         verify_sources(&project, &prepared)?;
         captures.verify_sources()?;
@@ -861,6 +865,7 @@ mod tests {
             inputs,
             executable_hash: file_digest(&std::env::current_exe().unwrap()).unwrap(),
             cargo_executable: None,
+            published: false,
             cases: vec![FeedbackCase {
                 id: "tick".into(),
                 scenario: request(1, 1),

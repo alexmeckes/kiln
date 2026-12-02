@@ -262,6 +262,14 @@ also avoids registering the whole game a second time. End-to-end scene feedback
 fell from 2.25 s to 2.06 s on the shared Mac, with eight of 12 edits faster.
 Every pair returned the same state hash and compiled zero Rust artifacts.
 
+For one-shot feedback from a retained dev build, the worker checks source bytes
+and its executable concurrently at admission and again before returning. On one
+Mac, ten alternating Workshop scene edits measured 714 ms versus 641 ms median.
+Ten HUD edits through Metal screenshot delivery measured 823 ms versus 740 ms.
+Both coordinators launched the same worker binary. All 20 pairs produced identical
+scenario and save results, and the HUD PNGs matched byte for byte. Replacing
+the executable or changing the game source during a run still rejected its result.
+
 To isolate the next delay, five instrumented coordinator runs timed the source
 inventory and executable reads separately. The three inventories together took
 406 ms median. File reads accounted for 232 ms, source hashing 61 ms, Rust
