@@ -128,7 +128,7 @@ The setting applies to the native dev wrapper. Removing symbol names makes
 native backtraces and profiler output harder to interpret. Changing the
 workspace manifest also changes the build identity used for exact checkpoints.
 
-On one shared Mac, the setting reduced Workshop's executable from 76.0 MB to
+On one shared Mac, stripping Workshop’s full native wrapper reduced it from 76.0 MB to
 58.1 MB. Across nine alternating pairs of real Focus-duration edits, median
 edit-to-feedback time fell from 2.27 s to 2.06 s. Eight pairs were faster.
 Both variants compiled two Rust artifacts per edit and passed the same gameplay

@@ -36,6 +36,58 @@ For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md
 to a single request. This opts into the shared native offscreen renderer and UI
 painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
+## Smaller workers for Rust gameplay edits
+
+Workshop links a smaller native executable for private `feedback` and
+`feedback-session` builds. After a gameplay edit, the linker and the OS have
+less code to process before the scenario can run. The coordinator still
+prefers a verified dev publication when one matches. Authoring, play and
+publication use the full application binary.
+
+To opt in, add this target to the native wrapper's `Cargo.toml`. If the
+wrapper already has a `[features]` table, add the empty feature to that table.
+
+```toml
+[features]
+engine-feedback-worker = []
+
+[[example]]
+name = "engine_project"
+path = "src/feedback.rs"
+required-features = ["engine-feedback-worker"]
+```
+
+In `app_native/src/feedback.rs`, pass the same factory as the full native
+wrapper. Both one-shot and session workers use the ordinary supervised
+startup, scenario, capture and checkpoint paths.
+
+```rust
+fn main() {
+    engine_cli::feedback_entry_with_application(game::application);
+}
+```
+
+The CLI discovers the target from locked Cargo metadata. It uses the full
+wrapper when the target is absent, the marker feature enables other features,
+or the wrapper declares dev dependencies. Cargo includes dev dependencies
+when building examples.
+
+On one Mac, nine matched Workshop Focus-duration edits took 2.166 s median
+with the full wrapper and 1.917 s with the compact worker. All nine pairs
+compiled two Rust artifacts per edit and returned identical gameplay and save
+continuation results. These measurements cover edits after the first build.
+
+To compare the compact and full workers, use a coordinator that predates
+compact worker selection for `PREVIOUS_CLI`. The helper alternates the two
+coordinators on the same disposable Workshop project. It compiles a neutral
+edit before each timed edit and compares the complete scenario and save
+continuation for identical inputs.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases rust --samples 9 \
+  --compare-engine PREVIOUS_CLI --output NEW_DIRECTORY
+```
+
 ## Check successive scene edits
 
 Start `engine feedback-session --project ROOT` and keep its stdin and stdout pipes

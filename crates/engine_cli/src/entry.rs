@@ -51,6 +51,35 @@ pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) 
     main_entry_for_application(Some(factory));
 }
 
+/// Entry point for the optional private Cargo feedback target. Keeping this
+/// dispatch separate lets the linker omit the editor, export and CLI commands.
+pub fn feedback_entry_with_application(factory: engine_runtime::ApplicationFactory) {
+    let mut args = std::env::args_os().skip(1);
+    let operation = args.next();
+    let watched = args.next().as_deref() == Some(std::ffi::OsStr::new("--parent-watch"))
+        && args.next().is_none();
+    let _attestation = ApplicationEntryAttestation::enter(true);
+    let (output, result) = match operation.as_deref().and_then(|name| name.to_str()) {
+        Some("feedback-worker") if watched => (
+            CommandOutput::Worker,
+            crate::toolchain::feedback::worker(Some(factory)),
+        ),
+        Some("feedback-session-worker") if watched => (
+            CommandOutput::Streaming,
+            crate::toolchain::feedback::session::worker(Some(factory)),
+        ),
+        _ => (
+            CommandOutput::Worker,
+            Err(CliError::new(
+                "invalid_arguments",
+                "Expected a parent-watched feedback worker command",
+                serde_json::Value::Null,
+            )),
+        ),
+    };
+    write_result(output, result, false);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommandOutput {
     Pretty,
@@ -107,6 +136,14 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
             serde_json::Value::Null,
         )),
     };
+    write_result(output, result, check_outcome);
+}
+
+fn write_result(
+    output: CommandOutput,
+    result: Result<serde_json::Value, CliError>,
+    check_outcome: bool,
+) {
     if output == CommandOutput::Streaming {
         if let Err(error) = result {
             eprintln!("{}", serde_json::json!({"error":error}));

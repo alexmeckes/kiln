@@ -92,6 +92,7 @@ impl CargoReport {
 #[derive(Debug, Default)]
 pub(super) struct CargoArtifacts {
     pub native: Option<PathBuf>,
+    pub feedback_example: Option<PathBuf>,
     pub wasm: Option<PathBuf>,
     pub desktop: Option<PathBuf>,
     pub android: Option<PathBuf>,
@@ -114,7 +115,11 @@ impl CargoArtifacts {
         match message["target"]["name"].as_str() {
             Some("engine_project") => {
                 if let Some(path) = message["executable"].as_str() {
-                    self.native = Some(path.into());
+                    if message["target"]["kind"] == serde_json::json!(["example"]) {
+                        self.feedback_example = Some(path.into());
+                    } else {
+                        self.native = Some(path.into());
+                    }
                 }
             }
             Some("engine-game" | "engine-native") => {
@@ -494,6 +499,28 @@ fn observe_test_failure(bytes: &[u8], report: &mut CargoReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_and_feedback_executables_are_selected_independently() {
+        let mut artifacts = CargoArtifacts::default();
+        for (kind, executable) in [
+            ("bin", "/target/engine_project"),
+            ("example", "/target/examples/engine_project"),
+        ] {
+            artifacts.observe(&serde_json::json!({
+                "reason": "compiler-artifact", "target": {"kind": [kind], "name": "engine_project"},
+                "executable": executable
+            }));
+        }
+        assert_eq!(
+            artifacts.native,
+            Some(PathBuf::from("/target/engine_project"))
+        );
+        assert_eq!(
+            artifacts.feedback_example,
+            Some(PathBuf::from("/target/examples/engine_project"))
+        );
+    }
     use std::{fs, io::Cursor};
 
     #[cfg(unix)]

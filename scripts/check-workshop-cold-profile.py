@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import statistics
+import subprocess
 import time
 
 from build_storage import allocated_bytes, finish_proof, require_build_space
@@ -164,6 +165,15 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
                       **compiler_summary(directory / 'compiler.jsonl'),
                       target_bytes=allocated_bytes(project / '.engine/target'))
         if nm:
+            # Schema belongs to the full authoring binary. A private feedback
+            # build can now finish without linking it. Prepare it after timing.
+            if not (project / '.engine/target/debug/engine_project').is_file():
+                request = directory / 'inspect.json'
+                request.write_text(json.dumps({'operation': 'inspect', 'path': 'scenes/main.scene.json'}))
+                result = workshop['run_owned'](
+                    [engine, 'native-authoring', '--project', project, '--request', request],
+                    1200, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                result.check_returncode()
             report['feature_inventory'] = inventory(project, scene, nm, workshop['run_owned'])
         if comparison != 'cli-opt':
             report['game_code_edit'] = check_game_code_edit(engine, project, directory, env)

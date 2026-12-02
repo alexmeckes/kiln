@@ -5,7 +5,7 @@ mod instance_assets;
 mod mesh_lod;
 mod terrain_assets;
 mod tile_assets;
-pub use entry::{main_entry, main_entry_with_application};
+pub use entry::{feedback_entry_with_application, main_entry, main_entry_with_application};
 pub mod asset_pipeline;
 mod asset_references;
 pub mod audio;

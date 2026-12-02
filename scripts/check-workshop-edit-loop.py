@@ -123,6 +123,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
         'authored_bytes_written': len(data), 'request_bytes': request.stat().st_size,
         'result_bytes': len(completed.stdout), 'capture_bytes_written': png.stat().st_size if receipt else 0,
         'pixel_sha256': receipt['pixel_sha256'] if receipt else None,
+        'scenario_sha256': hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest(),
         'state_hash': scenario['state_hash'], 'simulation': result['identities']['simulation'],
         'source_hash': result['source_hash'], 'native_sha256': result['native_sha256'],
     }
@@ -159,7 +160,7 @@ def main():
     parser.add_argument('--owned-project', type=Path, help='Reuse a disposable Workshop copy instead of creating one')
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--compare-engine', type=Path,
-                        help='Alternate a previous coordinator on identical scene or HUD edits and worker bytes')
+                        help='Alternate coordinators on matched edits and compare complete scenario and save results')
     parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
     parser.add_argument('--require-publication', action='store_true',
@@ -179,8 +180,7 @@ def main():
         require('rust' not in args.cases and args.owned_project,
                 'Publication reuse needs --owned-project and --cases scene and/or hud')
     if args.compare_engine:
-        require('rust' not in args.cases and not args.baseline,
-                'Use --compare-engine with --cases scene and/or hud on a single current SDK')
+        require(not args.baseline, 'Use --compare-engine on one current SDK')
     require_build_space(out.parent)
     out.mkdir(parents=True)
     if not args.owned_project:
@@ -221,6 +221,11 @@ def main():
                     if args.compare_engine:
                         restore(project, originals, last_written)
                     name = label if arm == 'current' else f'{label}-previous'
+                    if args.compare_engine and kind == 'rust':
+                        # Both arms must compile a genuine change, even when the
+                        # preceding arm just measured the same Focus duration.
+                        measure(engine, project, out, kind, variant + 32, name + '-reset',
+                                originals, last_written, environment)
                     row = measure(engine, project, out, kind, variant, name, originals, last_written, environment)
                     if args.require_publication and arm == 'current':
                         require(row['build_route'] == 'publication' and row['compiled_artifacts'] == 0,
@@ -233,7 +238,10 @@ def main():
                         pair.append(row)
                     print(name, round(row['seconds'], 3), flush=True)
                 if len(pair) == 2:
-                    for key in ('native_sha256', 'source_hash', 'simulation', 'state_hash', 'pixel_sha256'):
+                    keys = ['source_hash', 'simulation', 'scenario_sha256', 'pixel_sha256']
+                    if kind != 'rust':
+                        keys.append('native_sha256')
+                    for key in keys:
                         require(pair[0][key] == pair[1][key], f'{label} coordinators disagree on {key}')
             verify_samples(kind, samples, args.baseline)
             case['median_seconds'] = statistics.median(row['seconds'] for row in samples)
