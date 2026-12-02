@@ -28,7 +28,7 @@ DESCRIPTION = b'Widen the delivery gate for three seconds'
 WORKSHOP_CASES = frozenset(f'tests/{name}.scenario.json' for name in (
     'launch', 'aim', 'idle', 'completion', 'focus-active', 'focus-expiry',
     'focus-held-cooldown', 'focus-rearm', 'focus-pause', 'focus-delivery',
-    'focus-gamepad', 'interactive-panel',
+    'focus-gamepad', 'interactive-panel', 'missed-delivery',
 ))
 spec = importlib.util.spec_from_file_location('owned_process', ROOT / 'scripts/check-desktop-export.py')
 owned = importlib.util.module_from_spec(spec)
