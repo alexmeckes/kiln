@@ -285,6 +285,20 @@ fn dependencies(
     Ok(graph)
 }
 
+// Both observations must finish before invoking game code or exposing a result.
+pub(super) fn verify_build_boundary<T>(
+    warm: bool,
+    sources: impl FnOnce() -> Result<T, CliError>,
+    executables: impl FnOnce() -> Result<(), CliError> + Send,
+) -> Result<T, CliError> {
+    if warm {
+        return independent_reads(sources, executables).map(|(value, ())| value);
+    }
+    let value = sources()?;
+    executables()?;
+    Ok(value)
+}
+
 /// Join both observations at the same guard boundary, preserving error priority.
 pub(super) fn independent_reads<A, B: Send>(
     first: impl FnOnce() -> Result<A, CliError>,

@@ -11,6 +11,7 @@ pub use capture::FeedbackCapture;
 use super::{
     identity::{BuildInputs, NativeObservation},
     manifest,
+    native_build::verify_build_boundary,
 };
 use crate::{
     CliError,
@@ -419,21 +420,6 @@ fn execute_build(
         }
     }
     Ok(response)
-}
-
-// Both observations must finish before invoking game code or exposing a result.
-fn verify_build_boundary<T>(
-    warm: bool,
-    sources: impl FnOnce() -> Result<T, CliError>,
-    executables: impl FnOnce() -> Result<(), CliError> + Send,
-) -> Result<T, CliError> {
-    if warm {
-        return super::native_build::independent_reads(sources, executables)
-            .map(|(value, ())| value);
-    }
-    let value = sources()?;
-    executables()?;
-    Ok(value)
 }
 
 fn verify_executables(

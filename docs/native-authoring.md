@@ -18,7 +18,10 @@ Both routes preserve Studio's selected build.
 Reuse requires a compatible versioned publication, complete dependency tracking
 and a matching source identity. Admission verifies the whole package. The
 worker checks the original executable and publication again before returning a
-read or committing an edit. A stale or damaged publication falls back to the
+read or committing an edit. The final check runs after the game's identity
+factory returns. If a source file or packaged asset changes during that call,
+the worker rejects the edit before the scene journal records a receipt.
+A stale or damaged publication at initial preparation falls back to the
 usual locked native build. All edit contexts, catalog guards and exact retry
 rules below apply to both routes.
 

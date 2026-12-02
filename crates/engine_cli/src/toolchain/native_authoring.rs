@@ -2,6 +2,7 @@
 use super::{
     identity::{BuildInputs, NativeObservation},
     manifest,
+    native_build::verify_build_boundary,
 };
 use crate::{
     CliError,
@@ -347,13 +348,18 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         } else {
             None
         };
-        recheck_sources(project, &build.sources)?;
-        verify_executable(
-            project,
-            &build.sources.inputs,
-            &build.executable_hash,
-            &build.native,
-            build.publication_id.as_deref(),
+        verify_build_boundary(
+            build.publication_id.is_some(),
+            || recheck_sources(project, &build.sources),
+            || {
+                verify_executable(
+                    project,
+                    &build.sources.inputs,
+                    &build.executable_hash,
+                    &build.native,
+                    build.publication_id.as_deref(),
+                )
+            },
         )?;
         if let NativeAuthoringRequest::UiLayoutBatch { request, .. } = &worker.request {
             project.verify_ui_batch_documents(request)?;
@@ -423,6 +429,18 @@ fn verify_executable(
     Ok(())
 }
 
+fn verify_authoring_result(
+    published: bool,
+    factory: impl FnOnce() -> Result<(), CliError>,
+    sources: impl FnOnce() -> Result<(), CliError>,
+    executable: impl FnOnce() -> Result<(), CliError> + Send,
+) -> Result<(), CliError> {
+    // Registration invokes game code. An editor can change an input while it
+    // runs, so the original files must be the last check before a receipt.
+    factory()?;
+    verify_build_boundary(published, sources, executable)
+}
+
 thread_local! { static LOCAL_PROJECT: RefCell<Option<PathBuf>> = const { RefCell::new(None) }; }
 struct LocalApplication;
 impl Drop for LocalApplication {
@@ -474,14 +492,16 @@ pub(crate) fn worker(
     }
     let project = Project::open(&request.project)?;
     let native = std::env::current_exe().map_err(|error| CliError::io(project.root(), error))?;
-    let verify_application = || {
+    let check_executable = || {
         verify_executable(
             &project,
             &request.inputs,
             &request.executable_hash,
             &native,
             request.publication_id.as_deref(),
-        )?;
+        )
+    };
+    let verify_identity = || {
         super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
@@ -490,19 +510,28 @@ pub(crate) fn worker(
     let _guard = project.observation_guard()?;
     // The worker resolves its own dependencies before reading or editing a scene.
     // Each later boundary rehashes those inputs and repeats filesystem lookups.
-    let (_, manifest) = manifest(project.root())?;
-    let observed = NativeObservation::resolve(project.root(), &manifest).map_err(conflict)?;
-    if observed.inputs.source_hash != request.inputs.source_hash {
-        return Err(conflict(CliError::new(
-            "build_inputs_changed",
-            "Source changed before native authoring admission",
-            json!({"before":request.inputs.source_hash,"after":observed.inputs.source_hash}),
-        )));
-    }
-    verify_application()?;
+    let resolve_sources = || {
+        let (_, manifest) = manifest(project.root())?;
+        let observed = NativeObservation::resolve(project.root(), &manifest).map_err(conflict)?;
+        if observed.inputs.source_hash != request.inputs.source_hash {
+            return Err(conflict(CliError::new(
+                "build_inputs_changed",
+                "Source changed before native authoring admission",
+                json!({"before":request.inputs.source_hash,"after":observed.inputs.source_hash}),
+            )));
+        }
+        Ok(observed)
+    };
+    let published = request.publication_id.is_some();
+    let observed = verify_build_boundary(published, resolve_sources, check_executable)?;
+    verify_identity()?;
     let check = || {
-        recheck_sources(&project, &observed)?;
-        verify_application()
+        verify_authoring_result(
+            published,
+            verify_identity,
+            || recheck_sources(&project, &observed),
+            check_executable,
+        )
     };
     LOCAL_PROJECT.with(|root| *root.borrow_mut() = Some(project.root().to_path_buf()));
     let _local = LocalApplication;
@@ -586,6 +615,53 @@ mod tests {
         };
         let request = json!({"protocol_version":"1.0","request_id":"native-edit","method":"project.apply","params":{"documents":{loaded.document_id.clone():loaded.document_revision},"validation_catalog":crate::store::catalog_revision(),"operations":[{"op":"scene.replace","document_id":loaded.document_id,"value":candidate}]}});
         (context, request)
+    }
+
+    #[test]
+    fn edit_during_final_factory_check_preserves_scene_and_creates_no_receipt() {
+        for published in [false, true] {
+            for changed in ["source", "executable"] {
+                let dir = tempfile::tempdir().unwrap();
+                let project = Project::open(dir.path()).unwrap();
+                let (context, request) = apply_fixture(&project);
+                let scene = dir.path().join("main.scene.json");
+                let original = fs::read(&scene).unwrap();
+                let source = dir.path().join("source");
+                let executable = dir.path().join("executable");
+                fs::write(&source, b"original").unwrap();
+                fs::write(&executable, b"original").unwrap();
+                let verify = |path: &Path| {
+                    if fs::read(path).unwrap() != b"original" {
+                        return Err(conflict("changed input"));
+                    }
+                    Ok(())
+                };
+                let mut store = SceneStore::open(&scene).unwrap();
+                let error = store
+                    .apply_with_context(
+                        serde_json::from_value(request).unwrap(),
+                        &context_digest(&context).unwrap(),
+                        |_| {
+                            verify_authoring_result(
+                                published,
+                                || {
+                                    fs::write(dir.path().join(changed), b"modified").unwrap();
+                                    Ok(())
+                                },
+                                || verify(&source),
+                                || verify(&executable),
+                            )
+                        },
+                    )
+                    .unwrap_err();
+                assert_eq!(error.code, "native_authoring_context_conflict");
+                assert_eq!(fs::read(&scene).unwrap(), original);
+                assert_eq!(
+                    store.transaction("native-edit").unwrap_err().code,
+                    "transaction_not_found"
+                );
+            }
+        }
     }
 
     #[test]
