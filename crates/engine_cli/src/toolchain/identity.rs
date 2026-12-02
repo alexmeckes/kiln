@@ -41,6 +41,10 @@ pub(super) struct Identities {
 pub(super) struct BoundaryEvidence {
     pub promotions: Vec<String>,
     pub fallback_reasons: Vec<String>,
+    // The source hash includes this uncapped set. Two resolvers that classify
+    // the same files differently must never select the same publication.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    simulation_authoring_crates: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -234,8 +238,12 @@ fn resolve_sources(
         .keys()
         .map(|key| (key.clone(), domain(key)))
         .collect::<BTreeMap<_, _>>();
-    for value in domains.values_mut() {
-        if (*value == Domain::Authoring && promotions.authoring)
+    for (key, value) in &mut domains {
+        let owner = key
+            .strip_prefix("sdk/crates/")
+            .and_then(|path| path.split_once('/'));
+        if (*value == Domain::Authoring
+            && owner.is_some_and(|(name, _)| boundary.simulation_authoring_crates.contains(name)))
             || (*value == Domain::Renderer && promotions.renderer)
             || (*value == Domain::Host && promotions.host)
         {
@@ -578,7 +586,6 @@ fn local_dependency_closure(
 
 #[derive(Default)]
 struct Promotions {
-    authoring: bool,
     renderer: bool,
     host: bool,
 }
@@ -670,6 +677,15 @@ fn inspect_manifests(
         .values()
         .filter(|document| document.value.get("package").is_some())
     {
+        if target_leaves_package(&document.value) {
+            record(
+                &mut boundary.fallback_reasons,
+                format!(
+                    "external_cargo_target:{}",
+                    path_key(&document.directory, root, sdk)
+                ),
+            );
+        }
         let build = document
             .value
             .get("package")
@@ -821,7 +837,14 @@ fn inspect_manifests(
             break;
         }
     }
-    result.authoring = !promoted_authoring.is_empty();
+    for (role, name) in [
+        (PackageRole::Cli, "engine_cli"),
+        (PackageRole::Desktop, "engine_desktop"),
+    ] {
+        if promoted_authoring.contains(&role) {
+            boundary.simulation_authoring_crates.insert(name.to_owned());
+        }
+    }
     for (_, key) in build_scripts {
         record(
             &mut boundary.fallback_reasons,
@@ -829,6 +852,25 @@ fn inspect_manifests(
         );
     }
     Ok(result)
+}
+
+/// A Cargo target can use a different package's source tree without a dependency
+/// edge. Keep the full simulation input set for these atypical layouts.
+fn target_leaves_package(manifest: &toml::Value) -> bool {
+    let listed = ["bin", "example", "test", "bench"]
+        .into_iter()
+        .filter_map(|name| manifest.get(name)?.as_array())
+        .flatten();
+    manifest
+        .get("lib")
+        .into_iter()
+        .chain(listed)
+        .filter_map(|target| target.get("path")?.as_str())
+        .any(|path| {
+            Path::new(path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        })
 }
 
 /// Cargo may place normal, dev and build edges under target selectors. Inspect
@@ -925,6 +967,14 @@ fn include_closure(
                 // A cross-boundary textual inclusion is not a crate dependency:
                 // the consumer compiles these bytes directly. Common is safe
                 // even for unknown data extensions and mixed consumers.
+                if selected != Domain::Authoring && target_domain == Domain::Authoring {
+                    // An included Rust module can bring in siblings through plain
+                    // `mod name;` without any Cargo edge or literal include path.
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("cross_crate_authoring_include:{key}:{target_key}"),
+                    );
+                }
                 if selected != target_domain && target_domain != Domain::Simulation {
                     domains.insert(target_key.clone(), Domain::Simulation);
                     record(
@@ -972,6 +1022,9 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     }
     let tokens = tokens(source);
     let mut output = Vec::new();
+    if source.contains("cfg_attr") && source.contains("path") {
+        conditional_module_paths(&tokens, &mut output);
+    }
     for (index, token) in tokens.iter().enumerate() {
         if matches!(token, Token::Punctuation(b'#'))
             && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'[')))
@@ -1022,6 +1075,41 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     output
 }
 
+/// Each comma after a cfg_attr predicate can start an attribute. A `path`
+/// inside the predicate or inside a different attribute is not a module path.
+fn conditional_module_paths(tokens: &[Token<'_>], output: &mut Vec<Option<String>>) {
+    let mut depth = 0usize;
+    let mut conditionals = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|i| tokens.get(i));
+        match token {
+            Token::Punctuation(b'(') => {
+                depth += 1;
+                if matches!(previous, Some(Token::Identifier("cfg_attr"))) {
+                    conditionals.push(depth);
+                }
+            }
+            Token::Punctuation(b')') => {
+                if conditionals.last() == Some(&depth) {
+                    conditionals.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Token::Identifier("path")
+                if conditionals.last() == Some(&depth)
+                    && matches!(previous, Some(Token::Punctuation(b',')))
+                    && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'='))) =>
+            {
+                output.push(match tokens.get(index + 2) {
+                    Some(Token::Literal(value)) => value.value(),
+                    _ => None,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Reject only text that cannot start a recognized directive. Ordinary `path`
 /// variables are common in large Rust files; they do not warrant tokenizing the
 /// entire file. Comments and character literals can disappear in the lexer, so
@@ -1045,7 +1133,9 @@ fn may_have_rust_include(source: &str) -> bool {
             return false;
         };
         let attribute = trim(attribute);
-        attribute.starts_with("path") || attribute.starts_with(['/', '\''])
+        attribute.starts_with("path")
+            || attribute.starts_with("cfg_attr")
+            || attribute.starts_with(['/', '\''])
     })
 }
 
@@ -1058,12 +1148,12 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
 /// function body. JavaScript retains its full history for regex disambiguation.
 struct SourceTokens<'a> {
     values: Vec<Token<'a>>,
-    javascript: bool,
+    keep_all: bool,
     remaining: usize,
 }
 impl<'a> SourceTokens<'a> {
     fn push(&mut self, token: Token<'a>) {
-        if self.javascript {
+        if self.keep_all {
             self.values.push(token);
             return;
         }
@@ -1087,7 +1177,7 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token<'_>> {
     let mut index = 0;
     let mut output = SourceTokens {
         values: Vec::new(),
-        javascript,
+        keep_all: javascript || (source.contains("cfg_attr") && source.contains("path")),
         remaining: 0,
     };
     while index < bytes.len() {

@@ -296,12 +296,13 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 | Compiler/profile, lockfile or Cargo configuration | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 
-These are conditional reuse rules, not filename-based promises. The current
-SDK native/mobile host edges promote authoring and renderer code into simulation
-inputs. Once authoring is promoted, the CLI's dependency on the platform host
-driver also promotes that driver. Inspect the returned boundary evidence and
-rebuild plan for the actual project. Shared host JavaScript remains simulation input because input
-handling and lifecycle code can affect gameplay.
+Use the returned boundary evidence and rebuild plan for the actual project.
+In the current SDK, the mobile adapters depend on desktop, which depends on
+the renderer and platform host driver. Changes to those dependencies affect
+simulation compatibility. An edit confined to CLI implementation can keep
+the same Wasm artifact and exact save while requiring a new native worker
+and authoring guards. Shared host JavaScript remains a simulation input
+because input handling and lifecycle code can affect gameplay.
 
 ## Boundaries follow dependencies
 
@@ -319,11 +320,18 @@ authoring crate depends on the driver, the scanner includes it in `simulation`
 and records `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input
 like every manifest.
 
-The CLI and desktop crate share an authoring hash. The scanner follows each crate’s actual outgoing dependencies when promoting code into simulation. A mobile adapter that consumes desktop therefore does not pull CLI-only platform-driver dependencies into checkpoint identity.
+CLI and desktop both contribute to the native application. The scanner follows
+each crate's own dependencies and records the reachable authoring crates in
+`boundary.simulation_authoring_crates` when nonempty. If game code starts
+depending on the CLI, its sources also enter the simulation identity. A project
+moving from the older shared classification to narrower inputs gets a new
+simulation identity at that boundary. Exact saves require a matching identity.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit
-module paths are observed and can promote cross-boundary files. Browser references
+module paths, including conditional paths, are observed and can promote
+cross-boundary files. A Cargo target rooted outside its package or a
+cross-boundary include of authoring source keeps the full simulation input set. Browser references
 can similarly promote a Studio module when shared host code consumes it. Unknown
 code remains simulation input. Unsupported source generators or dependency forms
 fall back conservatively rather than silently retaining a narrower identity.

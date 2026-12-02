@@ -1,5 +1,22 @@
 # Web packaging and performance evidence
 
+## Rebuilding after a CLI-only SDK edit
+
+A warm Workshop dev build after an edit confined to CLI code took **5.53 s**,
+down from **7.71 s**. Cargo compiled one native wrapper and the build reused
+the published Wasm byte for byte. The previous SDK compiled both wrappers
+and rejected the original save. With the narrower dependency classification,
+the original save continued to the same state on native and Wasm. An old
+authoring query still failed its guard, and a fresh query succeeded.
+
+These are single rebuilds on one Mac. A second candidate run took 5.83 s.
+With the Cargo cache removed, a native rebuild took 280 s and still reused
+the published Wasm. Reading build status became more expensive on this
+fixture, from 203 to 223 ms across seven warm paired observations. Edits to
+the actual game, to desktop code consumed by mobile, and to CLI code after
+adding it as a game dependency each changed the simulation identity.
+See the [build identity contract](build-identities.md) for the upgrade boundary.
+
 ## Native authoring after compiler-cache cleanup
 
 With Workshop's dev publication intact and its compiler cache absent, discovering

@@ -459,6 +459,108 @@ fn host_driver_edits_reach_native_and_wasm_but_not_simulation_unless_a_game_link
 }
 
 #[test]
+fn desktop_consumers_only_promote_cli_sources_they_actually_use() {
+    let fixture = Fixture::new();
+    fixture.engine(
+        "crates/engine_android/Cargo.toml",
+        "[package]\nname='engine_android'\nversion='0.1.0'\n[dependencies]\nengine_desktop={path='../engine_desktop'}",
+    );
+    let original = fixture.observe();
+    fixture.engine(
+        "crates/engine_cli/src/lib.rs",
+        "pub fn inspect_updated() {}",
+    );
+    let edited = fixture.observe();
+    assert_eq!(edited.identities.simulation, original.identities.simulation);
+    assert_eq!(edited.identities.wasm, original.identities.wasm);
+    assert_ne!(edited.identities.authoring, original.identities.authoring);
+    assert_ne!(edited.identities.native, original.identities.native);
+    assert_ne!(edited.source_hash, original.source_hash);
+
+    fixture.engine(
+        "crates/engine_desktop/src/lib.rs",
+        "pub fn shell_updated() {}",
+    );
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        edited.identities.simulation
+    );
+
+    // A cross-crate module can compile sibling files without any Cargo edge.
+    fixture.engine("crates/engine_cli/src/shared.rs", "mod nested;");
+    fixture.engine("crates/engine_cli/src/nested.rs", "pub fn first() {}");
+    fixture.engine(
+        "crates/engine_desktop/src/lib.rs",
+        r#"include!("../../engine_cli/src/shared.rs");"#,
+    );
+    let included = fixture.observe();
+    fixture.engine("crates/engine_cli/src/nested.rs", "pub fn updated() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        included.identities.simulation
+    );
+
+    fixture.engine("crates/engine_desktop/src/lib.rs", "pub fn shell() {}");
+    // If desktop itself begins depending on the CLI, promote the entire crate.
+    fixture.engine(
+        "crates/engine_desktop/Cargo.toml",
+        "[package]\nname='engine_desktop'\nversion='0.1.0'\n[dependencies]\ntools={package='engine_cli',path='../engine_cli'}",
+    );
+    let linked = fixture.observe();
+    fixture.engine("crates/engine_cli/src/lib.rs", "pub fn inspect_again() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        linked.identities.simulation
+    );
+}
+
+#[test]
+fn cargo_targets_and_conditional_modules_cannot_hide_cli_sources() {
+    assert_eq!(
+        rust_includes(
+            r#"#[cfg_attr(path="predicate", helper(path="other"), cfg_attr(unix, path="child.rs"))] mod child;"#
+        ),
+        vec![Some("child.rs".into())]
+    );
+    let fixture = Fixture::new();
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn original() {}");
+    fixture.engine("crates/engine_core/src/lib.rs",
+        r#"#[cfg_attr(all(unix, not(test)), path = "../../engine_cli/src/other.rs")] mod selected;"#);
+    let conditional = fixture.observe();
+    assert!(
+        conditional
+            .boundary
+            .fallback_reasons
+            .iter()
+            .any(|reason| reason.starts_with("cross_crate_authoring_include:"))
+    );
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn updated() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        conditional.identities.simulation
+    );
+
+    fixture.engine("crates/engine_core/src/lib.rs", "pub fn core() {}");
+    fixture.engine(
+        "crates/engine_core/Cargo.toml",
+        "[package]\nname='engine_core'\nversion='0.1.0'\n[lib]\npath='../engine_cli/src/other.rs'",
+    );
+    let external = fixture.observe();
+    assert!(
+        external
+            .boundary
+            .fallback_reasons
+            .iter()
+            .any(|reason| reason.starts_with("external_cargo_target:"))
+    );
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn final_edit() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        external.identities.simulation
+    );
+}
+
+#[test]
 fn common_alias_target_and_workspace_edges_promote_the_render_boundary() {
     let fixture = Fixture::new();
     fixture.engine("crates/engine_core/Cargo.toml", "[package]\nname='engine_core'\nversion='0.1.0'\n[target.'cfg(windows)'.dev-dependencies]\nview.workspace=true\n");
