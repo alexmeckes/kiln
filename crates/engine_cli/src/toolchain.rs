@@ -1290,7 +1290,10 @@ pub fn current_build(root: &Path) -> Result<Value, CliError> {
 
 /// Verify a selected publication without compiling or persisting refreshed status.
 pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
-    let build = status(root)?;
+    verify_current_status(root, status(root)?)
+}
+
+fn verify_current_status(root: &Path, build: Value) -> Result<Value, CliError> {
     if build["status"] != "ready" || build["stale"] == true {
         return Err(CliError::new(
             "build_not_fresh",
@@ -1667,28 +1670,43 @@ pub fn reload_status(root: &Path) -> Result<Value, CliError> {
     with_content_revision(root, status(root)?)
 }
 
+/// Reuse parsed dependencies locally. Every observation rechecks source bytes,
+/// lookup paths, build settings and the current environment for each profile.
+#[derive(Default)]
+struct BuildObservations {
+    resolved: Option<(identity::SourceReadSet, identity::SourceObservation)>,
+}
+
+impl BuildObservations {
+    fn status(&mut self, root: &Path, manifest: &Manifest) -> Result<Value, CliError> {
+        let sources = match &self.resolved {
+            Some((reads, sources)) if reads.matches(root, manifest, sources) => sources,
+            _ => {
+                &self
+                    .resolved
+                    .insert(identity::SourceReadSet::resolve(root, manifest)?)
+                    .1
+            }
+        };
+        status_from_sources(root, sources)
+    }
+}
+
 /// A service owns one resolved dependency graph. Publication records and authored
 /// revisions are always read fresh, including immediately after external writes.
 #[derive(Default)]
 pub(crate) struct ReloadStatus {
-    sources: std::sync::Mutex<Option<(identity::SourceReadSet, identity::SourceObservation)>>,
+    sources: std::sync::Mutex<BuildObservations>,
 }
 
 impl ReloadStatus {
     pub(crate) fn poll(&self, path: &Path) -> Result<Value, CliError> {
         let (root, manifest) = manifest(path)?;
-        let status = {
-            let mut cached = self.sources.lock().unwrap_or_else(|err| err.into_inner());
-            let sources = match cached.as_ref() {
-                Some((reads, sources)) if reads.matches(&root, &manifest, sources) => sources,
-                _ => {
-                    &cached
-                        .insert(identity::SourceReadSet::resolve(&root, &manifest)?)
-                        .1
-                }
-            };
-            status_from_sources(&root, sources)?
-        };
+        let status = self
+            .sources
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .status(&root, &manifest)?;
         with_content_revision(&root, status)
     }
 }

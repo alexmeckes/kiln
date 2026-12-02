@@ -475,6 +475,14 @@ uses this operation before and after building. Scenario bytes are checked again
 before replay and at completion; source/build guards cover the remaining stages.
 Never refresh a conflicting pin just to continue an old verification run.
 
+Within one `engine test` run, the scenario worker retains the parsed dependency
+graph. It rechecks file bytes, paths, build settings and the selected package
+after preparation and after gameplay. On Workshop's 12-case suite, those two
+build checks each fell from about 115 to 76 ms. Seven alternating pairs on the
+same dev build measured 4.85 versus 4.81 seconds for the complete scenario
+phase. Changing a Rust source, declared test, scene or packaged stylesheet
+during gameplay invalidated the run in all four cases.
+
 Verification supports the manifest's maximum of **128 scenarios**, the ordinary
 scenario limit of **100,000 ticks per case**, and an **8 MiB complete pinned suite**
 (including encoded sources/requests). It does not inherit change evaluation's

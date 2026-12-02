@@ -1,5 +1,5 @@
 //! One selected application and one authored observation for a complete test run.
-use super::{observe_current_build, progress};
+use super::{BuildObservations, manifest, progress, verify_current_status};
 use crate::{
     CliError,
     project::Project,
@@ -25,8 +25,13 @@ pub(super) fn failure(args: &Value, cause: CliError) -> Value {
         "suite_id":args["suite_id"],"error":cause,"tests":[]})
 }
 
-fn verify_build(project: &Project, args: &Value) -> Result<(), CliError> {
-    let build = observe_current_build(project.root())?;
+fn verify_build(
+    project: &Project,
+    args: &Value,
+    sources: &mut BuildObservations,
+) -> Result<(), CliError> {
+    let (root, manifest) = manifest(project.root())?;
+    let build = verify_current_status(&root, sources.status(&root, &manifest)?)?;
     let current = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|cause| CliError::new("test_executable", cause.to_string(), json!({})))?;
@@ -69,11 +74,12 @@ pub(super) fn verify_sources(
 }
 
 pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError> {
+    let mut build_sources = BuildObservations::default();
     let admission = (|| {
         // Dispatch precedes this guard. Nested observations share it, and all
         // source locks are released before trusted startup/stepping callbacks.
         let _guard = project.observation_guard()?;
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         let suite = observe_suite(project, args)?;
         for case in &suite.scenarios {
             crate::scenario::validate_request(&case.request)?;
@@ -84,7 +90,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         )?;
         // External writers do not honor project locks. Detect changes during
         // admission as well as changes during execution; never refresh a pin.
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         observe_suite(project, args)?;
         verify_sources(project, &prepared)?;
         Ok::<_, CliError>((suite, prepared))
@@ -152,7 +158,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
     }
     let verification = (|| {
         let _guard = project.observation_guard()?;
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         observe_suite(project, args)?;
         verify_sources(project, &prepared)
     })();
