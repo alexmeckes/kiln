@@ -160,7 +160,7 @@ cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
 
 ```sh
 target/debug/engine build --project ../my-game --profile dev
-target/debug/engine test --project ../my-game
+target/debug/engine test --project ../my-game --compact
 ```
 
 Then choose how to run it:
@@ -341,10 +341,13 @@ use [native authoring](docs/native-authoring.md): `native-authoring --project
 transactions, pins the native catalog, and leaves browser build selection alone.
 Its guarded UI layout batch checks several viewports before Wasm compilation.
 
+To check every declared native regression, run `test --project ../my-game --compact`
+and read `result.passed`. The [compact report](docs/game-verification.md#complete-declared-suite)
+keeps the Rust test outcome, assertion verdicts, state hashes and save continuation
+results. Omit `--compact` when you need the full evidence requested by the scenarios.
+
 Follow with `verify --mode iteration` for matching native/Wasm state and saves,
 then [full target verification](#verify-and-export) for packaging and devices.
-An explicit feedback batch does not claim coverage of the whole declared suite.
-Use `result.passed`, not just `ok` or a successful compile.
 
 The [quickstart check table](docs/agent-quickstart.md#choose-the-smallest-useful-check)
 covers successive scene edits, HUD assertions, frame captures and target acceptance.
@@ -422,7 +425,7 @@ For example:
 
 ```sh
 target/debug/engine build --project examples/tactics-game --profile dev
-target/debug/engine test --project examples/tactics-game
+target/debug/engine test --project examples/tactics-game --compact
 target/debug/engine dev --project examples/tactics-game --port 4180
 ```
 

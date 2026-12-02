@@ -482,6 +482,10 @@ suite and preserve its `suite_id`, assertion verdicts, state hashes and save
 continuation checks. Cases with authored projection paths keep those fields.
 Each compact case reports omitted details in `result.response`. Omit the
 flag to use each scenario's authored response mode and inspect full snapshots.
+If a full run returns `test_evidence_limit`, retry with `--compact` to run the
+same declared cases within the 96 MiB suite budget. If compact output also
+exceeds the budget, inspect the last completed case and the next declared case
+using individual feedback requests. The partial suite report has no passing verdict.
 See the [compact response contract](scenario-feedback.md).
 
 On Workshop's unchanged 12-case suite, compact output reduced the public
