@@ -1,8 +1,10 @@
 //! Read bounded groups of SDK crate files concurrently within a single observation.
-use super::{CliError, MAX_SOURCE_BYTES, digest, may_have_rust_include, read_bounded};
+use super::{
+    CliError, MAX_SOURCE_BYTES, digest, may_have_rust_include, parse_rust_includes, read_bounded,
+};
 use crate::toolchain::{check_source_count, source_file_key, walk_source_files};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     thread,
 };
@@ -11,10 +13,35 @@ pub(super) fn has_no_directives(extension: &str, bytes: &[u8]) -> bool {
     extension == "rs" && !may_have_rust_include(&String::from_utf8_lossy(bytes))
 }
 
+/// Parsed paths are relative to the consumer. This index lives for one source
+/// observation and never substitutes for a required content read.
+pub(super) enum Directives {
+    Absent,
+    Parsed(Box<[Option<String>]>),
+}
+pub(super) type DirectiveIndex = BTreeMap<String, Directives>;
+
+fn index_rust(bytes: &[u8]) -> Option<Directives> {
+    let source = String::from_utf8_lossy(bytes);
+    if !may_have_rust_include(&source) {
+        return Some(Directives::Absent);
+    }
+    // Bound both parallel lexer scratch and the retained entries. Larger
+    // files or results use the same parser when the closure visits them.
+    if bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let paths = parse_rust_includes(&source);
+    if paths.len() > 8 || paths.iter().flatten().map(String::capacity).sum::<usize>() > 512 {
+        return None;
+    }
+    Some(Directives::Parsed(paths.into_boxed_slice()))
+}
+
 struct FileHash {
     key: String,
     hash: String,
-    no_directives: bool,
+    directives: Option<Directives>,
 }
 
 fn hash_files(sdk: &Path, paths: &[PathBuf], inspect: bool) -> Result<Vec<FileHash>, CliError> {
@@ -29,7 +56,11 @@ fn hash_files(sdk: &Path, paths: &[PathBuf], inspect: bool) -> Result<Vec<FileHa
             Ok(FileHash {
                 key: source_file_key(sdk, path, "sdk"),
                 hash: digest(&bytes),
-                no_directives: inspect && has_no_directives(extension, &bytes),
+                directives: if inspect && extension == "rs" {
+                    index_rust(&bytes)
+                } else {
+                    None
+                },
             })
         })
         .collect()
@@ -39,7 +70,7 @@ pub(super) fn sdk_crates(
     sdk: &Path,
     directory: &Path,
     inventory: &mut BTreeMap<String, String>,
-    mut without_directives: Option<&mut BTreeSet<String>>,
+    mut directives: Option<&mut DirectiveIndex>,
 ) -> Result<(), CliError> {
     let mut files = Vec::new();
     walk_source_files(directory, false, &mut |path, _| {
@@ -47,16 +78,16 @@ pub(super) fn sdk_crates(
         files.push(path.to_owned());
         Ok(())
     })?;
-    let inspect = without_directives.is_some();
+    let inspect = directives.is_some();
     let mut record = |results: Vec<FileHash>| {
         for FileHash {
             key,
             hash,
-            no_directives,
+            directives: scanned,
         } in results
         {
-            if no_directives && let Some(set) = without_directives.as_deref_mut() {
-                set.insert(hash.clone());
+            if let (Some(index), Some(scanned)) = (directives.as_deref_mut(), scanned) {
+                index.insert(hash.clone(), scanned);
             }
             inventory.insert(key, hash);
         }

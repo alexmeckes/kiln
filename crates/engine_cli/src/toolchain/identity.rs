@@ -175,14 +175,14 @@ pub(super) fn observe_sources(
 fn source_inventory(
     root: &Path,
     sdk: &Path,
-    mut without_directives: Option<&mut BTreeSet<String>>,
+    mut directives: Option<&mut inventory::DirectiveIndex>,
 ) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
-        if let Some(set) = without_directives.as_deref_mut()
+        if let Some(index) = directives.as_deref_mut()
             && inventory::has_no_directives(extension, bytes)
         {
-            set.insert(hash.to_owned());
+            index.insert(hash.to_owned(), inventory::Directives::Absent);
         }
     };
     super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
@@ -209,7 +209,7 @@ fn source_inventory(
     }
     let crates = sdk.join("crates");
     if crates.is_dir() {
-        inventory::sdk_crates(sdk, &crates, &mut files, without_directives)?;
+        inventory::sdk_crates(sdk, &crates, &mut files, directives)?;
     }
     Ok(normalize_keys(files))
 }
@@ -229,8 +229,8 @@ fn resolve_sources(
 ) -> Result<SourceObservation, CliError> {
     // Key by content, since a literal include can add or replace a file entry
     // during closure expansion. Unindexed files always use the full parser.
-    let mut without_directives = BTreeSet::new();
-    let mut files = source_inventory(root, sdk, Some(&mut without_directives))?;
+    let mut directives = inventory::DirectiveIndex::new();
+    let mut files = source_inventory(root, sdk, Some(&mut directives))?;
     let mut boundary = BoundaryEvidence::default();
     local_dependency_closure(root, sdk, &mut files, resolution)?;
     let promotions = inspect_manifests(root, sdk, &files, &mut boundary, resolution)?;
@@ -256,7 +256,7 @@ fn resolve_sources(
         &mut files,
         &mut domains,
         &mut boundary,
-        &without_directives,
+        &directives,
         resolution,
     )?;
     promote_shared_web_imports(root, sdk, &files, &mut domains, &mut boundary, resolution)?;
@@ -907,7 +907,7 @@ fn include_closure(
     files: &mut BTreeMap<String, String>,
     domains: &mut BTreeMap<String, Domain>,
     boundary: &mut BoundaryEvidence,
-    without_directives: &BTreeSet<String>,
+    directives: &inventory::DirectiveIndex,
     resolution: &mut Resolution<'_>,
 ) -> Result<(), CliError> {
     let mut visited = BTreeMap::new();
@@ -927,15 +927,25 @@ fn include_closure(
         for key in pending {
             let selected = domains[&key];
             visited.insert(key.clone(), selected);
-            if without_directives.contains(&files[&key]) {
+            let expected_hash = &files[&key];
+            let indexed = directives.get(expected_hash);
+            if matches!(indexed, Some(inventory::Directives::Absent)) {
                 continue;
             }
             let Some(path) = key_path(&key, root, sdk) else {
                 continue;
             };
-            let bytes = resolution.read_source(&path, &files[&key])?;
-            let source = String::from_utf8_lossy(&bytes);
-            for include in rust_includes(&source) {
+            let bytes = resolution.read_source(&path, expected_hash)?;
+            // Pinned reads already checked the digest. Read-only status can
+            // race an edit and must parse the bytes it actually read.
+            let includes = if let Some(inventory::Directives::Parsed(paths)) = indexed
+                && (resolution.plan.is_some() || digest(&bytes) == *expected_hash)
+            {
+                std::borrow::Cow::Borrowed(paths.as_ref())
+            } else {
+                std::borrow::Cow::Owned(rust_includes(&String::from_utf8_lossy(&bytes)))
+            };
+            for include in includes.iter() {
                 let Some(relative) = include else {
                     record(
                         &mut boundary.fallback_reasons,
@@ -1020,6 +1030,10 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     if !may_have_rust_include(source) {
         return Vec::new();
     }
+    parse_rust_includes(source)
+}
+
+fn parse_rust_includes(source: &str) -> Vec<Option<String>> {
     let tokens = tokens(source);
     let mut output = Vec::new();
     if source.contains("cfg_attr") && source.contains("path") {

@@ -30,6 +30,13 @@ observation from **174 to 164 ms**. Both SDKs produced identical dev and
 release input digests. Conditional module paths with comments or nested
 attributes still received full parsing.
 
+Parsing short SDK include lists during the parallel source scan reduced
+Workshop status from **190 to 153 ms** in eleven further warm pairs. Source
+observation fell from **160 to 122 ms**. Seven separate resource measurements
+gave median peak memory of 25.9 and 26.2 MiB respectively. The index lasts
+one observation. Relative paths resolve at each consuming file, and a pinned
+read still rejects a change between scanning and dependency resolution.
+
 ## Native authoring after compiler-cache cleanup
 
 With Workshop's dev publication intact and its compiler cache absent, discovering

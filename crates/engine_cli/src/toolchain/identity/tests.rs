@@ -742,10 +742,15 @@ fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
     )
     .unwrap();
     let mut actual = BTreeMap::new();
-    let mut inspected = BTreeSet::new();
+    let mut inspected = inventory::DirectiveIndex::new();
     inventory::sdk_crates(&fixture.sdk, &directory, &mut actual, Some(&mut inspected)).unwrap();
     assert_eq!(actual, expected);
-    assert_eq!(inspected, plain_rust);
+    let absent = inspected
+        .iter()
+        .filter(|(_, hints)| matches!(hints, inventory::Directives::Absent))
+        .map(|(hash, _)| hash.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(absent, plain_rust);
     let observation = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
     observation.verify().unwrap();
     fixture.engine(
@@ -762,6 +767,82 @@ fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
         .set_len(MAX_SOURCE_BYTES + 1)
         .unwrap();
     assert_eq!(observation.verify().unwrap_err().code, "size_limit");
+}
+
+#[test]
+fn indexed_includes_use_the_consumers_directory_and_recheck_source_content() {
+    let fixture = Fixture::new();
+    let original = r#"include_bytes!("old.data");"#;
+    for group in ["first", "second"] {
+        let dir = format!("crates/engine_core/src/{group}");
+        fixture.engine(&format!("{dir}/module.rs"), original);
+        fixture.engine(&format!("{dir}/old.data"), group);
+    }
+    let many = original.repeat(9);
+    fixture.engine("crates/engine_core/src/second/many.rs", &many);
+    let (root, sdk) = observation_roots(&fixture.root, &fixture.manifest()).unwrap();
+    let mut index = inventory::DirectiveIndex::new();
+    let inventory = source_inventory(&root, &sdk, Some(&mut index)).unwrap();
+    assert!(matches!(
+        index.get(&digest(original.as_bytes())),
+        Some(inventory::Directives::Parsed(_))
+    ));
+    assert!(!index.contains_key(&digest(many.as_bytes())));
+
+    let resolve = |hints: &inventory::DirectiveIndex, resolution: &mut Resolution<'_>| {
+        let mut files = inventory.clone();
+        let mut domains = files.keys().map(|key| (key.clone(), domain(key))).collect();
+        let mut boundary = BoundaryEvidence::default();
+        include_closure(
+            &root,
+            &sdk,
+            &mut files,
+            &mut domains,
+            &mut boundary,
+            hints,
+            resolution,
+        )?;
+        Ok::<_, CliError>((files, domains, serde_json::to_value(boundary).unwrap()))
+    };
+    let expected = resolve(&Default::default(), &mut Resolution::default()).unwrap();
+    assert_eq!(
+        resolve(&index, &mut Resolution::default()).unwrap(),
+        expected
+    );
+    for group in ["first", "second"] {
+        assert_eq!(
+            expected.0[&format!("sdk/crates/engine_core/src/{group}/old.data")],
+            digest(group.as_bytes())
+        );
+    }
+    fixture.engine(
+        "crates/engine_core/src/first/module.rs",
+        r#"include_bytes!("new.data");"#,
+    );
+    fixture.engine("crates/engine_core/src/first/new.data", "replacement");
+    let changed = resolve(&index, &mut Resolution::default()).unwrap();
+    assert_eq!(
+        changed,
+        resolve(&Default::default(), &mut Resolution::default()).unwrap()
+    );
+    assert_eq!(
+        changed.0["sdk/crates/engine_core/src/first/new.data"],
+        digest(b"replacement")
+    );
+    assert!(
+        !changed
+            .0
+            .contains_key("sdk/crates/engine_core/src/first/old.data")
+    );
+    let mut paths = recheck::DependencyPaths::default();
+    let error = resolve(
+        &index,
+        &mut Resolution {
+            plan: Some(&mut paths),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "build_inputs_changed");
 }
 
 #[test]
