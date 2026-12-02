@@ -1171,15 +1171,7 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
             json!({"build_id":id}),
         ));
     }
-    for (name, file) in [
-        ("native", base.join(executable_name("engine_project"))),
-        ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
-    ] {
-        // Versioned publications obtain Wasm's digest from the complete browser
-        // scan below. Legacy publications still need this independent payload read.
-        if name == "wasm" && status["provenance"]["format_version"] == 2 {
-            continue;
-        }
+    let verify_payload = |name: &str, file: PathBuf| {
         if status["provenance"]["payloads"][name] != crate::store::file_digest(&file)? {
             return Err(CliError::new(
                 "build_corrupt",
@@ -1187,9 +1179,16 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
                 json!({"path":file}),
             ));
         }
-    }
+        Ok(())
+    };
+    let native = || verify_payload("native", base.join(executable_name("engine_project")));
     if status["provenance"]["format_version"] == 2 {
-        verify_publication(&base, status, id)?;
+        // The complete browser scan covers Wasm. It can run alongside the
+        // native digest, with native errors retaining their original priority.
+        native_build::independent_reads(native, || verify_publication(&base, status, id))?;
+    } else {
+        native()?;
+        verify_payload("wasm", base.join("web/pkg/engine_web_bg.wasm"))?;
     }
     Ok(base)
 }
@@ -1214,6 +1213,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
     let input_bytes = read_bounded(&base.join("inputs.json"), MAX_SOURCE_BYTES)?;
     let inputs: identity::BuildInputs =
         serde_json::from_slice(&input_bytes).map_err(|_| corrupt())?;
+    let input_hash = digest(&input_bytes);
     let identities =
         serde_json::to_value(&inputs.identities).map_err(crate::serialization_error)?;
     if &stored != provenance
@@ -1222,7 +1222,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         || inputs.source_hash != status["source_hash"]
         || identities != status["identities"]
         || identities != provenance["identities"]
-        || provenance["input_hash"] != digest(&input_bytes)
+        || provenance["input_hash"] != input_hash
         || identities.as_object().is_none_or(|fields| {
             fields.values().any(|value| {
                 value.as_str().is_none_or(|value| {
@@ -1241,7 +1241,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         || hashes.wasm.is_none()
         || publication_identity(
             &inputs.source_hash,
-            &digest(&input_bytes),
+            &input_hash,
             provenance["payloads"]["native"]
                 .as_str()
                 .ok_or_else(corrupt)?,
@@ -2566,6 +2566,11 @@ mod tests {
             verified_build(&root, &status).unwrap_err().code,
             "build_corrupt"
         );
+        let native = bundle.join(native_name);
+        fs::write(&native, b"wrong native").unwrap();
+        let error = verified_build(&root, &status).unwrap_err();
+        assert_eq!(error.code, "build_corrupt");
+        assert_eq!(error.details["path"], json!(native));
     }
 
     #[test]

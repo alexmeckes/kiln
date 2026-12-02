@@ -363,6 +363,11 @@ Wasm hash. These digests share the same observed bytes; nothing is cached across
 commands or freshness boundaries. Every subsequent check rereads the files,
 including when size and modification time are unchanged. The native payload,
 input index, provenance, package inventory and identity checks remain required.
+On multicore hosts the CLI reads the native executable alongside the browser
+package and input index for format-v2 publications. In eleven alternating
+warm Workshop trials on one Mac, median retained verification fell from 49 to
+27 ms and the complete unchanged dev build from 483 to 450 ms. Both runs
+reused all three artifacts and returned the same build record.
 The [verification-loop evidence](verification-loop-acceptance.json) records the
 paired scan timings, complete warm iterations, tamper controls and storage cleanup.
 
