@@ -1,5 +1,31 @@
 # Web packaging and performance evidence
 
+## Warm standalone dev launch
+
+Five alternating launcher pairs on one Mac used the same Workshop dev publication
+and Chromium 158/WebGL. The baseline launcher requested the worker's durable
+directory export. The updated launcher requested the same admitted game as
+in-memory documents and content hashes. Both served identical bytes at all 37
+advertised URLs, including the Wasm and both asset aliases. Real keyboard input
+reproduced the seeded wrong delivery lane in all ten runs.
+
+| Median elapsed time | Directory handoff | Direct handoff |
+| --- | ---: | ---: |
+| Command to ready URL | 1,301 ms | 986 ms |
+| Command to first observed playable frame | 1,889 ms | 1,573 ms |
+| Playable frame to delivery result | 2,925 ms | 2,924 ms |
+| Command to delivery result | 4,812 ms | 4,496 ms |
+
+In three preliminary launches, watching the original export directory showed
+356–367 ms from its creation to package publication and another 18–19 ms to URL
+readiness. The direct handoff saves the per-file durable writes and readback.
+Source and build verification, game admission and hash checks still run before
+the URL appears. The 316 ms improvement to a playable frame measures a warm
+launcher with Chromium already running and a fresh browser context per run.
+
+Use the [Workshop comparison](../scripts/README.md#manual-play-comparison) with
+`--baseline-engine` to repeat the same-publication check.
+
 ## Workshop standalone dev play and Studio
 
 Three paired Chromium/WebGL runs on one Mac used the same warm Workshop dev

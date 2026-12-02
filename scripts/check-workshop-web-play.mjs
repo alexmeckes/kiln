@@ -28,6 +28,11 @@ assert(
   'Expected -2 for Workshop or 2 for the missed-delivery regression',
 );
 const engine = fileURLToPath(new URL('../target/debug/engine', import.meta.url));
+// An older launcher can drive the same current worker through its retained
+// directory operation. This isolates the handoff while keeping Wasm identical.
+const baselineEngine = options.has('baseline-engine')
+  ? resolve(options.get('baseline-engine'))
+  : null;
 const engineDir = resolve(project, '.engine');
 const status = (name) => readFile(resolve(engineDir, name), 'utf8');
 const dev = JSON.parse(await status('build-status-dev.json'));
@@ -71,6 +76,25 @@ async function exercise(page) {
   return delivery.target_x;
 }
 
+// Include the generated documents and both asset URLs in the byte comparison.
+async function packageInventory(url, manifest) {
+  const index = await (await fetch(new URL('assets.index.json', url))).json();
+  const paths = new Set(['export-manifest.json', 'assets.index.json', 'scene.json']);
+  for (const payload of manifest.payloads) paths.add(payload.path);
+  for (const asset of index) {
+    paths.add(asset.path);
+    paths.add('assets/' + asset.asset_id);
+  }
+  const inventory = {};
+  for (const path of [...paths].sort()) {
+    const response = await fetch(new URL(path, url));
+    assert.equal(response.status, 200, path);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    inventory[path] = createHash('sha256').update(bytes).digest('hex');
+  }
+  return inventory;
+}
+
 async function measure(browser, mode) {
   const studio = mode === 'studio';
   const args = studio ? ['dev'] : ['play', '--target', 'web', '--profile', 'dev', '--no-open'];
@@ -84,7 +108,8 @@ async function measure(browser, mode) {
   });
   page.setDefaultTimeout(30000);
   const start = performance.now();
-  const child = spawn(engine, [...args, '--project', project, '--port', '0'], {
+  const executable = mode === 'baseline' ? baselineEngine : engine;
+  const child = spawn(executable, [...args, '--project', project, '--port', '0'], {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -157,6 +182,17 @@ async function measure(browser, mode) {
         .digest('hex');
       assert.equal(hash, dev.provenance.payloads.wasm);
       assert.equal(manifest.studio_included, false);
+      if (baselineEngine && !report.packages?.[mode]) {
+        const inventory = await packageInventory(event.url, manifest);
+        report.packages ??= {};
+        report.packages[mode] = inventory;
+        if (report.packages.baseline && report.packages.standalone)
+          assert.deepEqual(
+            report.packages.standalone,
+            report.packages.baseline,
+            'Served package bytes differ',
+          );
+      }
       for (const path of ['/api/project', '/app.js'])
         assert.equal((await fetch(new URL(path, event.url))).status, 404);
       assert.equal(
@@ -171,6 +207,7 @@ async function measure(browser, mode) {
       build_id: build,
       observed_lane: lane,
       ready_ms: Math.round(readyTime - start),
+      command_to_playable_ms: Math.round(playable - start),
       url_to_playable_ms: Math.round(playable - readyTime),
       playable_to_delivery_ms: Math.round(finished - playable),
       total_ms: Math.round(finished - start),
@@ -195,25 +232,28 @@ const browser = await launchBrowser();
 try {
   // A worker dispatched just before another build publishes must refuse the stale pin.
   const refusedOutput = resolve(output, 'stale-publication');
-  const refused = spawnSync(
-    engine,
-    ['project-operation', '--project', project, '--operation', 'dev_web_play'],
-    {
-      encoding: 'utf8',
-      timeout: 10000,
-      input: JSON.stringify({
-        path: 'scenes/main.scene.json',
-        output: refusedOutput,
-        build_id: 'stale',
-      }),
-    },
-  );
-  if (refused.error) throw refused.error;
-  assert.equal(JSON.parse(refused.stdout).error.code, 'build_inputs_changed');
-  assert(!existsSync(refusedOutput));
+  for (const operation of ['dev_web_play', 'dev_web_play_package']) {
+    const refused = spawnSync(
+      engine,
+      ['project-operation', '--project', project, '--operation', operation],
+      {
+        encoding: 'utf8',
+        timeout: 10000,
+        input: JSON.stringify({
+          path: 'scenes/main.scene.json',
+          output: refusedOutput,
+          build_id: 'stale',
+        }),
+      },
+    );
+    if (refused.error) throw refused.error;
+    assert.equal(JSON.parse(refused.stdout).error.code, 'build_inputs_changed');
+    assert(!existsSync(refusedOutput));
+  }
   report.browser = browser.version();
   for (let pair = 0; pair < pairs; pair++) {
-    for (const mode of pair % 2 ? ['standalone', 'studio'] : ['studio', 'standalone']) {
+    const other = baselineEngine ? 'baseline' : 'studio';
+    for (const mode of pair % 2 ? ['standalone', other] : [other, 'standalone']) {
       const row = await measure(browser, mode);
       report.runs.push(row);
       console.log(JSON.stringify(row));

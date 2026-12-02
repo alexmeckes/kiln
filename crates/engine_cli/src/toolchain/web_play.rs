@@ -3,13 +3,18 @@ use super::{
     BuildProfile, build_profile, call_application, executable_name, guard_build_selection,
     manifest, require_unchanged_inputs, saved_profile_status, verified_build,
 };
-use crate::{CliError, export::WebShell, project::Project};
+use crate::{
+    CliError,
+    export::WebShell,
+    play::{self, Payloads},
+    project::{Project, package::Destination},
+};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 /// Stage a standalone player from the game's dev publication without changing
 /// the selected preview. Scene admission must run inside that game's factory.
-pub(crate) fn prepare(root: &Path, scene: &str, output: &Path) -> Result<Value, CliError> {
+pub(crate) fn prepare(root: &Path, scene: &str) -> Result<Payloads, CliError> {
     let build = build_profile(root, BuildProfile::Dev, false)?;
     let native = Path::new(build["native"].as_str().ok_or_else(|| {
         CliError::new(
@@ -18,20 +23,43 @@ pub(crate) fn prepare(root: &Path, scene: &str, output: &Path) -> Result<Value, 
             json!({}),
         )
     })?);
-    call_application(
-        native,
-        root,
-        "dev_web_play",
-        &json!({
-            "path":scene,"output":output,"build_id":build["build_id"]
-        }),
-    )
+    let pin = &build["build_id"];
+    let request = json!({"path":scene,"build_id":pin});
+    let reply = match call_application(native, root, "dev_web_play_package", &request) {
+        Ok(reply) => reply,
+        // Projects can point at an older SDK. Only an unsupported operation
+        // selects the old transfer; an admission or integrity error is final.
+        Err(error)
+            if error.code == "unknown_operation"
+                && error.details["operation"] == "dev_web_play_package" =>
+        {
+            return play::from_temporary_export(|output| {
+                call_application(
+                    native,
+                    root,
+                    "dev_web_play",
+                    &json!({"path":scene,"build_id":pin,"output":output}),
+                )
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let package = serde_json::from_value(reply).map_err(crate::serialization_error)?;
+    let web = Path::new(
+        build["web"]
+            .as_str()
+            .expect("verified publication web path"),
+    );
+    let wasm = build["provenance"]["payloads"]["wasm"]
+        .as_str()
+        .expect("verified Wasm digest");
+    play::package::load(&Project::open(root)?, web, package, wasm)
 }
 
 pub(super) fn stage_pinned(
     project: &Project,
     scene: &str,
-    output: &Path,
+    output: Destination<'_>,
     expected_id: &str,
 ) -> Result<Value, CliError> {
     // A concurrent build can publish between dispatch and worker startup.

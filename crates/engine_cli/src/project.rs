@@ -1,4 +1,5 @@
 //! Project operations shared by CLI, HTTP, and MCP transports.
+pub(crate) mod package;
 use crate::export::WebShell;
 use crate::store::{
     ApplyRequest, SceneStore, atomic_write_new, catalog_revision, digest, read_bounded,
@@ -7,6 +8,7 @@ use crate::{Cli, CliError, Command, execute, wire_value};
 use engine_legacy::sample_scene;
 use engine_model::Scene;
 use engine_runtime::{InputFrame, Simulation};
+use package::Destination;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -565,14 +567,20 @@ impl Project {
             .and_then(|b| b["web"].as_str())
             .map(Path::new)
             .unwrap_or(web);
-        self.stage_web_build(relative, web, output, shell, application_build.as_ref())
+        self.stage_web_build(
+            relative,
+            web,
+            Destination::Directory(output),
+            shell,
+            application_build.as_ref(),
+        )
     }
 
     pub(crate) fn stage_web_build(
         &self,
         relative: &str,
         web: &Path,
-        output: &Path,
+        output: Destination<'_>,
         shell: WebShell,
         application_build: Option<&Value>,
     ) -> Result<Value, CliError> {
@@ -597,7 +605,7 @@ impl Project {
     ) -> Result<Value, CliError> {
         self.stage_export(
             relative,
-            output,
+            Destination::Directory(output),
             Some(application_build),
             Some(application_build.clone()),
             ExportRuntime::Native,
@@ -609,7 +617,7 @@ impl Project {
     fn stage_export(
         &self,
         relative: &str,
-        output: &Path,
+        output: Destination<'_>,
         application_build: Option<&Value>,
         build_metadata: Option<Value>,
         runtime: ExportRuntime<'_>,
@@ -662,7 +670,9 @@ impl Project {
             let credits = confined_path(&self.root, "CREDITS.md", false)?;
             files.push(("CREDITS.md".into(), credits));
         }
-        if fs::symlink_metadata(output).is_ok() {
+        if let Destination::Directory(output) = output
+            && fs::symlink_metadata(output).is_ok()
+        {
             return Err(CliError::new(
                 "output_exists",
                 "Export directory already exists",
@@ -709,149 +719,120 @@ impl Project {
             account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
             assets.push((id.clone(), bytes));
         }
-        let parent = output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-        let staging = parent.join(format!(".engine-export-{}", Uuid::new_v4()));
-        fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
-        let build = (|| {
-            let mut payloads = Vec::new();
-            if let Some(bytes) = platform {
-                account_export_bytes(&mut export_bytes, bytes.len())?;
-                atomic_write_new(&staging.join("platform.json"), &bytes)?;
-                payloads.push(
-                    json!({"path":"platform.json","sha256":digest(&bytes),"bytes":bytes.len()}),
-                );
-            }
-            for (name, file) in &files {
-                let bytes = read_bounded(
-                    file,
-                    if name == "CREDITS.md" {
-                        64 * 1024
-                    } else {
-                        128 * 1024 * 1024
-                    },
-                )?;
-                if name == "CREDITS.md" {
-                    std::str::from_utf8(&bytes).map_err(|e| {
-                        CliError::new("invalid_credits", e.to_string(), json!({"path":name}))
-                    })?;
-                }
-                account_export_bytes(&mut export_bytes, bytes.len())?;
-                let target = staging.join(name);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-                }
-                atomic_write_new(&target, &bytes)?;
-                payloads.push(json!({"path":name,"sha256":digest(&bytes),"bytes":bytes.len()}));
-            }
-            atomic_write_new(&staging.join("scene.json"), &loaded.bytes)?;
-            if let Some(bytes) = &world_bytes {
-                atomic_write_new(&staging.join("world.json"), bytes)?;
-                payloads.push(json!({
-                    "path": "world.json",
-                    "sha256": digest(bytes),
-                    "bytes": bytes.len()
-                }));
-            }
-            if !assets.is_empty() {
-                fs::create_dir(staging.join("assets")).map_err(|e| CliError::io(&staging, e))?;
-            }
-            let mut asset_index = Vec::new();
-            for (id, bytes) in &assets {
-                let (extension, mime) = asset_format(bytes)?;
-                atomic_write_new(
-                    &staging.join("assets").join(format!("{id}.{extension}")),
-                    bytes,
-                )?;
-                atomic_write_new(&staging.join("assets").join(id), bytes)?;
-                asset_index.push(json!({
-                    "asset_id": id,
-                    "extension": extension,
-                    "mime": mime,
-                    "kind": asset_kind(extension),
-                    "path": format!("assets/{id}.{extension}"),
-                    "url": format!("./assets/{id}.{extension}"),
-                    "content_url": format!("./assets/{id}"),
-                    "bytes": bytes.len()
-                }));
-            }
-            atomic_write_new(
-                &staging.join("assets.index.json"),
-                &serde_json::to_vec_pretty(&asset_index).unwrap(),
-            )?;
-            let component_types: BTreeSet<_> = scenes
-                .iter()
-                .flat_map(|scene| scene.entities.values())
-                .flat_map(|e| e.components.keys().cloned())
-                .collect();
-            let mut manifest = json!({
-                "format_version": 1,
-                "engine_version": env!("CARGO_PKG_VERSION"),
-                "entry_scene": "scene.json",
-                "source_scene": relative,
-                "entry_kind": if world.is_some() { "world" } else { "scene" },
-                "entrypoint": "index.html",
-                "package_kind": "standalone_player",
-                "studio_included": false,
-                "service_routes": [],
-                "document_revision": loaded.document_revision,
-                "scene_revision": loaded.model.revision(),
-                "validation_catalog": catalog_revision(),
-                "game_module_bindings": {
-                    "runtime": "engine_runtime",
-                    "component_types": component_types,
-                    "catalog": runtime_catalog,
-                    "catalog_revision": digest(&serde_json::to_vec(&runtime_catalog).expect("catalog JSON"))
-                },
-                "payloads": payloads,
-                "assets": ids,
-                "development_service_required": false,
-                "application_build": build_metadata
-            });
-            match runtime {
-                ExportRuntime::Web {
-                    shell: WebShell::Ship,
-                    ..
-                } => manifest["shell"] = json!("ship"),
-                ExportRuntime::Web { .. } => {}
-                ExportRuntime::Native => {
-                    // Content only: the player is the native executable.
-                    manifest["package_kind"] = json!("native_content");
-                    manifest
-                        .as_object_mut()
-                        .expect("manifest object")
-                        .remove("entrypoint");
-                }
-            }
-            if let Some(world) = &world {
-                manifest["entry_world"] = json!("world.json");
-                manifest["world_id"] = json!(world.bundle.root_scene);
-                manifest["world_revision"] = json!(world.world_revision);
-                manifest["world_scenes"] = wire_value(&world.observations)?;
-            }
-            atomic_write_new(
-                &staging.join("export-manifest.json"),
-                &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
-            )?;
-            // A reserved target directory prevents another exporter from being overwritten.
-            fs::create_dir(output).map_err(|e| CliError::io(output, e))?;
-            for entry in fs::read_dir(&staging).map_err(|e| CliError::io(&staging, e))? {
-                let entry = entry.map_err(|e| CliError::io(&staging, e))?;
-                fs::rename(entry.path(), output.join(entry.file_name()))
-                    .map_err(|e| CliError::io(output, e))?;
-            }
-            fs::remove_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
-            Ok(
-                json!({"output":fs::canonicalize(output).map_err(|e|CliError::io(output,e))?,"manifest":manifest}),
-            )
-        })();
-        if build.is_err() {
-            let _ = fs::remove_dir_all(&staging);
+        let mut writer = output.begin()?;
+        let mut payloads = Vec::new();
+        if let Some(bytes) = platform {
+            account_export_bytes(&mut export_bytes, bytes.len())?;
+            writer.document("platform.json", &bytes)?;
+            payloads
+                .push(json!({"path":"platform.json","sha256":digest(&bytes),"bytes":bytes.len()}));
         }
-        build
+        for (name, file) in &files {
+            let bytes = read_bounded(
+                file,
+                if name == "CREDITS.md" {
+                    64 * 1024
+                } else {
+                    128 * 1024 * 1024
+                },
+            )?;
+            if name == "CREDITS.md" {
+                std::str::from_utf8(&bytes).map_err(|e| {
+                    CliError::new("invalid_credits", e.to_string(), json!({"path":name}))
+                })?;
+            }
+            account_export_bytes(&mut export_bytes, bytes.len())?;
+            let hash = digest(&bytes);
+            if name == "CREDITS.md" {
+                writer.document(name, &bytes)?;
+            } else {
+                writer.web_file(name, &bytes, &hash)?;
+            }
+            payloads.push(json!({"path":name,"sha256":hash,"bytes":bytes.len()}));
+        }
+        writer.document("scene.json", &loaded.bytes)?;
+        if let Some(bytes) = &world_bytes {
+            writer.document("world.json", bytes)?;
+            payloads.push(json!({
+                "path": "world.json",
+                "sha256": digest(bytes),
+                "bytes": bytes.len()
+            }));
+        }
+        let mut asset_index = Vec::new();
+        for (id, bytes) in &assets {
+            let (extension, mime) = asset_format(bytes)?;
+            writer.asset(id, extension, bytes)?;
+            asset_index.push(json!({
+                "asset_id": id,
+                "extension": extension,
+                "mime": mime,
+                "kind": asset_kind(extension),
+                "path": format!("assets/{id}.{extension}"),
+                "url": format!("./assets/{id}.{extension}"),
+                "content_url": format!("./assets/{id}"),
+                "bytes": bytes.len()
+            }));
+        }
+        writer.document(
+            "assets.index.json",
+            &serde_json::to_vec_pretty(&asset_index).unwrap(),
+        )?;
+        let component_types: BTreeSet<_> = scenes
+            .iter()
+            .flat_map(|scene| scene.entities.values())
+            .flat_map(|e| e.components.keys().cloned())
+            .collect();
+        let mut manifest = json!({
+            "format_version": 1,
+            "engine_version": env!("CARGO_PKG_VERSION"),
+            "entry_scene": "scene.json",
+            "source_scene": relative,
+            "entry_kind": if world.is_some() { "world" } else { "scene" },
+            "entrypoint": "index.html",
+            "package_kind": "standalone_player",
+            "studio_included": false,
+            "service_routes": [],
+            "document_revision": loaded.document_revision,
+            "scene_revision": loaded.model.revision(),
+            "validation_catalog": catalog_revision(),
+            "game_module_bindings": {
+                "runtime": "engine_runtime",
+                "component_types": component_types,
+                "catalog": runtime_catalog,
+                "catalog_revision": digest(&serde_json::to_vec(&runtime_catalog).expect("catalog JSON"))
+            },
+            "payloads": payloads,
+            "assets": ids,
+            "development_service_required": false,
+            "application_build": build_metadata
+        });
+        match runtime {
+            ExportRuntime::Web {
+                shell: WebShell::Ship,
+                ..
+            } => manifest["shell"] = json!("ship"),
+            ExportRuntime::Web { .. } => {}
+            ExportRuntime::Native => {
+                // Content only: the player is the native executable.
+                manifest["package_kind"] = json!("native_content");
+                manifest
+                    .as_object_mut()
+                    .expect("manifest object")
+                    .remove("entrypoint");
+            }
+        }
+        if let Some(world) = &world {
+            manifest["entry_world"] = json!("world.json");
+            manifest["world_id"] = json!(world.bundle.root_scene);
+            manifest["world_revision"] = json!(world.world_revision);
+            manifest["world_scenes"] = wire_value(&world.observations)?;
+        }
+        writer.document(
+            "export-manifest.json",
+            &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
+        )?;
+        writer.finish(manifest)
     }
 }
 
@@ -943,7 +924,10 @@ const DEV_ONLY_PAYLOADS: [&str; 5] = [
     "progress-cloud-panel.js",
 ];
 
-fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>, CliError> {
+pub(crate) fn player_payloads(
+    web: &Path,
+    shell: WebShell,
+) -> Result<Vec<(String, PathBuf)>, CliError> {
     let entry = match shell {
         WebShell::Dev => "player.html",
         WebShell::Ship => "ship/index.html",

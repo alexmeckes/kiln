@@ -348,7 +348,10 @@ The report separates command-to-URL, URL-to-observed-playable-frame, and
 frame-to-delivery time. The default is two pairs in alternating order with the
 healthy lane (`-2`). Use `--expected-lane 2` for a fixture seeded with the
 shot-count lane regression. The check retains small logs and JSON and reuses the
-supplied project's cache.
+supplied project's cache. To compare standalone launcher versions against the
+same current game publication, add `--baseline-engine /path/to/older/engine`.
+Both launchers must support dev web play. The check compares the hash of every
+advertised payload, generated document and asset alias as well as gameplay.
 
 ## Isolated renderer capability fixture
 

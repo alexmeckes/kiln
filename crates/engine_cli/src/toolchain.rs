@@ -1544,10 +1544,16 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "dev_web_play_package" => web_play::stage_pinned(
+            &project,
+            text("path")?,
+            crate::project::package::Destination::DevPlay,
+            text("build_id")?,
+        ),
         "dev_web_play" => web_play::stage_pinned(
             &project,
             text("path")?,
-            Path::new(text("output")?),
+            crate::project::package::Destination::Directory(Path::new(text("output")?)),
             text("build_id")?,
         ),
         "native_play_content" => native_play::execute_content(&project, &args),

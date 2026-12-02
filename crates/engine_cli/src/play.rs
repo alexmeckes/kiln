@@ -3,6 +3,7 @@
 use crate::{CliError, project::Project, service, store::read_bounded, toolchain};
 use clap::{Args, ValueEnum};
 mod native;
+pub(crate) mod package;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -18,7 +19,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 const MAX_FILES: usize = 4096;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
-type Payloads = BTreeMap<String, Arc<[u8]>>;
+pub(crate) type Payloads = BTreeMap<String, Arc<[u8]>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum PlayTarget {
@@ -148,16 +149,24 @@ fn prepare(
     web: &Path,
     profile: toolchain::BuildProfile,
 ) -> Result<Payloads, CliError> {
+    if profile == toolchain::BuildProfile::Dev {
+        return toolchain::web_play::prepare(root, scene);
+    }
+    from_temporary_export(|output| Project::open(root)?.export(scene, web, output))
+}
+
+/// Release play and older pinned game workers hand over a directory. Remove it
+/// before advertising readiness, including when the builder or reader fails.
+pub(crate) fn from_temporary_export(
+    export: impl FnOnce(&Path) -> Result<Value, CliError>,
+) -> Result<Payloads, CliError> {
     let temporary = tempfile::Builder::new()
         .prefix("engine-play-")
         .tempdir()
         .map_err(|e| CliError::new("play_staging", e.to_string(), json!({})))?;
     let result = (|| {
         let output = temporary.path().join("player");
-        match profile {
-            toolchain::BuildProfile::Release => Project::open(root)?.export(scene, web, &output)?,
-            toolchain::BuildProfile::Dev => toolchain::web_play::prepare(root, scene, &output)?,
-        };
+        export(&output)?;
         read_payloads(&output)
     })();
     // Remove staging before any URL is published. Even killing a running player

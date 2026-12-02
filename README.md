@@ -252,7 +252,8 @@ target/debug/engine play --project ../my-game --target web --profile dev --no-op
 ```
 
 The launcher verifies and reuses a current dev publication, or builds one if
-needed. It preserves the selected preview. For scene-only projects, omit
+needed. The current SDK loads the admitted game into memory directly and preserves
+the selected preview. For scene-only projects, omit
 `--profile` to use the supplied browser files.
 
 The web path serves no Studio files or project-editing API. Keep the terminal
