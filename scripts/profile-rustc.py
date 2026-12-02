@@ -14,7 +14,9 @@ def main():
         os.execvp(compiler, [compiler, *args])
 
     start = time.monotonic()
-    status = subprocess.call([compiler, *args])
+    # Cargo passes inheritable jobserver descriptors to rustc. A timing wrapper
+    # must preserve them just as the direct exec path above does.
+    status = subprocess.call([compiler, *args], close_fds=False)
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     crate = args[args.index('--crate-name') + 1]
     # Cargo runs multiple rustc children at once. Emit each small record in one
@@ -22,6 +24,7 @@ def main():
     row = {
         'crate': crate,
         'package': os.environ.get('CARGO_PKG_NAME', crate),
+        'target': args[args.index('--target') + 1] if '--target' in args else 'host',
         'wall_seconds': time.monotonic() - start,
         'cpu_seconds': usage.ru_utime + usage.ru_stime,
         'optimization': [a for a in args if a.startswith('opt-level=')] or ['rustc default (0)'],

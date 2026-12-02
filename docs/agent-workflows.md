@@ -41,6 +41,19 @@ or schema inventory, these commands may compile a missing or stale application:
 
 General project/schema inspection can compile missing or stale manifest applications. Focused `discover`, `doctor`, source-only `inspect` and authored `query` never build; their application-dependent checks require a current selected build. `build-status` recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using project inspection as a polling loop.
 
+Use `engine check "$PROJECT/scenes/main.scene.json"` for scene validation and
+edit guards. It finds the nearest manifest, selects or builds the game, completes
+pending authored recovery, and checks the scene against that game's registry.
+With a matching current SDK and worker it skips game startup. A worker built
+with an older SDK can still run startup during this request. Use ordinary
+`inspect` when you also need the runtime catalog or a startup diagnostic.
+
+Studio requests `GET /api/scene?path=…&include_runtime=false` when opening a
+scene or reconciling an edit. It receives the validated authored scene and its
+original document and catalog guards, then creates its editor view in Wasm.
+Omitting the option requests full runtime inspection. Use `source_only=true`
+for a read that must avoid a build and refuse pending recovery.
+
 With a missing or stale selected build, source-only `inspect` still returns the
 bounded authored scene and its original exact-byte revision. It preserves custom
 component values and prefab references without resolving or validating them,
@@ -51,7 +64,10 @@ not a complete validated guard set for preparation or publication. Build
 explicitly, inspect again with the selected registry, and reconsider the candidate
 against the original observation before using the new catalog. With a current
 application the existing validated source observation remains available and reports
-`registry_validation.status:"passed"`. Source-only inspection always refuses
+`registry_validation.status:"passed"`. Both paths return the authored JSON
+values, including the distinction between an omitted parent and an explicit
+`"parent": null`. The document revision covers the original file bytes.
+Source-only inspection always refuses
 pending scene/group recovery and runs no game startup.
 
 Engine commands use `engine.toml` `[build].jobs` (default **2**, range 1–64), so

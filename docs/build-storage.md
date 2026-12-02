@@ -30,8 +30,13 @@ exports, saves, selected builds and authored files were retained.
   stays an identity input, so the wrapper must be the same in every shell that
   builds one project. `ENGINE_BUILD_JOBS=N` raises one command's Cargo jobs
   without changing identity (see [stable settings](build-identities.md#stable-project-build-settings)).
-- Keep one warm `.engine/target` per active game. Use `engine verify --mode
-iteration` during edits and full verification at acceptance boundaries.
+- Keep one warm `.engine/target` per active game. Manifest project builds,
+  native feedback, Rust tests and the CLI package cache migration put Cargo's
+  intermediate libraries, fingerprints and incremental state in that same
+  directory. This also applies when a shell sets `CARGO_BUILD_BUILD_DIR` or a
+  Cargo config specifies `build.build-dir`. Dependency discovery can keep its
+  small rustc version cache in `.engine/.rustc_info.json`. Use `engine verify --mode iteration`
+  during edits and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task
   completion. At 8 GiB, inventory generated directories and decide which are
   unused after Cargo, services and proof children stop. Prune only explicitly
@@ -76,6 +81,11 @@ Sources, diagnostic logs, reports, saves and
 exports remain. A failed cleanup is recorded in `storage_cleanup`, rather than
 masking the original proof result. `--keep-build-cache` explicitly retains all
 artifacts for an ongoing investigation; clean that project when finished.
+
+The build-domain verifier writes command output directly to its run directory.
+On POSIX it starts a fresh process group for each build or replay and stops that
+group before inspecting or removing the private cache. This also covers a timed
+out command and a compiler child that outlives its launcher.
 
 These proof entrypoints require 12 GiB of free space before compilation.
 This is headroom, not a guarantee of the final run's size. Build-domain cache

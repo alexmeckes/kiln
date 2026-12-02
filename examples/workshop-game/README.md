@@ -27,8 +27,26 @@ The browser must receive a user gesture before audio can play. Audio output and 
 
 ## Verify a change and package it
 
-Engine commands use the project's stable build settings, with two Cargo jobs by
-default. There is no need to carry `CARGO_BUILD_JOBS` between build, discovery and
+To check how the gate advances after a miss, run the focused regression from the SDK root:
+
+```sh
+target/debug/engine feedback --project examples/workshop-game \
+  --request examples/workshop-game/tests/missed-delivery.scenario.json
+```
+
+The first shot misses and leaves the gate in the center. The scenario saves at
+tick 100, aims back at the center and scores on the second shot. Both the original
+and restored runs should finish with one delivery and the gate at −2.
+The [trial record](../../docs/playtest-recording.md#workshop-missed-delivery-trial)
+shows how this case was derived from browser input.
+
+Workshop builds with 3D physics and two Cargo jobs. The game sets
+`[build].physics2d = false` and disables runtime defaults in both application
+wrappers. Exact checkpoints from the previous two-solver configuration require
+that build. See the [solver selection guide](../../docs/build-identities.md#omit-2d-physics-from-a-3d-game)
+and [Workshop verification timings](../../docs/first-run-builds.md#measure-first-wasm-verification-with-3d-only-physics).
+
+Engine commands read the project's build settings. There is no need to carry `CARGO_BUILD_JOBS` between build, discovery and
 verification. Set `[build].jobs` in `engine.toml` to change that limit; genuine
 compiler configuration changes still invalidate the build.
 

@@ -2,6 +2,7 @@
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
 mod capture;
+mod case_progress;
 #[cfg(target_os = "macos")]
 mod launch;
 pub(crate) mod session;
@@ -10,6 +11,7 @@ pub use capture::FeedbackCapture;
 use super::{
     identity::{BuildInputs, NativeObservation},
     manifest,
+    native_build::verify_build_boundary,
 };
 use crate::{
     CliError,
@@ -420,21 +422,6 @@ fn execute_build(
     Ok(response)
 }
 
-// Both observations must finish before invoking game code or exposing a result.
-fn verify_build_boundary<T>(
-    warm: bool,
-    sources: impl FnOnce() -> Result<T, CliError>,
-    executables: impl FnOnce() -> Result<(), CliError> + Send,
-) -> Result<T, CliError> {
-    if warm {
-        return super::native_build::independent_reads(sources, executables)
-            .map(|(value, ())| value);
-    }
-    let value = sources()?;
-    executables()?;
-    Ok(value)
-}
-
 fn verify_executables(
     path: &std::path::Path,
     sibling: Option<&PathBuf>,
@@ -536,7 +523,7 @@ fn execute_request(
         identity_ms += started.elapsed().as_secs_f64() * 1000.;
         result
     };
-    let (prepared, applied_validation, preparation_ms, admission_recheck_ms) = {
+    let sources = {
         let _guard = project.observation_guard()?;
         let sources = verify_build_boundary(
             warm,
@@ -565,20 +552,26 @@ fn execute_request(
                 json!({"before":request.inputs.source_hash,"after":sources.inputs.source_hash}),
             ));
         }
-        verify_identity()?;
-        let preparation_started = Instant::now();
-        let (prepared, applied) = prepare_cases(
-            &project,
-            request.cases.iter().map(|case| case.scenario.clone()),
-            request.validation,
-        )?;
-        let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
+        sources
+    };
+    // Identity inspection runs the game factory. Let authors edit while it
+    // runs, then admit or recheck the original observations under one guard.
+    verify_identity()?;
+    let preparation_started = Instant::now();
+    let (prepared, applied_validation) = prepare_cases(
+        &project,
+        request.cases.iter().map(|case| case.scenario.clone()),
+        request.validation,
+    )?;
+    let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
+    let identity = verify_identity();
+    let admission_recheck_ms = {
+        let _guard = project.observation_guard()?;
         verify_build_boundary(warm, || sources.verify(), binaries)?;
-        verify_identity()?;
+        identity?;
         let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
-        let recheck_ms = recheck_started.elapsed().as_secs_f64() * 1000.;
-        (prepared, applied, preparation_ms, recheck_ms)
+        recheck_started.elapsed().as_secs_f64() * 1000.
     };
     let admission_ms = admission_started.elapsed().as_secs_f64() * 1000.;
     // A fresh Simulation/WorldSession is created per case by PreparedScenario.
@@ -591,14 +584,14 @@ fn execute_request(
     let capture_receipts = captures.finish()?;
     let execution_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let recheck_started = Instant::now();
+    // A transaction may have been interrupted during gameplay. Refuse pending
+    // recovery before calling the factory, and check again before reporting.
+    drop(project.observation_guard()?);
+    let identity = verify_identity();
     {
         let _guard = project.observation_guard()?;
-        verify_build_boundary(
-            warm,
-            || observation.as_ref().expect("admitted sources").verify(),
-            binaries,
-        )?;
-        verify_identity()?;
+        verify_build_boundary(warm, || sources.verify(), binaries)?;
+        identity?;
         verify_sources(&project, &prepared)?;
         captures.verify_sources()?;
     }
@@ -650,6 +643,13 @@ fn execute_cases_observed(
     batch: bool,
     observer: &mut capture::Observer,
 ) -> Result<Vec<Value>, CliError> {
+    // The verifier owns this private, per-batch directory. Progress is advisory:
+    // source rechecks and the final batch envelope still decide the result.
+    let mut progress = if batch {
+        std::env::var_os("ENGINE_VERIFY_CASE_PROGRESS_DIR").map(PathBuf::from)
+    } else {
+        None
+    };
     let mut reports = Vec::with_capacity(cases.len());
     let mut evidence_bytes = super::test_suite::EvidenceBytes::default();
     for (case, scenario) in cases.iter().zip(prepared) {
@@ -678,6 +678,12 @@ fn execute_cases_observed(
                 "Batch evidence exceeds 96 MiB; select compact scenario responses",
                 json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
             ));
+        }
+        if let Some(directory) = &progress
+            && let Err(error) = case_progress::publish(directory, reports.len(), &report)
+        {
+            eprintln!("Could not publish live scenario progress: {error}");
+            progress = None;
         }
         reports.push(report);
     }
@@ -802,6 +808,74 @@ mod tests {
             "assertions":[{"path":"/tick","op":"eq","value":expected}],
             "response":{"mode":"compact","paths":["/tick","/fault"]}}))
         .unwrap()
+    }
+
+    #[test]
+    fn worker_checks_compiled_identities_outside_the_project_lock() {
+        use engine_core::EngineBuilder;
+        use std::cell::OnceCell;
+
+        thread_local! {
+            static FACTORY: OnceCell<(PathBuf, super::super::identity::Identities)> = const { OnceCell::new() };
+        }
+        fn application() -> Result<EngineBuilder, String> {
+            FACTORY.with(|slot| {
+                let (path, expected) = slot.get().unwrap();
+                let lock = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .unwrap();
+                // Other factory calls may validate authored content under its
+                // guard. Only the three identity checks compare this value.
+                let authoring = if fs2::FileExt::try_lock_exclusive(&lock).is_ok() {
+                    &expected.authoring
+                } else {
+                    &expected.simulation
+                };
+                let mut builder = EngineBuilder::new();
+                builder.set_application_identity(&expected.simulation)?;
+                builder.set_authoring_identity(authoring)?;
+                Ok(builder)
+            })
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("fixture");
+        fs::create_dir_all(root.join("game")).unwrap();
+        fs::create_dir(temporary.path().join("sdk")).unwrap();
+        fs::write(root.join("engine.toml"), "format_version=1\nname='fixture'\nentry_scene='main.scene.json'\ngame_crate='game'\nengine_path='../sdk'").unwrap();
+        let scene =
+            json!({"schema_version":1,"id":uuid::Uuid::new_v4(),"label":"Fixture","entities":{}});
+        fs::write(root.join("main.scene.json"), scene.to_string()).unwrap();
+        let (root, manifest) = manifest(&root).unwrap();
+        let inputs = NativeObservation::resolve(&root, &manifest).unwrap().inputs;
+        assert_ne!(inputs.identities.simulation, inputs.identities.authoring);
+        drop(Project::open(&root).unwrap().observation_guard().unwrap());
+        FACTORY.with(|slot| {
+            slot.set((root.join(".engine/project.lock"), inputs.identities.clone()))
+                .unwrap()
+        });
+        engine_runtime::install_application(application).unwrap();
+        let request = WorkerRequest {
+            project: root,
+            inputs,
+            executable_hash: file_digest(&std::env::current_exe().unwrap()).unwrap(),
+            cargo_executable: None,
+            cases: vec![FeedbackCase {
+                id: "tick".into(),
+                scenario: request(1, 1),
+            }],
+            batch: false,
+            captures: Vec::new(),
+            validation: ValidationPolicy::Full,
+        };
+        let mut observation = None;
+        for _ in 0..2 {
+            assert_eq!(
+                execute_request(&request, &mut observation, 0.).unwrap()["passed"],
+                true
+            );
+        }
     }
 
     #[test]

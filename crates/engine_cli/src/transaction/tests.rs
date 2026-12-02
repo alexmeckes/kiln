@@ -226,7 +226,15 @@ fn recovery_completes_before_partial_and_after_publication_boundaries() {
             .unwrap();
         }
         drop(guard);
-        fixture.project.inspect(A).unwrap(); // Public cooperating read performs recovery.
+        // Both scene checks and full inspections must finish a pending publication.
+        let include_runtime = count != 1;
+        let inspection = fixture
+            .project
+            .inspect_with_runtime(A, include_runtime)
+            .unwrap();
+        assert_eq!(inspection.get("runtime_catalog").is_some(), include_runtime);
+        assert_eq!(inspection["document_revision"], digest(&fixture.bytes(A)));
+        assert_eq!(inspection["scene"]["label"], format!("Updated {A}"));
         for document in documents {
             assert_eq!(fixture.bytes(&document.path), document.after.unwrap());
         }

@@ -562,6 +562,147 @@ fn project_identity_is_stable_for_one_root_and_distinguishes_copied_scene_projec
     assert_eq!(first["project_id"].as_str().unwrap().len(), 64);
 }
 
+// Hold real game startup while a second author updates the same scene. A bounded
+// wait lets the callback finish even if a regression keeps a source lock.
+fn startup_allows_edit(
+    relative: &str,
+    run: impl FnOnce(&Project, &std::path::Path) -> Value + Send,
+) {
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    thread_local! {
+        static STARTUP: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    }
+    fn application() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_startup_system(
+            engine_core::SystemDescriptor::new("fixture.wait"),
+            |_, _| {
+                STARTUP.with(|slot| {
+                    let (entered, resume) = slot.borrow_mut().take().ok_or("unexpected startup")?;
+                    entered.send(()).map_err(|e| e.to_string())?;
+                    resume
+                        .recv_timeout(Duration::from_secs(15))
+                        .map_err(|e| e.to_string())
+                })
+            },
+        )?;
+        Ok(builder)
+    }
+    let fixture = Fixture::new();
+    let project = &fixture.project;
+    let path = fixture.root.join(relative);
+    let (entered, startup) = channel();
+    let (resume, release) = channel();
+    std::thread::scope(|scope| {
+        let inspection = scope.spawn(|| {
+            engine_runtime::install_application(application).unwrap();
+            STARTUP.with(|slot| slot.replace(Some((entered, release))));
+            run(project, &path)
+        });
+        startup
+            .recv_timeout(Duration::from_secs(15))
+            .expect("runtime did not enter startup");
+        let before = fs::read(&path).unwrap();
+        let authored: Value = serde_json::from_slice(&before).unwrap();
+        let revision = engine_cli::store::digest(&before);
+        let request = serde_json::from_value(json!({
+            "protocol_version":"1.0", "request_id":"during-startup", "method":"project.apply",
+            "params":{"documents":{authored["id"].as_str().unwrap():revision},"operations":[{
+                "op":"entity.create","document_id":authored["id"],"entity_id":CHILD,
+                "entity":entity("Published during startup",Value::Null)
+            }]}
+        }))
+        .unwrap();
+        let (sent, finished) = channel();
+        let writer = scope.spawn(move || sent.send(project.apply(relative, request)).unwrap());
+        let concurrent = finished.recv_timeout(Duration::from_secs(4));
+        resume.send(()).unwrap();
+        let observed = inspection.join().unwrap();
+        writer.join().unwrap();
+        concurrent
+            .expect("authored edit waited on game startup")
+            .unwrap();
+        assert_eq!(observed["document_revision"], revision);
+        if let Some(scene) = observed.get("scene") {
+            assert_eq!(scene, &authored);
+            assert!(observed["runtime_catalog"].is_object());
+        } else {
+            assert_eq!(observed["ticks"], 1);
+        }
+        let edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            edited["entities"][CHILD]["label"],
+            "Published during startup"
+        );
+    });
+}
+
+#[test]
+fn project_inspect_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/test.scene.json", |project, _| {
+        project.inspect("scenes/test.scene.json").unwrap()
+    });
+}
+
+#[test]
+fn scene_creation_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/new.scene.json", |project, _| {
+        project
+            .create_scene("scenes/new.scene.json", "empty")
+            .unwrap()
+    });
+}
+
+#[test]
+fn file_simulation_releases_source_locks_before_game_startup() {
+    startup_allows_edit("scenes/test.scene.json", |_, path| {
+        engine_cli::execute(engine_cli::Cli {
+            command: engine_cli::Command::Simulate {
+                scene: path.to_owned(),
+                ticks: 1,
+                seed: 1,
+                inputs: None,
+                output: None,
+            },
+        })
+        .unwrap()
+    });
+}
+
+#[test]
+fn selected_worker_can_validate_with_the_same_guards_without_startup() {
+    use std::process::{Command, Stdio};
+
+    let fixture = Fixture::new();
+    let inspect = |request: Value| {
+        let mut worker = Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["project-operation", "--operation", "inspect", "--project"])
+            .arg(&fixture.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(worker.stdin.take().unwrap(), &request).unwrap();
+        let output = worker.wait_with_output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let path = "scenes/test.scene.json";
+    let mut full = inspect(json!({"path":path}));
+    assert_eq!(full["ok"], true);
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime_catalog")
+            .is_some_and(|catalog| catalog.is_object())
+    );
+    assert_eq!(inspect(json!({"path":path, "include_runtime":false})), full);
+    let malformed = inspect(json!({"path":path, "include_runtime":"false"}));
+    assert_eq!(malformed["error"]["code"], "invalid_request");
+}
+
 #[test]
 fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
     let fixture = Fixture::new();
@@ -1194,6 +1335,48 @@ fn real_http_material_import_accepts_json_and_revalidates_source_and_dependencie
         before,
         "Asset import never edits a scene"
     );
+}
+
+#[test]
+fn http_scene_inspection_distinguishes_validated_source_and_runtime_reads() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let read = |options: &str| {
+        server.json(
+            "GET",
+            &format!("/api/scene?path=scenes%2Ftest.scene.json{options}"),
+            Value::Null,
+        )
+    };
+    let (status, mut full) = read("");
+    assert_eq!(status, 200);
+    assert_eq!(read("&include_runtime=true").1, full);
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime_catalog")
+            .is_some()
+    );
+    assert_eq!(read("&include_runtime=false"), (200, full.clone()));
+    let (status, source) = read("&source_only=true");
+    assert_eq!(status, 200);
+    assert_eq!(source["result"]["read_only"], true);
+    assert_eq!(
+        source["result"]["document_revision"],
+        full["result"]["document_revision"]
+    );
+    assert_eq!(read("&source_only=true&include_runtime=false").1, source);
+    for options in [
+        "&source_only=true&include_runtime=true",
+        "&include_runtime=none",
+        "&include_runtime=false&include_runtime=false",
+        "&source_only=true&source_only=false",
+    ] {
+        let (status, error) = read(options);
+        assert!(status >= 400, "{options}");
+        assert_eq!(error["error"]["code"], "invalid_query", "{options}");
+    }
 }
 
 #[test]

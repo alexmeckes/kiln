@@ -1,5 +1,5 @@
 //! One selected application and one authored observation for a complete test run.
-use super::{observe_current_build, progress};
+use super::{BuildObservations, manifest, progress, verify_current_status};
 use crate::{
     CliError,
     project::Project,
@@ -9,9 +9,62 @@ use crate::{
 use serde_json::{Value, json};
 use std::{fs, io::Write, time::Instant};
 
+#[derive(Default, Clone, Copy)]
+pub struct TestOptions {
+    pub compact: bool,
+}
+
+impl TestOptions {
+    pub(crate) fn from_args(args: &Value) -> Result<Self, CliError> {
+        let compact = match args.get("compact") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(CliError::new(
+                    "invalid_test_options",
+                    "compact must be a boolean",
+                    json!({"field":"compact"}),
+                ));
+            }
+        };
+        Ok(Self { compact })
+    }
+}
+
+fn compact_case(result: &mut Value) -> Result<(), CliError> {
+    // A declared compact case has already selected its requested snapshot paths.
+    if result["response"]["mode"] != "compact" {
+        *result = crate::scenario::compact_result(result, &[])?;
+    }
+    Ok(())
+}
+
+/// An independently built older worker can ignore the optional request field.
+/// Project its completed evidence without executing gameplay a second time.
+pub(super) fn compact_worker_report(report: &mut Value) -> Result<(), CliError> {
+    let cases = report
+        .get_mut("tests")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_scenario_evidence",
+                "The test worker returned no case list",
+                json!({"field":"tests"}),
+            )
+        })?;
+    for case in cases {
+        if let Some(result) = case.get_mut("result") {
+            compact_case(result)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn invalidated(args: &Value, cause: CliError, reports: Vec<Value>) -> Value {
-    json!({"passed":null,"outcome":"invalidated","build_id":args["build_id"],
-        "suite_id":args["suite_id"],"invalidation":cause,"tests":reports})
+    let mut result = json!({"passed":null,"outcome":"invalidated","build_id":args["build_id"],
+        "suite_id":args["suite_id"],"invalidation":cause});
+    result["tests"] = Value::Array(reports);
+    result
 }
 
 pub(super) fn failure(args: &Value, cause: CliError) -> Value {
@@ -25,8 +78,13 @@ pub(super) fn failure(args: &Value, cause: CliError) -> Value {
         "suite_id":args["suite_id"],"error":cause,"tests":[]})
 }
 
-fn verify_build(project: &Project, args: &Value) -> Result<(), CliError> {
-    let build = observe_current_build(project.root())?;
+fn verify_build(
+    project: &Project,
+    args: &Value,
+    sources: &mut BuildObservations,
+) -> Result<(), CliError> {
+    let (root, manifest) = manifest(project.root())?;
+    let build = verify_current_status(&root, sources.status(&root, &manifest)?)?;
     let current = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|cause| CliError::new("test_executable", cause.to_string(), json!({})))?;
@@ -69,11 +127,13 @@ pub(super) fn verify_sources(
 }
 
 pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError> {
+    let options = TestOptions::from_args(args)?;
+    let mut build_sources = BuildObservations::default();
     let admission = (|| {
         // Dispatch precedes this guard. Nested observations share it, and all
         // source locks are released before trusted startup/stepping callbacks.
         let _guard = project.observation_guard()?;
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         let suite = observe_suite(project, args)?;
         for case in &suite.scenarios {
             crate::scenario::validate_request(&case.request)?;
@@ -84,7 +144,7 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         )?;
         // External writers do not honor project locks. Detect changes during
         // admission as well as changes during execution; never refresh a pin.
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         observe_suite(project, args)?;
         verify_sources(project, &prepared)?;
         Ok::<_, CliError>((suite, prepared))
@@ -115,7 +175,12 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         );
         // Direct execution consumes the prepared source, never Project.scenario
         // (which could redispatch and rebuild a different selected application).
-        let result = scenario.execute_selected();
+        let result = scenario.execute_selected().and_then(|mut value| {
+            if options.compact {
+                compact_case(&mut value)?;
+            }
+            Ok(value)
+        });
         let seconds = started.elapsed().as_secs_f64();
         let outcome = match &result {
             Ok(value) if value["passed"] == true => "passed",
@@ -128,14 +193,11 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
             "passed":result.as_ref().ok().map(|value| value["passed"] == true),
             "outcome":outcome,"error":result.as_ref().err()}),
         );
-        let report = match result {
-            Ok(result) => {
-                json!({"path":case.path(),"seconds":seconds,"outcome":outcome,"result":result})
-            }
-            Err(error) => {
-                json!({"path":case.path(),"seconds":seconds,"outcome":"error","error":error})
-            }
-        };
+        let mut report = json!({"path":case.path(),"seconds":seconds,"outcome":outcome});
+        match result {
+            Ok(value) => report["result"] = value,
+            Err(error) => report["error"] = json!(error),
+        }
         if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
             let mut failed = failure(
                 args,
@@ -145,14 +207,14 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
                     json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
                 ),
             );
-            failed["tests"] = json!(reports);
+            failed["tests"] = Value::Array(reports);
             return Ok(failed);
         }
         reports.push(report);
     }
     let verification = (|| {
         let _guard = project.observation_guard()?;
-        verify_build(project, args)?;
+        verify_build(project, args, &mut build_sources)?;
         observe_suite(project, args)?;
         verify_sources(project, &prepared)
     })();
@@ -161,11 +223,14 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
     }
     let errored = reports.iter().any(|case| case["outcome"] == "error");
     let passed = !reports.is_empty() && reports.iter().all(|case| case["result"]["passed"] == true);
-    Ok(
-        json!({"passed":if errored {Value::Null} else {json!(passed)},
-        "outcome":if errored {"error"} else if passed {"passed"} else {"failed"},
-        "build_id":args["build_id"],"suite_id":suite.suite_id,"tests":reports}),
-    )
+    let mut result = json!({
+        "passed": if errored { Value::Null } else { Value::Bool(passed) },
+        "outcome": if errored { "error" } else if passed { "passed" } else { "failed" },
+        "build_id": args["build_id"],
+        "suite_id": suite.suite_id
+    });
+    result["tests"] = Value::Array(reports);
+    Ok(result)
 }
 
 // Count serialized evidence without allocating another copy of large snapshots.
@@ -188,6 +253,55 @@ impl Write for EvidenceBytes {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn compact_test_options_are_opt_in_and_require_a_boolean() {
+        for args in [Value::Null, json!({}), json!({"compact": false})] {
+            assert!(!TestOptions::from_args(&args).unwrap().compact);
+        }
+        assert!(
+            TestOptions::from_args(&json!({"compact":true}))
+                .unwrap()
+                .compact
+        );
+        for value in [Value::Null, json!("yes"), json!(1)] {
+            assert!(TestOptions::from_args(&json!({"compact":value})).is_err());
+        }
+    }
+
+    #[test]
+    fn compact_suite_preserves_partial_results_declared_paths_and_errors() {
+        let full = json!({"passed":false,"assertions":[{"path":"/tick","passed":false,"actual":2,"expected":1}],
+            "snapshot":{"tick":2},"state_hash":"original","continuation":{"passed":true,"checkpoint_at":0,"continued_input_frames":2}});
+        let authored = crate::scenario::compact_result(&full, &["/tick".into()]).unwrap();
+        let failed_case =
+            json!({"path":"bad.json","outcome":"error","error":{"code":"test_error"}});
+        let mut report = json!({"passed":null,"outcome":"invalidated","suite_id":"original","invalidation":{"code":"test_source_conflict"},
+            "tests":[{"result":full},{"result":authored},failed_case]});
+        compact_worker_report(&mut report).unwrap();
+        let rows = &report["tests"];
+        assert_eq!(report["outcome"], "invalidated");
+        assert_eq!(report["suite_id"], "original");
+        assert_eq!(rows[0]["result"]["assertions"][0]["actual"], 2);
+        assert_eq!(rows[0]["result"]["assertion_summary"]["failed"], 1);
+        assert_eq!(rows[0]["result"]["continuation"]["passed"], true);
+        assert!(rows[0]["result"].get("snapshot").is_none());
+        assert_eq!(rows[1]["result"], authored);
+        assert_eq!(rows[1]["result"]["fields"][0]["value"], 2);
+        assert_eq!(rows[2], failed_case);
+        let old = report.clone();
+        compact_worker_report(&mut report).unwrap();
+        assert_eq!(report, old);
+        let mut empty = json!({"outcome":"failed","passed":false,"tests":[]});
+        let original = empty.clone();
+        compact_worker_report(&mut empty).unwrap();
+        assert_eq!(empty, original);
+        let mut malformed = json!({"tests":[{"result":{"snapshot":{}}}]});
+        assert_eq!(
+            compact_worker_report(&mut malformed).unwrap_err().code,
+            "invalid_scenario_evidence"
+        );
+    }
 
     #[test]
     fn prepared_suite_keeps_original_scene_and_invalidates_changed_sources() {

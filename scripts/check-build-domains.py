@@ -12,10 +12,10 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import time
 from build_storage import finish_proof, require_build_space
+from proof_process import start_process_group, stop_process_group
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAINS = ("simulation", "authoring", "presentation", "editor", "native", "wasm")
@@ -30,6 +30,17 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
+def run_logged(command, stdout_path, stderr_path, timeout, environment=None):
+    # Write evidence as the command runs; descendants may inherit these files.
+    # Stop the entire owned group before returning or unwinding a timeout.
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        child = start_process_group(command, env=environment, stdout=stdout, stderr=stderr)
+        try:
+            return child.wait(timeout=timeout)
+        finally:
+            stop_process_group(child)
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -42,7 +53,7 @@ def copy_sources(source, destination):
 CARGO_SHIM = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 arguments = sys.argv[1:]
-record = {"arguments": arguments, "cwd": os.getcwd(), "pid": os.getpid(),
+record = {"arguments": arguments, "cwd": os.getcwd(), "pid": os.getpid(), "caller": os.environ.get("BUILD_PROOF_CALLER"),
           "simulation_identity": os.environ.get("ENGINE_PROJECT_BUILD_ID")}
 with open(os.environ["BUILD_PROOF_CARGO_LOG"], "a") as output:
     output.write(json.dumps(record) + "\n")
@@ -131,7 +142,7 @@ class Harness:
         self.sdk.mkdir()
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
             shutil.copy2(ROOT / name, self.sdk / name)
-        for name in ("crates", "web", "examples", "assets", "test-assets", ".tools", ".cargo"):
+        for name in ("crates", "web", "examples", "assets", "test-assets", "scripts", "docs", "hosts", ".tools", ".cargo"):
             if (ROOT / name).exists():
                 copy_sources(ROOT / name, self.sdk / name)
         copied = {str(path.relative_to(self.sdk)):digest(path)
@@ -188,28 +199,27 @@ class Harness:
                 observed[path] = path.read_bytes() if path.exists() else None
         started = time.monotonic()
         program = executable or self.engine
-        result = subprocess.run([str(program), *map(str, arguments)],
-                                env=environment or self.environment, capture_output=True,
-                                text=True, timeout=self.args.timeout)
-        (self.output / f"{label}.stdout.json").write_text(result.stdout)
-        (self.output / f"{label}.stderr.txt").write_text(result.stderr)
+        stdout_path = self.output / f"{label}.stdout.json"
+        returncode = run_logged([str(program), *map(str, arguments)], stdout_path,
+                                self.output / f"{label}.stderr.txt", self.args.timeout,
+                                environment or self.environment)
         elapsed = round((time.monotonic() - started) * 1000, 3)
         for path, before in observed.items():
             after = path.read_bytes() if path.exists() else None
             require(after == before, f"Read-only build status changed {path}")
         self.report["commands"].append({"sequence":self.sequence, "executable":str(program), "arguments":list(map(str, arguments)),
-                                        "elapsed_ms":elapsed, "exit_code":result.returncode,
+                                        "elapsed_ms":elapsed, "exit_code":returncode,
                                         "expected_failure":failure})
         self.write_report()
         try:
-            envelope = json.loads(result.stdout)
+            envelope = json.loads(stdout_path.read_bytes())
         except ValueError as error:
             raise AssertionError(f"CLI did not return JSON: {label}") from error
         if failure:
-            require(result.returncode != 0 and envelope.get("ok") is False, f"Expected failure {label}")
+            require(returncode != 0 and envelope.get("ok") is False, f"Expected failure {label}")
             require(envelope["error"]["code"] == failure, envelope)
             return envelope["error"]
-        require(result.returncode == 0 and envelope.get("ok") is True, envelope)
+        require(returncode == 0 and envelope.get("ok") is True, envelope)
         return envelope["result"]
 
     def request(self, command, payload, failure=None):
@@ -234,7 +244,7 @@ class Harness:
         actual_packages = [record["arguments"][record["arguments"].index("-p") + 1]
                            for record in builds]
         expected = (["engine_project_native"] if native else []) + (["engine_project_web"] if wasm else [])
-        require(actual_packages == expected, {"phase":name, "expected":expected, "observed":actual_packages})
+        require(sorted(actual_packages) == sorted(expected), {"phase":name, "expected":expected, "observed":actual_packages})
         require(value["artifact_actions"]["native"] == ("compiled" if native else "reused"), value)
         require(value["artifact_actions"]["wasm"] == ("compiled" if wasm else "reused"), value)
         require(value["artifact_actions"]["web"] == "packaged", value)
@@ -263,49 +273,41 @@ class Harness:
         require(native["passed"] is True, native)
         native_path = self.output / f"native-{self.sequence:03d}.json"
         save(native_path, native)
-        result = subprocess.run(["node", "--input-type=module", "-e", WASM_PROOF,
-                                 build["web"], str(self.project / "scenes/main.scene.json"),
-                                 str(request_path), str(native_path), str(self.output / "original-checkpoint.json"), mode],
-                                capture_output=True, text=True, timeout=120)
-        (self.output / f"wasm-{self.sequence:03d}.stdout.json").write_text(result.stdout)
-        (self.output / f"wasm-{self.sequence:03d}.stderr.txt").write_text(result.stderr)
-        require(result.returncode == 0, result.stderr)
-        self.report["phases"][-1]["runtime"] = json.loads(result.stdout)
+        stdout_path = self.output / f"wasm-{self.sequence:03d}.stdout.json"
+        stderr_path = self.output / f"wasm-{self.sequence:03d}.stderr.txt"
+        returncode = run_logged(
+            ["node", "--input-type=module", "-e", WASM_PROOF, build["web"],
+             str(self.project / "scenes/main.scene.json"), str(request_path), str(native_path),
+             str(self.output / "original-checkpoint.json"), mode],
+            stdout_path, stderr_path, 120)
+        if returncode:
+            raise AssertionError(stderr_path.read_text())
+        self.report["phases"][-1]["runtime"] = json.loads(stdout_path.read_bytes())
 
     def start_build(self, label, gate=None):
         environment = dict(self.environment)
+        environment["BUILD_PROOF_CALLER"] = label
         if gate:
             environment["BUILD_PROOF_CARGO_GATE"] = str(gate)
-        stdout = (self.output / f"{label}.stdout.json").open("w")
-        stderr = (self.output / f"{label}.stderr.txt").open("w")
-        process = subprocess.Popen([str(self.engine), "build", "--project", str(self.project),
-                                    "--profile", "dev"], env=environment, stdout=stdout, stderr=stderr,
-                                   start_new_session=True)
+        command = [str(self.engine), "build", "--project", str(self.project), "--profile", "dev"]
+        with (self.output / f"{label}.stdout.json").open("wb") as stdout, (
+                self.output / f"{label}.stderr.txt").open("wb") as stderr:
+            process = start_process_group(command, env=environment, stdout=stdout, stderr=stderr)
         self.children.append(process)
-        return {"label":label, "process":process, "stdout":stdout, "stderr":stderr,
-                "started":time.monotonic()}
+        return {"label":label, "process":process, "started":time.monotonic()}
 
     def close(self):
-        for process in self.children:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=15)
+        while self.children:
+            stop_process_group(self.children[-1])
+            self.children.pop()
 
     def finish_build(self, child, failure=None):
         process = child["process"]
         try:
             process.wait(timeout=self.args.timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=15)
-            raise
         finally:
-            child["stdout"].close()
-            child["stderr"].close()
+            stop_process_group(process)
+            self.children.remove(process)
         envelope = json.loads((self.output / f"{child['label']}.stdout.json").read_text())
         self.report["commands"].append({"phase":child["label"], "concurrent":True,
             "elapsed_ms":round((time.monotonic() - child["started"]) * 1000, 3),
@@ -351,11 +353,12 @@ class Harness:
         second = None
         try:
             self.await_gate(first, gate)
-            observed = len(self.cargo_records())
             second = self.start_build("concurrent-second")
             time.sleep(0.3)
             require(second["process"].poll() is None, "Second build did not wait for the owned build lock")
-            require(len(self.cargo_records()) == observed, "Second build entered Cargo before the first publication")
+            require(not any(record["caller"] == "concurrent-second" and "build" in record["arguments"]
+                            for record in self.cargo_records()[before:]),
+                    "Second caller compiled before the first publication")
         finally:
             gate.touch()
         one = self.finish_build(first)
@@ -368,7 +371,10 @@ class Harness:
                 "Second builder must report reuse in its own attempt")
         commands = self.cargo_records()[before:]
         builds = [record for record in commands if "build" in record["arguments"]]
-        require(len(builds) == 2, {"expected":"one native and one Wasm compilation", "observed":builds})
+        compiled = sorted(record["arguments"][record["arguments"].index("-p") + 1] for record in builds)
+        require(compiled == ["engine_project_native", "engine_project_web"] and
+                all(record["caller"] == "concurrent-first" for record in builds),
+                {"expected":"one compile pair owned by the first caller", "observed":builds})
         self.report["phases"].append({"name":"concurrent_publication", "build_id":two["build_id"],
             "identities":two["identities"], "cargo_commands":commands,
             "cargo_compile_invocations":len(builds)})
@@ -401,12 +407,12 @@ class Harness:
         require(editor["identities"]["authoring"] == first["identities"]["authoring"], editor)
         self.request("query", {"operation":"guards", "observation":self.original_observation})
 
-        shader = self.sdk / "crates/engine_render/src/arena.wgsl"
-        require(shader.is_file(), "Expected the independent engine_render shader source")
-        shader.write_text(shader.read_text() + "\n// Private build-domain renderer proof.\n")
-        self.assert_plan(self.call("build-status", "--project", self.project), False, True, True)
-        rendered = self.build("renderer_only", False, True, editor)
-        require(rendered["identities"]["simulation"] == first["identities"]["simulation"], rendered)
+        player_css = self.sdk / "web/player.css"
+        player_css.write_text(player_css.read_text() + "\n/* Private packaged presentation proof. */\n")
+        self.assert_plan(self.call("build-status", "--project", self.project), False, False, True)
+        styled = self.build("player_style", False, False, editor)
+        require(styled["identities"]["presentation"] != editor["identities"]["presentation"] and
+                styled["identities"]["authoring"] == editor["identities"]["authoring"], styled)
         self.request("query", {"operation":"guards", "observation":self.original_observation})
 
         authoring = self.sdk / "crates/engine_cli/src/authoring.rs"
@@ -414,9 +420,20 @@ class Harness:
         status = self.call("build-status", "--project", self.project)
         self.assert_plan(status, True, False, True)
         require(status["rebuild_plan"]["authoring_compatible"] is False, status)
-        authored = self.build("authoring_only", True, False, rendered)
+        authored = self.build("authoring_only", True, False, styled)
         require(authored["identities"]["simulation"] == first["identities"]["simulation"], authored)
         self.request("query", {"operation":"guards", "observation":self.original_observation},
+                     failure="stale_query_observation")
+
+        # The mobile adapters reach engine_render through engine_desktop. A shader
+        # edit crosses the actual simulation boundary of this SDK and fixture.
+        current_observation = self.request("query", {"operation":"entities", "limit":1})["observation"]
+        shader = self.sdk / "crates/engine_render/src/arena.wgsl"
+        shader.write_text(shader.read_text() + "\n// Private build-domain renderer proof.\n")
+        self.assert_plan(self.call("build-status", "--project", self.project), True, True, False)
+        rendered = self.build("renderer_dependency", True, True, authored, mode="reject")
+        require(rendered["identities"]["simulation"] != authored["identities"]["simulation"], rendered)
+        self.request("query", {"operation":"guards", "observation":current_observation},
                      failure="stale_query_observation")
 
         game = self.project / "game/src/lib.rs"
@@ -425,7 +442,7 @@ class Harness:
         require(changed != original, "Expected generated counter movement code")
         game.write_text(changed)
         self.assert_plan(self.call("build-status", "--project", self.project), True, True, False)
-        gameplay = self.build("gameplay", True, True, authored, mode="reject")
+        gameplay = self.build("gameplay", True, True, rendered, mode="reject")
         game.write_text(changed + "\nfn broken( {\n")
         self.call("build", "--project", self.project, "--profile", "dev", failure="build_failed")
         failed = self.call("build-status", "--project", self.project)

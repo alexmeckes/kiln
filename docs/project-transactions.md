@@ -160,7 +160,10 @@ complete read set, original catalog and existing third-value checks remain autho
 
 ## Recovery and visibility
 
-The project advisory lock is acquired before prefab/content and scene locks. Project inspect/discovery, scene edits, world resolution, prefab operations, asset operations, scenario source pinning, and export source reads share it. Source locks are released before simulation startup/stepping or isolated debugger worker execution. Compilation and application dispatch happen before taking the authored lock.
+The project advisory lock is acquired before prefab/content and scene locks. Project inspect/discovery, scene edits, world resolution, prefab operations, asset operations, scenario source pinning, and export source reads share it. Source locks are released before simulation startup/stepping or isolated debugger worker execution. Compilation and application dispatch happen before taking the authored lock. Another author can commit
+an edit while game startup runs for scene inspection, creation or file simulation.
+The running operation reports the scene and revision it originally read. A later
+inspection sees the new revision.
 
 The journal stages bounded before/after snapshots and syncs them, then publishes one durable decision marker. Before completing that decision, recovery checks **every** declared file. Written files must contain their recorded before or after bytes; unchanged dependencies must contain their recorded before bytes. Any third value stops recovery before any remaining group file is written. The conflicting path and hashes are reported; archived decisions are retained for reconciliation.
 

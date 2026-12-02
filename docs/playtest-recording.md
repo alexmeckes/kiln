@@ -137,3 +137,37 @@ output directory; no independent game, Cargo cache or SDK copy is created.
 source/artifact hashes. The measured repair-to-verification time is a local warm
 fixture observation, not a general speedup claim. Native WebView acceptance covers
 packaging/render/save/relaunch; recorder downloads are tested in Chromium.
+
+## Workshop missed-delivery trial
+
+To reproduce a player report in Chromium using a warm development build,
+run `target/debug/engine dev --project "$PROJECT" --port 4182` from the SDK
+checkout. Set `PROJECT` to the game you are investigating, open the reported
+URL, and press **Play**. The `dev` command prints the URL. The `--no-open`
+flag belongs to the separate standalone `play` command.
+
+In a disposable Workshop copy, the gate advanced using the number of shots
+fired. All 12 existing scenarios, their native/Wasm save checks and the game's
+Rust tests passed. A fresh Sol agent got the player's report that the gate
+skipped a lane after a miss. It reproduced the miss and the subsequent delivery
+with Playwright keyboard input in Chromium's WebGL Studio Play session.
+
+| Milestone | Elapsed from the agent's first clock reading |
+| --- | ---: |
+| Observed the wrong gate position in Chromium | 53 s |
+| New scenario failed on the original fault | 69 s |
+| Edited the gameplay rule | 86 s |
+| Verified all 13 cases on native and Wasm | 119 s |
+
+The agent expressed the short input sequence directly as five device samples in
+the [declared regression](../examples/workshop-game/tests/missed-delivery.scenario.json).
+The gate stayed at 0 after the miss at tick 89. The tick-100 checkpoint retained
+one shot, one miss and zero score. With 140 further frames, the broken run and
+its restored copy agreed on the same wrong result: score 1, gate at +2. The
+assertion for the intended lane, −2, caught it. The repaired run passed on
+both runtimes and a second Chromium run confirmed the visible behavior.
+
+Browser reproduction was the longest measured step. It included launching the
+local service, obtaining host permissions and driving the keys. The agent also
+retried one unsupported CLI flag. The clock covered one warm-cache trial and
+excluded the coordinator's initial build and the final browser confirmation.

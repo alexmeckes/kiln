@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   same,
+  commandFailure,
   replayCase,
   resolvedReplayRequest,
   verifySuiteSources,
@@ -233,7 +234,7 @@ try {
     }),
   );
   writeFileSync(join(root, 'suite.json'), JSON.stringify({ result: suite }));
-  const run = (name) =>
+  const run = (name, extra = []) =>
     spawnSync(
       process.execPath,
       [
@@ -246,6 +247,7 @@ try {
         join(root, 'build.json'),
         '--suite',
         join(root, 'suite.json'),
+        ...extra,
       ],
       { encoding: 'utf8' },
     );
@@ -285,6 +287,77 @@ try {
     join(root, 'native'),
     `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
   );
+  // A native child killed by a signal or past the verifier timeout is named, not `null !== 0`.
+  const failOpts = { label: 'Native', name: 'case-001-native', timeout: 3600000, maxBuffer: 1000 };
+  assert.equal(commandFailure({ status: 0 }, failOpts), null);
+  for (const [result, cause, text] of [
+    [
+      { status: null, signal: 'SIGTERM' },
+      'external_signal',
+      'terminated by SIGTERM from outside the verifier',
+    ],
+    [
+      { status: null, signal: 'SIGKILL' },
+      'external_signal',
+      'terminated by SIGKILL from outside the verifier',
+    ],
+    [{ status: null, signal: 'SIGABRT' }, 'crash_signal', 'crashed with SIGABRT'],
+    [
+      { status: null, signal: 'SIGTERM', error: { code: 'ETIMEDOUT' } },
+      'verifier_timeout',
+      '3600000 ms',
+    ],
+    [
+      { status: null, signal: 'SIGTERM', error: { code: 'ENOBUFS' } },
+      'verifier_output_limit',
+      '1000 bytes',
+    ],
+    [
+      {
+        status: null,
+        signal: null,
+        error: Object.assign(new Error('spawn x ENOENT'), { code: 'ENOENT' }),
+      },
+      'spawn_error',
+      'spawn x ENOENT',
+    ],
+    [{ status: 3, signal: null }, 'exit_status', 'exited with status 3'],
+  ]) {
+    const failure = commandFailure(result, failOpts);
+    assert.equal(failure.cause, cause);
+    assert(failure.message.startsWith('Native command failed; inspect case-001-native.json'));
+    assert(failure.message.includes(text), failure.message);
+  }
+  writeFileSync(
+    join(root, 'native'),
+    '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");\n',
+  );
+  result = run('external-signal');
+  assert.notEqual(result.status, 0);
+  report = JSON.parse(readFileSync(join(root, 'external-signal/report.json')));
+  assert.match(
+    report.error,
+    /test-0\.json \(native\).*terminated by SIGTERM from outside the verifier/s,
+  );
+  assert.deepEqual(report.cases[0].native_exit, {
+    command: 'case-000-native',
+    cause: 'external_signal',
+    status: null,
+    signal: 'SIGTERM',
+    error: null,
+    stdout_bytes: 0,
+  });
+  assert.equal(report.cases.length, 1);
+  writeFileSync(join(root, 'native'), '#!/usr/bin/env node\nsetTimeout(() => {}, 10000);\n');
+  result = run('verifier-timeout', ['--timeout-ms', '300']);
+  assert.notEqual(result.status, 0);
+  report = JSON.parse(readFileSync(join(root, 'verifier-timeout/report.json')));
+  assert.equal(report.cases[0].native_exit.cause, 'verifier_timeout');
+  assert.match(report.error, /exceeded the verifier's 300 ms timeout/);
+  writeFileSync(
+    join(root, 'native'),
+    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
+  );
   // A changed final scenario is never silently accepted, even with a stale pin.
   writeFileSync(join(root, 'test-12.json'), '{}');
   result = run('conflict');
@@ -308,7 +381,7 @@ try {
   rmSync(root, { recursive: true, force: true });
 }
 console.log(
-  'Simulation verifier: successful replay, native failure, mismatched state, corrupt save, divergent continuation and exact mismatch evidence passed.',
+  'Simulation verifier: successful replay, native failure, mismatched state, corrupt save, divergent continuation, exact mismatch evidence, and native signal and timeout classification passed.',
 );
 
 // Holds are expanded before replay, and each restored runtime maps raw samples
@@ -567,6 +640,15 @@ for (const tamper of [
   tamper(changed);
   assert.throws(() => replayCase(UiSimulation, '{}', uiRequest, changed, () => {}));
 }
+// Formatting may change across a read-only query. Compare full JSON values
+// when the serialized snapshots differ, and still reject real mutations below.
+class ReformattedUi extends UiSimulation {
+  state_json() {
+    const json = super.state_json();
+    return this.queries.length % 2 ? json + '\n' : json;
+  }
+}
+assert(replayCase(ReformattedUi, '{}', uiRequest, uiNative, () => {}).passed);
 class MutatingUi extends UiSimulation {
   ui_layout(json) {
     const result = super.ui_layout(json);

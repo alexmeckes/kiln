@@ -34,6 +34,12 @@ first = module('first_run_proof', 'check-first-run-builds.py')
 DENIED_CRATES = {'engine_physics2d', 'rapier2d', 'parry2d'}
 
 
+def resolve_fixture_lock(project, *features):
+    """Prepare a modified wrapper graph before checking locked engine commands."""
+    subprocess.run(['cargo', 'metadata', '--offline', '--format-version', '1', *features],
+                   cwd=project, stdout=subprocess.DEVNULL, check=True)
+
+
 def copy_fixture(project, source, *, disabled):
     manifest_text = (source / 'engine.toml').read_text()
     declared = json.loads(re.search(r'^tests\s*=\s*(\[.*\])$', manifest_text, re.M)[1])
@@ -42,16 +48,17 @@ def copy_fixture(project, source, *, disabled):
     copy_authored_fixture(source, project)
     config = project / 'engine.toml'
     text = config.read_text()
-    workshop.require('[build]' not in text, 'Expected Workshop without a build override')
     text = re.sub(r'^engine_path\s*=.*$', f'engine_path = {json.dumps(str(ROOT))}', text, flags=re.M)
-    config.write_text(text + ('\n[build]\nphysics2d = false\njobs = 2\n' if disabled else ''))
+    config.write_text(text)
     # Resolve SDK paths from the source fixture before moving it into evidence.
     for relative in ('game/Cargo.toml', 'app_native/Cargo.toml', 'app_web/Cargo.toml'):
         path = project / relative
         text = path.read_text()
         text = re.sub(r'path = "(\.\./\.\./\.\./crates/[^"]+)"',
                       lambda match: 'path = ' + json.dumps(str((source / Path(relative).parent / match[1]).resolve())), text)
-        if relative.startswith('app_'):
+        if not disabled and relative.startswith('app_'):
+            # Make the default-on control depend on the host's feature selection.
+            # Workshop already opts out in its authored wrapper manifests.
             text, count = re.subn(r'(engine_runtime\s*=\s*\{[^}\n]*)(\})',
                                   r'\1, default-features = false \2', text)
             workshop.require(count == 1, f'Expected one runtime dependency in {relative}')
@@ -59,6 +66,8 @@ def copy_fixture(project, source, *, disabled):
     if disabled:
         workshop.require((project / 'prefabs/marble.prefab.json').is_file(),
                          'Workshop unit tests require the authored marble prefab')
+    else:
+        resolve_fixture_lock(project, '--features', 'engine_cli/physics2d,engine_web/physics2d')
     return declared
 
 
@@ -162,8 +171,16 @@ fn main() {
         declared = copy_fixture(project, ROOT / 'examples/workshop-game', disabled=True)
         native_manifest = project / 'app_native/Cargo.toml'
         original = native_manifest.read_text()
-        native_manifest.write_text(original.replace(', default-features = false', '', 1))
+        invalid, count = re.subn(r'^(engine_runtime = \{ path = "[^"]+"), default-features = false \}$',
+                                 r'\1 }', original, flags=re.M)
+        workshop.require(count == 1, 'Expected Workshop to disable runtime defaults')
+        lockfile = project / 'Cargo.lock'
+        original_lock = lockfile.read_bytes()
         try:
+            native_manifest.write_text(invalid)
+            # Admit the deliberately invalid dependency graph to the lockfile so
+            # the CLI can diagnose solver selection before any build starts.
+            resolve_fixture_lock(project)
             before = records()
             report['negative_graph_preflight'] = call('reject-runtime-defaults',
                 ['build', '--project', project, '--profile', 'dev'], failure=True)
@@ -172,6 +189,7 @@ fn main() {
             workshop.require(records() == before, 'Invalid dependency graph reached the compiler')
         finally:
             native_manifest.write_text(original)
+            lockfile.write_bytes(original_lock)
         built = call('build', ['build', '--project', project, '--profile', 'dev'])
         compiled = records()
         workshop.require(compiled, 'Missing actual compiler evidence')

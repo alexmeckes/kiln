@@ -3,8 +3,8 @@
 
 --owned-project authorizes temporary guarded scene edits and completed-proof
 cache cleanup. Native commands use an absent wasm-bindgen and preserve every
-selected publication byte. The final paired iteration checks all 11 scenarios;
-Wasm editor previews compare complete captured authored layouts without startup.
+selected publication byte. The final paired iteration checks every scenario
+declared by Workshop. Wasm editor previews compare complete layouts without startup.
 Timings are shared-host observations, not a performance guarantee or GPU proof.
 """
 

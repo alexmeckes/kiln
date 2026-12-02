@@ -759,7 +759,14 @@ scopes or anchor another popup.
 `engine play` is a CLI launch adapter over existing export admission. Select the
 manifest entry scene unless explicitly overridden. Preserve the selected dev
 preview, complete world/asset admission and the player allowlist. `--target web`
-runs `Project::export` and preserves its release publication checks. Native play
+defaults to `Project::export` with release publication checks. For a manifest game,
+`--profile dev` obtains a verified dev publication without selecting it, pins its
+build ID at worker dispatch and verifies the executing worker. It shares export's
+world, scene and asset admission. The game worker returns the exact generated
+documents and credits, allowed web-file hashes and content-addressed asset IDs.
+The launcher verifies the bytes it retains before publishing the URL. Both asset
+URLs count toward the existing bounds and share the same in-memory bytes.
+SDK workers supporting only the directory operation keep the staged handoff. Native play
 admits the same content, bounds and application bindings through the export
 worker's staging body against the native factory it just built for `--profile
 release` (the default) or `dev`; it builds no Wasm or bindgen output and neither

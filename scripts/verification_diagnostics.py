@@ -1,4 +1,6 @@
 """Bounded native failure context; never evaluates assertions or grants acceptance."""
+import json
+from pathlib import Path
 import re
 import sys
 
@@ -11,6 +13,46 @@ MAX_DIFF_NODES = 10000
 MAX_DIFF_DEPTH = 64
 MAX_DIFF_KEY_CHARS = 1024 * 1024
 MISSING = object()
+
+
+# The native gate's deadline before EN-36, kept as the floor.
+MIN_DEADLINE_MS = 120_000
+# The feedback worker's ceiling (crates/engine_cli/src/toolchain/feedback.rs MAX_TIMEOUT_MS).
+MAX_DEADLINE_MS = 1_800_000
+# Deadline budget per tick: 40 ticks/s, under the slowest dev rate measured on a loaded host.
+MS_PER_TICK = 25
+
+
+def deadline_ms(ticks, timeout_s):
+    """Native feedback worker deadline for `ticks`: 25 ms per tick, at least 120 s, at most
+    the smaller of --timeout and the worker ceiling. A --timeout of 120 s or less gives
+    exactly timeout * 1000, and 4,800 ticks or fewer get exactly 120 s."""
+    return min(timeout_s * 1000, MAX_DEADLINE_MS, max(MIN_DEADLINE_MS, ticks * MS_PER_TICK))
+
+
+def scenario_rerun(engine, project, scenario, timeout, ticks=None):
+    """Build argv only for an original declared path still present in the project.
+
+    The deadline follows the scenario's own ticks: the pinned value when given,
+    otherwise the file's. A file that is not a scenario object with integer ticks
+    gets no rerun."""
+    relative = Path(scenario)
+    if relative.is_absolute() or '..' in relative.parts:
+        return None
+    path = project / relative
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            return None
+        if ticks is None:
+            value = json.loads(path.read_bytes())
+            ticks = value.get('ticks', 1) if isinstance(value, dict) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if type(ticks) is not int:
+        return None
+    return {"scenario": scenario, "command": [
+        str(engine), "feedback", "--project", str(project), "--request", str(path),
+        "--timeout-ms", str(deadline_ms(ticks, timeout))]}
 
 
 def value_preview(value, exists=True):
@@ -252,7 +294,7 @@ def failed_assertions(assertions):
         pointer, op = assertion.get('path'), assertion.get('op')
         if not isinstance(pointer, str) or op not in OPERATORS:
             continue
-        yield {'path': pointer, 'op': op, 'assertion_index': index, 'numeric': assertion.get('numeric'),
+        yield {'path': pointer, 'op': op, 'assertion_index': assertion.get('index', index), 'numeric': assertion.get('numeric'),
                'expected': value_preview(assertion['expected']),
                'actual': value_preview(assertion['actual'], assertion['actual_exists'])}
 
@@ -286,7 +328,7 @@ def ui_failure_causes(result, continuation, scenario, add):
             run='restored', compare=(result, continuation, 'ui_observations'))
 
 
-def scenario_failure_causes(rows, paths, checkpoints):
+def scenario_failure_causes(rows, paths, checkpoints, *, compare_states=True):
     """Read already-evaluated failures. Faulted assertions are not independent bugs."""
     causes = []
     truncated = False
@@ -296,7 +338,7 @@ def scenario_failure_causes(rows, paths, checkpoints):
         if len(causes) == MAX_CAUSES:
             truncated = True
             return
-        if compare is not None:
+        if compare_states and compare is not None:
             context['difference'] = continuation_difference(*compare)
             if code == 'scenario_continuation_failed' and context['difference']['status'] == 'no_difference':
                 message = ('Original and restored final snapshots match. Check gameplay assertions '

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -32,11 +33,24 @@ def require(condition, message):
 
 def copy_workshop(project, sdk=ROOT):
     shutil.copytree(SOURCE, project, ignore=shutil.ignore_patterns('.engine', 'target', 'exports'))
+    manifest = project / 'engine.toml'
+    config = manifest.read_text()
+    pinned = sdk / 'examples/workshop-game'
+    if sdk != ROOT and (pinned / 'engine.toml').is_file():
+        # Older comparison SDKs have their own solver graph and lockfile.
+        # Keep today's game, scenes and suite while using that SDK's build inputs.
+        for relative in ('app_native/Cargo.toml', 'app_web/Cargo.toml', 'Cargo.lock'):
+            shutil.copyfile(pinned / relative, project / relative)
+        build_table = re.compile(r'^\[build\][ \t]*\n.*?(?=^\[|\Z)', re.M | re.S)
+        pinned_build = build_table.search((pinned / 'engine.toml').read_text())
+        config = build_table.sub('', config).rstrip() + '\n'
+        if pinned_build:
+            config += '\n' + pinned_build[0]
+    if '[build]' not in config:
+        config += '\n[build]\njobs = 2\n'
+    manifest.write_text(config.replace('engine_path = "../.."', f'engine_path = "{sdk}"'))
     for manifest in project.glob('*/Cargo.toml'):
         manifest.write_text(manifest.read_text().replace('../../../crates/', str(sdk / 'crates') + '/'))
-    manifest = project / 'engine.toml'
-    manifest.write_text(manifest.read_text().replace('engine_path = "../.."', f'engine_path = "{sdk}"')
-                        + '\n[build]\njobs = 2\n')
 
 
 def workload(kind, index, originals):
@@ -103,7 +117,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
         'seconds': elapsed, 'timings_ms': result['timings_ms'],
         'cargo_commands': cargo_log.read_text().splitlines() if cargo_log.exists() else [],
         'compiled_artifacts': result['cargo_output']['messages']['compiled_artifacts'],
-        'worker_launch': result.get('worker_launch'),
+        'build_route': result.get('build_route'), 'worker_launch': result.get('worker_launch'),
         'cargo_output_bytes': sum(result['cargo_output'][k]['total_bytes'] for k in ('stdout', 'stderr')),
         'worker_launches_completed': int('worker' in result['timings_ms']),
         'authored_bytes_written': len(data), 'request_bytes': request.stat().st_size,
@@ -178,9 +192,10 @@ def main():
     shim.chmod(0o755)
     cargo = shutil.which('cargo')
     require(cargo, 'Cargo must be on PATH')
+    # Native feedback does not invoke wasm-bindgen. Preserve the caller's build
+    # environment so a matching retained dev publication stays eligible.
     environment = {**os.environ, 'CARGO_NET_OFFLINE': 'true', 'WORKSHOP_REAL_CARGO': cargo,
-                   'PATH': str(shim.parent) + os.pathsep + os.environ['PATH'],
-                   'WASM_BINDGEN': str(ROOT / '.tools/bin/wasm-bindgen')}
+                   'PATH': str(shim.parent) + os.pathsep + os.environ['PATH']}
     report = {'passed': False, 'cases': {}, 'baseline': args.baseline,
               'scope': 'Authored write through native feedback exit, including requested GPU/PNG work. Byte counts describe named payloads.'}
     try:

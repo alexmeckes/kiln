@@ -19,7 +19,7 @@ import time
 
 from verify_resume import Receipts, ResumeError, atomic_json, run_lock
 from verification_sources import EXCLUDED, Failure, inventory, require_same
-from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES
+from verification_diagnostics import checked_preview, checked_scenario_cause, MAX_CAUSES, scenario_rerun
 
 ROOT = Path(__file__).resolve().parent.parent
 HEARTBEAT_SECONDS = 15
@@ -32,7 +32,8 @@ def progress(**event):
 
 class ChildProgress:
     """Forward only bounded engine phase records; retain all raw stderr on disk."""
-    def __init__(self, path, stage):
+    def __init__(self, path, stage, on_event=None):
+        self.on_event = on_event
         self.path, self.stage, self.offset = path, stage, 0
         self.pending = b""
 
@@ -40,14 +41,17 @@ class ChildProgress:
         with self.path.open("rb") as stream:
             size = stream.seek(0, os.SEEK_END)
             # A verbose compiler must not flood the coordinator or its memory.
-            if size - self.offset > 64 * 1024:
-                self.offset = size - 64 * 1024
+            # A single poll can see all 128 bounded case notices in a fast
+            # suite. Retain that burst, including an early assertion failure.
+            window = 2 * 1024 * 1024 if self.stage == "native-feedback" else 64 * 1024
+            if size - self.offset > window:
+                self.offset = size - window
                 self.pending = b""
                 stream.seek(self.offset)
                 stream.readline()  # The first record may be partial.
             else:
                 stream.seek(self.offset)
-            data = self.pending + stream.read(64 * 1024)
+            data = self.pending + stream.read(window)
             self.offset = stream.tell()
         lines = data.split(b"\n")
         self.pending = lines.pop()[-8192:]
@@ -59,6 +63,8 @@ class ChildProgress:
             except (ValueError, UnicodeError):
                 continue
             if isinstance(event, dict) and event.get("engine_progress") is True:
+                if self.on_event:
+                    self.on_event(event)
                 progress(stage=self.stage, child=event)
 
 
@@ -238,6 +244,8 @@ class Runner:
             "reused_stages", "resume_from")} | {
                 "report": str(self.args.output / "report.json"),
                 "first_gameplay_result_seconds": self.report.get("first_gameplay_result_seconds"),
+                "first_native_case_seconds": self.report.get("first_native_case_seconds"),
+                "first_native_failure_seconds": self.report.get("first_native_failure_seconds"),
                 "native_feedback_report": self.report.get("native_feedback_report"),
                 "export": self.report.get("export"), "error": self.report.get("error")}
 
@@ -252,6 +260,13 @@ class Runner:
             row = next(row for row in reversed(self.report["stages"]) if row["stage"] == name)
             self.receipts.accepted(name, row["command"], value)
         self.checkpoint()
+
+    def observe_case_time(self, event):
+        if event.get("phase") == "native_scenario" and event.get("provisional") is True:
+            seconds = round(time.monotonic() - self.started, 3)
+            self.report.setdefault("first_native_case_seconds", seconds)
+            if event.get("status") in ("failed", "error"):
+                self.report.setdefault("first_native_failure_seconds", seconds)
 
     def command(self, name, command, *, envelope=True):
         self.stage = name
@@ -282,7 +297,7 @@ class Runner:
             process = subprocess.Popen(row["command"], cwd=self.args.project, stdout=out, stderr=err,
                                        start_new_session=os.name == "posix")
             row["pid"] = process.pid
-            child_progress = ChildProgress(stderr, name)
+            child_progress = ChildProgress(stderr, name, self.observe_case_time if name == "native-feedback" else None)
             next_heartbeat = start + HEARTBEAT_SECONDS
             try:
                 self.checkpoint()
@@ -291,7 +306,7 @@ class Runner:
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(row["command"], self.args.timeout)
                     try:
-                        row["exit_code"] = process.wait(timeout=min(1, remaining))
+                        row["exit_code"] = process.wait(timeout=min(0.1 if name == "native-feedback" else 1, remaining))
                         break
                     except subprocess.TimeoutExpired:
                         child_progress.poll()
@@ -377,19 +392,10 @@ class Runner:
             if (not isinstance(scenario, str) or Path(scenario).is_absolute() or cause.get("scenario_truncated")
                     or scenario not in self.declared_scenarios or scenario in seen):
                 continue
-            # Discovery admits canonical project-relative paths. Recheck the file
-            # before suggesting it: the source tree may have changed since discovery.
-            path = self.args.project / scenario
-            try:
-                if (not path.is_relative_to(self.args.project) or path.resolve(strict=True) != path
-                        or not path.is_file()):
-                    continue
-            except (OSError, RuntimeError, ValueError):
-                continue
-            seen.add(scenario)
-            reruns.append({"scenario": scenario, "command": [
-                str(self.args.engine), "feedback", "--project", str(self.args.project),
-                "--request", str(path), "--timeout-ms", str(min(self.args.timeout * 1000, 120000))]})
+            rerun = scenario_rerun(self.args.engine, self.args.project, scenario, self.args.timeout)
+            if rerun:
+                seen.add(scenario)
+                reruns.append(rerun)
         if not reruns:
             return default
         return {"summary": "After editing, run the affected native scenarios. Run verify again for complete coverage.",

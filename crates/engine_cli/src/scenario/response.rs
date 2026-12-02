@@ -98,31 +98,80 @@ fn compact_fault(fault: &Value) -> Result<Value, CliError> {
     }
 }
 
-fn admit(result: &mut Value, field: &str, row: Value) -> Result<bool, CliError> {
-    let truncated = row.get("omitted").is_some();
-    result[field].as_array_mut().unwrap().push(row);
-    if encoded_bytes(result)? > ROW_BUDGET {
-        result[field].as_array_mut().unwrap().pop();
-        result["response"]["truncated"] = json!(true);
-        return Ok(false);
-    }
-    if truncated {
-        result["response"]["truncated"] = json!(true);
-    }
-    Ok(true)
+/// Exact encoded size between row admissions. Metadata is complete when this
+/// budget starts. Only array entries, omission counters and the flag can change
+/// until the final omitted-state list receives its separate whole-result check.
+struct RowBudget {
+    used: usize,
 }
 
-fn ui_rows(rows: &Value) -> Value {
-    json!(rows.as_array().unwrap().iter().map(|row| {
-        let assertions = row["assertions"].as_array().unwrap();
+impl RowBudget {
+    fn admit(
+        &mut self,
+        result: &mut Value,
+        array_path: &str,
+        row: Value,
+    ) -> Result<bool, CliError> {
+        let rows = result
+            .pointer_mut(array_path)
+            .and_then(Value::as_array_mut)
+            .expect("prepared compact result array");
+        // JSON array brackets are already counted. A subsequent row adds a comma.
+        let additional = encoded_bytes(&row)? + usize::from(!rows.is_empty());
+        let fits = self.used.saturating_add(additional) <= ROW_BUDGET;
+        let truncated = !fits || row.get("omitted").is_some();
+        if fits {
+            rows.push(row);
+            self.used += additional;
+        }
+        if truncated && result["response"]["truncated"] == false {
+            result["response"]["truncated"] = json!(true);
+            self.used -= 1; // JSON true is one byte shorter than false.
+        }
+        Ok(fits)
+    }
+
+    fn increment(&mut self, counter: &mut Value) {
+        let previous = counter.as_u64().expect("compact omission count");
+        let next = previous + 1;
+        if previous > 0 && next.ilog10() > previous.ilog10() {
+            self.used += 1;
+        }
+        *counter = json!(next);
+    }
+}
+
+fn invalid_evidence(field: &str) -> CliError {
+    CliError::new(
+        "invalid_scenario_evidence",
+        "Cannot project incomplete scenario evidence",
+        json!({"field":field}),
+    )
+}
+
+fn ui_rows(rows: &Value) -> Result<Value, CliError> {
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| invalid_evidence("ui_observations"))?;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let assertions = row["assertions"]
+            .as_array()
+            .ok_or_else(|| invalid_evidence("ui_observations[].assertions"))?;
         let passed = assertions.iter().filter(|a| a["passed"] == true).count();
-        json!({"index":row["index"],"at":row["at"],"tick":row["tick"],"passed":row["passed"],
+        summaries.push(json!({"index":row["index"],"at":row["at"],"tick":row["tick"],"passed":row["passed"],
             "assertion_summary":{"total":assertions.len(),"passed":passed,"failed":assertions.len()-passed},
-            "assertions":[],"omitted_assertions":0})
-    }).collect::<Vec<_>>())
+            "assertions":[],"omitted_assertions":0}));
+    }
+    Ok(Value::Array(summaries))
 }
 
-fn admit_ui_assertions(result: &mut Value, full: &Value, pass: bool) -> Result<(), CliError> {
+fn admit_ui_assertions(
+    result: &mut Value,
+    budget: &mut RowBudget,
+    full: &Value,
+    pass: bool,
+) -> Result<(), CliError> {
     for prefix in ["", "/continuation"] {
         let field = if prefix.is_empty() {
             "ui_observations"
@@ -134,6 +183,8 @@ fn admit_ui_assertions(result: &mut Value, full: &Value, pass: bool) -> Result<(
             continue;
         };
         for (row_index, row) in rows.iter().enumerate() {
+            let target = format!("{path}/{row_index}/assertions");
+            let omitted = format!("{path}/{row_index}/omitted_assertions");
             for (index, assertion) in row["assertions"]
                 .as_array()
                 .unwrap()
@@ -145,31 +196,9 @@ fn admit_ui_assertions(result: &mut Value, full: &Value, pass: bool) -> Result<(
                 for (name, value) in assertion.as_object().unwrap() {
                     copy_detail(&mut detail, name, value)?;
                 }
-                let truncated = detail.get("omitted").is_some();
-                let target = format!("{path}/{row_index}/assertions");
-                result
-                    .pointer_mut(&target)
-                    .unwrap()
-                    .as_array_mut()
-                    .unwrap()
-                    .push(detail);
-                if encoded_bytes(result)? > ROW_BUDGET {
-                    result
-                        .pointer_mut(&target)
-                        .unwrap()
-                        .as_array_mut()
-                        .unwrap()
-                        .pop();
-                    let row_path = format!("{path}/{row_index}/omitted_assertions");
-                    let count = result.pointer(&row_path).unwrap().as_u64().unwrap();
-                    *result.pointer_mut(&row_path).unwrap() = json!(count + 1);
-                    let count = result["response"]["omitted_ui_assertions"]
-                        .as_u64()
-                        .unwrap();
-                    result["response"]["omitted_ui_assertions"] = json!(count + 1);
-                    result["response"]["truncated"] = json!(true);
-                } else if truncated {
-                    result["response"]["truncated"] = json!(true);
+                if !budget.admit(result, &target, detail)? {
+                    budget.increment(result.pointer_mut(&omitted).expect("prepared UI counter"));
+                    budget.increment(&mut result["response"]["omitted_ui_assertions"]);
                 }
             }
         }
@@ -181,9 +210,13 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
     let Some(ScenarioResponse::Compact { paths }) = selection else {
         return Ok(full);
     };
+    compact_result(&full, paths)
+}
+
+pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, CliError> {
     let assertions = full["assertions"]
         .as_array()
-        .expect("completed scenario assertions");
+        .ok_or_else(|| invalid_evidence("assertions"))?;
     let failed = assertions.iter().filter(|a| a["passed"] != true).count();
     let mut result = json!({
         "response":{"mode":"compact","max_encoded_bytes":MAX_COMPACT_BYTES,"detail_max_encoded_bytes":MAX_DETAIL_BYTES,
@@ -228,30 +261,37 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
     }
     if full.get("ui_observations").is_some() {
         result["ui_observation_summary"] = full["ui_observation_summary"].clone();
-        result["ui_observations"] = ui_rows(&full["ui_observations"]);
+        result["ui_observations"] = ui_rows(&full["ui_observations"])?;
         result["response"]["omitted_ui_assertions"] = json!(0);
         if let Some(rows) = full["continuation"].get("restored_ui_observations") {
-            result["continuation"]["restored_ui_observations"] = ui_rows(rows);
+            result["continuation"]["restored_ui_observations"] = ui_rows(rows)?;
             for name in ["ui_observations_match", "restored_ui_observation_summary"] {
                 result["continuation"][name] = full["continuation"][name].clone();
             }
         }
+    } else if full
+        .pointer("/continuation/restored_ui_observations")
+        .is_some()
+    {
+        return Err(invalid_evidence("ui_observations"));
     }
     // Failures get first use of the budget, then requested observations, then passes.
     // Original indices make this ordering explicit without losing assertion identity.
+    let mut budget = RowBudget {
+        used: encoded_bytes(&result)?,
+    };
     for pass in [false, true] {
         if pass {
             for path in paths {
                 let value = full["snapshot"].pointer(path);
                 let mut row = json!({"path":path,"exists":value.is_some()});
                 copy_detail(&mut row, "value", value.unwrap_or(&Value::Null))?;
-                if !admit(&mut result, "fields", row)? {
-                    let n = result["response"]["omitted_fields"].as_u64().unwrap();
-                    result["response"]["omitted_fields"] = json!(n + 1);
+                if !budget.admit(&mut result, "/fields", row)? {
+                    budget.increment(&mut result["response"]["omitted_fields"]);
                 }
             }
         }
-        admit_ui_assertions(&mut result, &full, pass)?;
+        admit_ui_assertions(&mut result, &mut budget, full, pass)?;
         for (index, assertion) in assertions
             .iter()
             .enumerate()
@@ -261,9 +301,8 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
             for (name, value) in assertion.as_object().unwrap() {
                 copy_detail(&mut row, name, value)?;
             }
-            if !admit(&mut result, "assertions", row)? {
-                let n = result["response"]["omitted_assertions"].as_u64().unwrap();
-                result["response"]["omitted_assertions"] = json!(n + 1);
+            if !budget.admit(&mut result, "/assertions", row)? {
+                budget.increment(&mut result["response"]["omitted_assertions"]);
             }
         }
     }
@@ -305,6 +344,27 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_budget_matches_json_at_the_limit_and_across_counter_widths() {
+        let mut result =
+            json!({"fields":[],"padding":"","response":{"truncated":false,"omitted_fields":0}});
+        let row = json!({"value":"quoted \" 🦀"});
+        let padding = ROW_BUDGET - encoded_bytes(&result).unwrap() - encoded_bytes(&row).unwrap();
+        result["padding"] = json!("x".repeat(padding));
+        let mut budget = RowBudget {
+            used: encoded_bytes(&result).unwrap(),
+        };
+        assert!(budget.admit(&mut result, "/fields", row).unwrap());
+        assert_eq!(budget.used, ROW_BUDGET);
+        for _ in 0..101 {
+            assert!(!budget.admit(&mut result, "/fields", json!(0)).unwrap());
+            budget.increment(&mut result["response"]["omitted_fields"]);
+            assert_eq!(budget.used, encoded_bytes(&result).unwrap());
+        }
+        assert_eq!(result["fields"].as_array().unwrap().len(), 1);
+        assert_eq!(result["response"]["truncated"], true);
+    }
 
     #[test]
     fn omissions_are_explicit_and_response_stays_bounded_without_losing_failure_counts() {

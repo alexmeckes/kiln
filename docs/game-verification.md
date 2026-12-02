@@ -194,13 +194,43 @@ An assertion, startup or save-continuation failure stops the run at
 The report exposes `first_gameplay_result_seconds` and `native_feedback_report`.
 This measures the completed native gate, including preparation and compilation,
 not first frame latency. It is not full acceptance.
+While the batch runs, stderr emits a JSON progress event for each completed
+native scenario (`stage: "native-feedback"`, `child.phase: "native_scenario"`).
+`child.scenario` names the declared case. For a failure, `child.cause` gives
+the first available diagnostic, including the assertion path and expected and
+actual value previews when available. `child.rerun` is an argument array for
+replaying that case. Oversized details are marked `details_truncated`; the final
+report retains the full diagnostic route. These notices are provisional until
+the batch exits and the verifier rechecks its source guards.
+
+The summary records `first_native_case_seconds` and `first_native_failure_seconds`
+from invocation to the first forwarded notice of each kind. A missing notice
+leaves that clock null, including when resuming an already accepted native stage.
+An ordinary gameplay failure lets the rest of the native suite finish. A passing
+gate continues through the usual Wasm and save checks. Editing guarded sources during verification
+invalidates that run. Verify the repaired sources in a fresh run.
+
+On a busy Mac, a warm Workshop run reported a deliberately broken launch
+assertion at 2.72s and completed its 12-case native gate at 13.14s. The live
+notice and final finding both reported `/tick`, expected `-1`, actual `120`,
+and the same focused rerun command. With all cases passing, two runs of the
+previous native gate took 12.66s and 12.25s. Two runs with notices enabled
+took 12.22s and 12.17s on the same warm worker build, with the comparison
+order reversed for the second pair.
+
 The gate report keeps bounded case summaries; each case links to its complete
 batch evidence, including assertions and save-continuation witnesses. This keeps
 large saves from hiding the failed scenario in the command's compact diagnostics.
 
 The gate pins the discovered scenario bytes, preserves assertions, input and
-checkpoint boundaries, and retains full output for reuse. Batches obey the existing
-50-case/100,000-total-tick bounds and at most a 120-second worker deadline.
+checkpoint boundaries, and retains full output for reuse. Batches hold at most 50 cases and 72,000 ticks,
+and each declared scenario at most 100,000 ticks. Each batch's worker deadline is 25 ms per tick, at least
+120 seconds, and at most the smaller of `--timeout` and the worker's 30-minute ceiling. The whole native gate
+still runs within one `--timeout`, so a suite whose batches need longer than the default 1,800 seconds needs
+a larger `--timeout`. A focused rerun command uses the same rule with its scenario's own ticks. A batch
+of two or more cases whose output exceeds the worker's 128 MiB output bound is retried as two halves
+without repeating any scenario's live notice, and each batch summary in the gate report names the planned
+batch it came from.
 Each case gets a fresh runtime. Complete verification still runs Rust tests,
 declared scenarios and exact Wasm/save comparisons. The paired dev build
 uses the same private Cargo cache as native feedback; it should not recompile
@@ -450,6 +480,33 @@ all source bytes, declaration order and the canonical project root. `engine veri
 uses this operation before and after building. Scenario bytes are checked again
 before replay and at completion; source/build guards cover the remaining stages.
 Never refresh a conflicting pin just to continue an old verification run.
+
+Run `engine test --project ROOT --compact` for Rust tests and bounded native
+evidence from every declared scenario. HTTP `POST /api/test` and the MCP
+`engine_test` tool accept `{"compact": true}`. All three run the original
+suite and preserve its `suite_id`, assertion verdicts, state hashes and save
+continuation checks. Cases with authored projection paths keep those fields.
+Each compact case reports omitted details in `result.response`. Omit the
+flag to use each scenario's authored response mode and inspect full snapshots.
+If a full run returns `test_evidence_limit`, retry with `--compact` to run the
+same declared cases within the 96 MiB suite budget. If compact output also
+exceeds the budget, inspect the last completed case and the next declared case
+using individual feedback requests. The partial suite report has no passing verdict.
+See the [compact response contract](scenario-feedback.md).
+
+On Workshop's unchanged 12-case suite, compact output reduced the public
+report from 23.85 MB to 0.52 MB. The median command took 9.02 s versus
+9.40 s for full output across four warm alternating pairs on one Mac. The
+CLI, HTTP and MCP returned identical compact case results, including the
+checkpoint continuation verdicts.
+
+Within one `engine test` run, the scenario worker retains the parsed dependency
+graph. It rechecks file bytes, paths, build settings and the selected package
+after preparation and after gameplay. On Workshop's 12-case suite, those two
+build checks each fell from about 115 to 76 ms. Seven alternating pairs on the
+same dev build measured 4.85 versus 4.81 seconds for the complete scenario
+phase. Changing a Rust source, declared test, scene or packaged stylesheet
+during gameplay invalidated the run in all four cases.
 
 Verification supports the manifest's maximum of **128 scenarios**, the ordinary
 scenario limit of **100,000 ticks per case**, and an **8 MiB complete pinned suite**

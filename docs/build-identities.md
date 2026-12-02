@@ -20,6 +20,17 @@ the acceptance routes.
 checks retained dev/release profiles. `build` may run trusted Cargo code and select
 a publication. Export builds release without replacing the selected preview.
 
+Studio polls `GET /api/reload` for build status and an authored-content revision.
+Its service can reuse dependency resolution after rechecking source bytes, file
+membership and path lookups. Each request derives both profiles using the current
+environment, reads their current publication records and observes authored content
+under the project guard. An external scene edit can therefore change the content
+revision while keeping the same selected build. During Play, Studio shows the
+external scene change and lets the current session continue. After Stop, the
+next poll loads the latest saved scene and its validation catalog once local
+edits are clear. A pending transaction or unsaved Scene JSON draft takes
+precedence over an in-flight refresh.
+
 ## Stable project build settings
 
 Engine-managed builds default to two Cargo jobs. Set the project's limit once in
@@ -210,6 +221,21 @@ Missing, stale or swapped bindings fail with
 `application_identity_mismatch` and an explicit repair, retaining the last good
 publication. Direct legacy builders outside manifest project builds still work.
 
+Native builds and Rust tests pass Cargo a content digest for the selected SDK's
+`engine_cli` package. A restored CLI source file can keep its old size and
+timestamp. Its changed bytes still recompile the authoring library. Gameplay
+edits keep the same CLI digest. On an existing compiler cache, a
+`cli_cache_migration` progress event means Cargo is rebuilding an older
+`engine_cli` unit that predates the digest. The cleanup names that package,
+the active profile and the project's private target directory.
+
+The native identity check used by build and native Play allows 30 seconds for
+the factory to exit and 250 ms for inherited output pipes to close after exit.
+`application_identity_probe` reports `reason: timeout` or
+`reason: output_deadline` when either deadline expires. Inspect its stdout
+and stderr tails (up to 16 KiB each). Fix the factory or its helper's output
+redirection and retry. The last successful publication remains selected.
+
 ## Understand the requested work
 
 `stale_domains` names changed identities. `rebuild_plan` reports `native`, `wasm`
@@ -285,12 +311,13 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 | Compiler/profile, lockfile or Cargo configuration | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 
-These are conditional reuse rules, not filename-based promises. The current
-SDK native/mobile host edges promote authoring and renderer code into simulation
-inputs. Once authoring is promoted, the CLI's dependency on the platform host
-driver also promotes that driver. Inspect the returned boundary evidence and
-rebuild plan for the actual project. Shared host JavaScript remains simulation input because input
-handling and lifecycle code can affect gameplay.
+Use the returned boundary evidence and rebuild plan for the actual project.
+In the current SDK, the mobile adapters depend on desktop, which depends on
+the renderer and platform host driver. Changes to those dependencies affect
+simulation compatibility. An edit confined to CLI implementation can keep
+the same Wasm artifact and exact save while requiring a new native worker
+and authoring guards. Shared host JavaScript remains a simulation input
+because input handling and lifecycle code can affect gameplay.
 
 ## Boundaries follow dependencies
 
@@ -308,11 +335,18 @@ authoring crate depends on the driver, the scanner includes it in `simulation`
 and records `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input
 like every manifest.
 
-The CLI and desktop crate share an authoring hash. The scanner follows each crate’s actual outgoing dependencies when promoting code into simulation. A mobile adapter that consumes desktop therefore does not pull CLI-only platform-driver dependencies into checkpoint identity.
+CLI and desktop both contribute to the native application. The scanner follows
+each crate's own dependencies and records the reachable authoring crates in
+`boundary.simulation_authoring_crates` when nonempty. If game code starts
+depending on the CLI, its sources also enter the simulation identity. A project
+moving from the older shared classification to narrower inputs gets a new
+simulation identity at that boundary. Exact saves require a matching identity.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit
-module paths are observed and can promote cross-boundary files. Browser references
+module paths, including conditional paths, are observed and can promote
+cross-boundary files. A Cargo target rooted outside its package or a
+cross-boundary include of authoring source keeps the full simulation input set. Browser references
 can similarly promote a Studio module when shared host code consumes it. Unknown
 code remains simulation input. Unsupported source generators or dependency forms
 fall back conservatively rather than silently retaining a narrower identity.
@@ -331,12 +365,24 @@ Wasm payload hashes, the complete browser package, and retained input provenance
 are checked before reuse. Generated bindgen JavaScript and all copied package
 files are part of package verification.
 
+On an unchanged build, the CLI resolves source dependencies once, verifies the
+retained publication, then rechecks the original dependency paths and hashes a
+fresh file inventory before reporting reuse. The second check includes literal
+includes, local dependency trees, implicit build scripts, Cargo configuration
+and the declared build environment. A changed input rejects reuse. The next
+command resolves dependencies again.
+
 Within each integrity check, one bounded package scan supplies the raw browser
 hash, the hash with only the Studio build stamp normalized, and the individual
 Wasm hash. These digests share the same observed bytes; nothing is cached across
 commands or freshness boundaries. Every subsequent check rereads the files,
 including when size and modification time are unchanged. The native payload,
 input index, provenance, package inventory and identity checks remain required.
+On multicore hosts the CLI reads the native executable alongside the browser
+package and input index for format-v2 publications. In eleven alternating
+warm Workshop trials on one Mac, median retained verification fell from 49 to
+27 ms and the complete unchanged dev build from 483 to 450 ms. Both runs
+reused all three artifacts and returned the same build record.
 The [verification-loop evidence](verification-loop-acceptance.json) records the
 paired scan timings, complete warm iterations, tamper controls and storage cleanup.
 
@@ -353,6 +399,12 @@ after compilation and before publication. A concurrent source change rejects the
 attempt with `build_inputs_changed`; it cannot publish a mixed bundle. Compilation
 or packaging failure preserves the previously selected successful bundle. New
 exports require a current coherent release rather than silently shipping it.
+
+The Studio dev watcher reads the manifest and rechecks input bytes at each
+poll. Its running process retains the last resolved dependency paths. A changed
+input or a switch to another SDK triggers fresh resolution. A malformed manifest
+leaves the last successful service running, and termination of that service still
+reports `dev_server_exit`.
 
 Studio receives a build ID stamped into the packaged `app.js` that actually
 executes. Polling a newer selected publication does not change that stamp. The
@@ -418,11 +470,17 @@ Run the focused acceptance after freezing and rebuilding the SDK:
 python3 scripts/check-build-domains.py --output test-results/build-domains/FRESH_RUN
 ```
 
-The harness copies a private SDK and scaffolds a private game. It records actual
-Cargo invocations and elapsed time, tests each domain edit, compares complete
-native/Wasm state, continues an original checkpoint through compatible builds,
-rejects stale authoring observations and incompatible saves, and exercises failed
-and concurrent publication. A separate optional `--cache-from` names a passed
+The harness copies a private SDK and exercises the existing game template.
+It counts actual Cargo builds by package and caller, regardless of launch
+order. Studio and player CSS edits reuse both wrappers. A CLI edit compiles
+the native wrapper and invalidates the original authoring observation. All
+three continue the original checkpoint. In the current SDK, both a renderer
+shader edit and a gameplay edit compile both wrappers and reject that checkpoint.
+Each phase compares the complete native and Wasm state.
+
+The verifier also changes source during compilation, recovers after a compiler
+failure, and checks that two concurrent callers share one publication and one
+pair of compile invocations. A separate optional `--cache-from` names a passed
 owned test fixture whose private Cargo target can be copied; selection/provenance
 are never copied. That prior run must use `--keep-build-cache`; the default now
 cleans private Cargo caches on success and failure after children exit, retaining

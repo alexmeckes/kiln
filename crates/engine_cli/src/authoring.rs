@@ -21,16 +21,27 @@ impl Project {
         &self,
         scene: &str,
     ) -> Result<AuthoringObservation, CliError> {
+        self.observe_authoring_document(scene)
+            .map(|(observation, _)| observation)
+    }
+
+    /// Keep the authored JSON for source inspection. Feature queries only need
+    /// the typed model and its guards and can drop the original value immediately.
+    pub(crate) fn observe_authoring_document(
+        &self,
+        scene: &str,
+    ) -> Result<(AuthoringObservation, Value), CliError> {
         let loaded = {
             let _guard = self.observation_guard()?;
             SceneStore::open_for_observation(&self.scene_path(scene)?)?.read_scene()?
         };
-        Ok(AuthoringObservation {
+        let observation = AuthoringObservation {
             model: loaded.model,
             document_id: loaded.document_id,
             document_revision: loaded.document_revision,
             validation_catalog: crate::store::catalog_revision(),
-        })
+        };
+        Ok((observation, loaded.value))
     }
 }
 

@@ -196,7 +196,7 @@ fn target_specific_options_reject_before_export() {
         vec!["--no-open"],
         vec!["--port", "0"],
         vec!["--target", "web", "--app-id", "com.example.game"],
-        // Even the default profile is a native-only option: no web build starts.
+        // Scene-only web projects supply prebuilt Wasm and cannot choose its profile.
         vec!["--target", "web", "--profile", "release"],
         vec!["--target", "web", "--profile", "dev"],
     ] {

@@ -8,7 +8,7 @@ use crate::{
 use engine_features::{UiInputSample, UiLayoutRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{cell::OnceCell, collections::BTreeMap};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -43,41 +43,64 @@ impl Project {
             return result;
         }
         let _guard = self.observation_guard()?;
-        let store = SceneStore::open_for_observation(&self.scene_path(&request.scene)?)?;
-        let loaded = store.read_scene()?;
-        resolve_query(&loaded, &request, &crate::store::catalog_revision())
+        let scene = AuthoredUiScene::read(self, &request.scene)?;
+        scene.resolve(&request, &crate::store::catalog_revision())
     }
 }
 
-fn resolve_query(
-    loaded: &LoadedScene,
-    request: &UiQueryRequest,
-    catalog: &str,
-) -> Result<Value, CliError> {
-    let query = UiLayoutRequest {
-        device: request.device.clone(),
-        viewport: request.viewport,
-        scroll: request.scroll.clone(),
-    };
-    let report = engine_features::resolve_ui_layout(&loaded.model, &query).map_err(|message| {
-        CliError::new("ui_layout_invalid", message, json!({"scene":request.scene}))
-    })?;
-    let input = request
-        .input
-        .as_ref()
-        .map(|sample| engine_features::map_ui_input(&loaded.model, sample))
-        .transpose()
-        .map_err(|message| {
-            CliError::new("ui_input_invalid", message, json!({"scene":request.scene}))
-        })?;
-    // Match Wasm's Value projection: JSON numbers retain the exact f32
-    // value promoted to f64, without mixing in shortest-f32 spellings.
-    let layout = serde_json::to_value(&report).map_err(crate::serialization_error)?;
-    Ok(
-        json!({"path":request.scene,"scope":"authored_ui_without_startup","document_revision":loaded.document_revision,
-            "scene_revision":loaded.model.revision(),"validation_catalog":catalog,
-            "layout":layout,"input":input}),
-    )
+/// One validated document can serve several viewports in an ordered batch.
+struct AuthoredUiScene {
+    model: engine_model::Scene,
+    document_revision: String,
+    scene_revision: OnceCell<String>,
+}
+
+impl AuthoredUiScene {
+    fn read(project: &Project, path: &str) -> Result<Self, CliError> {
+        let LoadedScene {
+            model,
+            document_revision,
+            ..
+        } = SceneStore::open_for_observation(&project.scene_path(path)?)?.read_scene()?;
+        Ok(Self {
+            model,
+            document_revision,
+            scene_revision: OnceCell::new(),
+        })
+    }
+
+    fn resolve(&self, request: &UiQueryRequest, catalog: &str) -> Result<Value, CliError> {
+        let query = UiLayoutRequest {
+            device: request.device.clone(),
+            viewport: request.viewport,
+            scroll: request.scroll.clone(),
+        };
+        let report =
+            engine_features::resolve_ui_layout(&self.model, &query).map_err(|message| {
+                CliError::new("ui_layout_invalid", message, json!({"scene":request.scene}))
+            })?;
+        let input = request
+            .input
+            .as_ref()
+            .map(|sample| engine_features::map_ui_input(&self.model, sample))
+            .transpose()
+            .map_err(|message| {
+                CliError::new("ui_input_invalid", message, json!({"scene":request.scene}))
+            })?;
+        // Match Wasm's Value projection: JSON numbers retain the exact f32
+        // value promoted to f64, without mixing in shortest-f32 spellings.
+        let layout = serde_json::to_value(&report).map_err(crate::serialization_error)?;
+        let mut result = json!({
+            "path": request.scene,
+            "scope": "authored_ui_without_startup",
+            "document_revision": self.document_revision,
+            "scene_revision": self.scene_revision.get_or_init(|| self.model.revision()),
+            "validation_catalog": catalog,
+            "input": input
+        });
+        result["layout"] = layout;
+        Ok(result)
+    }
 }
 
 /// Bounded, ordered observations sharing one project guard and scene admission.
@@ -162,10 +185,9 @@ impl Project {
         for (index, item) in request.queries.iter().enumerate() {
             let loaded = match scenes.entry(item.query.scene.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                    SceneStore::open_for_observation(&self.scene_path(&item.query.scene)?)?
-                        .read_scene()?,
-                ),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(AuthoredUiScene::read(self, &item.query.scene)?)
+                }
             };
             if item
                 .document_revision
@@ -178,7 +200,7 @@ impl Project {
                     json!({"index":index,"scene":item.query.scene,"expected":item.document_revision,"actual":loaded.document_revision}),
                 ));
             }
-            let result = resolve_query(loaded, &item.query, &catalog)?;
+            let result = loaded.resolve(&item.query, &catalog)?;
             response_bytes += serde_json::to_vec(&result)
                 .map_err(crate::serialization_error)?
                 .len()
@@ -192,9 +214,9 @@ impl Project {
             }
             results.push(result);
         }
-        Ok(
-            json!({"scope":"authored_ui_without_startup","validation_catalog":catalog,"results":results}),
-        )
+        let mut batch = json!({"scope":"authored_ui_without_startup","validation_catalog":catalog});
+        batch["results"] = Value::Array(results);
+        Ok(batch)
     }
 
     /// Recheck original document guards after supervised read-only work. Scene

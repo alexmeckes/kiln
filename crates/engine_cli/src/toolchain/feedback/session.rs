@@ -101,8 +101,12 @@ impl Session {
             Some(pin) if pin.sources.inputs.boundary.fallback_reasons.is_empty() => {
                 let (_, manifest) = manifest(project.root())?;
                 pin.sources.same_sdk(&manifest)
-                    && pin.sources.verify().is_ok()
-                    && pin.verify_publication().is_ok()
+                    && super::verify_build_boundary(
+                        pin.publication_id.is_some(),
+                        || pin.sources.verify(),
+                        || pin.verify_publication(),
+                    )
+                    .is_ok()
             }
             _ => false,
         };

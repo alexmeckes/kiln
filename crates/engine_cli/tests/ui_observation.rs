@@ -359,7 +359,16 @@ fn source_observation_never_runs_selected_application_startup() {
     }
     engine_runtime::install_application(application).unwrap();
     let (_dir, project) = fixture();
+    // Omitting an optional parent is valid. Inspecting the file should leave it
+    // absent, even though the typed model serializes a missing parent as null.
+    let (_, mut authored) = source(&project);
+    authored["entities"][PANEL] = json!({"label":"Root", "components":{}});
+    let bytes = serde_json::to_vec_pretty(&authored).unwrap();
+    fs::write(project.root().join(SCENE), &bytes).unwrap();
     let result = project.inspect_source(SCENE).unwrap();
+    assert_eq!(result["scene"], authored);
+    assert_eq!(result["document_revision"], digest(&bytes));
+    assert_eq!(result["registry_validation"]["status"], "passed");
     assert_eq!(result["scope"], "authored_source_without_startup");
     assert!(result.get("runtime_catalog").is_none());
     assert!(result.get("runtime_diagnostic").is_none());

@@ -370,6 +370,10 @@ fn binary_emits_json_for_validation_success_and_failure() {
         .unwrap();
     assert!(success.status.success());
     let result: Value = serde_json::from_slice(&success.stdout).unwrap();
+    assert_eq!(
+        success.stdout,
+        (serde_json::to_string_pretty(&result).unwrap() + "\n").as_bytes()
+    );
     assert_eq!(result["ok"], true);
     assert_eq!(
         result["result"]["document_revision"],
@@ -386,6 +390,23 @@ fn binary_emits_json_for_validation_success_and_failure() {
     let result: Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["code"], "validation_failed");
+}
+
+#[test]
+fn project_worker_writes_a_single_json_line_on_success_and_error() {
+    let project = tempfile::tempdir().unwrap();
+    for (operation, success) in [("build_identity", true), ("inspect", false)] {
+        let output = Process::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["project-operation", "--project"])
+            .arg(project.path())
+            .args(["--operation", operation])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success);
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["ok"], success);
+        assert_eq!(output.stdout, (envelope.to_string() + "\n").as_bytes());
+    }
 }
 
 #[test]

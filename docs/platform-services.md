@@ -1,14 +1,16 @@
-# Platform services (design)
+# Platform services
 
-Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04); not implemented**. Drafted 2026-10-26 and
-frozen the same day by the PS-0 contract review. Nothing in this guide exists in
-the tree yet. [Implementation status](implementation-status.md) stays
-authoritative, and no contract here may be cited as current behavior until its
-package lands with evidence. A separate bridge review checked the
-[SDK bridge](#sdk-bridge) tables against the vendors' documentation on
-2026-10-26; the names it confirmed stand, and the change requests it filed that
-were accepted are applied in place. Companion designs: [big numbers](big-numbers.md)
-(frozen 2026-10-26), [mobile hosts](mobile-hosts.md),
+<a id="platform-services-design"></a>
+
+The v1 design was approved on October 27, 2026. The engine implements the
+[simulation contract and host driver](implementation-status.md#recent-integration-and-design-status),
+a mock provider, and the [agent operations](#agent-discovery) for inspecting a
+game's bindings. Web shipping includes [first-party consent and analytics](web-shipping.md#platform).
+Use the selected game's `platform` catalog to check availability on its target.
+
+The [SDK bridge](#sdk-bridge) describes provider contracts and the vendor API
+names reviewed for v1. For implementation and device evidence, follow the
+[implementation inventory](implementation-status.md), [mobile hosts](mobile-hosts.md),
 [release pipeline](release-pipeline.md) and [device lab](device-lab.md).
 
 Motivating example: a free-to-play portrait idle game needs rewarded ads under
@@ -729,7 +731,7 @@ The mock speaks the same port events as the real providers, so the driver's mapp
 1. Unit tests per module: bounds, malformed and oversize input, stale sessions, illegal outcomes, owner expiry, capacity deferral, entitlement merge, eviction and revision rules ([test registry](#test-registry)).
 2. Exactly-once property harness (`crates/engine_platform_host/tests/exactly_once.rs`, PS-4b) with seeded schedules from the engine RNG interleaving provider callbacks, steps, durable commits (exact and progress writes separately), process kills, rollbacks to the current and previous progress slot, app updates that invalidate the exact slot, redeliveries, out-of-order callbacks, mixed-kind boundaries with a full inbox, seq gaps and journal floors; it checks I3–I6 and replay hashes. 1,000 cases by default, 10,000 per merge on a runner and 100,000 in the PS-10 audit, selected with `ENGINE_PLATFORM_CASES`.
 3. Determinism: twice-run admission, native/Wasm parity on resolved tapes of a generic fixture, the durable section added to `crates/engine_core/examples/verify_progress.mjs`, and BigNum vectors.
-4. No regressions (kernel and progress changes are simulation/checkpoint changes): `cargo test -p engine_core --locked` (including `--test input_contexts --test player_controls --test core_primitives`), `node scripts/check-entity-lifecycle.mjs NEW_DIR --input-contexts` and `--core-primitives`, `node scripts/check-input-contexts-browser.mjs NEW_DIR`, `node crates/engine_core/examples/verify_motion.mjs`, `cargo test -p engine_runtime --test sessions --locked` (with a world-travel case for owned requests), `node crates/engine_core/examples/verify_progress.mjs`, `node scripts/check-progress-storage.mjs`, `node scripts/check-progress-admission.mjs`, `python3 scripts/check-progress-upgrade.py` for both bundled games, `cargo test -p engine_cli --test progress --test cloud_progress --test playtest_scenarios --locked`, `node scripts/check-playtest-host.mjs`, `node scripts/check-entity-lifecycle.mjs NEW_DIR --time-domains` and `node scripts/check-conformance.mjs` byte-identical with no channel registered.
+4. No regressions (kernel and progress changes are simulation/checkpoint changes): `cargo test -p engine_core --locked` (including `--test input_contexts --test player_controls --test core_primitives`), `node scripts/check-entity-lifecycle.mjs NEW_DIR --input-contexts` and `--core-primitives`, `node scripts/check-input-contexts-browser.mjs NEW_DIR`, `node crates/engine_core/examples/verify_motion.mjs`, `cargo test -p engine_runtime --test it --locked -- sessions::` (with a world-travel case for owned requests), `node crates/engine_core/examples/verify_progress.mjs`, `node scripts/check-progress-storage.mjs`, `node scripts/check-progress-admission.mjs`, `python3 scripts/check-progress-upgrade.py` for both bundled games, `cargo test -p engine_cli --test it --locked -- progress:: cloud_progress:: playtest_scenarios::`, `node scripts/check-playtest-host.mjs`, `node scripts/check-entity-lifecycle.mjs NEW_DIR --time-domains` and `node scripts/check-conformance.mjs` byte-identical with no channel registered.
 5. Hosts: native desktop with the mock provider; Simulator and emulator exports with an in-process mock provider plus `scripts/check-mobile-replay.mjs`; a Chromium platform check for the browser port.
 6. Performance: `cargo run -p engine_platform --release --example validator_budget` and an `engine profile` scenario with platform state at full capacity against the 25 µs budget; phone numbers come from the device lab.
 7. Device acceptance (on physical phones, executed by the mobile hosts work): a rewarded test ad grants once and a cancel grants nothing; killing mid-ad and relaunching gives the right count; a sandbox purchase killed before finish grants once and then finishes; restore after reinstall; a scheduled notification opens the app and delivers `notifications.opened`; the consent form appears in the EEA debug geography and the ATT prompt appears; every device report replays bit-exact in Wasm.

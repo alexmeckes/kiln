@@ -1,319 +1,148 @@
 # Agent quickstart
 
-Use this page for the first edit. The [workflow reference](agent-workflows.md)
-contains complete examples and transport details; [implementation status](implementation-status.md)
-records available features and limits. Historical acceptance records describe
-their recorded source and host, not every later build.
-
-| Your task | Start here |
-| --- | --- |
-| Play an existing game without Studio | On macOS: `"$ENGINE" play --project "$PROJECT"`; elsewhere use `--target web --no-open` for a browser URL. Scene-only projects also require `--scene`. |
-| Create a game | [Independent-project setup](../README.md#create-an-independent-game), then this page |
-| Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
-| Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
-
-For new engine code, distinguish [primitives, composition and game policy](architecture.md)
-before choosing a module. Existing domain contracts remain the source of behavior.
-Independent wrappers disable bundled host defaults; see [arena isolation](arena-isolation.md)
-when migrating an older project or parsing old arena scenes.
-
-Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
-before running these command examples.
+For a game edit, identify the application, choose an existing regression scenario,
+then make the change. For an engine change, start with the [contributor instructions](../AGENTS.md)
+and the [code map](code-map.md#where-to-make-a-change). To start a game from scratch,
+use the [independent project template](../README.md#create-an-independent-game).
 
 ## Find the right application
 
-Read the project's instructions and `git status --short` before editing. Preserve
-unrelated work. Set absolute paths, then start with operations that do not compile
-or run game startup:
+Run these commands from the SDK checkout. The example uses Kinetic Workshop.
+For your own game, set `PROJECT` to its absolute directory and use the entry scene
+from its `engine.toml`. Read its project instructions and check `git status --short`
+before editing.
 
 ```sh
-ENGINE=/absolute/engine/target/debug/engine
-PROJECT=/absolute/my-game
+ENGINE="$PWD/target/debug/engine"
+PROJECT="$PWD/examples/workshop-game"
+SCENE=scenes/main.scene.json
+
 "$ENGINE" build-status --project "$PROJECT"
 "$ENGINE" test-suite --project "$PROJECT"
-"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
+"$ENGINE" inspect --source-only --project "$PROJECT" "$SCENE"
 ```
 
-Choose the scene and scenario paths from `engine.toml` and the declared suite;
-`scenes/main.scene.json` is only an example. A stale build blocks operations that
-need the selected registry. Review `invalidation` and `rebuild_plan`, then build
-explicitly when required:
+Build a missing CLI with `cargo build -p engine_cli --locked -j2`. The three
+commands above inspect the project without compiling the game or running startup.
 
-```sh
-"$ENGINE" build --project "$PROJECT" --profile dev
-```
+| Read this result | Use it for |
+| --- | --- |
+| `build-status` → `invalidation`, `rebuild_plan` | See which inputs changed and whether the next operation needs a build. |
+| `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Scenario request paths passed to the CLI resolve from the shell's working directory. |
+| `inspect` → `document_revision`, `validation_catalog`, `registry_validation.status` | Observe authored values and stable entity UUIDs. A stale or missing build returns a source revision with a null catalog. Build and inspect again before preparing a guarded edit; reconsider any source changes. |
 
-For a 3D-only game, [select `physics2d = false`](build-identities.md#omit-2d-physics-from-a-3d-game)
-and remove the 2D dependency from its factory and wrapper manifests before building.
-
-`project`, ordinary `inspect`, `schema`, `scenario` and `test` may build a missing
-or stale application. `build-status`, `test-suite`, `doctor`, source-only `inspect`,
-`discover` and `query` never build; registry-dependent checks require a current
-selected application. Use `build-status` for polling. Legacy `schema` selects a
-custom application only when the current directory itself contains `engine.toml`;
-prefer explicit-project `discover`. See [application selection](agent-workflows.md#find-the-right-application).
-
-Source-only inspection also works before the first build or with a stale selected
-application. In that case it decodes authored scene structure and preserves custom
-component values and prefab references without loading or validating them. The
-response has `validation_catalog:null` and
-`registry_validation:{"status":"not_performed","reason":"build_not_fresh"}`;
-its exact-byte `document_revision` is still an original source observation, but
-the response is not a complete validated guard set for preparation or publication.
-Build explicitly, inspect
-again with the current registry, and reconsider the edit against both observations
-before preparing or publishing. With a current application, source-only inspection
-retains registry validation and reports `registry_validation.status:"passed"`.
-Both forms refuse pending transaction recovery and never run game startup.
+For native feedback you can go straight to the scenario. For registry discovery,
+queries, or publishing a validated edit, get a current paired build with
+`"$ENGINE" build --project "$PROJECT" --profile dev`. Ordinary `inspect`, `project`,
+`scenario` and `test` may build implicitly. For repeated status checks use
+`build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
 
 ## Check feature availability
 
-The SDK inventory and the selected game's registry answer different questions.
-[Implementation status](implementation-status.md) describes available engine
-features; `discover` reports what that game's factory actually installed. Read the
-feature guide for plugin prerequisites, ownership, ordering and limits before wiring
-it. For example, BigNum requires `enable_big_numbers()`, and entity following
-requires `PhysicsNavigationTargetsPlugin` plus an explicit follow command.
+[Implementation status](implementation-status.md) describes the SDK. The game's
+Rust factory selects the plugins and contracts that `discover` can return. For
+example, a game using BigNum must register `enable_big_numbers()`. The following
+request searches the selected registry without running startup:
 
-Component descriptors are not universally JSON Schema. Descriptive field strings
-explain a contract; use the selected operation's schema and validators for request
-validation. A merged design or historical acceptance record does not establish that
-a field exists in the current selected registry.
+```sh
+mkdir -p "$PROJECT/.engine/scratch"
+printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' > "$PROJECT/.engine/scratch/discover.json"
+"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"
+```
 
-| Interface | Use it for | Important distinction |
-| --- | --- | --- |
-| CLI/MCP/HTTP project operations | Persistent scenes, assets, recipes, transactions and guarded publication | `inspect --source-only` observes authored content; it does not inspect a running game's state. |
-| Rust runtime API in the game factory | Register plugins, actions, ordered systems and typed gameplay commands | A Rust function such as `follow_navigation_target` is not automatically a CLI/MCP operation or behavior capability. |
-| Scenarios, feedback and debugger observations | Execute gameplay and inspect state/assertions at declared boundaries | Check `result.passed` and coverage; a returned operation or screenshot is not a gameplay assertion. |
-
-For changing collection prices/labels, use the [presentation update contract](ui-collections.md#collection-buttons-and-live-prices).
-For a cooldown button or animated modal, start with [interactive UI composition](interactive-ui.md).
-These examples show how game-owned policy composes existing systems.
+Use the returned name and `catalog_revision` in an `operation:"get"` request.
+Use `kind:"operation"` for a command's request schema. A component descriptor
+may describe fields in prose. Keep the original revision and cursor when paging.
+Legacy `schema` selects the custom application from its working directory.
+[Discovery requests and response shapes](discovery.md)
 
 ## Discover, edit, check
 
-1. **Discover only the needed contract.** Create `$PROJECT/.engine/scratch/` if
-   needed. Put a request such as
-   `{"operation":"list","kind":"component","search":"sprite"}` in
-   `$PROJECT/.engine/scratch/discover.json`, then run
-   `"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"`.
-   Fetch the exact descriptor with a request such as
-   `{"operation":"get","kind":"component","name":"engine.sprite@1","catalog_revision":"OBSERVED_REVISION"}`,
-   using the name and catalog revision returned by discovery. Use `kind:"operation"`
-   for a command's request schema. Retain the observed catalog identity and page
-   cursors; see [focused discovery](discovery.md) for complete request shapes.
-2. **Observe the destination.** Use source-only inspection for one scene or
-   [query](project-query.md) for a selection across documents. Address entities
-   by stable UUID, not label or ECS index.
-3. **Prepare with the original guards.** Construct the edit request, or use the
-   relevant recipe/asset preparation operation. Preserve the complete consumed
-   read set, including unchanged dependencies. Never substitute a newer revision
-   into an old candidate. Use a [change plan](changes.md) when a candidate must
-   be evaluated before publication.
-4. **Publish, check and retain evidence.** `apply` publishes a single-scene edit;
-   `transact` publishes coordinated document edits. These are mutations, not
-   dry-run preparation commands. For a change plan, evaluate first, then publish
-   its exact tested writes. `ok:true` means the operation returned;
-   assertion-bearing operations also require `result.passed:true`. Retry an
-   uncertain mutation with the same request ID and payload. Reconsider a candidate
-   after a confirmed conflict.
-
-Game rules belong in the game's Rust crate. Author scenes through shared project
-operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outputs.
-
-For human playtesting on macOS, use `"$ENGINE" play --project "$PROJECT"` to
-launch the native desktop window. It uses the manifest entry scene, preserves the selected
-dev preview and builds only the native game for the release profile, without Wasm
-or a release publication; `--profile dev` is a faster build for iteration. Close the
-window to finish.
-For a scene-only project, supply the chosen scene explicitly, for example
-`"$ENGINE" play --project "$PROJECT" --scene examples/physics.scene.json` in this
-SDK checkout. Native convenience launch currently targets macOS; use the existing
-export route for a Windows native package.
-`--target web --no-open` instead serves a standalone browser player and emits its
-URL on stderr as `event:"play_ready"`; Ctrl-C stops serving. It does not watch edits or
-constitute acceptance evidence. See [launch cost, saves and options](../README.md#play-without-the-editor).
+- **Gameplay rule:** edit the game's Rust crate. Register typed state, actions
+  and ordered systems there. Run the scenario below for fast feedback.
+- **Scene or content edit:** inspect the scene or [query across documents](project-query.md).
+  Use stable UUIDs. Prepare against the observed revision, catalog and complete
+  read set, including unchanged dependencies. Publish one scene with `apply` or
+  coordinated edits with `transact`. Both operations write to the project.
+  [Runnable edit and undo example](agent-workflows.md#create-inspect-edit-verify-undo)
+- **Candidate requiring tests before publication:** run the declared suite against
+  the prepared change, then publish the exact tested writes. Retry an uncertain
+  mutation with the same request ID and payload. After a confirmed conflict,
+  inspect the new state and reconsider the edit. [Change plans](changes.md)
 
 ## Choose the smallest useful check
 
-| Question | Command or route | What it establishes |
-| --- | --- | --- |
-| Are source, assets and target prerequisites valid? | `doctor --project "$PROJECT" --target web` | Static diagnostics; no compilation or startup; inspect blocked coverage |
-| Did a gameplay-code edit work? | `feedback --project "$PROJECT" --request CASE.json` | Native dev compilation, assertions and requested save continuation |
-| Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, source inspection, scene apply and UI batches; preserve the returned context |
-| Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
-| Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
-| What does an engine-only scene fixture look like? | [Guarded scene capture](scene-capture.md) | One browser frame with shared player UI and complete native/Wasm state checks; no game manifest, build or export |
-| How do I check each successive scene edit? | [`feedback-session --project ROOT`](native-feedback.md#check-successive-scene-edits) | Send one scenario per edit over stdin and read its assertion and save result |
-| What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
-| Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
-| Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |
+For Workshop's launch rule, run this from the same shell. In another game,
+replace the request with a path from its declared suite.
 
-Prefix commands in the table with `"$ENGINE"`. Request-file paths are relative to
-the invoking shell; use absolute paths when working outside the game directory.
-Choose an existing scenario from the declared suite. A batch contains
-`{"cases":[{"id":"case-name","scenario":SCENARIO_REQUEST}]}`; see the
-[complete batch example](native-feedback.md#check-a-batch-with-one-build).
-For wiring after a Rust edit, follow [native authoring](native-authoring.md).
-Its explicit route leaves the browser publication unchanged; ordinary discovery
-still requires a current paired build.
+```sh
+"$ENGINE" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
+```
 
-When a scene or HUD edit unexpectedly compiles Rust, check for test helpers that
-embed authored JSON. Load that content from disk in tests and inspect the
-[compilation count and edited value](native-feedback.md#keep-scene-and-hud-edits-fast).
+Read `result.passed` for the gameplay outcome. Native feedback checks the requested
+assertions and save continuation and leaves the selected browser build in place.
+For compact output, request `"response":{"mode":"compact","paths":["/tick","/fault"]}`
+and inspect `response.truncated`. Keep full output for exact replay.
 
-Native feedback requires an `engine.toml` game project. For a scene-only fixture,
-use `scenario` for CPU assertions or [scene capture](scene-capture.md) for an
-engine-only visual preview. A manifest requirement is not a reason to create a
-new game merely to inspect a fixture.
-
-Feedback leaves the selected native/Wasm publication unchanged and reports
-`acceptance:false`. Ordinary feedback and iteration are CPU checks; iteration
-reports `full_acceptance:false`. Explicit feedback captures add native GPU image
-evidence for the sampled boundaries, but do not verify browser rendering, audio,
-physical input or packaging. Full verification is target-specific;
-inspect `coverage`, `findings` and `full_acceptance`, not just exit status.
-A batch of explicitly selected cases does not claim complete declared-suite coverage.
-
-For concise scenario output, use
-`"response":{"mode":"compact","paths":["/tick","/fault"]}`.
-Check `response.truncated`; use full output for replay. Set an explicit seed and
-`checkpoint_at` at a meaningful boundary. See [scenario feedback](scenario-feedback.md).
-
-## Keep iteration bounded
-
-Keep one warm private Cargo cache per active game and reuse the SDK cache for
-engine work. Do not share one target between independent games or copy caches
-into evidence. Engine builds default to two Cargo jobs; configure `[build].jobs`
-in `engine.toml` when needed. Before large proofs, check free disk and existing
-artifact sizes; disposable builds require at least 12 GiB free.
-
-| Content | Location |
+| What you need to know | Next operation |
 | --- | --- |
-| Gameplay, reusable helpers, scenes and declared scenarios | Tracked source directories |
-| Temporary request JSON and drafts | `.engine/scratch/` |
-| Project verification reports | `.engine/evidence/NEW_DIRECTORY` |
-| Repository fixture evidence | Ignored `test-results/` |
+| Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web`. Read `findings` and blocked coverage. [Diagnostics](project-doctor.md) |
+| Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
+| Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
+| What does the state look like? | Use [native feedback captures](native-feedback-capture.md) for a manifest game or [scene capture](scene-capture.md) for an engine-only fixture. |
+| Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
+| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite). |
+| Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native window on macOS. Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
+| Is a package ready? | Run full `verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |
 
-Verification requires a fresh output directory. Owned disposable proofs stop their
-children and call `finish_proof` in `finally`, including after failure. Preserve
-source, reports and selected publications; do not tear down an actively developed
-project. See [storage discipline](build-storage.md) and [script prerequisites](../scripts/README.md).
+For iteration, choose a fresh output path on each run:
 
-## Connect through MCP
-
-Launch the engine's stdio server with absolute paths, send `initialize`,
-`notifications/initialized`, then `tools/list`. Discover exact schemas instead of
-assuming a CLI request is an MCP argument. Tools return an `{ok,result}` or
-`{ok:false,error}` envelope in `structuredContent`; stdout is protocol-only.
-See [launch details and tool routing](agent-workflows.md#connect-through-mcp).
-
-## Import, prepare, verify
-
-Import project-local assets with `asset-import`; use **`result.asset_id`**, not
-`id`, in components. Prepare pixel sprites with `sprites` and inspect UI through
-`ui-layout`. For a local top-down player, compose the [character](controllable-character.md),
-[interaction](interaction-recipe.md) and [objective/game-flow](objective-game-flow.md)
-recipes. Discover installation and preserve original scene/catalog guards.
-
-## Repair an existing project
-
-Start with target-aware `doctor`, source-only inspection and focused discovery.
-Read bounded `findings` before full traces; follow `details.stage_report` and
-`causes` for child failures. Empty stderr is not evidence of success. Preserve
-existing tests and input hooks. Check saves while actions are held and restart
-edges are active; native state checks do not establish physical binding behavior.
-See [failure evidence](agent-workflows.md#read-failure-evidence) and the
-[repair trial](agent-repair-evaluation.md).
-
-## Query authored sources before a compound edit
-
-Use [the query example](agent-workflows.md#query-authored-sources-before-a-compound-edit)
-to retain the original observation and complete read guards across a compound edit.
-
-## Test a candidate before publishing
-
-[Change plans](agent-workflows.md#test-a-candidate-before-publishing) pin candidate
-sources and declared regressions; publish the exact evaluated candidate.
-
-## Create, inspect, edit, verify, undo
-
-The [executable transaction example](agent-workflows.md#create-inspect-edit-verify-undo)
-covers revision guards, idempotent retry, receipt recovery and guarded undo.
-
-## Named actions and assertions
-
-Use [named actions and JSON-pointer assertions](agent-workflows.md#named-actions-and-assertions)
-for generic gameplay state. [Device samples](scenario-inputs.md) additionally check
-input-map bindings; logical actions alone do not.
-
-## Compatibility inputs and evidence
-
-The [legacy input format](agent-workflows.md#compatibility-inputs-and-evidence)
-is for bundled compatibility workflows. Prefer named actions for custom games.
-
-## Browser observations
-
-Use [the observation table](agent-workflows.md#browser-observations) to choose
-complete state versus presentation data, and await asynchronous control calls.
-
-## Independent projects and builds
-
-[Build effects and cache admission](agent-workflows.md#independent-projects-and-builds)
-explain profile selection, implicit compilation and optional verified dependency seeding.
+```sh
+"$ENGINE" verify --project "$PROJECT" --mode iteration --output "$PROJECT/.engine/evidence/iteration-01"
+```
 
 ### Read failure evidence
 
-[Structured failure evidence](agent-workflows.md#read-failure-evidence) distinguishes
-source conflicts, compiler diagnostics, failed assertions and infrastructure errors.
+For `verify`, start with the failed stage and its first finding. For a single
+`feedback` request, read `result.scenario.assertions[]` for failed
+rows with `path`, `expected` and `actual`. Also check `result.scenario.fault`
+and any requested save continuation.
+For nested failures, follow `details.stage_report` and its causes.
+After editing, run the focused command in the finding's `remediation.reruns` when
+present. Rerun iteration verification to check the full suite and parity.
+[Verifier reports](game-verification.md) · [Other failure types](agent-workflows.md#read-failure-evidence)
 
-## Reusable content
+## Keep iteration bounded
 
-The [content reference](agent-workflows.md#reusable-content) covers characters,
-prefabs, tiles, audio and saved state. The [timed gate example](timed-gate-trial.md)
-shows a small complete Rust composition with timers, cancellation and guarded edits.
+Keep game code, scenes, scenarios and reusable helpers in tracked source. Put
+draft requests in `.engine/scratch/`, project reports in `.engine/evidence/` and
+repository fixture evidence in ignored `test-results/`. Use one private Cargo
+cache per game. Project builds default to two jobs. Disposable builds require
+at least 12 GiB free. For a 3D-only game, [solver selection](build-identities.md#omit-2d-physics-from-a-3d-game)
+covers the manifest, wrapper dependencies and checkpoint identity.
 
-## Consistent player controls
+If a scene edit recompiles Rust, check whether a test embeds the authored JSON.
+[Scene and HUD iteration](native-feedback.md#keep-scene-and-hud-edits-fast) ·
+[Storage and cleanup](build-storage.md)
 
-Use the [shared pause/resume/save flow](player-controls.md). Exact checkpoint
-restoration preserves input-edge history; it does not rerun startup. Cross-version
-progress uses explicit [progress migrations](progress-saves.md).
+## Task references
 
-## Platform services
-
-`engine platform --project . --request request.json` (MCP `engine_platform`, `POST /api/platform`) is the agent
-surface of [platform services](platform-services.md#agent-discovery). Actions: `catalog` (contract, manifest, bindings
-validated per target, provider support, packaging requirements, one example per action), `schema` (one contract schema
-in 64 KiB pages), `inspect`, `validate_event`, `bindings_template`, `journal` and `simulate` (mock device faults, in
-memory). It needs a fresh build of a project that installs `engine_platform`; otherwise `platform_unregistered`.
-
-## Verify the intended player
-
-Follow [target-aware verification](game-verification.md#target-selection) for
-prerequisites and actual device coverage. Run web and macOS acceptance separately.
-
-## Repair a reported playtest
-
-[Promote a recording to a regression](playtest-recording.md) against its original
-compatible build, then repair it. Never force an old checkpoint onto changed code.
-
-## Reliable iteration and bug evidence
-
-The [evidence reference](agent-workflows.md#reliable-iteration-and-bug-evidence)
-covers outcome interpretation, source identities, capture, seeds and diagnostics.
-Keep full save/source guards intact when reproducing a failure.
-
-## Select only the needed feature systems
-
-For a UI-focused game, use `UiPlugin` and optionally `InputPlugin` in its Rust
-factory. They share the full bundle’s contracts without installing unrelated
-feature systems. Register logical actions and game resources explicitly. See
-[focused composition](feature-bundles.md) for type-only authoring, duplicate
-selection errors, save compatibility and the repeatable native/Wasm check.
-For animated UI, add `PropertyTargetsPlugin` then `TweenPlugin`; declare
-`engine.ui_motion@1` on an element to tween `ui.offset`. Time domains and ownership
-scopes remain explicit selections. Full sequence playback and rigs are not needed.
-
-Add `AudioPlugin` for source transport, cue mixing and music; use the same public
-audio controls and host asset validation. Physics is required only for explicitly
-configured physical occlusion. See [focused audio](feature-bundles.md#add-sound-without-the-full-bundle).
+| Task | Guide |
+| --- | --- |
+| <a id="connect-through-mcp"></a>Connect an MCP client | [Startup sequence and tool schemas](agent-workflows.md#connect-through-mcp) |
+| <a id="import-prepare-verify"></a>Import assets and wire a playable character | [Asset pipeline](asset-pipeline.md) (`result.asset_id`), [character](controllable-character.md), [interaction](interaction-recipe.md), [objectives](objective-game-flow.md) |
+| <a id="repair-an-existing-project"></a>Repair an existing project | [Target diagnostics](project-doctor.md) and [verification findings](game-verification.md) |
+| <a id="query-authored-sources-before-a-compound-edit"></a>Find entities or asset consumers | [Guarded project queries](project-query.md) |
+| <a id="test-a-candidate-before-publishing"></a>Evaluate a candidate | [Declared regression suites and guarded publication](changes.md) |
+| <a id="create-inspect-edit-verify-undo"></a>Create, edit and undo | [Executable transaction walkthrough](agent-workflows.md#create-inspect-edit-verify-undo) |
+| <a id="named-actions-and-assertions"></a>Write an input regression | [Actions and assertions](agent-workflows.md#named-actions-and-assertions), [device samples](scenario-inputs.md) |
+| <a id="compatibility-inputs-and-evidence"></a>Work with the bundled arena | [Compatibility inputs](agent-workflows.md#compatibility-inputs-and-evidence), [arena isolation](arena-isolation.md) |
+| <a id="browser-observations"></a>Inspect a browser game | [Runtime state and sampled presentation](agent-workflows.md#browser-observations) |
+| <a id="independent-projects-and-builds"></a>Select or build an application | [Build profiles, implicit builds and cache reuse](agent-workflows.md#independent-projects-and-builds) |
+| <a id="reusable-content"></a>Compose reusable content | [Prefabs, characters and tiles](agent-workflows.md#reusable-content), [timed switch and gate](timed-gate-trial.md) |
+| <a id="consistent-player-controls"></a>Wire pause, resume and saves | [Player controls](player-controls.md), [cross-version progress](progress-saves.md) |
+| <a id="platform-services"></a>Inspect a platform integration | [Platform catalog, bindings and mock simulation](platform-services.md#agent-discovery) |
+| <a id="verify-the-intended-player"></a>Verify a shipping target | [Web and native macOS acceptance](game-verification.md#target-selection) |
+| <a id="repair-a-reported-playtest"></a>Reproduce a reported bug | [Playtest recording and promotion](playtest-recording.md) |
+| <a id="reliable-iteration-and-bug-evidence"></a>Collect evidence for a handoff | [Identities, captures and seeds](agent-workflows.md#reliable-iteration-and-bug-evidence) |
+| <a id="select-only-the-needed-feature-systems"></a>Choose a smaller plugin set | [UI, input, property targets, tweens and audio](feature-bundles.md) |

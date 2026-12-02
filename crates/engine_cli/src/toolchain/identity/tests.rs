@@ -121,6 +121,55 @@ fn previous(inputs: &BuildInputs) -> Value {
 }
 
 #[test]
+fn reload_polls_match_fresh_status_across_source_content_and_publication_edits() {
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    let manifest = toml::to_string(&fixture.manifest()).unwrap();
+    fixture.project("engine.toml", &manifest);
+    fixture.project("scenes/main.scene.json", "{}");
+    fixture.project("scene.json", "{}");
+    let polls = super::super::ReloadStatus::default();
+    let poll = || {
+        let result = polls.poll(root).unwrap();
+        assert_eq!(result, super::super::reload_status(root).unwrap());
+        result
+    };
+
+    let initial = poll();
+    assert_eq!(initial, poll());
+    fixture.project("scenes/main.scene.json", "{ }");
+    let authored = poll();
+    assert_ne!(authored["content_revision"], initial["content_revision"]);
+    assert_eq!(
+        authored["current_source_hash"],
+        initial["current_source_hash"]
+    );
+
+    fixture.project("game/src/lib.rs", "pub fn move_() {}");
+    let edited = poll();
+    for profile in ["dev", "release"] {
+        assert_ne!(
+            edited["retained_profiles"][profile]["current_source_hash"],
+            initial["retained_profiles"][profile]["current_source_hash"]
+        );
+    }
+    fixture.project(
+        ".engine/build-status-release.json",
+        r#"{"profile":"release","status":"failed"}"#,
+    );
+    assert_eq!(poll()["retained_profiles"]["release"]["status"], "failed");
+    fixture.project("engine.toml", "[[");
+    assert_eq!(polls.poll(root).unwrap_err().code, "invalid_manifest");
+    fixture.project("engine.toml", &manifest);
+    fixture.project("game/src/lib.rs", "pub fn game() {}");
+    assert_eq!(
+        poll()["current_source_hash"],
+        initial["current_source_hash"]
+    );
+    assert!(!root.join(".engine/target").exists());
+}
+
+#[test]
 fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
     let fixture = Fixture::new();
     let before = fixture.observe();
@@ -410,6 +459,108 @@ fn host_driver_edits_reach_native_and_wasm_but_not_simulation_unless_a_game_link
 }
 
 #[test]
+fn desktop_consumers_only_promote_cli_sources_they_actually_use() {
+    let fixture = Fixture::new();
+    fixture.engine(
+        "crates/engine_android/Cargo.toml",
+        "[package]\nname='engine_android'\nversion='0.1.0'\n[dependencies]\nengine_desktop={path='../engine_desktop'}",
+    );
+    let original = fixture.observe();
+    fixture.engine(
+        "crates/engine_cli/src/lib.rs",
+        "pub fn inspect_updated() {}",
+    );
+    let edited = fixture.observe();
+    assert_eq!(edited.identities.simulation, original.identities.simulation);
+    assert_eq!(edited.identities.wasm, original.identities.wasm);
+    assert_ne!(edited.identities.authoring, original.identities.authoring);
+    assert_ne!(edited.identities.native, original.identities.native);
+    assert_ne!(edited.source_hash, original.source_hash);
+
+    fixture.engine(
+        "crates/engine_desktop/src/lib.rs",
+        "pub fn shell_updated() {}",
+    );
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        edited.identities.simulation
+    );
+
+    // A cross-crate module can compile sibling files without any Cargo edge.
+    fixture.engine("crates/engine_cli/src/shared.rs", "mod nested;");
+    fixture.engine("crates/engine_cli/src/nested.rs", "pub fn first() {}");
+    fixture.engine(
+        "crates/engine_desktop/src/lib.rs",
+        r#"include!("../../engine_cli/src/shared.rs");"#,
+    );
+    let included = fixture.observe();
+    fixture.engine("crates/engine_cli/src/nested.rs", "pub fn updated() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        included.identities.simulation
+    );
+
+    fixture.engine("crates/engine_desktop/src/lib.rs", "pub fn shell() {}");
+    // If desktop itself begins depending on the CLI, promote the entire crate.
+    fixture.engine(
+        "crates/engine_desktop/Cargo.toml",
+        "[package]\nname='engine_desktop'\nversion='0.1.0'\n[dependencies]\ntools={package='engine_cli',path='../engine_cli'}",
+    );
+    let linked = fixture.observe();
+    fixture.engine("crates/engine_cli/src/lib.rs", "pub fn inspect_again() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        linked.identities.simulation
+    );
+}
+
+#[test]
+fn cargo_targets_and_conditional_modules_cannot_hide_cli_sources() {
+    assert_eq!(
+        rust_includes(
+            r#"#[cfg_attr(path="predicate", helper(path="other"), cfg_attr(unix, path="child.rs"))] mod child;"#
+        ),
+        vec![Some("child.rs".into())]
+    );
+    let fixture = Fixture::new();
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn original() {}");
+    fixture.engine("crates/engine_core/src/lib.rs",
+        r#"#[cfg_attr(all(unix, not(test)), path = "../../engine_cli/src/other.rs")] mod selected;"#);
+    let conditional = fixture.observe();
+    assert!(
+        conditional
+            .boundary
+            .fallback_reasons
+            .iter()
+            .any(|reason| reason.starts_with("cross_crate_authoring_include:"))
+    );
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn updated() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        conditional.identities.simulation
+    );
+
+    fixture.engine("crates/engine_core/src/lib.rs", "pub fn core() {}");
+    fixture.engine(
+        "crates/engine_core/Cargo.toml",
+        "[package]\nname='engine_core'\nversion='0.1.0'\n[lib]\npath='../engine_cli/src/other.rs'",
+    );
+    let external = fixture.observe();
+    assert!(
+        external
+            .boundary
+            .fallback_reasons
+            .iter()
+            .any(|reason| reason.starts_with("external_cargo_target:"))
+    );
+    fixture.engine("crates/engine_cli/src/other.rs", "pub fn final_edit() {}");
+    assert_ne!(
+        fixture.observe().identities.simulation,
+        external.identities.simulation
+    );
+}
+
+#[test]
 fn common_alias_target_and_workspace_edges_promote_the_render_boundary() {
     let fixture = Fixture::new();
     fixture.engine("crates/engine_core/Cargo.toml", "[package]\nname='engine_core'\nversion='0.1.0'\n[target.'cfg(windows)'.dev-dependencies]\nview.workspace=true\n");
@@ -591,10 +742,15 @@ fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
     )
     .unwrap();
     let mut actual = BTreeMap::new();
-    let mut inspected = BTreeSet::new();
+    let mut inspected = inventory::DirectiveIndex::new();
     inventory::sdk_crates(&fixture.sdk, &directory, &mut actual, Some(&mut inspected)).unwrap();
     assert_eq!(actual, expected);
-    assert_eq!(inspected, plain_rust);
+    let absent = inspected
+        .iter()
+        .filter(|(_, hints)| matches!(hints, inventory::Directives::Absent))
+        .map(|(hash, _)| hash.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(absent, plain_rust);
     let observation = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
     observation.verify().unwrap();
     fixture.engine(
@@ -611,6 +767,82 @@ fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
         .set_len(MAX_SOURCE_BYTES + 1)
         .unwrap();
     assert_eq!(observation.verify().unwrap_err().code, "size_limit");
+}
+
+#[test]
+fn indexed_includes_use_the_consumers_directory_and_recheck_source_content() {
+    let fixture = Fixture::new();
+    let original = r#"include_bytes!("old.data");"#;
+    for group in ["first", "second"] {
+        let dir = format!("crates/engine_core/src/{group}");
+        fixture.engine(&format!("{dir}/module.rs"), original);
+        fixture.engine(&format!("{dir}/old.data"), group);
+    }
+    let many = original.repeat(9);
+    fixture.engine("crates/engine_core/src/second/many.rs", &many);
+    let (root, sdk) = observation_roots(&fixture.root, &fixture.manifest()).unwrap();
+    let mut index = inventory::DirectiveIndex::new();
+    let inventory = source_inventory(&root, &sdk, Some(&mut index)).unwrap();
+    assert!(matches!(
+        index.get(&digest(original.as_bytes())),
+        Some(inventory::Directives::Parsed(_))
+    ));
+    assert!(!index.contains_key(&digest(many.as_bytes())));
+
+    let resolve = |hints: &inventory::DirectiveIndex, resolution: &mut Resolution<'_>| {
+        let mut files = inventory.clone();
+        let mut domains = files.keys().map(|key| (key.clone(), domain(key))).collect();
+        let mut boundary = BoundaryEvidence::default();
+        include_closure(
+            &root,
+            &sdk,
+            &mut files,
+            &mut domains,
+            &mut boundary,
+            hints,
+            resolution,
+        )?;
+        Ok::<_, CliError>((files, domains, serde_json::to_value(boundary).unwrap()))
+    };
+    let expected = resolve(&Default::default(), &mut Resolution::default()).unwrap();
+    assert_eq!(
+        resolve(&index, &mut Resolution::default()).unwrap(),
+        expected
+    );
+    for group in ["first", "second"] {
+        assert_eq!(
+            expected.0[&format!("sdk/crates/engine_core/src/{group}/old.data")],
+            digest(group.as_bytes())
+        );
+    }
+    fixture.engine(
+        "crates/engine_core/src/first/module.rs",
+        r#"include_bytes!("new.data");"#,
+    );
+    fixture.engine("crates/engine_core/src/first/new.data", "replacement");
+    let changed = resolve(&index, &mut Resolution::default()).unwrap();
+    assert_eq!(
+        changed,
+        resolve(&Default::default(), &mut Resolution::default()).unwrap()
+    );
+    assert_eq!(
+        changed.0["sdk/crates/engine_core/src/first/new.data"],
+        digest(b"replacement")
+    );
+    assert!(
+        !changed
+            .0
+            .contains_key("sdk/crates/engine_core/src/first/old.data")
+    );
+    let mut paths = recheck::DependencyPaths::default();
+    let error = resolve(
+        &index,
+        &mut Resolution {
+            plan: Some(&mut paths),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "build_inputs_changed");
 }
 
 #[test]
@@ -702,7 +934,31 @@ fn include_windows_preserve_overlaps_literals_and_conservative_fallbacks() {
 }
 
 #[test]
+fn include_prefilter_skips_ordinary_names_and_preserves_macro_tokens() {
+    assert!(!may_have_rust_include(
+        "fn include_runtime() { let included_assets = include_str_count + include_bytes_loaded; }"
+    ));
+    for source in [
+        r#"include !("data.bin")"#,
+        "include_bytes // comment\n !(\"data.bin\")",
+        r#"include_str /* outer /* nested */ */ !("data.bin")"#,
+        r#"r#include_str!'x'("data.bin")"#,
+        r#"include_bytes'é' !("data.bin")"#,
+        r#"tokens!(cfg_attr(feature = "included", path = "data.bin"))"#,
+    ] {
+        assert_eq!(
+            rust_includes(source),
+            vec![Some("data.bin".into())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
+    assert!(!may_have_rust_include(
+        "#[cfg_attr(feature = \"serde\", derive(Serialize))] fn include_runtime(path: &Path) {}"
+    ));
     for source in [
         "# [ path = \"child.rs\"] mod child;",
         "#/*outer /*nested*/ */[path=\"child.rs\"] mod child;",
@@ -711,6 +967,8 @@ fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
         // in text that the Rust compiler itself would not admit as an attribute.
         "#'x'[path=\"child.rs\"]",
         "#['é'path=\"child.rs\"]",
+        "#[cfg_attr(unix, path /* gap */ = \"child.rs\")]",
+        "#[cfg_attr(unix, path 'é' = \"child.rs\")]",
     ] {
         assert_eq!(
             rust_includes(source),
@@ -1055,12 +1313,22 @@ fn source_observation_benchmark() {
     ))
     .unwrap();
     let mut samples = Vec::new();
+    let mut profile_samples = Vec::new();
     let mut expected = None;
+    let mut expected_release = None;
     for _ in 0..6 {
         let started = std::time::Instant::now();
         let sources = observe_sources(&root, &manifest).unwrap();
         let seconds = started.elapsed().as_secs_f64();
+        let profiles_started = std::time::Instant::now();
         let inputs = sources.for_profile(BuildProfile::Dev);
+        let release = sources.for_profile(BuildProfile::Release);
+        profile_samples.push(profiles_started.elapsed().as_secs_f64());
+        let release_identity = hash(previous(&release));
+        assert_eq!(
+            expected_release.get_or_insert(release_identity.clone()),
+            &release_identity
+        );
         let identity = hash(serde_json::to_value(&inputs).unwrap());
         if let Some(expected) = &expected {
             assert_eq!(&identity, expected);
@@ -1081,7 +1349,8 @@ fn source_observation_benchmark() {
     }
     println!(
         "{}",
-        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks})
+        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks,
+            "release_digest":expected_release,"both_profiles_seconds":profile_samples})
     );
 }
 
