@@ -640,6 +640,15 @@ for (const tamper of [
   tamper(changed);
   assert.throws(() => replayCase(UiSimulation, '{}', uiRequest, changed, () => {}));
 }
+// Formatting may change across a read-only query. Compare full JSON values
+// when the serialized snapshots differ, and still reject real mutations below.
+class ReformattedUi extends UiSimulation {
+  state_json() {
+    const json = super.state_json();
+    return this.queries.length % 2 ? json + '\n' : json;
+  }
+}
+assert(replayCase(ReformattedUi, '{}', uiRequest, uiNative, () => {}).passed);
 class MutatingUi extends UiSimulation {
   ui_layout(json) {
     const result = super.ui_layout(json);

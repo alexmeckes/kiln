@@ -6,6 +6,7 @@ import { resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { loadNativeEvidence } from './native-verification-evidence.mjs';
 import { planReplayBatches } from './replay-batches.mjs';
 
@@ -75,6 +76,9 @@ export function mismatch(a, b, path = '') {
   return null;
 }
 export function same(expected, actual, label, retain = () => {}) {
+  // On matching JSON there is no diagnostic pointer to construct. Keep the
+  // ordered diff for failures and for JSON-equivalent values such as -0 and 0.
+  if (isDeepStrictEqual(expected, actual)) return;
   const path = mismatch(expected, actual);
   if (path !== null) {
     retain(label + '-expected', expected);
@@ -252,7 +256,8 @@ function uiEvidence(request, native, retain) {
   return observations;
 }
 function observeUi(simulation, observation, expected, session, label, retain) {
-  const before = state(simulation);
+  const beforeJson = simulation.state_json();
+  const before = JSON.parse(beforeJson);
   assert.equal(expected.tick, session ? before.active.tick : before.tick, `${label}: UI tick`);
   const query = JSON.stringify({
     viewport: observation.viewport,
@@ -261,7 +266,9 @@ function observeUi(simulation, observation, expected, session, label, retain) {
   let first;
   for (let repeat = 0; repeat < 2; repeat++) {
     const layout = JSON.parse(simulation.ui_layout(query));
-    same(before, state(simulation), `${label}-read-only-${repeat}`, retain);
+    const afterJson = simulation.state_json();
+    if (beforeJson !== afterJson)
+      same(before, JSON.parse(afterJson), `${label}-read-only-${repeat}`, retain);
     same(expected.layout, layout, `${label}-layout-${repeat}`, retain);
     if (repeat === 0) first = layout;
     else same(first, layout, `${label}-repeat`, retain);
@@ -330,8 +337,9 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
         retain('wasm-save', JSON.parse(saved));
         restored.push(simulation.saved_candidate(saved));
         restored.push(simulation.saved_candidate(JSON.stringify(native.continuation.save)));
+        const checkpointState = state(simulation);
         for (const [i, candidate] of restored.entries())
-          same(state(simulation), state(candidate), `restore-${i}-frame-${frame}`, retain);
+          same(checkpointState, state(candidate), `restore-${i}-frame-${frame}`, retain);
       }
       for (const [index, observation] of observations.entries()) {
         if (observation.at !== frame) continue;

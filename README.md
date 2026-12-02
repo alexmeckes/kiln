@@ -305,14 +305,21 @@ engine systems:
 
 ## Fast feedback
 
-Choose a declared scenario and check a gameplay edit without rebuilding Wasm:
+From the SDK checkout, set `PROJECT` to your game. List its declared scenarios
+and pick the one that exercises the reported behavior. For example, to check a
+Workshop launch:
 
 ```sh
-target/debug/engine feedback --project ../my-game \
-  --request ../my-game/tests/advance.scenario.json
+PROJECT="$PWD/examples/workshop-game"
+target/debug/engine test-suite --project "$PROJECT"
+target/debug/engine feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
 ```
 
-The scenario path is an example; use your project's declared test. Native feedback
+Read `result.passed` for the verdict. On failure, read `result.scenario.assertions[]`
+where `passed` is false for the JSON pointer, expected value and actual value.
+An `ok:false` response has the cause in `error`. After editing, rerun the same
+request and use [iteration verification](docs/game-verification.md) for the
+whole suite, exact native/Wasm state and save continuation. Native feedback
 checks assertions and requested save continuation, leaves the selected paired
 build unchanged and reports `acceptance:false`. Add `--batch` with a
 [named batch request](docs/native-feedback.md#check-a-batch-with-one-build) to share
