@@ -17,6 +17,13 @@ the actual game, to desktop code consumed by mobile, and to CLI code after
 adding it as a game dependency each changed the simulation identity.
 See the [build identity contract](build-identities.md) for the upgrade boundary.
 
+Tightening the Rust include scan brought warm Workshop `build-status` from
+**223 to 204 ms** across eleven paired observations on identical sources.
+The source observation itself fell from **192 to 172 ms**. Ordinary identifiers
+such as `include_runtime` can skip tokenization. Literal macros, conditional
+module paths and ambiguous syntax still go through the dependency scanner.
+Both implementations returned identical build status and input digests.
+
 ## Native authoring after compiler-cache cleanup
 
 With Workshop's dev publication intact and its compiler cache absent, discovering

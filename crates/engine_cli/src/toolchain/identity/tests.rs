@@ -853,6 +853,27 @@ fn include_windows_preserve_overlaps_literals_and_conservative_fallbacks() {
 }
 
 #[test]
+fn include_prefilter_skips_ordinary_names_and_preserves_macro_tokens() {
+    assert!(!may_have_rust_include(
+        "fn include_runtime() { let included_assets = include_str_count + include_bytes_loaded; }"
+    ));
+    for source in [
+        r#"include !("data.bin")"#,
+        "include_bytes // comment\n !(\"data.bin\")",
+        r#"include_str /* outer /* nested */ */ !("data.bin")"#,
+        r#"r#include_str!'x'("data.bin")"#,
+        r#"include_bytes'é' !("data.bin")"#,
+        r#"tokens!(cfg_attr(feature = "included", path = "data.bin"))"#,
+    ] {
+        assert_eq!(
+            rust_includes(source),
+            vec![Some("data.bin".into())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
     for source in [
         "# [ path = \"child.rs\"] mod child;",

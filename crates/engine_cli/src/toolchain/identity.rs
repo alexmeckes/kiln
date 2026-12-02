@@ -1115,7 +1115,21 @@ fn conditional_module_paths(tokens: &[Token<'_>], output: &mut Vec<Option<String
 /// entire file. Comments and character literals can disappear in the lexer, so
 /// encountering either near an attribute deliberately falls back to full parsing.
 fn may_have_rust_include(source: &str) -> bool {
-    if source.contains("include") {
+    // Names such as include_runtime and included_assets are ordinary identifiers.
+    // For a macro, the lexer must reach a bang after the complete name. Fall
+    // back to lexing when a comment or character literal could disappear.
+    if source.contains("cfg_attr") && source.contains("path") && source.contains("include") {
+        // Attribute tokens can also appear inside a macro input.
+        return true;
+    }
+    if source.match_indices("include").any(|(index, name)| {
+        let suffix = &source[index + name.len()..];
+        let suffix = suffix
+            .strip_prefix("_bytes")
+            .or_else(|| suffix.strip_prefix("_str"))
+            .unwrap_or(suffix);
+        trim(suffix).starts_with(['!', '/', '\''])
+    }) {
         return true;
     }
     if !source.contains("path") {
