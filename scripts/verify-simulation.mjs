@@ -12,6 +12,49 @@ import { planReplayBatches } from './replay-batches.mjs';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));
 const state = (simulation) => JSON.parse(simulation.state_json());
+export const MAX_COMMAND_BYTES = 256 * 1024 * 1024;
+const CRASH_SIGNALS = new Set([
+  'SIGSEGV',
+  'SIGBUS',
+  'SIGABRT',
+  'SIGILL',
+  'SIGFPE',
+  'SIGTRAP',
+  'SIGSYS',
+]);
+
+// Node sets `error` only for failures it caused or observed, so a signal with no `error` was not
+// sent by the verifier. A crash signal is the child's own; any other signal came from outside.
+export function commandFailure(result, { label, name, timeout, maxBuffer }) {
+  if (!result.error && result.status === 0) return null;
+  const status = result.status ?? null;
+  const signal = result.signal ?? null;
+  const error = result.error?.code ?? null;
+  const head = `${label} command failed; inspect ${name}.json`;
+  let cause;
+  let detail;
+  if (error === 'ETIMEDOUT') {
+    cause = 'verifier_timeout';
+    detail = `: exceeded the verifier's ${timeout} ms timeout (wall clock, host sleep included); killed with ${signal}`;
+  } else if (error === 'ENOBUFS') {
+    cause = 'verifier_output_limit';
+    detail = `: wrote more than ${maxBuffer} bytes to stdout; killed with ${signal}`;
+  } else if (result.error) {
+    cause = 'spawn_error';
+    detail = `: could not run: ${String(result.error)}`;
+  } else if (signal && CRASH_SIGNALS.has(signal)) {
+    cause = 'crash_signal';
+    detail = `: crashed with ${signal} (the verifier did not send it; check ${name}.stderr.log and DiagnosticReports)`;
+  } else if (signal) {
+    cause = 'external_signal';
+    detail = `: terminated by ${signal} from outside the verifier (no verifier timeout or output limit was reached)`;
+  } else {
+    cause = 'exit_status';
+    detail = `: exited with status ${status}`;
+  }
+  return { cause, status, signal, error, message: head + detail };
+}
+
 export function mismatch(a, b, path = '') {
   if (a === b) return null; // Includes JSON's equivalent numeric spellings and signed zero.
   if (
@@ -489,12 +532,25 @@ async function main() {
             cwd: project,
             encoding: 'utf8',
             timeout,
-            maxBuffer: 256 * 1024 * 1024,
+            maxBuffer: MAX_COMMAND_BYTES,
           });
           writeFileSync(join(output, name + '.json'), result.stdout ?? '');
           writeFileSync(join(output, name + '.stderr.log'), result.stderr ?? '');
-          assert(!result.error, String(result.error));
-          assert.equal(result.status, 0, `Native command failed; inspect ${name}.json`);
+          const failure = commandFailure(result, {
+            label: 'Native',
+            name,
+            timeout,
+            maxBuffer: MAX_COMMAND_BYTES,
+          });
+          if (failure) {
+            const { message, ...exit } = failure;
+            row.native_exit = {
+              command: name,
+              ...exit,
+              stdout_bytes: Buffer.byteLength(result.stdout ?? ''),
+            };
+            throw new Error(message);
+          }
           const value = JSON.parse(result.stdout);
           assert.equal(value.ok, true, JSON.stringify(value.error));
           return value.result;
