@@ -83,7 +83,7 @@ fn protocol(error: impl std::fmt::Display) -> CliError {
 
 #[derive(Default)]
 struct Session {
-    artifact: Option<native_build::NativeArtifact>,
+    artifact: Option<(native_build::NativeArtifact, native_build::NativeUse)>,
     resident: Resident,
 }
 
@@ -92,13 +92,19 @@ impl Session {
         validate_validation(request.validation, [&request.scenario])?;
         validate_timeout(request.timeout_ms)?;
         crate::scenario::validate_request(&request.scenario)?;
-        if !request.captures.is_empty() {
-            return Err(protocol("Use engine feedback --captures for GPU captures"));
-        }
+        super::capture::validate(&request.captures, request.scenario.ticks)?;
+        let purpose = if request.captures.is_empty() {
+            native_build::NativeUse::Feedback
+        } else {
+            native_build::NativeUse::Capture
+        };
         let started = Instant::now();
         let guard = guard_build_selection(project.root())?;
         let current = match &self.artifact {
-            Some(pin) if pin.sources.inputs.boundary.fallback_reasons.is_empty() => {
+            Some((pin, admitted))
+                if (purpose == native_build::NativeUse::Feedback || *admitted == purpose)
+                    && pin.sources.inputs.boundary.fallback_reasons.is_empty() =>
+            {
                 let (_, manifest) = manifest(project.root())?;
                 pin.sources.same_sdk(&manifest)
                     && super::verify_build_boundary(
@@ -112,25 +118,20 @@ impl Session {
         };
         // A pre-admission change goes through normal Cargo resolution. An error
         // after callbacks start must never cause a transparent second execution.
-        let (_guard, artifact) = if current {
-            let mut pin = self.artifact.take().expect("verified build");
+        let (_guard, artifact, admitted) = if current {
+            let (mut pin, admitted) = self.artifact.take().expect("verified build");
             pin.resolution_ms = 0.;
             pin.native_ms = 0.;
             pin.integrity_ms = started.elapsed().as_secs_f64() * 1000.;
             pin.cargo_output = Value::Null;
             pin.build_cache_seed =
                 json!({"status":"not_needed","reason":"verified_session_reused"});
-            (guard, pin)
+            (guard, pin, admitted)
         } else {
             self.artifact = None;
             self.resident = Resident::default();
-            let build = native_build::prepare_with_guard(
-                project,
-                None,
-                guard,
-                native_build::NativeUse::Feedback,
-            )?;
-            (build._selection, build.artifact)
+            let build = native_build::prepare_with_guard(project, None, guard, purpose)?;
+            (build._selection, build.artifact, purpose)
         };
         let result = execute_build(
             &artifact,
@@ -140,7 +141,7 @@ impl Session {
             }],
             ExecutionOptions {
                 batch: false,
-                captures: Vec::new(),
+                captures: request.captures,
                 timeout_ms: request.timeout_ms,
                 validation: request.validation,
             },
@@ -153,7 +154,7 @@ impl Session {
                 if current {
                     result["build_route"] = json!("reused");
                 }
-                self.artifact = Some(artifact);
+                self.artifact = Some((artifact, admitted));
                 Ok(result)
             }
             Err(error) => {

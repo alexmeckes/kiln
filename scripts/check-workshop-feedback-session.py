@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compare sequential scene edits through a feedback session and the one-shot command."""
+"""Compare scene edits or rendered HUD edits through a feedback session and one-shot commands."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,8 +32,11 @@ def client(engine, project, env, stderr):
 
     reader = ThreadPoolExecutor(max_workers=1)
 
-    def request(scenario, timeout=120000):
-        message = json.dumps({'scenario': scenario, 'timeout_ms': timeout}).encode() + b'\n'
+    def request(scenario, timeout=120000, captures=None):
+        payload = {'scenario': scenario, 'timeout_ms': timeout}
+        if captures is not None:
+            payload['captures'] = captures
+        message = json.dumps(payload).encode() + b'\n'
         child.stdin.write(message)
         child.stdin.flush()
         line = reader.submit(child.stdout.readline, 128 * 1024 * 1024 + 1024).result(timeout=5400)
@@ -90,6 +94,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--owned-project', type=Path)
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
+    parser.add_argument('--hud', action='store_true', help='Compare 12 edited HUD PNGs, including CPU/capture switching')
     parser.add_argument('--check-invalidation', action='store_true')
     parser.add_argument('--keep-build-cache', action='store_true',
                         help='Retain the private Cargo cache for an immediate follow-up')
@@ -120,6 +125,18 @@ def main():
     engine = args.engine.resolve()
     report = {'passed': False, 'pairs': []}
 
+    kind = 'hud' if args.hud else 'scene'
+
+    def capture_request(png):
+        return [{'at': 1, 'width': 801, 'height': 450, 'output': str(png)}]
+
+    def checked_pixels(result, png):
+        receipt = result['captures'][0]
+        require(receipt['state_unchanged'] and
+                receipt['png_sha256'] == hashlib.sha256(png.read_bytes()).hexdigest(),
+                f'PNG or simulation state differs from receipt: {png}')
+        return receipt['pixel_sha256']
+
     def write(path, data):
         require((project / path).read_bytes() == last[path], f'Concurrent change to {path}')
         (project / path).write_bytes(data)
@@ -129,32 +146,62 @@ def main():
         with (out / 'session.log').open('wb') as log:
             first_started = time.perf_counter()
             with client(engine, project, env, log) as ask:
-                path, data, scenario = workshop['workload']('scene', 13, originals)
+                path, data, scenario = workshop['workload'](kind, 13, originals)
                 write(path, data)
-                first = ask(scenario)['result']
-                report['first_seconds'] = time.perf_counter() - first_started
+                if args.hud:
+                    cpu = ask(scenario)['result']
+                    require(cpu['passed'] and 'captures' not in cpu, 'CPU warmup failed')
+                    invalid = ask(scenario, captures=[{'at': 1, 'width': 0, 'height': 450,
+                                                       'output': str(out / 'invalid.png')}])
+                    require(not invalid['ok'] and invalid['error']['code'] == 'invalid_feedback_capture'
+                            and not (out / 'invalid.png').exists(), 'Invalid capture was admitted')
+                    first_started = time.perf_counter()
+                    first_png = out / 'first.png'
+                    first = ask(scenario, captures=capture_request(first_png))['result']
+                    first_finished = time.perf_counter()
+                    checked_pixels(first, first_png)
+                    require(first['scenario'] == cpu['scenario'], 'Capture changed CPU gameplay or save')
+                    exists = ask(scenario, captures=capture_request(first_png))
+                    require(not exists['ok'] and exists['error']['code'] == 'feedback_capture_exists',
+                            'Existing PNG was accepted')
+                    checked_pixels(first, first_png)
+                    cpu_again = ask(scenario)['result']
+                    require(cpu_again['build_route'] == 'reused' and 'captures' not in cpu_again
+                            and cpu_again['scenario'] == cpu['scenario'], 'CPU after capture lost the worker or state')
+                else:
+                    first = ask(scenario)['result']
+                    first_finished = time.perf_counter()
+                report['first_seconds'] = first_finished - first_started
                 report['first_native_cargo_ms'] = first['timings_ms']['native_cargo']
                 report['first_compiled_artifacts'] = first['cargo_output']['messages']['compiled_artifacts']
                 report['first_build_route'] = first['build_route']
                 require(first['passed'] and first['build_route'] in ('cargo', 'publication'), 'First admission failed')
                 for i in range(12):
-                    path, data, scenario = workshop['workload']('scene', i, originals)
+                    path, data, scenario = workshop['workload'](kind, i, originals)
                     case = out / 'request.json'
                     case.write_text(json.dumps(scenario))
                     pair = {}
                     states = []
                     timings = {}
+                    pixels = []
                     for route in (('session', 'normal') if i % 2 else ('normal', 'session')):
                         write(path, originals[path])
                         cargo_before = cargo_log.stat().st_size
+                        png = out / f'{route}-{i}.png'
+                        captures = capture_request(png) if args.hud else None
+                        command = [engine, 'feedback', '--project', project, '--request', case]
+                        if args.hud and route == 'normal':
+                            capture_file = out / 'captures.json'
+                            capture_file.write_text(json.dumps(captures))
+                            command.extend(['--captures', capture_file])
                         start = time.perf_counter()
                         write(path, data)
                         if route == 'session':
-                            result = ask(scenario)['result']
+                            result = ask(scenario, captures=captures)['result']
                             require(result['build_route'] == 'reused' and result['cargo_output'] is None,
                                     'Warm session went through Cargo')
                         else:
-                            proc = workshop['run_owned']([engine, 'feedback', '--project', project, '--request', case],
+                            proc = workshop['run_owned'](command,
                                                          5400, stdout=subprocess.PIPE, stderr=log, env=env)
                             result = json.loads(proc.stdout)['result']
                             require(proc.returncode == 0 and result['cargo_output']['messages']['compiled_artifacts'] == 0,
@@ -167,10 +214,17 @@ def main():
                         state = result['scenario']
                         require(result['passed'] and state['assertions'][0]['passed'] and state['continuation']['passed']
                                 and state['continuation']['continued_input_frames'] == 1, 'Edited scene or save failed')
-                        states.append((result['source_hash'], result['native_sha256'], state['state_hash'],
-                                       state['continuation'], state['document_revision']))
+                        states.append((result['source_hash'], result['native_sha256'], state))
+                        if args.hud:
+                            pixels.append(checked_pixels(result, png))
                     require(states[0] == states[1], 'Session and one-shot results differ')
-                    report['pairs'].append({**pair, 'state_hash': states[0][2], 'timings_ms': timings})
+                    if args.hud:
+                        require(pixels[0] == pixels[1] and (out / f'session-{i}.png').read_bytes()
+                                == (out / f'normal-{i}.png').read_bytes(), 'Session and one-shot pixels differ')
+                        require(not report['pairs'] or pixels[0] != report['pairs'][-1]['pixel_sha256'],
+                                'HUD edit did not change the rendered pixels')
+                        pair['pixel_sha256'] = pixels[0]
+                    report['pairs'].append({**pair, 'state_hash': states[0][2]['state_hash'], 'timings_ms': timings})
                     print(i, pair, flush=True)
                 report['medians'] = {k: statistics.median(v[k] for v in report['pairs']) for k in ('session', 'normal')}
                 report['met_target'] = report['medians']['session'] < min(1.0, report['medians']['normal'])

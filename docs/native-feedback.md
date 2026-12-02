@@ -46,6 +46,13 @@ open. After writing each scene edit, send one JSON line containing a
 {"scenario":{"path":"scenes/main.scene.json","ticks":1,"checkpoint_at":0,"assertions":[{"path":"/tick","op":"eq","value":1}],"response":{"mode":"compact","paths":["/tick"]}},"timeout_ms":10000}
 ```
 
+For repeated HUD or scene screenshots, include a `captures` array in the
+request line and choose fresh PNG paths for every edit. Each request creates
+its own offscreen renderer and a fresh simulation. The first capture after
+CPU-only admission checks for a capture-capable dev publication or builds the
+GPU worker. Subsequent CPU or screenshot requests can reuse that worker.
+See [capture boundaries and output paths](native-feedback-capture.md).
+
 Check `ok` and `result.passed` on **each reply**. A failed gameplay assertion
 has `ok: true` and `result.passed: false`. The first request admits a current
 retained dev publication when eligible, or runs the ordinary native dev build. A repeat request with verified compiled inputs reports
@@ -60,7 +67,7 @@ The coordinator and worker each recheck their own build inputs. A change detecte
 during execution rejects the result. The worker has a per-request deadline and
 dies when the coordinator disappears. Trusted game code can retain Rust globals
 in that process. Use the one-shot command for games that need fresh process
-globals on every edit, and for GPU captures.
+globals on every edit.
 
 The worker releases the project lock while the game factory reports its compiled
 identities. An edit that finishes during the first check can enter the scenario

@@ -23,6 +23,11 @@ each PNG path must be absolute, distinct and unused:
 ]
 ```
 
+For repeated edits, send the same array as `captures` on each JSON line of
+`engine feedback-session --project ROOT`. Use a fresh output filename for each
+request. The session retains the verified executable and process between
+requests. Each capture request initializes and releases its own GPU resources.
+
 HTTP `POST /api/feedback` and MCP `engine_feedback` take the same array in the
 optional `captures` field alongside `scenario` and `timeout_ms`. Captures are
 available for single feedback requests; batches and ordinary scenario requests
@@ -87,8 +92,7 @@ worker and Wasm on the next paired build. A missing capability, stale build,
 or damaged package falls back to the project-private native capture build.
 
 GPU initialization, rendering and readback are inside the existing supervised
-worker deadline; compilation is outside it. No persistent renderer process is
-left behind.
+worker deadline; compilation is outside it. The offscreen renderer is released when the request completes.
 
 ## Repeatable check
 
@@ -103,6 +107,23 @@ python3 scripts/check-workshop-edit-loop.py --owned-project /absolute/workshop-c
 The check requires publication reuse for the first image and every measured edit,
 compares the rendered colors, and verifies the save continuation. It restores
 the scene and releases the disposable compiler cache.
+
+To compare a session with one-shot capture across 12 HUD edits, run:
+
+```sh
+python3 scripts/check-workshop-feedback-session.py --owned-project /absolute/workshop-copy \
+  --hud --output test-results/NEW_SESSION_HUD_CHECK
+```
+
+This check also switches between CPU and GPU requests, rejects duplicate output
+paths, and compares every pair of PNGs and save continuations.
+
+On one Mac, 12 alternating Workshop HUD edits using a capture-capable publication
+took 767 ms median as one-shot commands and 489 ms in a session. Every PNG and
+complete scenario result matched. The first session screenshot took 789 ms and
+compiled zero artifacts. On the same fixture with a CPU-only publication, the
+first screenshot compiled 52 artifacts in the private project cache and took
+199 seconds. Subsequent edits measured 1,046 ms one-shot and 483 ms in a session.
 
 On December 2, 2026, two CLI versions ran the same Workshop publication on
 one Mac after removing the project's Cargo cache before each run. The first
