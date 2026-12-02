@@ -1180,8 +1180,7 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
         if name == "wasm" && status["provenance"]["format_version"] == 2 {
             continue;
         }
-        let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
-        if status["provenance"]["payloads"][name] != digest(&bytes) {
+        if status["provenance"]["payloads"][name] != crate::store::file_digest(&file)? {
             return Err(CliError::new(
                 "build_corrupt",
                 "Compiled payload differs from its provenance",

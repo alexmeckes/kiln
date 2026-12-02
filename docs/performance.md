@@ -1661,6 +1661,21 @@ every selected case. Source snapshots and checkpoints are compared exactly;
 the existing sprite color acceptance uses fixed expected ACES display values
 at exposure 1 (255→232 and 128→154), retaining its three-byte tolerance.
 
+## Peak memory during focused discovery
+
+On a dev-published Workshop project, streaming publication hashes reduced the
+SDK discovery command's median peak resident memory from **150.6 MiB to
+39.7 MiB**. The same component search took 502 ms before and 492 ms after.
+The compared SDK executables dispatched to the same published game worker,
+in a package with a 75.9 MB native executable and a 51.6 MB Wasm module.
+
+On one Mac, eight rounds rotated the previous SDK, changed SDK and the direct
+game worker. The measurements above use the last seven rounds and macOS
+`/usr/bin/time -l`. The worker alone took 244 ms with a 39.7 MiB peak.
+Every response matched. A stale Rust source and a modified package asset
+produced the same errors as before, restoring both files preserved the original
+selection, and the published game's native/Wasm save continuation passed.
+
 ## Agent discovery — 2026-10-09
 
 Discovery now moves owned catalog descriptors instead of cloning them, and hashes
