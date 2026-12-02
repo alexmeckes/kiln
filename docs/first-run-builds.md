@@ -105,6 +105,45 @@ into a fresh target and returned the same assertions and observed state.
 The private targets used 3.58 and 3.60 GB and were removed between runs.
 Whole-request timings include other compiler work and changing host load.
 
+### Smaller native executables for gameplay iteration
+
+On macOS, a Workshop gameplay-code edit took 2.18 s median across seven runs.
+Cargo accounted for 689 ms, including about 205 ms in the linker. Launching
+the new worker, checking its inputs and running the scenario took 1.11 s.
+The worker now verifies source and executable bytes concurrently when launching
+directly from Cargo. In ten alternating pairs on the same Mac, the median fell
+from 2.095 s to 2.037 s for the complete edit. All ten pairs used identical
+executables and returned identical gameplay and save results. The checks still
+run before admission and before the worker reports success.
+
+If you can give up native symbol names for this development profile, add the
+following table to the game's workspace `Cargo.toml`:
+
+```toml
+[profile.dev.package.engine_project_native]
+strip = "symbols"
+```
+
+The setting applies to the native dev wrapper. Removing symbol names makes
+native backtraces and profiler output harder to interpret. Changing the
+workspace manifest also changes the build identity used for exact checkpoints.
+
+On one shared Mac, the setting reduced Workshop's executable from 76.0 MB to
+58.1 MB. Across nine alternating pairs of real Focus-duration edits, median
+edit-to-feedback time fell from 2.27 s to 2.06 s. Eight pairs were faster.
+Both variants compiled two Rust artifacts per edit and passed the same gameplay
+and save-continuation assertions. The stripped profile also passed all 13
+native/Wasm replay cases and produced a byte-identical reference HUD screenshot.
+The two first builds took 278 s and 291 s.
+To repeat the check, run the command below on each disposable Workshop copy.
+Use separate output directories and compare the warm samples separately from the
+first feedback request.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --owned-project PATH \
+  --cases rust --samples 9 --output NEW_DIRECTORY
+```
+
 ### Where the cold native build spends time
 
 On the Workshop fixture, the largest cold compiler costs were `engine_features`

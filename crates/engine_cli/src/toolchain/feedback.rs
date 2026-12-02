@@ -516,7 +516,10 @@ fn execute_request(
         ));
     }
     let mut identity_ms = 0.;
-    let overlap_build_checks = observation.is_some() || request.published;
+    // Direct launches have one executable to hash, including on the first
+    // request after a gameplay edit. Its digest is independent of the sources.
+    let overlap_build_checks =
+        observation.is_some() || cargo_executable.is_none() || request.published;
     let binaries = || verify_executables(&native, cargo_executable, &request.executable_hash);
     let mut verify_identity = || {
         let started = Instant::now();

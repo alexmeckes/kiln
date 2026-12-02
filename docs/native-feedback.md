@@ -203,7 +203,9 @@ verdicts matched. A fresh project still requires a first build.
 
 Add `--check-invalidation` to change Rust or a literal dependency
 after startup admission while preserving file size and timestamp. On macOS it
-also replaces Cargo's executable and the launch link in separate live runs. Each
+also checks a freshly compiled worker before a warm launch link exists. It edits
+its source and replaces its executable in separate runs, then checks replacements
+of both Cargo's executable and the launch link after a successful warmup. Each
 mutation must reject the result. The check restores the inputs and removes its
 private project cache.
 

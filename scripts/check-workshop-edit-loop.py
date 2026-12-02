@@ -248,7 +248,8 @@ def main():
                 case['met_latency_target'] = case['median_seconds'] < target
             restore(project, originals, last_written)
         if args.check_invalidation:
-            report['invalidation'] = verify_invalidation(args.engine.resolve(), project, out, environment, run_owned)
+            report['invalidation'] = verify_invalidation(
+                args.engine.resolve(), project, out, environment, run_owned, check_direct=True)
         report['passed'] = True
     finally:
         try:
