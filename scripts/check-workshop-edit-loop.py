@@ -117,7 +117,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
         'seconds': elapsed, 'timings_ms': result['timings_ms'],
         'cargo_commands': cargo_log.read_text().splitlines() if cargo_log.exists() else [],
         'compiled_artifacts': result['cargo_output']['messages']['compiled_artifacts'],
-        'worker_launch': result.get('worker_launch'),
+        'build_route': result.get('build_route'), 'worker_launch': result.get('worker_launch'),
         'cargo_output_bytes': sum(result['cargo_output'][k]['total_bytes'] for k in ('stdout', 'stderr')),
         'worker_launches_completed': int('worker' in result['timings_ms']),
         'authored_bytes_written': len(data), 'request_bytes': request.stat().st_size,
@@ -192,9 +192,10 @@ def main():
     shim.chmod(0o755)
     cargo = shutil.which('cargo')
     require(cargo, 'Cargo must be on PATH')
+    # Native feedback does not invoke wasm-bindgen. Preserve the caller's build
+    # environment so a matching retained dev publication stays eligible.
     environment = {**os.environ, 'CARGO_NET_OFFLINE': 'true', 'WORKSHOP_REAL_CARGO': cargo,
-                   'PATH': str(shim.parent) + os.pathsep + os.environ['PATH'],
-                   'WASM_BINDGEN': str(ROOT / '.tools/bin/wasm-bindgen')}
+                   'PATH': str(shim.parent) + os.pathsep + os.environ['PATH']}
     report = {'passed': False, 'cases': {}, 'baseline': args.baseline,
               'scope': 'Authored write through native feedback exit, including requested GPU/PNG work. Byte counts describe named payloads.'}
     try:

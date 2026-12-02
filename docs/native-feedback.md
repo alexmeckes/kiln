@@ -185,8 +185,16 @@ python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
 
 The check warms each route, then changes its input three times. It checks the
 edited value, save continuation, screenshot receipts, and the identities and
-Cargo compilation counts. The JSON report records individual wall times and
-Cargo commands. Add `--check-invalidation` to change Rust or a literal dependency
+Cargo compilation counts. The JSON report records the worker's build route,
+individual wall times and Cargo commands. With `--owned-project`, run the check
+in the environment used to build the retained publication. The helper preserves
+the caller's `WASM_BINDGEN` setting, which participates in build identity even
+for a native request. On one Workshop run after cache cleanup, preserving that
+setting reduced first scene feedback from 278.5 s and 244 compilations to 0.92 s
+and zero compilations. All four edited scene results and their save continuation
+verdicts matched. A fresh project still requires a first build.
+
+Add `--check-invalidation` to change Rust or a literal dependency
 after startup admission while preserving file size and timestamp. On macOS it
 also replaces Cargo's executable and the launch link in separate live runs. Each
 mutation must reject the result. The check restores the inputs and removes its
