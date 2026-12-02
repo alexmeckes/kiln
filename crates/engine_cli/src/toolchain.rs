@@ -1350,7 +1350,7 @@ fn call_application(
     let result = child
         .wait_with_output()
         .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
-    let envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
+    let mut envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
         CliError::new(
             "application_protocol",
             e.to_string(),
@@ -1358,7 +1358,7 @@ fn call_application(
         )
     })?;
     if envelope["ok"] == true {
-        Ok(envelope["result"].clone())
+        Ok(envelope["result"].take())
     } else {
         let e = &envelope["error"];
         Err(CliError::new(

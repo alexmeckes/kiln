@@ -1,5 +1,15 @@
 # Web packaging and performance evidence
 
+## Returning large test reports
+
+Workshop's 12-case `engine test` took **9.17 s** with buffered JSON output,
+down from **9.46 s**, and peak resident memory fell from **201 to 153 MiB**.
+These are medians of five alternating warm pairs after one warmup pair on
+one Mac. The selected worker sent 8.66 MB to the coordinator, down from
+23.84 MB. All twelve case results matched, including save continuation.
+Public output kept its indentation. A smaller scene inspection produced the
+same 568,729 bytes and took 364 ms versus 332 ms in this trial.
+
 ## Rebuilding after a CLI-only SDK edit
 
 A warm Workshop dev build after an edit confined to CLI code took **5.53 s**,
