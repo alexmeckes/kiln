@@ -6,12 +6,56 @@ import { resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { loadNativeEvidence } from './native-verification-evidence.mjs';
 import { planReplayBatches } from './replay-batches.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));
 const state = (simulation) => JSON.parse(simulation.state_json());
+export const MAX_COMMAND_BYTES = 256 * 1024 * 1024;
+const CRASH_SIGNALS = new Set([
+  'SIGSEGV',
+  'SIGBUS',
+  'SIGABRT',
+  'SIGILL',
+  'SIGFPE',
+  'SIGTRAP',
+  'SIGSYS',
+]);
+
+// Node sets `error` only for failures it caused or observed, so a signal with no `error` was not
+// sent by the verifier. A crash signal is the child's own; any other signal came from outside.
+export function commandFailure(result, { label, name, timeout, maxBuffer }) {
+  if (!result.error && result.status === 0) return null;
+  const status = result.status ?? null;
+  const signal = result.signal ?? null;
+  const error = result.error?.code ?? null;
+  const head = `${label} command failed; inspect ${name}.json`;
+  let cause;
+  let detail;
+  if (error === 'ETIMEDOUT') {
+    cause = 'verifier_timeout';
+    detail = `: exceeded the verifier's ${timeout} ms timeout (wall clock, host sleep included); killed with ${signal}`;
+  } else if (error === 'ENOBUFS') {
+    cause = 'verifier_output_limit';
+    detail = `: wrote more than ${maxBuffer} bytes to stdout; killed with ${signal}`;
+  } else if (result.error) {
+    cause = 'spawn_error';
+    detail = `: could not run: ${String(result.error)}`;
+  } else if (signal && CRASH_SIGNALS.has(signal)) {
+    cause = 'crash_signal';
+    detail = `: crashed with ${signal} (the verifier did not send it; check ${name}.stderr.log and DiagnosticReports)`;
+  } else if (signal) {
+    cause = 'external_signal';
+    detail = `: terminated by ${signal} from outside the verifier (no verifier timeout or output limit was reached)`;
+  } else {
+    cause = 'exit_status';
+    detail = `: exited with status ${status}`;
+  }
+  return { cause, status, signal, error, message: head + detail };
+}
+
 export function mismatch(a, b, path = '') {
   if (a === b) return null; // Includes JSON's equivalent numeric spellings and signed zero.
   if (
@@ -32,6 +76,9 @@ export function mismatch(a, b, path = '') {
   return null;
 }
 export function same(expected, actual, label, retain = () => {}) {
+  // On matching JSON there is no diagnostic pointer to construct. Keep the
+  // ordered diff for failures and for JSON-equivalent values such as -0 and 0.
+  if (isDeepStrictEqual(expected, actual)) return;
   const path = mismatch(expected, actual);
   if (path !== null) {
     retain(label + '-expected', expected);
@@ -209,7 +256,8 @@ function uiEvidence(request, native, retain) {
   return observations;
 }
 function observeUi(simulation, observation, expected, session, label, retain) {
-  const before = state(simulation);
+  const beforeJson = simulation.state_json();
+  const before = JSON.parse(beforeJson);
   assert.equal(expected.tick, session ? before.active.tick : before.tick, `${label}: UI tick`);
   const query = JSON.stringify({
     viewport: observation.viewport,
@@ -218,7 +266,9 @@ function observeUi(simulation, observation, expected, session, label, retain) {
   let first;
   for (let repeat = 0; repeat < 2; repeat++) {
     const layout = JSON.parse(simulation.ui_layout(query));
-    same(before, state(simulation), `${label}-read-only-${repeat}`, retain);
+    const afterJson = simulation.state_json();
+    if (beforeJson !== afterJson)
+      same(before, JSON.parse(afterJson), `${label}-read-only-${repeat}`, retain);
     same(expected.layout, layout, `${label}-layout-${repeat}`, retain);
     if (repeat === 0) first = layout;
     else same(first, layout, `${label}-repeat`, retain);
@@ -287,8 +337,9 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
         retain('wasm-save', JSON.parse(saved));
         restored.push(simulation.saved_candidate(saved));
         restored.push(simulation.saved_candidate(JSON.stringify(native.continuation.save)));
+        const checkpointState = state(simulation);
         for (const [i, candidate] of restored.entries())
-          same(state(simulation), state(candidate), `restore-${i}-frame-${frame}`, retain);
+          same(checkpointState, state(candidate), `restore-${i}-frame-${frame}`, retain);
       }
       for (const [index, observation] of observations.entries()) {
         if (observation.at !== frame) continue;
@@ -489,12 +540,25 @@ async function main() {
             cwd: project,
             encoding: 'utf8',
             timeout,
-            maxBuffer: 256 * 1024 * 1024,
+            maxBuffer: MAX_COMMAND_BYTES,
           });
           writeFileSync(join(output, name + '.json'), result.stdout ?? '');
           writeFileSync(join(output, name + '.stderr.log'), result.stderr ?? '');
-          assert(!result.error, String(result.error));
-          assert.equal(result.status, 0, `Native command failed; inspect ${name}.json`);
+          const failure = commandFailure(result, {
+            label: 'Native',
+            name,
+            timeout,
+            maxBuffer: MAX_COMMAND_BYTES,
+          });
+          if (failure) {
+            const { message, ...exit } = failure;
+            row.native_exit = {
+              command: name,
+              ...exit,
+              stdout_bytes: Buffer.byteLength(result.stdout ?? ''),
+            };
+            throw new Error(message);
+          }
           const value = JSON.parse(result.stdout);
           assert.equal(value.ok, true, JSON.stringify(value.error));
           return value.result;

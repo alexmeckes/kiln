@@ -103,8 +103,10 @@ For iteration, choose a fresh output path on each run:
 
 ### Read failure evidence
 
-Start with the failed stage and its first finding. For a native scenario failure,
-read the assertion path, expected and actual values in the cause when available.
+For `verify`, start with the failed stage and its first finding. For a single
+`feedback` request, read `result.scenario.assertions[]` for failed
+rows with `path`, `expected` and `actual`. Also check `result.scenario.fault`
+and any requested save continuation.
 For nested failures, follow `details.stage_report` and its causes.
 After editing, run the focused command in the finding's `remediation.reruns` when
 present. Rerun iteration verification to check the full suite and parity.

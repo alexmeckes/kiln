@@ -157,3 +157,45 @@ points the reader to those assertions. The original failed batch reproduces
 this case. The trial also exposed a stale Workshop lockfile during setup.
 The corrected lockfile resolves offline with `--locked`. Cleanup reclaimed
 6.48 GiB from the disposable compiler cache.
+
+### From a player report to a verified lane repair
+
+On December 1, 2026, two fresh Sol agents independently started from the SDK
+README and the same player report. After the first clean delivery the score went
+up, but the amber gate moved to the wrong lane. Each agent worked on a disposable
+Workshop copy with warm native, Wasm and Rust-test dependencies. Each reproduced
+the failure before editing. The existing launch scenario expected a gate position
+of −2 and observed +2. Both agents removed the extra increment in the lane index.
+The 12 declared scenarios and the game’s Rust tests stayed intact.
+
+| Wall time, recorded at one-second resolution | Merged README and verifier | Revised README and verifier |
+| --- | ---: | ---: |
+| Handoff to first failing assertion | 19 s | 12 s |
+| Game source edit to first passing native check | 6 s | 3 s |
+| Handoff to completed iteration verification | 82 s | 75 s |
+
+The first agent initially looked for top-level assertion rows. The README now
+names `result.scenario.assertions[]` and gives a runnable Workshop example. Both
+agents found the iteration command without a hint. All 12 cases passed exact
+native/Wasm state comparison, save continuation in both runtimes and native-save
+import into Wasm. Each run also passed authored UI checks. A source comment on
+the repeat kept the first repaired publication from satisfying the second build.
+The passing native command itself took 2.33 s in both runs. Agent reading and
+tool-call time are included in the table. Two individual runs
+cannot isolate the effect of the README.
+
+The longest verifier stage on the first run was exact replay (11.87 s). Its CPU
+profile showed time spent constructing JSON difference paths even for equal
+snapshots. The verifier now compares complete values first, constructs the
+diagnostic path when needed, and reads the original checkpoint state once for
+both restored runtimes. Repeated UI queries still read the complete state after
+each query.
+
+To isolate the code change, both verifier versions ran against the same build,
+suite and pinned native evidence in the order old/new, new/old, old/new. Whole
+replay command times on this Mac were **11.99, 12.03, 11.97 s** before and
+**11.38, 11.35, 11.74 s** after. The median fell by 0.62 s (5.1%). Across all
+six runs the per-case snapshot digests, checkpoint boundaries, save verdicts and
+77 declared UI observations matched. These timings cover warm headless
+development builds. GPU, release export and cold dependency compilation were
+outside the measured repair loop.

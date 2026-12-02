@@ -1,4 +1,5 @@
 """Bounded native failure context; never evaluates assertions or grants acceptance."""
+import json
 from pathlib import Path
 import re
 import sys
@@ -14,8 +15,27 @@ MAX_DIFF_KEY_CHARS = 1024 * 1024
 MISSING = object()
 
 
-def scenario_rerun(engine, project, scenario, timeout):
-    """Build argv only for an original declared path still present in the project."""
+# The native gate's deadline before EN-36, kept as the floor.
+MIN_DEADLINE_MS = 120_000
+# The feedback worker's ceiling (crates/engine_cli/src/toolchain/feedback.rs MAX_TIMEOUT_MS).
+MAX_DEADLINE_MS = 1_800_000
+# Deadline budget per tick: 40 ticks/s, under the slowest dev rate measured on a loaded host.
+MS_PER_TICK = 25
+
+
+def deadline_ms(ticks, timeout_s):
+    """Native feedback worker deadline for `ticks`: 25 ms per tick, at least 120 s, at most
+    the smaller of --timeout and the worker ceiling. A --timeout of 120 s or less gives
+    exactly timeout * 1000, and 4,800 ticks or fewer get exactly 120 s."""
+    return min(timeout_s * 1000, MAX_DEADLINE_MS, max(MIN_DEADLINE_MS, ticks * MS_PER_TICK))
+
+
+def scenario_rerun(engine, project, scenario, timeout, ticks=None):
+    """Build argv only for an original declared path still present in the project.
+
+    The deadline follows the scenario's own ticks: the pinned value when given,
+    otherwise the file's. A file that is not a scenario object with integer ticks
+    gets no rerun."""
     relative = Path(scenario)
     if relative.is_absolute() or '..' in relative.parts:
         return None
@@ -23,11 +43,16 @@ def scenario_rerun(engine, project, scenario, timeout):
     try:
         if path.resolve(strict=True) != path or not path.is_file():
             return None
+        if ticks is None:
+            value = json.loads(path.read_bytes())
+            ticks = value.get('ticks', 1) if isinstance(value, dict) else None
     except (OSError, RuntimeError, ValueError):
+        return None
+    if type(ticks) is not int:
         return None
     return {"scenario": scenario, "command": [
         str(engine), "feedback", "--project", str(project), "--request", str(path),
-        "--timeout-ms", str(min(timeout * 1000, 120000))]}
+        "--timeout-ms", str(deadline_ms(ticks, timeout))]}
 
 
 def value_preview(value, exists=True):

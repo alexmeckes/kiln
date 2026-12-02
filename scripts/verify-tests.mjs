@@ -5,7 +5,13 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadNativeEvidence, evidenceHash } from './native-verification-evidence.mjs';
-import { verifySuiteSources, fullEvidenceRequest, confined } from './verify-simulation.mjs';
+import {
+  verifySuiteSources,
+  fullEvidenceRequest,
+  confined,
+  commandFailure,
+  MAX_COMMAND_BYTES,
+} from './verify-simulation.mjs';
 
 async function main() {
   const options = new Map();
@@ -51,11 +57,16 @@ async function main() {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'inherit'],
         timeout,
-        maxBuffer: 256 * 1024 * 1024,
+        maxBuffer: MAX_COMMAND_BYTES,
       });
       writeFileSync(join(output, name + '.json'), result.stdout ?? '');
-      assert(!result.error, String(result.error));
-      assert.equal(result.status, 0, `Test command failed; inspect ${name}.json`);
+      const failure = commandFailure(result, {
+        label: 'Test',
+        name,
+        timeout,
+        maxBuffer: MAX_COMMAND_BYTES,
+      });
+      if (failure) throw new Error(failure.message);
       const value = JSON.parse(result.stdout);
       assert.equal(value.ok, true, JSON.stringify(value.error));
       return value.result;
