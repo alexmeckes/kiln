@@ -411,6 +411,9 @@ pub enum Command {
         /// Run Rust tests only; scenario evidence is not produced by this scope.
         #[arg(long)]
         rust_only: bool,
+        /// Return bounded evidence per scenario, preserving authored projection paths.
+        #[arg(long)]
+        compact: bool,
     },
     #[command(hide = true)]
     ProjectOperation {
@@ -1010,11 +1013,15 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
-        Command::Test { project, rust_only } => {
+        Command::Test {
+            project,
+            rust_only,
+            compact,
+        } => {
             if rust_only {
                 toolchain::test_rust_project(&project)
             } else {
-                toolchain::test_project(&project)
+                toolchain::test_project_with_options(&project, toolchain::TestOptions { compact })
             }
         }
         Command::ProjectOperation { project, operation } => {

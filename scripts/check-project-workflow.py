@@ -156,7 +156,8 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
         request = json.loads((project / "tests/advance.scenario.json").read_text())
         first = build()
         assert first["status"] == "ready" and first["stale"] is False
-        assert call("test", "--project", project)["passed"]
+        full_suite = call("test", "--project", project)
+        assert full_suite["passed"]
         inspected = call("inspect", project / "scenes/main.scene.json")
         assert "runtime_catalog" in inspected and "my_game.counter@1" in inspected["scene"]["entities"][entity]["components"]
         assert call("check", project / "scenes/main.scene.json")["valid"]
@@ -174,7 +175,14 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
                 client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
                 assert "my_game.counter@1" in client.tool("engine_schema")["schema"]["components"]
                 assert client.tool("engine_build_status")["build_id"] == first["build_id"]
-                assert client.tool("engine_test")["passed"]
+                compact_suite = client.tool("engine_test", {"compact": True})
+                assert compact_suite["passed"] and compact_suite["rust_tests"] == "passed"
+                assert compact_suite["suite_id"] == full_suite["suite_id"]
+                assert [c["path"] for c in compact_suite["tests"]] == [c["path"] for c in full_suite["tests"]]
+                for full, compact in zip(full_suite["tests"], compact_suite["tests"]):
+                    result = compact["result"]
+                    assert result["state_hash"] == full["result"]["state_hash"]
+                    assert result["response"]["mode"] == "compact" and "snapshot" not in result
             finally:
                 client.close()
         record("Root MCP adapter discovers and tests the selected compiled application's registry")

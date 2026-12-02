@@ -260,9 +260,10 @@ impl ProjectService {
                 )?))
             }
             ("POST", "/api/test") => {
-                let _: Value = read_json(request)?;
-                Ok(Reply::Json(crate::toolchain::test_project(
+                let options = crate::toolchain::TestOptions::from_args(&read_json(request)?)?;
+                Ok(Reply::Json(crate::toolchain::test_project_with_options(
                     self.project.root(),
+                    options,
                 )?))
             }
             ("GET", "/api/prefabs") => Ok(Reply::Json(

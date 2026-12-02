@@ -112,14 +112,29 @@ fn admit(result: &mut Value, field: &str, row: Value) -> Result<bool, CliError> 
     Ok(true)
 }
 
-fn ui_rows(rows: &Value) -> Value {
-    json!(rows.as_array().unwrap().iter().map(|row| {
-        let assertions = row["assertions"].as_array().unwrap();
+fn invalid_evidence(field: &str) -> CliError {
+    CliError::new(
+        "invalid_scenario_evidence",
+        "Cannot project incomplete scenario evidence",
+        json!({"field":field}),
+    )
+}
+
+fn ui_rows(rows: &Value) -> Result<Value, CliError> {
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| invalid_evidence("ui_observations"))?;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let assertions = row["assertions"]
+            .as_array()
+            .ok_or_else(|| invalid_evidence("ui_observations[].assertions"))?;
         let passed = assertions.iter().filter(|a| a["passed"] == true).count();
-        json!({"index":row["index"],"at":row["at"],"tick":row["tick"],"passed":row["passed"],
+        summaries.push(json!({"index":row["index"],"at":row["at"],"tick":row["tick"],"passed":row["passed"],
             "assertion_summary":{"total":assertions.len(),"passed":passed,"failed":assertions.len()-passed},
-            "assertions":[],"omitted_assertions":0})
-    }).collect::<Vec<_>>())
+            "assertions":[],"omitted_assertions":0}));
+    }
+    Ok(Value::Array(summaries))
 }
 
 fn admit_ui_assertions(result: &mut Value, full: &Value, pass: bool) -> Result<(), CliError> {
@@ -187,7 +202,7 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
 pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, CliError> {
     let assertions = full["assertions"]
         .as_array()
-        .expect("completed scenario assertions");
+        .ok_or_else(|| invalid_evidence("assertions"))?;
     let failed = assertions.iter().filter(|a| a["passed"] != true).count();
     let mut result = json!({
         "response":{"mode":"compact","max_encoded_bytes":MAX_COMPACT_BYTES,"detail_max_encoded_bytes":MAX_DETAIL_BYTES,
@@ -232,14 +247,19 @@ pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, Cl
     }
     if full.get("ui_observations").is_some() {
         result["ui_observation_summary"] = full["ui_observation_summary"].clone();
-        result["ui_observations"] = ui_rows(&full["ui_observations"]);
+        result["ui_observations"] = ui_rows(&full["ui_observations"])?;
         result["response"]["omitted_ui_assertions"] = json!(0);
         if let Some(rows) = full["continuation"].get("restored_ui_observations") {
-            result["continuation"]["restored_ui_observations"] = ui_rows(rows);
+            result["continuation"]["restored_ui_observations"] = ui_rows(rows)?;
             for name in ["ui_observations_match", "restored_ui_observation_summary"] {
                 result["continuation"][name] = full["continuation"][name].clone();
             }
         }
+    } else if full
+        .pointer("/continuation/restored_ui_observations")
+        .is_some()
+    {
+        return Err(invalid_evidence("ui_observations"));
     }
     // Failures get first use of the budget, then requested observations, then passes.
     // Original indices make this ordering explicit without losing assertion identity.

@@ -475,6 +475,21 @@ uses this operation before and after building. Scenario bytes are checked again
 before replay and at completion; source/build guards cover the remaining stages.
 Never refresh a conflicting pin just to continue an old verification run.
 
+Run `engine test --project ROOT --compact` for Rust tests and bounded native
+evidence from every declared scenario. HTTP `POST /api/test` and the MCP
+`engine_test` tool accept `{"compact": true}`. All three run the original
+suite and preserve its `suite_id`, assertion verdicts, state hashes and save
+continuation checks. Cases with authored projection paths keep those fields.
+Each compact case reports omitted details in `result.response`. Omit the
+flag to use each scenario's authored response mode and inspect full snapshots.
+See the [compact response contract](scenario-feedback.md).
+
+On Workshop's unchanged 12-case suite, compact output reduced the public
+report from 23.85 MB to 0.52 MB. The median command took 9.02 s versus
+9.40 s for full output across four warm alternating pairs on one Mac. The
+CLI, HTTP and MCP returned identical compact case results, including the
+checkpoint continuation verdicts.
+
 Within one `engine test` run, the scenario worker retains the parsed dependency
 graph. It rechecks file bytes, paths, build settings and the selected package
 after preparation and after gameplay. On Workshop's 12-case suite, those two

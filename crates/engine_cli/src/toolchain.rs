@@ -24,6 +24,7 @@ pub(crate) mod prerequisites;
 mod progress;
 mod service_process;
 mod test_suite;
+pub use test_suite::TestOptions;
 
 use cargo::CargoArtifacts;
 use cargo::{CargoPhase, run_cargo};
@@ -1589,15 +1590,23 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
-    test_project_scope(root, false)
+    test_project_with_options(root, TestOptions::default())
+}
+
+pub fn test_project_with_options(root: &Path, options: TestOptions) -> Result<Value, CliError> {
+    test_project_scope(root, false, options)
 }
 
 /// Independent Rust-test evidence for coordinators that already own scenario results.
 pub fn test_rust_project(root: &Path) -> Result<Value, CliError> {
-    test_project_scope(root, true)
+    test_project_scope(root, true, TestOptions::default())
 }
 
-fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
+fn test_project_scope(
+    root: &Path,
+    rust_only: bool,
+    options: TestOptions,
+) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
@@ -1647,7 +1656,10 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
     }
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
-    let args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
+    let mut args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
+    if options.compact {
+        args["compact"] = json!(true);
+    }
     // Read-only dispatch verifies the immutable selected executable and never
     // compiles. The worker prepares all authored sources before any callback.
     let result = match dispatch_read_only(&root, "test_scenarios", args.clone()) {
@@ -1658,6 +1670,9 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
         Ok(result) => result,
         Err(cause) => test_suite::failure(&args, cause),
     };
+    if options.compact {
+        test_suite::compact_worker_report(&mut result)?;
+    }
     result["rust_tests"] = json!("passed");
     result["rust_test_output"] = json!(rust_tests.report.summary());
     result["test_timings_seconds"] =
