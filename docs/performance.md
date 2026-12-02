@@ -15,6 +15,16 @@ and restoring the original source returned the service to ready. When its child
 was terminated during a separate invalid manifest edit, the supervisor reported
 the exit. Workshop's native/Wasm state and save continuation also passed.
 
+The Studio service also checks for changes when the browser calls `/api/reload`.
+In a separate Workshop comparison, the median warm HTTP request fell from
+**107.4 ms to 48.8 ms**. Median service CPU for nine requests fell from 1.53 s
+to 0.92 s. Each worker served the same publication on the same Mac for three
+groups of nine requests. Timings exclude the interval between browser polls.
+Full responses matched the uncached build-status operation after scene edits,
+a same-size Rust edit with its mtime restored, and manifest repair. Chromium
+observed two automatic polls on the rendered Workshop scene. Native/Wasm state
+and save continuation passed on the same publication.
+
 ## Rechecking a warm build before play
 
 Seven alternating Workshop pairs compared the same in-memory launcher before

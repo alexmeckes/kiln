@@ -20,8 +20,8 @@ use std::{
 
 mod inventory;
 mod recheck;
-pub(super) use recheck::NativeObservation;
 use recheck::Resolution;
+pub(super) use recheck::{NativeObservation, SourceReadSet};
 
 const FORMAT_VERSION: u32 = 2;
 const MAX_FILES: usize = 10_000;
@@ -151,8 +151,8 @@ fn observe_with_environment(
     Ok(observe_sources(root, manifest)?.with_environment(profile, environment))
 }
 
-/// One source observation can derive every profile's identity. It is local to a
-/// single operation, never a persistent cache: the next request reads bytes again.
+/// One source observation can derive every profile's identity. Reuse across
+/// requests requires rechecking its complete filesystem read set.
 pub(super) struct SourceObservation {
     files: BTreeMap<String, String>,
     domains: BTreeMap<String, Domain>,

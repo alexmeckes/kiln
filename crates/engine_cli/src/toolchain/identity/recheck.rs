@@ -77,12 +77,18 @@ fn changed_during_resolution(path: &Path) -> CliError {
     )
 }
 
-pub(in crate::toolchain) struct NativeObservation {
-    pub(in crate::toolchain) inputs: BuildInputs,
-    profile: BuildProfile,
+/// Filesystem decisions used to classify a source inventory. Reuse is valid only
+/// after repeating the path lookups and hashing the entire current inventory.
+pub(in crate::toolchain) struct SourceReadSet {
     root: PathBuf,
     sdk: PathBuf,
     paths: DependencyPaths,
+}
+
+pub(in crate::toolchain) struct NativeObservation {
+    pub(in crate::toolchain) inputs: BuildInputs,
+    profile: BuildProfile,
+    read_set: SourceReadSet,
     environment: BTreeMap<String, Option<String>>,
 }
 
@@ -99,6 +105,48 @@ impl NativeObservation {
         manifest: &Manifest,
         profile: BuildProfile,
     ) -> Result<Self, CliError> {
+        let (read_set, sources) = SourceReadSet::resolve(root, manifest)?;
+        let mut environment = environment(profile);
+        manifest.build.normalize(&mut environment);
+        let inputs = sources.with_environment(profile, environment.clone());
+        Ok(Self {
+            inputs,
+            profile,
+            read_set,
+            environment,
+        })
+    }
+
+    pub(in crate::toolchain) fn same_sdk(&self, manifest: &Manifest) -> bool {
+        manifest.engine_path == self.read_set.sdk
+    }
+
+    pub(in crate::toolchain) fn verify(&self) -> Result<(), CliError> {
+        let mut env = environment(self.profile);
+        self.inputs.build_settings.normalize(&mut env);
+        if env != self.environment {
+            return Err(self.changed("build environment"));
+        }
+        if let Some(input) = self.read_set.first_change(&self.inputs.files)? {
+            return Err(self.changed(&input));
+        }
+        Ok(())
+    }
+
+    fn changed(&self, input: &str) -> CliError {
+        CliError::new(
+            "build_inputs_changed",
+            "Build inputs changed since source observation",
+            json!({"before":self.inputs.source_hash,"input":input}),
+        )
+    }
+}
+
+impl SourceReadSet {
+    pub(in crate::toolchain) fn resolve(
+        root: &Path,
+        manifest: &Manifest,
+    ) -> Result<(Self, SourceObservation), CliError> {
         let (root, sdk) = observation_roots(root, manifest)?;
         let mut paths = DependencyPaths::default();
         let sources = resolve_sources(
@@ -109,37 +157,33 @@ impl NativeObservation {
                 plan: Some(&mut paths),
             },
         )?;
-        let mut environment = environment(profile);
-        manifest.build.normalize(&mut environment);
-        let inputs = sources.with_environment(profile, environment.clone());
-        Ok(Self {
-            inputs,
-            profile,
-            root,
-            sdk,
-            paths,
-            environment,
-        })
+        Ok((Self { root, sdk, paths }, sources))
     }
 
-    pub(in crate::toolchain) fn same_sdk(&self, manifest: &Manifest) -> bool {
-        manifest.engine_path == self.sdk
+    pub(in crate::toolchain) fn matches(
+        &self,
+        root: &Path,
+        manifest: &Manifest,
+        sources: &SourceObservation,
+    ) -> bool {
+        self.root == root
+            && self.sdk == manifest.engine_path
+            && sources.settings == manifest.build
+            && matches!(self.first_change(&sources.files), Ok(None))
     }
 
-    pub(in crate::toolchain) fn verify(&self) -> Result<(), CliError> {
-        let mut env = environment(self.profile);
-        self.inputs.build_settings.normalize(&mut env);
-        if env != self.environment {
-            return Err(self.changed("build environment"));
-        }
+    fn first_change(
+        &self,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<Option<String>, CliError> {
         for root in [&self.root, &self.sdk] {
             if fs::canonicalize(root).map_err(|e| CliError::io(root, e))? != *root {
-                return Err(self.changed("source root"));
+                return Ok(Some("source root".into()));
             }
         }
         for (path, existed) in &self.paths.implicit_scripts {
             if path.is_file() != *existed {
-                return Err(self.changed("implicit build script"));
+                return Ok(Some("implicit build script".into()));
             }
         }
         for path in &self.paths.checked_segments {
@@ -156,35 +200,27 @@ impl NativeObservation {
             source_files(base, directory, &mut extra, prefix, false)?;
             files.extend(normalize_keys(extra));
             if files.len() > MAX_FILES {
-                return Err(self.changed("local dependency inventory"));
+                return Ok(Some("local dependency inventory".into()));
             }
         }
         for path in &self.paths.literal_inputs {
             let key = path_key(path, &self.root, &self.sdk);
             let hash = digest(&read_bounded(path, MAX_SOURCE_BYTES)?);
-            if self.inputs.files.get(&key) != Some(&hash) {
-                return Err(self.changed(&key));
+            if expected.get(&key) != Some(&hash) {
+                return Ok(Some(key));
             }
             files.entry(key).or_insert(hash);
         }
-        if files != self.inputs.files {
+        if &files != expected {
             // Diagnostics name the first added, deleted or changed input. Never
             // advance the original observation to the replacement bytes.
             let key = files
                 .keys()
-                .chain(self.inputs.files.keys())
-                .find(|key| files.get(*key) != self.inputs.files.get(*key))
+                .chain(expected.keys())
+                .find(|key| files.get(*key) != expected.get(*key))
                 .expect("different inventories contain a changed key");
-            return Err(self.changed(key));
+            return Ok(Some(key.clone()));
         }
-        Ok(())
-    }
-
-    fn changed(&self, input: &str) -> CliError {
-        CliError::new(
-            "build_inputs_changed",
-            "Build inputs changed since source observation",
-            json!({"before":self.inputs.source_hash,"input":input}),
-        )
+        Ok(None)
     }
 }

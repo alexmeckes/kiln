@@ -13,6 +13,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 pub struct ProjectService {
     project: Project,
+    reload: crate::toolchain::ReloadStatus,
     web: PathBuf,
     server: Server,
     address: SocketAddr,
@@ -83,6 +84,7 @@ impl ProjectService {
             .ok_or_else(|| CliError::new("server_bind", "Expected a TCP listener", json!({})))?;
         Ok(Self {
             project,
+            reload: Default::default(),
             web,
             server,
             address,
@@ -249,9 +251,7 @@ impl ProjectService {
             ("GET", "/api/build/status") => {
                 Ok(Reply::Json(crate::toolchain::status(self.project.root())?))
             }
-            ("GET", "/api/reload") => Ok(Reply::Json(crate::toolchain::reload_status(
-                self.project.root(),
-            )?)),
+            ("GET", "/api/reload") => Ok(Reply::Json(self.reload.poll(self.project.root())?)),
             ("POST", "/api/build") => {
                 let body: crate::toolchain::BuildRequest = read_json(request)?;
                 Ok(Reply::Json(crate::toolchain::build_with_profile(

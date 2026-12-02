@@ -20,6 +20,13 @@ the acceptance routes.
 checks retained dev/release profiles. `build` may run trusted Cargo code and select
 a publication. Export builds release without replacing the selected preview.
 
+Studio polls `GET /api/reload` for build status and an authored-content revision.
+Its service can reuse dependency resolution after rechecking source bytes, file
+membership and path lookups. Each request derives both profiles using the current
+environment, reads their current publication records and observes authored content
+under the project guard. An external scene edit can therefore change the content
+revision while keeping the same selected build.
+
 ## Stable project build settings
 
 Engine-managed builds default to two Cargo jobs. Set the project's limit once in

@@ -624,6 +624,13 @@ fn input_difference(
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     let sources = identity::observe_sources(&root, &manifest)?;
+    status_from_sources(&root, &sources)
+}
+
+fn status_from_sources(
+    root: &Path,
+    sources: &identity::SourceObservation,
+) -> Result<Value, CliError> {
     let dev = sources.for_profile(BuildProfile::Dev);
     let release = sources.for_profile(BuildProfile::Release);
     let refresh = |value: Value| {
@@ -631,15 +638,15 @@ pub fn status(path: &Path) -> Result<Value, CliError> {
             BuildProfile::Dev => &dev,
             BuildProfile::Release => &release,
         };
-        refresh_status_from_inputs(&root, value, inputs)
+        refresh_status_from_inputs(root, value, inputs)
     };
-    let mut value = refresh(saved_status(&root))?;
+    let mut value = refresh(saved_status(root))?;
     // Export preserves the selected preview. Check each retained profile against
     // its own build environment so callers can verify a release without selecting
     // it or accidentally treating an older publication as current source.
     value["retained_profiles"] = json!({
-        "dev": refresh(saved_profile_status(&root, BuildProfile::Dev))?,
-        "release": refresh(saved_profile_status(&root, BuildProfile::Release))?
+        "dev": refresh(saved_profile_status(root, BuildProfile::Dev))?,
+        "release": refresh(saved_profile_status(root, BuildProfile::Release))?
     });
     Ok(value)
 }
@@ -1642,7 +1649,36 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
 }
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {
-    let mut result = status(root)?;
+    with_content_revision(root, status(root)?)
+}
+
+/// A service owns one resolved dependency graph. Publication records and authored
+/// revisions are always read fresh, including immediately after external writes.
+#[derive(Default)]
+pub(crate) struct ReloadStatus {
+    sources: std::sync::Mutex<Option<(identity::SourceReadSet, identity::SourceObservation)>>,
+}
+
+impl ReloadStatus {
+    pub(crate) fn poll(&self, path: &Path) -> Result<Value, CliError> {
+        let (root, manifest) = manifest(path)?;
+        let status = {
+            let mut cached = self.sources.lock().unwrap_or_else(|err| err.into_inner());
+            let sources = match cached.as_ref() {
+                Some((reads, sources)) if reads.matches(&root, &manifest, sources) => sources,
+                _ => {
+                    &cached
+                        .insert(identity::SourceReadSet::resolve(&root, &manifest)?)
+                        .1
+                }
+            };
+            status_from_sources(&root, sources)?
+        };
+        with_content_revision(&root, status)
+    }
+}
+
+fn with_content_revision(root: &Path, mut result: Value) -> Result<Value, CliError> {
     let project = Project::open(root)?;
     // The supervisor may not contain the project's registry. Polling observes
     // a coherent group or reports pending recovery; it never republishes data.

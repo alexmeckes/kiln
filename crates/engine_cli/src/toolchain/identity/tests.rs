@@ -121,6 +121,55 @@ fn previous(inputs: &BuildInputs) -> Value {
 }
 
 #[test]
+fn reload_polls_match_fresh_status_across_source_content_and_publication_edits() {
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    let manifest = toml::to_string(&fixture.manifest()).unwrap();
+    fixture.project("engine.toml", &manifest);
+    fixture.project("scenes/main.scene.json", "{}");
+    fixture.project("scene.json", "{}");
+    let polls = super::super::ReloadStatus::default();
+    let poll = || {
+        let result = polls.poll(root).unwrap();
+        assert_eq!(result, super::super::reload_status(root).unwrap());
+        result
+    };
+
+    let initial = poll();
+    assert_eq!(initial, poll());
+    fixture.project("scenes/main.scene.json", "{ }");
+    let authored = poll();
+    assert_ne!(authored["content_revision"], initial["content_revision"]);
+    assert_eq!(
+        authored["current_source_hash"],
+        initial["current_source_hash"]
+    );
+
+    fixture.project("game/src/lib.rs", "pub fn move_() {}");
+    let edited = poll();
+    for profile in ["dev", "release"] {
+        assert_ne!(
+            edited["retained_profiles"][profile]["current_source_hash"],
+            initial["retained_profiles"][profile]["current_source_hash"]
+        );
+    }
+    fixture.project(
+        ".engine/build-status-release.json",
+        r#"{"profile":"release","status":"failed"}"#,
+    );
+    assert_eq!(poll()["retained_profiles"]["release"]["status"], "failed");
+    fixture.project("engine.toml", "[[");
+    assert_eq!(polls.poll(root).unwrap_err().code, "invalid_manifest");
+    fixture.project("engine.toml", &manifest);
+    fixture.project("game/src/lib.rs", "pub fn game() {}");
+    assert_eq!(
+        poll()["current_source_hash"],
+        initial["current_source_hash"]
+    );
+    assert!(!root.join(".engine/target").exists());
+}
+
+#[test]
 fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
     let fixture = Fixture::new();
     let before = fixture.observe();
