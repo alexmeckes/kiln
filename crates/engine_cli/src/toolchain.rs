@@ -8,6 +8,7 @@ pub mod feedback;
 pub mod native_authoring;
 mod native_build;
 pub(crate) mod native_play;
+pub(crate) mod web_play;
 pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
 mod physics_selection;
@@ -1543,6 +1544,12 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "dev_web_play" => web_play::stage_pinned(
+            &project,
+            text("path")?,
+            Path::new(text("output")?),
+            text("build_id")?,
+        ),
         "native_play_content" => native_play::execute_content(&project, &args),
         "export" => project.export_with_options(
             text("path")?,

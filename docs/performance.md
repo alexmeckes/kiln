@@ -1,5 +1,31 @@
 # Web packaging and performance evidence
 
+## Workshop standalone dev play and Studio
+
+Three paired Chromium/WebGL runs on one Mac used the same warm Workshop dev
+publication and a fresh browser context per launch. The order alternated by pair.
+Each run held A, launched and missed, returned to center with D and delivered
+with Space. With the seeded shot-count regression, both players moved the gate
+to lane `+2`. A separate control pair restored Workshop's score-based rule and
+both players moved the gate to `−2`.
+
+| Median elapsed time | Studio (`engine dev`) | Standalone (`engine play --target web --profile dev`) |
+| --- | ---: | ---: |
+| Command to ready URL | 622 ms | 1,274 ms |
+| URL to first observed playable frame | 1,173 ms | 590 ms |
+| Playable frame to delivery result | 2,918 ms | 2,918 ms |
+| Command to delivery result | 4,715 ms | 4,781 ms |
+
+Standalone loaded sooner once it advertised a URL. Preparing the standalone
+package took longer before readiness, leaving end-to-end time within 66 ms in
+this sample. The frame observation requires a submitted frame and an advancing
+simulation. Studio's measurement includes clicking Play. Chromium was already
+running and the build was warm. The logs confirmed reuse of all three artifacts
+(native, Wasm and web) on every measured launch.
+
+Run the [Workshop launch comparison](../scripts/README.md#manual-play-comparison)
+to repeat the timings on another host.
+
 ## Workshop validation profile and rejected theme cache — 2026-11-13
 
 **The runtime optimization from this pass was rejected.** Eight alternating

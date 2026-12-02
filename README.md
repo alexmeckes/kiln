@@ -235,7 +235,7 @@ relaunch; concurrent native play sessions for the same project are rejected.
 Saves live outside that package. The default development app ID derives from the
 project's absolute path: use `--app-id com.example.mygame` for a stable identity
 across moves or to match an exported app. `--data-dir PATH` isolates test saves; a relative path (including `..`) resolves against the current directory before the build.
-`--profile` applies only to native play. See [native player bounds](docs/native-player.md). The convenience native launcher
+See [native player bounds](docs/native-player.md). The convenience native launcher
 currently targets macOS; Windows retains the existing native export/open route.
 
 To use the standalone browser player instead (also available on Linux):
@@ -243,6 +243,17 @@ To use the standalone browser player instead (also available on Linux):
 ```sh
 target/debug/engine play --project ../my-game --target web
 ```
+
+Web play defaults to release. When iterating on an `engine.toml` game, launch the
+standalone player from the same dev build used by Studio:
+
+```sh
+target/debug/engine play --project ../my-game --target web --profile dev --no-open --port 0
+```
+
+The launcher verifies and reuses a current dev publication, or builds one if
+needed. It preserves the selected preview. For scene-only projects, omit
+`--profile` to use the supplied browser files.
 
 The web path serves no Studio files or project-editing API. Keep the terminal
 running; Ctrl-C stops its server. `--target web --no-open` prints a structured

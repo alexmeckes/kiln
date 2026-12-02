@@ -262,6 +262,7 @@ browser launcher with `node scripts/check-play-launcher.mjs --output NEW_DIRECTO
 building the SDK CLI and Wasm. This reuses the bundled physics scene, checks real
 WebGL/WebGPU controls and exact save restoration, and stops its owned server and
 browser. It retains screenshots/logs only; it creates no game or private cache.
+
 `python3 scripts/check-native-play-launcher.py --output NEW_DIRECTORY` checks the
 default native window on an unlocked Mac, including exact save/load and relaunch.
 It reuses the bundled scene and SDK cache, retains tapes/reports/saves, and leaves
@@ -336,6 +337,18 @@ private compiler cache. Run the procedural-geometry helper for complete native/W
 save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
 
 Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/scene-capture.md). `node scripts/check-capture-scene.mjs` covers admission and exact-state failure checks.
+
+### Manual play comparison
+
+To compare Studio with standalone dev play, run
+`node scripts/check-workshop-web-play.mjs --project WARM_WORKSHOP --output NEW_DIRECTORY`
+against an isolated Workshop with a current selected dev build and no release
+artifacts. Both paths use fresh browser contexts and the same keyboard sequence.
+The report separates command-to-URL, URL-to-observed-playable-frame, and
+frame-to-delivery time. The default is two pairs in alternating order with the
+healthy lane (`-2`). Use `--expected-lane 2` for a fixture seeded with the
+shot-count lane regression. The check retains small logs and JSON and reuses the
+supplied project's cache.
 
 ## Isolated renderer capability fixture
 

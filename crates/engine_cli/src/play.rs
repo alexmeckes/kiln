@@ -34,8 +34,8 @@ pub struct PlayOptions {
     /// Native desktop (currently macOS) by default; web opens the browser player.
     #[arg(long, value_enum, default_value = "native")]
     pub target: PlayTarget,
-    /// Native build profile: release (default) is what ships; dev reuses the dev
-    /// worker cache for faster iteration and plays under a separate default app ID.
+    /// Build profile for a manifest game. Release (default) plays what ships;
+    /// dev reuses development artifacts for iteration.
     #[arg(long, value_enum)]
     pub profile: Option<toolchain::BuildProfile>,
     /// Stable native save identity; defaults to a project-path-derived development ID.
@@ -142,14 +142,22 @@ fn read_payloads(root: &Path) -> Result<Payloads, CliError> {
     Ok(files)
 }
 
-fn prepare(root: &Path, scene: &str, web: &Path) -> Result<Payloads, CliError> {
+fn prepare(
+    root: &Path,
+    scene: &str,
+    web: &Path,
+    profile: toolchain::BuildProfile,
+) -> Result<Payloads, CliError> {
     let temporary = tempfile::Builder::new()
         .prefix("engine-play-")
         .tempdir()
         .map_err(|e| CliError::new("play_staging", e.to_string(), json!({})))?;
     let result = (|| {
         let output = temporary.path().join("player");
-        Project::open(root)?.export(scene, web, &output)?;
+        match profile {
+            toolchain::BuildProfile::Release => Project::open(root)?.export(scene, web, &output)?,
+            toolchain::BuildProfile::Dev => toolchain::web_play::prepare(root, scene, &output)?,
+        };
         read_payloads(&output)
     })();
     // Remove staging before any URL is published. Even killing a running player
@@ -294,8 +302,7 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         }
         return native::run(&root, &scene, &web, &options);
     }
-    if options.profile.is_some()
-        || options.app_id.is_some()
+    if options.app_id.is_some()
         || options.app_name.is_some()
         || options.data_dir.is_some()
         || options.script.is_some()
@@ -303,7 +310,15 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
     {
         return Err(CliError::new(
             "invalid_play_options",
-            "Native profile, app, save and script options require --target native",
+            "Native app, save and script options require --target native",
+            json!({}),
+        ));
+    }
+    let profile = options.profile.unwrap_or_default();
+    if options.profile.is_some() && !toolchain::has_manifest(&root) {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "Web play with --profile requires an engine.toml project; omit --profile to use the supplied browser files",
             json!({}),
         ));
     }
@@ -311,13 +326,13 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
     let mut player = PlayerServer::bind(options.port)?;
     eprintln!(
         "{}",
-        json!({"event":"play_preparing","project":root,"scene":scene,"build_profile":"release","preview":"preserved"})
+        json!({"event":"play_preparing","project":root,"scene":scene,"build_profile":profile,"preview":"preserved"})
     );
-    player.files = prepare(&root, &scene, &web)?;
+    player.files = prepare(&root, &scene, &web, profile)?;
     let url = format!("http://{}/", player.address);
     eprintln!(
         "{}",
-        json!({"event":"play_ready","url":url,"project":root,"scene":scene,"studio_included":false,"watch":false,"staging_removed":true,"hint":"Keep this terminal running; Ctrl-C stops the player server. Rerun after edits."})
+        json!({"event":"play_ready","build_profile":profile,"url":url,"project":root,"scene":scene,"studio_included":false,"watch":false,"staging_removed":true,"hint":"Keep this terminal running; Ctrl-C stops the player server. Rerun after edits."})
     );
     if !options.no_open
         && let Err(error) = open_browser(&url)

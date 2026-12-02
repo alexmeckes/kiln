@@ -560,16 +560,27 @@ impl Project {
         } else {
             None
         };
-        let selected_web = application_build
+        let web = application_build
             .as_ref()
             .and_then(|b| b["web"].as_str())
-            .map(PathBuf::from);
-        let web = selected_web.as_deref().unwrap_or(web);
-        let metadata = application_build.as_ref().map(export_build_metadata);
+            .map(Path::new)
+            .unwrap_or(web);
+        self.stage_web_build(relative, web, output, shell, application_build.as_ref())
+    }
+
+    pub(crate) fn stage_web_build(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        shell: WebShell,
+        application_build: Option<&Value>,
+    ) -> Result<Value, CliError> {
+        let metadata = application_build.map(export_build_metadata);
         self.stage_export(
             relative,
             output,
-            application_build.as_ref(),
+            application_build,
             metadata,
             ExportRuntime::Web { web, shell },
         )
@@ -869,7 +880,7 @@ fn validate_export_runtime(
         if expected.is_none() || actual != expected {
             return Err(CliError::new(
                 "build_inputs_changed",
-                "Export worker differs from the selected release build; retry export",
+                "Export worker differs from the packaged build; retry export",
                 json!({"expected_application_identity": expected, "actual_application_identity": actual, "build_id": build["build_id"]}),
             ));
         }
@@ -881,7 +892,7 @@ fn validate_export_runtime(
             if expected.as_str().is_none() || actual != expected.as_str() {
                 return Err(CliError::new(
                     "build_inputs_changed",
-                    "Export worker authoring identity differs from the selected release build; retry export",
+                    "Export worker authoring identity differs from the packaged build; retry export",
                     json!({"expected_authoring_identity":expected,"actual_authoring_identity":actual,"build_id":build["build_id"]}),
                 ));
             }
