@@ -163,6 +163,7 @@ def main():
                               for i, row in enumerate(suite['cases'])], 'batches': []}
         identity = None
         failed_cases = None
+        announced = set()
         # (planned batch index, cases): halves of a rejected batch keep its planned index.
         pending = list(enumerate(batches(cases)))
         index = 0
@@ -180,7 +181,7 @@ def main():
             require(len(payload) <= 16 * 1024 * 1024, 'Native feedback request exceeds the CLI 16 MiB bound')
             request.write_bytes(payload)
             with result_path.open('w') as output, watch_cases(
-                    group, paths, args.engine, args.project, args.timeout) as env:
+                    group, paths, args.engine, args.project, args.timeout, announced) as env:
                 completed = desktop.run_owned([args.engine, 'feedback', '--project', args.project,
                                                '--batch', '--request', request], args.timeout, stdout=output, env=env)
             envelope = json.loads(result_path.read_text())
@@ -188,7 +189,8 @@ def main():
                 # The worker's stdout is bounded (128 MiB) and its size depends on the
                 # cases' evidence, not on ticks; the worker pretty-prints it, about four
                 # times its compact size (EI-904). Retry the batch as two halves; the
-                # failed attempt's files are overwritten by the first half.
+                # failed attempt's files are overwritten by the first half, and cases it
+                # already announced are not announced again.
                 half = len(group) // 2
                 pending[:0] = [(planned, group[:half]), (planned, group[half:])]
                 continue

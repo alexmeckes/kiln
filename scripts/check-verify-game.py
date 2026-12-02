@@ -537,11 +537,16 @@ class WorkflowTests(unittest.TestCase):
         suite.write_text(json.dumps({'result': {'suite_id': 'suite', 'manifest_revision': 'manifest',
             'case_count': 5, 'cases': [{'path': n, 'revision': hashlib.sha256(raw.encode()).hexdigest()}
                                        for n, raw in zip(names, raws)]}}))
-        # The fake engine rejects any request of more than two cases with the worker's
-        # output-limit error and passes smaller ones.
+        # The fake engine publishes a live progress row for every case it runs, then
+        # rejects any request of more than two cases with the worker's output-limit
+        # error and passes smaller ones.
         engine = self.project / 'fake-engine'
-        engine.write_text(f'#!{sys.executable}\nimport json, sys\n'
+        engine.write_text(f'#!{sys.executable}\nimport json, os, sys\n'
             'cases = json.load(open(sys.argv[sys.argv.index("--request") + 1]))["cases"]\n'
+            'live = os.environ["ENGINE_VERIFY_CASE_PROGRESS_DIR"]\n'
+            'for i, c in enumerate(cases):\n'
+            '    open(os.path.join(live, "partial"), "w").write(json.dumps({"id": c["id"], "outcome": "passed"}))\n'
+            '    os.rename(os.path.join(live, "partial"), os.path.join(live, f"{i}.json"))\n'
             'if len(cases) > 2:\n'
             '    print(json.dumps({"ok": False, "error": {"code": "debug_worker_output_limit", "details": {},'
             ' "message": "Worker output exceeded its byte limit"}})); sys.exit(1)\n'
@@ -565,6 +570,9 @@ class WorkflowTests(unittest.TestCase):
                          ['batch-0.request.json', 'batch-1.request.json', 'batch-2.request.json'])
         self.assertEqual([[c['id'] for c in json.loads((native / b['request']).read_text())['cases']]
                           for b in evidence['batches']], [['0', '1'], ['2', '3'], ['4']])
+        # The rejected attempt announced cases 0-3; their reruns are not announced again.
+        notices = [json.loads(line) for line in completed.stderr.splitlines() if '"native_scenario"' in line]
+        self.assertEqual([n['id'] for n in notices], ['0', '1', '2', '3', '4'])
 
     def test_native_assertion_process_reaches_compact_findings_before_build(self):
         details = self.run_failed_native_case({'passed': False,

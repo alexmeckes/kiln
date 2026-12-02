@@ -227,8 +227,10 @@ checkpoint boundaries, and retains full output for reuse. Batches hold at most 5
 and each declared scenario at most 100,000 ticks. Each batch's worker deadline is 25 ms per tick, at least
 120 seconds, and at most the smaller of `--timeout` and the worker's 30-minute ceiling. The whole native gate
 still runs within one `--timeout`, so a suite whose batches need longer than the default 1,800 seconds needs
-a larger `--timeout`. A batch whose output exceeds the worker's 128 MiB output bound is retried as two
-halves, and each batch summary in the gate report names the planned batch it came from.
+a larger `--timeout`. A focused rerun command uses the same rule with its scenario's own ticks. A batch
+of two or more cases whose output exceeds the worker's 128 MiB output bound is retried as two halves
+without repeating any scenario's live notice, and each batch summary in the gate report names the planned
+batch it came from.
 Each case gets a fresh runtime. Complete verification still runs Rust tests,
 declared scenarios and exact Wasm/save comparisons. The paired dev build
 uses the same private Cargo cache as native feedback; it should not recompile
