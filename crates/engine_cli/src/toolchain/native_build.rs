@@ -2,7 +2,7 @@
 use super::{
     BuildProfile, BuildSelectionGuard, artifact_path,
     cargo::{self, CargoPhase},
-    identity::NativeObservation,
+    identity::{BuildInputs, NativeObservation},
     manifest, prerequisites,
     progress::PhaseProgress,
     require_unchanged_inputs,
@@ -95,12 +95,13 @@ pub(super) fn prepare_with_guard(
         ));
     }
     // A completed project's compiler cache may have been retired while its
-    // immutable dev bundle is still current. Only CPU feedback uses that binary.
+    // immutable dev bundle is still current. CPU feedback and native authoring
+    // use the normal game worker; capture and play have their own build needs.
     let checking = Instant::now();
-    if purpose == NativeUse::Feedback
+    if matches!(purpose, NativeUse::Feedback | NativeUse::Authoring)
         && std::fs::symlink_metadata(super::target_directory(&root))
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        && let Some(publication) = published_native(&root, &sources)
+        && let Some(publication) = published_native(&root, inputs)
     {
         sources.verify()?;
         return Ok(PreparedNativeBuild {
@@ -180,13 +181,13 @@ struct PublishedNative {
     sha256: String,
 }
 
-fn published_native(root: &Path, sources: &NativeObservation) -> Option<PublishedNative> {
+fn published_native(root: &Path, inputs: &BuildInputs) -> Option<PublishedNative> {
     let status = super::saved_profile_status(root, BuildProfile::Dev);
-    if !sources.inputs.boundary.fallback_reasons.is_empty()
+    if !inputs.boundary.fallback_reasons.is_empty()
         || status["status"] != "ready"
         || status["profile"] != "dev"
         || status["provenance"]["format_version"] != 2
-        || status["source_hash"] != sources.inputs.source_hash
+        || status["source_hash"] != inputs.source_hash
     {
         return None;
     }
@@ -211,10 +212,30 @@ fn published_native(root: &Path, sources: &NativeObservation) -> Option<Publishe
     })
 }
 
+/// A retained worker must still belong to the originally admitted publication
+/// at the operation's result or precommit boundary.
+pub(super) fn matches_published_native(
+    root: &Path,
+    inputs: &BuildInputs,
+    id: &str,
+    native: &Path,
+    executable_hash: &str,
+) -> bool {
+    published_native(root, inputs).is_some_and(|current| {
+        current.id == id && current.path == native && current.sha256 == executable_hash
+    })
+}
+
 impl NativeArtifact {
     pub(super) fn verify_publication(&self) -> Result<(), CliError> {
         if let Some(id) = &self.publication_id
-            && published_native(&self.root, &self.sources).is_none_or(|current| current.id != *id)
+            && !matches_published_native(
+                &self.root,
+                &self.sources.inputs,
+                id,
+                &self.native,
+                &self.executable_hash,
+            )
         {
             return Err(CliError::new(
                 "feedback_build_changed",

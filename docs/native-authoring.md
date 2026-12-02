@@ -8,10 +8,19 @@ target/debug/engine native-authoring --project /absolute/game \
   --request /absolute/game/.engine/scratch/author.json
 ```
 
-This explicit dev workflow compiles only the project's native application, using
-its existing private Cargo cache. It does not create or select a publication,
-update Studio, or change the selected browser bundle. Normal discovery and
-authoring operations keep their existing paired-build behavior.
+After a Rust edit, this workflow compiles the project's native application in
+its private Cargo cache. When that cache has been retired and the project still
+has a current, verified dev publication, native authoring can use its existing
+game executable immediately. Inspect `build_route` for `cargo` or `publication`.
+The publication route reports its `build_id` and zero `timings_ms.native_cargo`.
+Both routes preserve Studio's selected build.
+
+Reuse requires a compatible versioned publication, complete dependency tracking
+and a matching source identity. Admission verifies the whole package. The
+worker checks the original executable and publication again before returning a
+read or committing an edit. A stale or damaged publication falls back to the
+usual locked native build. All edit contexts, catalog guards and exact retry
+rules below apply to both routes.
 
 If dependency resolution rejects an outdated `Cargo.lock`, keep the build locked
 and repair the project metadata explicitly. For an SDK checkout that already has

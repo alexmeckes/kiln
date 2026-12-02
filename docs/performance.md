@@ -1,5 +1,22 @@
 # Web packaging and performance evidence
 
+## Native authoring after compiler-cache cleanup
+
+With Workshop's dev publication intact and its compiler cache absent, discovering
+the Focus action took **1.67 s** through the retained worker. The previous SDK
+took **275.75 s** to return the same result from the same starting publication
+and rebuilt about 3 GiB of Cargo output. These were single command-to-result
+observations on one Mac. A separate cold control took 276.34 s.
+
+On the retained worker, scene inspection took 1.03 s, a two-viewport UI check
+1.21 s and a guarded scene edit 1.20 s. With broken Rust source, retrying the
+committed edit returned its original receipt in 8 ms. None of these operations
+created a compiler cache. A changed Rust source took the normal Cargo path.
+Changing a packaged asset during an edit or a same-size Rust source during
+inspection rejected the in-flight operation. The original scene and build
+selection were restored and the native/Wasm save continuation passed.
+See the [native authoring contract](native-authoring.md) for reuse conditions.
+
 ## Idle Studio watcher CPU
 
 On Workshop, the dev watcher used **1.33 CPU seconds per ten wall seconds**

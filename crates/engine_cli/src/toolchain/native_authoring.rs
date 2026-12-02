@@ -1,18 +1,16 @@
-//! Explicit native-only authoring feedback. Its private executable is never a
-//! selected browser publication, and observed edit guards are never refreshed.
+//! Native-only authoring feedback never selects a publication or refreshes edit guards.
 use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
 use crate::{
     CliError,
     discovery::DiscoveryRequest,
     project::Project,
-    store::{ApplyRequest, SceneStore, digest},
+    store::{ApplyRequest, SceneStore, digest, file_digest},
     ui::UiBatchRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    fs,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -216,6 +214,8 @@ struct WorkerRequest {
     project: PathBuf,
     inputs: BuildInputs,
     executable_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_id: Option<String>,
     request: NativeAuthoringRequest,
 }
 
@@ -317,6 +317,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         project: build.root.clone(),
         inputs: build.sources.inputs.clone(),
         executable_hash: build.executable_hash.clone(),
+        publication_id: build.publication_id.clone(),
         request,
     };
     let executing = Instant::now();
@@ -348,6 +349,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             &build.sources.inputs,
             &build.executable_hash,
             &build.native,
+            build.publication_id.as_deref(),
         )?;
         if let NativeAuthoringRequest::UiLayoutBatch { request, .. } = &worker.request {
             project.verify_ui_batch_documents(request)?;
@@ -359,6 +361,14 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
     }
     result["cargo_output"] = build.cargo_output.clone();
     result["build_cache_seed"] = build.build_cache_seed.clone();
+    result["build_route"] = json!(if build.publication_id.is_some() {
+        "publication"
+    } else {
+        "cargo"
+    });
+    if let Some(id) = &build.publication_id {
+        result["build_id"] = json!(id);
+    }
     result["timings_ms"] = json!({"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,"coordinator_integrity":build.integrity_ms,"worker_roundtrip":worker_ms,"total":started.elapsed().as_secs_f64()*1000.});
     Ok(result)
 }
@@ -383,6 +393,7 @@ fn verify(
     inputs: &BuildInputs,
     executable_hash: &str,
     native: &Path,
+    publication_id: Option<&str>,
 ) -> Result<(), CliError> {
     let (_, manifest) = manifest(project.root())?;
     require_unchanged_inputs(
@@ -392,7 +403,17 @@ fn verify(
         &inputs.source_hash,
     )
     .map_err(conflict)?;
-    if digest(&fs::read(native).map_err(|error| CliError::io(native, error))?) != executable_hash {
+    if let Some(id) = publication_id {
+        if !super::native_build::matches_published_native(
+            project.root(),
+            inputs,
+            id,
+            native,
+            executable_hash,
+        ) {
+            return Err(conflict("publication_changed"));
+        }
+    } else if file_digest(native)? != executable_hash {
         return Err(conflict("executable_changed"));
     }
     Ok(())
@@ -450,7 +471,13 @@ pub(crate) fn worker(
     let project = Project::open(&request.project)?;
     let native = std::env::current_exe().map_err(|error| CliError::io(project.root(), error))?;
     let check = || {
-        verify(&project, &request.inputs, &request.executable_hash, &native)?;
+        verify(
+            &project,
+            &request.inputs,
+            &request.executable_hash,
+            &native,
+            request.publication_id.as_deref(),
+        )?;
         super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
@@ -522,6 +549,7 @@ pub(crate) fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use uuid::Uuid;
 
     fn apply_fixture(project: &Project) -> (NativeAuthoringContext, Value) {

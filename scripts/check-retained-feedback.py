@@ -105,6 +105,17 @@ def run_proof(root, out, engine, target, status_path):
             batch = call('feedback', ['--request', batch_path, '--batch', '--timeout-ms', '120000'], log)['result']
             require(batch['build_route'] == 'publication' and batch['cases'][0]['result'] == expected,
                     'Batch diverged from the published scenario')
+            author_request = out / 'author-discover.json'
+            author_request.write_text(json.dumps({'operation': 'discover', 'request': {
+                'operation': 'get', 'kind': 'action', 'name': 'focus'}}))
+            def author():
+                return call('native-authoring', ['--request', author_request], log)
+            authored = author()['result']
+            require(authored['build_route'] == 'publication' and authored['build_id'] == status['build_id']
+                    and authored['context']['native_sha256'] == status['provenance']['payloads']['native']
+                    and authored['timings_ms']['native_cargo'] == 0 and authored['result']['value'],
+                    'Native authoring failed to use the verified game worker')
+            report['native_authoring'] = 'discovered Focus using the verified publication'
             require(blocked.stat().st_size == 0, 'Current publication attempted compilation')
             source = root / workshop['RULE']
             for label, path, data in [('stale_rust', source, source.read_bytes() + b'\n// stale\n'),
@@ -114,7 +125,11 @@ def run_proof(root, out, engine, target, status_path):
                     reply = call('feedback', ['--request', case_path], log)
                     require(not reply['ok'] and reply['error']['code'] == 'build_failed'
                             and blocked.stat().st_size > before, f'{label} must reach the blocked compiler')
-                    report[label] = 'rejected; attempted ordinary compilation'
+                    before = blocked.stat().st_size
+                    reply = author()
+                    require(not reply['ok'] and reply['error']['code'] == 'build_failed'
+                            and blocked.stat().st_size > before, f'{label} must recompile for native authoring')
+                    report[label] = 'feedback and authoring rejected reuse and attempted ordinary compilation'
             # An idle session must also discard its pin before a later callback.
             with support['client'](engine, root, env, log) as ask:
                 check(ask(case)['result'], 'publication')
