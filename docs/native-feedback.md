@@ -89,12 +89,21 @@ versus 1.77 s one-shot. Both medians exclude the first request.
 
 ### Resume after compiler-cache cleanup
 
-When a game's `.engine/target` is absent, CPU feedback checks its own retained
-dev publication before compiling. The first session request, one-shot feedback
-and batches report `build_route: "publication"`, the `build_id` and zero
+CPU feedback checks the game's retained dev publication before compiling,
+including when `.engine/target` already contains Cargo artifacts. On a match,
+the first session request, one-shot feedback and batches report
+`build_route: "publication"`, the `build_id` and zero
 `timings_ms.native_cargo`. Locked Cargo metadata still runs on admission. Later
 requests on the same worker report `"reused"` with the pinned build ID.
 The game's current scene and inputs are read on every request.
+
+On a shared Mac, an empty Cargo target directory used to trigger a 274-second
+rebuild of 244 artifacts for Workshop's Focus scenario. With the same dev
+publication and empty directory, feedback returned in 5.03 seconds and left the
+directory empty. With a fully warm Cargo cache, one-shot Focus feedback fell
+from 1,001 to 825 ms and native authoring discovery from 1,312 to 738 ms
+(medians of seven alternating pairs after warmup). A gameplay source edit
+still compiled the game and native wrapper.
 
 A warm session checks the compiled inputs and retained publication concurrently
 when multiple cores are available. On the same Workshop publication, a one-tick

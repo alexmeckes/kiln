@@ -9,9 +9,9 @@ target/debug/engine native-authoring --project /absolute/game \
 ```
 
 After a Rust edit, this workflow compiles the project's native application in
-its private Cargo cache. When that cache has been retired and the project still
-has a current, verified dev publication, native authoring can use its existing
-game executable immediately. Inspect `build_route` for `cargo` or `publication`.
+its private Cargo cache. When the project has a current, verified dev publication,
+native authoring uses its published game executable and leaves the compiler
+cache alone. Inspect `build_route` for `cargo` or `publication`.
 The publication route reports its `build_id` and zero `timings_ms.native_cargo`.
 Both routes preserve Studio's selected build.
 

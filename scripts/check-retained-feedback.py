@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise native feedback after an owned Workshop fixture's compiler cache has been retired."""
+"""Check verified Workshop feedback with absent, empty and populated cache directories."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -54,7 +54,9 @@ def main():
 def run_proof(root, out, engine, target, status_path):
     status_bytes = status_path.read_bytes()
     status = json.loads(status_bytes)
-    selected = json.loads((root / '.engine/build-status.json').read_bytes())
+    selected_path = root / '.engine/build-status.json'
+    selected_bytes = selected_path.read_bytes()
+    selected = json.loads(selected_bytes)
     require(selected.get('build_id') == status.get('build_id'), 'Select the disposable dev publication first')
     bundle = root / '.engine/builds' / status['build_id']
     require(status['status'] == 'ready' and status['profile'] == 'dev'
@@ -116,6 +118,24 @@ def run_proof(root, out, engine, target, status_path):
                     and authored['timings_ms']['native_cargo'] == 0 and authored['result']['value'],
                     'Native authoring failed to use the verified game worker')
             report['native_authoring'] = 'discovered Focus using the verified publication'
+            target.mkdir()
+            empty = call('feedback', ['--request', case_path], log)
+            require(empty['ok'], f"Feedback with an empty compiler cache failed: {empty.get('error')}")
+            check(empty['result'], 'publication')
+            require(not any(target.iterdir()), 'Feedback populated the empty compiler cache')
+            marker = target / 'existing-cache-entry'
+            marker.write_bytes(b'preserve')
+            cached_author = author()['result']
+            require(cached_author['build_route'] == 'publication' and cached_author['context'] == authored['context']
+                    and cached_author['result'] == authored['result'], 'Cache presence changed native authoring')
+            with support['client'](engine, root, env, log) as ask:
+                check(ask(case)['result'], 'publication')
+                check(ask(case)['result'], 'reused')
+            require(list(target.iterdir()) == [marker] and marker.read_bytes() == b'preserve',
+                    'Publication reuse changed the existing cache')
+            marker.unlink()
+            target.rmdir()
+            report['cache_directories'] = ['absent', 'empty', 'populated']
             require(blocked.stat().st_size == 0, 'Current publication attempted compilation')
             source = root / workshop['RULE']
             for label, path, data in [('stale_rust', source, source.read_bytes() + b'\n// stale\n'),
@@ -140,7 +160,8 @@ def run_proof(root, out, engine, target, status_path):
                             and blocked.stat().st_size > before, 'Session ran a damaged publication')
                 check(ask(case)['result'], 'publication')
                 report['session_recovery'] = 'rejected damaged publication, readmitted restored bundle'
-            require(status_path.read_bytes() == status_bytes and not os.path.lexists(target)
+            require(status_path.read_bytes() == status_bytes and selected_path.read_bytes() == selected_bytes
+                    and not os.path.lexists(target)
                     and not (bundle / '.engine-feedback-worker').exists(), 'Publication or storage changed')
             report['state_hash'] = expected['state_hash']
             report['passed'] = True

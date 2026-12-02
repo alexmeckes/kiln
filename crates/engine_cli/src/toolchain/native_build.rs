@@ -94,13 +94,10 @@ pub(super) fn prepare_with_guard(
             json!({"expected":expected_source,"actual":inputs.source_hash}),
         ));
     }
-    // A completed project's compiler cache may have been retired while its
-    // immutable dev bundle is still current. CPU feedback and native authoring
-    // use the normal game worker; capture and play have their own build needs.
+    // CPU feedback and authoring use the ordinary game executable. Its
+    // publication is verified independently of the state of Cargo's cache.
     let checking = Instant::now();
     if matches!(purpose, NativeUse::Feedback | NativeUse::Authoring)
-        && std::fs::symlink_metadata(super::target_directory(&root))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         && let Some(publication) = published_native(&root, inputs)
     {
         sources.verify()?;
