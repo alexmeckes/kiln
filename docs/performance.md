@@ -10,6 +10,14 @@ one Mac. The selected worker sent 8.66 MB to the coordinator, down from
 Public output kept its indentation. A smaller scene inspection produced the
 same 568,729 bytes and took 364 ms versus 332 ms in this trial.
 
+The Workshop native scenario worker also reuses owned snapshot and UI evidence
+when assembling checkpoint results. Across five alternating warm pairs on one Mac,
+its complete 12-case suite took 4.78 s before and 4.73 s after. Compact output took
+4.73 s before and 4.67 s after. The single Focus case stayed at about 0.85 s.
+Both implementations returned identical full and compact evidence, including
+failed assertions, a reordered UI request and save continuation. These timings
+cover the scenario worker and exclude Cargo tests.
+
 ## Rebuilding after a CLI-only SDK edit
 
 A warm Workshop dev build after an edit confined to CLI code took **5.53 s**,
