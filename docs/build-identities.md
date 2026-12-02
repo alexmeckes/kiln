@@ -221,6 +221,14 @@ Missing, stale or swapped bindings fail with
 `application_identity_mismatch` and an explicit repair, retaining the last good
 publication. Direct legacy builders outside manifest project builds still work.
 
+Native builds and Rust tests pass Cargo a content digest for the selected SDK's
+`engine_cli` package. A restored CLI source file can keep its old size and
+timestamp. Its changed bytes still recompile the authoring library. Gameplay
+edits keep the same CLI digest. On an existing compiler cache, a
+`cli_cache_migration` progress event means Cargo is rebuilding an older
+`engine_cli` unit that predates the digest. The cleanup names that package,
+the active profile and the project's private target directory.
+
 The native identity check used by build and native Play allows 30 seconds for
 the factory to exit and 250 ms for inherited output pipes to close after exit.
 `application_identity_probe` reports `reason: timeout` or

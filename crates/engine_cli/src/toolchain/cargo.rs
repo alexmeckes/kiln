@@ -165,11 +165,34 @@ pub(super) fn target_dir(command: &mut Process, directory: &Path) {
         .env_remove("CARGO_TARGET_DIR");
 }
 
+pub(super) struct FactoryEnvironment<'a> {
+    pub simulation: &'a str,
+    pub authoring: &'a str,
+    pub cli_sources: Option<String>,
+}
+
+impl<'a> FactoryEnvironment<'a> {
+    pub fn native(inputs: &'a super::identity::BuildInputs) -> Self {
+        Self {
+            simulation: &inputs.identities.simulation,
+            authoring: &inputs.identities.authoring,
+            cli_sources: super::cli_source_stamp::from_inputs(inputs),
+        }
+    }
+
+    pub fn simulation(simulation: &'a str) -> Self {
+        Self {
+            simulation,
+            authoring: simulation,
+            cli_sources: None,
+        }
+    }
+}
+
 pub(super) fn run_cargo(
     root: &Path,
     args: &[&str],
-    identity: &str,
-    authoring_identity: &str,
+    bindings: FactoryEnvironment<'_>,
     diagnostics: &mut Vec<Value>,
     profile: BuildProfile,
     phase: CargoPhase,
@@ -183,10 +206,16 @@ pub(super) fn run_cargo(
     command
         .arg("--message-format=json")
         .current_dir(root)
-        .env("ENGINE_PROJECT_BUILD_ID", identity)
-        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
+        .env("ENGINE_PROJECT_BUILD_ID", bindings.simulation)
+        .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
     super::BuildSettings::for_project(root)?.apply(&mut command);
+    super::cli_source_stamp::configure(
+        &mut command,
+        root,
+        profile,
+        bindings.cli_sources.as_deref(),
+    )?;
     if super::has_manifest(root)
         && matches!(
             phase,
@@ -534,8 +563,11 @@ mod tests {
             run_cargo(
                 project.path(),
                 &["test", "--offline"],
-                &"a".repeat(64),
-                &"b".repeat(64),
+                FactoryEnvironment {
+                    simulation: &"a".repeat(64),
+                    authoring: &"b".repeat(64),
+                    cli_sources: None,
+                },
                 &mut Vec::new(),
                 BuildProfile::Dev,
                 CargoPhase::RustTests,
@@ -552,8 +584,11 @@ mod tests {
         let error = run_cargo(
             project.path(),
             &["test", "--offline"],
-            &"a".repeat(64),
-            &"b".repeat(64),
+            FactoryEnvironment {
+                simulation: &"a".repeat(64),
+                authoring: &"b".repeat(64),
+                cli_sources: None,
+            },
             &mut Vec::new(),
             BuildProfile::Dev,
             CargoPhase::RustTests,
@@ -583,8 +618,11 @@ mod tests {
         let error = run_cargo(
             project.path(),
             &["build", "--offline"],
-            &"a".repeat(64),
-            &"b".repeat(64),
+            FactoryEnvironment {
+                simulation: &"a".repeat(64),
+                authoring: &"b".repeat(64),
+                cli_sources: None,
+            },
             &mut diagnostics,
             BuildProfile::Dev,
             CargoPhase::NativeBuild,

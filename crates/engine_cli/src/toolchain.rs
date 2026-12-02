@@ -3,6 +3,7 @@ mod android;
 mod application_identity;
 mod cache_seed;
 mod cargo;
+mod cli_source_stamp;
 mod desktop;
 pub mod feedback;
 pub mod native_authoring;
@@ -872,8 +873,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     "--target",
                     "wasm32-unknown-unknown",
                 ],
-                &inputs.identities.simulation,
-                &inputs.identities.simulation,
+                cargo::FactoryEnvironment::simulation(&inputs.identities.simulation),
                 &mut diagnostics,
                 profile,
                 CargoPhase::WasmBuild,
@@ -922,8 +922,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                         run_cargo(
                             &root,
                             &["build", "--locked", "-p", "engine_project_native"],
-                            &inputs.identities.simulation,
-                            &inputs.identities.authoring,
+                            cargo::FactoryEnvironment::native(&inputs),
                             &mut diagnostics,
                             profile,
                             CargoPhase::NativeBuild,
@@ -1624,11 +1623,16 @@ fn test_project_scope(
         // union, including an enabled physics2d feature from the host.
         arguments.extend(["-p", "engine_project_native"]);
     }
+    let published = published_inputs(&root, &build);
+    let bindings = cargo::FactoryEnvironment {
+        simulation: build["identities"]["simulation"].as_str().unwrap(),
+        authoring: build["identities"]["authoring"].as_str().unwrap(),
+        cli_sources: published.as_ref().and_then(cli_source_stamp::from_inputs),
+    };
     let rust_tests = run_cargo(
         &root,
         &arguments,
-        build["identities"]["simulation"].as_str().unwrap(),
-        build["identities"]["authoring"].as_str().unwrap(),
+        bindings,
         &mut diagnostics,
         selected_profile(&build),
         CargoPhase::RustTests,

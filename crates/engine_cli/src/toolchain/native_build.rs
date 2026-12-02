@@ -146,8 +146,7 @@ pub(super) fn prepare_with_guard(
     let artifacts = cargo::run_cargo(
         &root,
         &arguments,
-        &inputs.identities.simulation,
-        &inputs.identities.authoring,
+        cargo::FactoryEnvironment::native(inputs),
         &mut diagnostics,
         profile,
         CargoPhase::NativeBuild,
