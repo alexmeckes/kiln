@@ -345,7 +345,10 @@ To compare Studio with standalone dev play, run
 against an isolated Workshop with a current selected dev build and no release
 artifacts. Both paths use fresh browser contexts and the same keyboard sequence.
 The report separates command-to-URL, URL-to-observed-playable-frame, and
-frame-to-delivery time. The default is two pairs in alternating order with the
+frame-to-delivery time. After the last standalone delivery, the check saves the
+scored game, restarts it, reloads the page, and compares the complete restored
+snapshot before resuming. This work is outside the timing samples.
+The default is two pairs in alternating order with the
 healthy lane (`-2`). Use `--expected-lane 2` for a fixture seeded with the
 shot-count lane regression. The check retains small logs and JSON and reuses the
 supplied project's cache. To compare standalone launcher versions against the

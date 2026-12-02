@@ -95,7 +95,38 @@ async function packageInventory(url, manifest) {
   return inventory;
 }
 
-async function measure(browser, mode) {
+// Keep storage and reload checks outside the launch and first-delivery timings.
+async function verifySavedDelivery(page) {
+  await page.locator('#pause').click();
+  await page.waitForFunction(() => !enginePlayer.progress().controls.running);
+  const saved = await page.evaluate(() => enginePlayer.snapshot());
+  assert.equal(saved.resources['workshop.state@1'].score, 1);
+  const slot = 'workshop-delivery';
+  await page.locator('#save-slot').fill(slot);
+  await page.locator('#save').click();
+  await page.waitForFunction(() =>
+    document.querySelector('#save-status').textContent.startsWith('Saved'),
+  );
+  await page.locator('#restart').click();
+  await page.waitForFunction(() => window.workshop().score === 0);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.enginePlayer?.progress().tick > 0);
+  assert.equal(await page.evaluate(() => window.workshop().score), 0);
+  await page.locator('#save-slot').fill(slot);
+  await page.locator('#load').click();
+  await page.waitForFunction(() =>
+    document.querySelector('#save-status').textContent.startsWith('Loaded'),
+  );
+  assert.equal(await page.evaluate(() => enginePlayer.progress().controls.running), false);
+  assert.deepEqual(await page.evaluate(() => enginePlayer.snapshot()), saved);
+  await page.locator('#pause').click();
+  await page.waitForFunction((tick) => enginePlayer.progress().tick > tick, saved.tick);
+  assert.equal(await page.evaluate(() => window.workshop().score), 1);
+  return { saved_tick: saved.tick, restored_after_reload: true, resumed: true };
+}
+
+async function measure(browser, mode, verifySave) {
   const studio = mode === 'studio';
   const args = studio ? ['dev'] : ['play', '--target', 'web', '--profile', 'dev', '--no-open'];
   const selected = await status('build-status.json');
@@ -171,6 +202,7 @@ async function measure(browser, mode) {
     });
     const lane = await exercise(page);
     const finished = performance.now();
+    if (verifySave) report.save_continuation = await verifySavedDelivery(page);
     if (!studio) {
       const manifest = await (await fetch(new URL('/export-manifest.json', event.url))).json();
       assert.equal(manifest.application_build.build_id, build);
@@ -254,7 +286,7 @@ try {
   for (let pair = 0; pair < pairs; pair++) {
     const other = baselineEngine ? 'baseline' : 'studio';
     for (const mode of pair % 2 ? ['standalone', other] : [other, 'standalone']) {
-      const row = await measure(browser, mode);
+      const row = await measure(browser, mode, mode === 'standalone' && pair === pairs - 1);
       report.runs.push(row);
       console.log(JSON.stringify(row));
     }
