@@ -760,12 +760,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     drop(waiting);
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
     let resolving = PhaseProgress::start("dependency_resolution");
-    let mut metadata_command = Process::new("cargo");
-    metadata_command
-        .arg(crate::toolchain::prerequisites::rust_selector())
-        .args(["metadata", "--format-version", "1"])
-        .env_remove(cache_seed::SOURCE_VARIABLE)
-        .current_dir(&root);
+    let mut metadata_command = cargo::project_metadata(&root);
     manifest.build.apply(&mut metadata_command);
     physics_selection::metadata_features(&manifest, &mut metadata_command)?;
     let metadata = metadata_command

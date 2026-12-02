@@ -10,7 +10,6 @@ use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
 
@@ -257,12 +256,7 @@ fn dependencies(
     manifest: &super::Manifest,
     locked: bool,
 ) -> Result<Value, CliError> {
-    let mut command = Command::new("cargo");
-    command
-        .arg(prerequisites::rust_selector())
-        .args(["metadata", "--format-version", "1"])
-        .env_remove(super::cache_seed::SOURCE_VARIABLE)
-        .current_dir(root);
+    let mut command = cargo::project_metadata(root);
     if locked {
         command.arg("--locked");
     }

@@ -165,6 +165,32 @@ pub(super) fn target_dir(command: &mut Process, directory: &Path) {
         .env_remove("CARGO_TARGET_DIR");
 }
 
+/// The pinned Cargo supports a separate build directory for fingerprints,
+/// dependency libraries and incremental state. Project builds and package
+/// cleanup must agree on both directories, even with a caller's Cargo config.
+pub(super) fn project_target_dir(command: &mut Process, root: &Path) {
+    target_dir(command, &target_directory(root));
+    command
+        .current_dir(root)
+        .args(["--config", r#"build.build-dir=".engine/target""#])
+        .env_remove("CARGO_BUILD_BUILD_DIR");
+}
+
+/// Metadata can cache a rustc version probe even though it compiles nothing.
+/// Keep that small file with project metadata so a retained publication can
+/// serve feedback without creating or touching the private compiler target.
+pub(super) fn project_metadata(root: &Path) -> Process {
+    let mut command = Process::new("cargo");
+    command
+        .arg(super::prerequisites::rust_selector())
+        .args(["metadata", "--format-version", "1"])
+        .args(["--config", r#"build.build-dir=".engine""#])
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove(super::cache_seed::SOURCE_VARIABLE)
+        .current_dir(root);
+    command
+}
+
 pub(super) struct FactoryEnvironment<'a> {
     pub simulation: &'a str,
     pub authoring: &'a str,
@@ -202,10 +228,9 @@ pub(super) fn run_cargo(
         .arg(crate::toolchain::prerequisites::rust_selector())
         .args(args)
         .args(["--profile", profile.name()]);
-    target_dir(&mut command, &target_directory(root));
+    project_target_dir(&mut command, root);
     command
         .arg("--message-format=json")
-        .current_dir(root)
         .env("ENGINE_PROJECT_BUILD_ID", bindings.simulation)
         .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
@@ -536,6 +561,72 @@ mod tests {
         .unwrap();
         fs::write(project.path().join("src/lib.rs"), source).unwrap();
         project
+    }
+
+    #[test]
+    fn project_build_and_clean_keep_intermediates_in_the_private_target() {
+        let project = fixture("pub fn version() -> u8 { 7 }");
+        let root = project.path();
+        fs::create_dir(root.join(".cargo")).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nbuild-dir='outside-from-config'\n",
+        )
+        .unwrap();
+        for operation in ["build", "clean"] {
+            let mut command = Process::new("cargo");
+            command
+                .arg(super::super::prerequisites::rust_selector())
+                .args([
+                    operation,
+                    "--offline",
+                    "--package",
+                    "cargo_diagnostics_fixture",
+                ])
+                .env(
+                    "CARGO_BUILD_BUILD_DIR",
+                    root.join("outside-from-environment"),
+                );
+            project_target_dir(&mut command, root);
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!root.join("outside-from-config").exists());
+            assert!(!root.join("outside-from-environment").exists());
+            let deps = target_directory(root).join("debug/deps");
+            let has_library = fs::read_dir(deps).unwrap().any(|e| {
+                e.unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "rlib")
+            });
+            assert_eq!(has_library, operation == "build");
+        }
+    }
+
+    #[test]
+    fn metadata_keeps_existing_compiler_and_external_directories_untouched() {
+        let project = fixture("");
+        let root = project.path();
+        fs::create_dir(root.join(".cargo")).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nbuild-dir='outside'\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("outside")).unwrap();
+        fs::create_dir_all(target_directory(root)).unwrap();
+        let output = project_metadata(root).arg("--offline").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read_dir(root.join("outside")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(target_directory(root)).unwrap().count(), 0);
     }
 
     #[test]

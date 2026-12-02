@@ -60,18 +60,15 @@ pub(super) fn configure(
             ));
         }
         let mut clean = Command::new("cargo");
-        clean
-            .arg(super::prerequisites::rust_selector())
-            .args([
-                "clean",
-                "--locked",
-                "--package",
-                "engine_cli",
-                "--profile",
-                profile.name(),
-            ])
-            .current_dir(root);
-        super::cargo::target_dir(&mut clean, &target);
+        clean.arg(super::prerequisites::rust_selector()).args([
+            "clean",
+            "--locked",
+            "--package",
+            "engine_cli",
+            "--profile",
+            profile.name(),
+        ]);
+        super::cargo::project_target_dir(&mut clean, root);
         super::emit(
             serde_json::json!({"phase":"cli_cache_migration","package":"engine_cli","profile":profile}),
         );
