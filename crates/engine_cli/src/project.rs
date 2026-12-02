@@ -148,25 +148,27 @@ impl Project {
                 ));
             }
             let name = relative_string(&self.root, &path)?;
-            // Discovery reads authored data without instantiating every scene's runtime.
-            match crate::inspect_scene(&path, false) {
-                Ok(value) => {
-                    let world_root =
-                        value["scene"]["entities"]
-                            .as_object()
-                            .is_some_and(|entities| {
-                                entities.values().any(|entity| {
-                                    entity["components"].get(engine_features::WORLD).is_some()
-                                })
-                            });
+            // Keep the same scene validation and recovery rules as source inspection.
+            // Listing only needs the document summary; it never returns a per-scene catalog.
+            let observed =
+                SceneStore::open_for_observation(&path).and_then(|store| store.read_scene());
+            match observed {
+                Ok(loaded) => {
+                    let world_root = loaded.value["entities"]
+                        .as_object()
+                        .is_some_and(|entities| {
+                            entities.values().any(|entity| {
+                                entity["components"].get(engine_features::WORLD).is_some()
+                            })
+                        });
                     scenes.push(json!({
                         "path": name,
                         "valid": true,
                         "world_root": world_root,
-                        "document_id": value["document_id"],
-                        "label": value["scene"]["label"],
-                        "document_revision": value["document_revision"],
-                        "scene_revision": value["scene_revision"]
+                        "document_id": loaded.document_id,
+                        "label": loaded.value["label"],
+                        "document_revision": loaded.document_revision,
+                        "scene_revision": loaded.model.revision(),
                     }));
                 }
                 Err(error) => scenes.push(json!({"path":name,"valid":false,"error":error})),

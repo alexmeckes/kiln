@@ -27,6 +27,21 @@ file membership, path lookups, environment and executable identity before
 returning a read or committing an edit. A Rust edit that preserved size and
 mtime after worker admission rejected both operations and left the scene intact.
 
+## Listing authored scenes in Studio
+
+On Workshop, the median warm `GET /api/project` request fell from **179 to
+156 ms** for one scene and from **943 to 551 ms** for 16 scenes. Each median
+uses five requests after one warmup on one Mac. The larger fixture contained
+15 Workshop scenes and one invalid JSON file. Discovery still validates each
+scene with the selected application and reports individual errors. It skips
+building a full inspection response and hashing a validation catalog for each
+scene row. The project capabilities still report the current catalog once.
+
+Both versions returned the same scene rows, project revision, assets and invalid
+scene diagnostic. The build record and its corresponding capabilities catalog
+identified each version's publication. Workshop's native/Wasm state and save
+continuation passed.
+
 ## Idle Studio watcher CPU
 
 On Workshop, the dev watcher used **1.33 CPU seconds per ten wall seconds**
