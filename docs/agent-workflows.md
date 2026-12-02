@@ -48,6 +48,12 @@ With a matching current SDK and worker it skips game startup. A worker built
 with an older SDK can still run startup during this request. Use ordinary
 `inspect` when you also need the runtime catalog or a startup diagnostic.
 
+Studio requests `GET /api/scene?path=…&include_runtime=false` when opening a
+scene or reconciling an edit. It receives the validated authored scene and its
+original document and catalog guards, then creates its editor view in Wasm.
+Omitting the option requests full runtime inspection. Use `source_only=true`
+for a read that must avoid a build and refuse pending recovery.
+
 With a missing or stale selected build, source-only `inspect` still returns the
 bounded authored scene and its original exact-byte revision. It preserves custom
 component values and prefab references without resolving or validating them,

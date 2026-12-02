@@ -294,26 +294,23 @@ impl ProjectService {
                 ))
             }
             ("GET", "/api/scene") => {
-                let options: Vec<_> = form_urlencoded::parse(query.as_bytes())
-                    .filter(|(key, _)| key == "source_only")
-                    .map(|(_, value)| value.into_owned())
-                    .collect();
-                if options.len() > 1 || options.first().is_some_and(|v| v != "true" && v != "false")
-                {
+                let path = query_path(query)?;
+                let source_only = query_bool(query, "source_only")?.unwrap_or(false);
+                let runtime = query_bool(query, "include_runtime")?;
+                if source_only && runtime == Some(true) {
                     return Err(CliError::new(
                         "invalid_query",
-                        "source_only requires one true/false value",
+                        "Source-only inspection cannot include runtime startup",
                         json!({}),
                     ));
                 }
-                let path = query_path(query)?;
-                Ok(Reply::Json(
-                    if options.first().is_some_and(|v| v == "true") {
-                        self.project.inspect_source(&path)?
-                    } else {
-                        self.project.inspect(&path)?
-                    },
-                ))
+                let result = if source_only {
+                    self.project.inspect_source(&path)?
+                } else {
+                    self.project
+                        .inspect_with_runtime(&path, runtime.unwrap_or(true))?
+                };
+                Ok(Reply::Json(result))
             }
             ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
             ("POST", "/api/tiles") => Ok(Reply::Json(self.project.tiles(read_json(request)?)?)),
@@ -649,6 +646,26 @@ fn read_json_body(request: &mut Request, maximum: u64) -> Result<Vec<u8>, CliErr
         ));
     }
     read_body(request, maximum)
+}
+fn query_bool(query: &str, name: &str) -> Result<Option<bool>, CliError> {
+    let mut values = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value);
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_none() {
+        match first.as_ref() {
+            "true" => return Ok(Some(true)),
+            "false" => return Ok(Some(false)),
+            _ => {}
+        }
+    }
+    Err(CliError::new(
+        "invalid_query",
+        format!("{name} requires one true/false value"),
+        json!({}),
+    ))
 }
 fn query_path(query: &str) -> Result<String, CliError> {
     let paths: Vec<_> = form_urlencoded::parse(query.as_bytes())

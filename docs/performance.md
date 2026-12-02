@@ -54,6 +54,14 @@ per check before the change and zero afterward. Both versions returned
 identical edit guards and rejected the same invalid game component. Full
 inspection still invoked startup and returned its runtime catalog.
 
+Studio's validated scene request took **54 ms** and returned **33,015 bytes**
+on the same Workshop fixture. Full inspection took **85 ms** and returned
+**291,029 bytes**. These are nine warm alternating requests per route on one
+service. Both returned the same authored scene and original edit guards.
+On WebGL and WebGPU, Studio used those guards to save and undo an edit,
+loaded an external edit after Play stopped, and preserved a local draft when
+an older response arrived.
+
 On Workshop, the median warm `GET /api/project` request fell from **179 to
 156 ms** for one scene and from **943 to 551 ms** for 16 scenes. Each median
 uses five requests after one warmup on one Mac. The larger fixture contained

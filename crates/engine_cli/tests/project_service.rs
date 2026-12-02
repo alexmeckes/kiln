@@ -1338,6 +1338,48 @@ fn real_http_material_import_accepts_json_and_revalidates_source_and_dependencie
 }
 
 #[test]
+fn http_scene_inspection_distinguishes_validated_source_and_runtime_reads() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let read = |options: &str| {
+        server.json(
+            "GET",
+            &format!("/api/scene?path=scenes%2Ftest.scene.json{options}"),
+            Value::Null,
+        )
+    };
+    let (status, mut full) = read("");
+    assert_eq!(status, 200);
+    assert_eq!(read("&include_runtime=true").1, full);
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime_catalog")
+            .is_some()
+    );
+    assert_eq!(read("&include_runtime=false"), (200, full.clone()));
+    let (status, source) = read("&source_only=true");
+    assert_eq!(status, 200);
+    assert_eq!(source["result"]["read_only"], true);
+    assert_eq!(
+        source["result"]["document_revision"],
+        full["result"]["document_revision"]
+    );
+    assert_eq!(read("&source_only=true&include_runtime=false").1, source);
+    for options in [
+        "&source_only=true&include_runtime=true",
+        "&include_runtime=none",
+        "&include_runtime=false&include_runtime=false",
+        "&source_only=true&source_only=false",
+    ] {
+        let (status, error) = read(options);
+        assert!(status >= 400, "{options}");
+        assert_eq!(error["error"]["code"], "invalid_query", "{options}");
+    }
+}
+
+#[test]
 fn real_http_loopback_supports_persistent_edits_undo_assets_and_confinement() {
     let fixture = Fixture::new();
     let server = HttpServer::new(&fixture);

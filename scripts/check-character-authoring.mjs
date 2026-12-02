@@ -232,7 +232,12 @@ await test('Prepare then create the entire character in one guarded transaction'
   await f.context.spawnMesh(assetId);
   assert.deepEqual(
     f.server.calls.map((c) => c.path),
-    ['/api/character', '/api/character', '/api/apply', '/api/scene?path=scenes%2Fa.scene.json'],
+    [
+      '/api/character',
+      '/api/character',
+      '/api/apply',
+      '/api/scene?path=scenes%2Fa.scene.json&include_runtime=false',
+    ],
   );
   const prepare = f.server.calls[1].payload,
     apply = f.server.calls[2].payload;

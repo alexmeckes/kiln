@@ -286,7 +286,7 @@ function ensureEditable() {
     throw new Error('Refresh to reconcile the pending transaction before another edit.');
 }
 function scenePath(path) {
-  return `/api/scene?path=${encodeURIComponent(path)}`;
+  return `/api/scene?path=${encodeURIComponent(path)}&include_runtime=false`;
 }
 // Project discovery and content-addressed asset loading.
 async function refreshProject(observedProject = null) {
