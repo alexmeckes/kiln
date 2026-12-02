@@ -1,0 +1,196 @@
+diff --git a/crates/engine_cli/src/toolchain.rs b/crates/engine_cli/src/toolchain.rs
+index 5a0b517e..8b9d8af1 100644
+--- a/crates/engine_cli/src/toolchain.rs
++++ b/crates/engine_cli/src/toolchain.rs
+@@ -852,7 +852,11 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
+             &inputs,
+             profile,
+             &graph,
+-            cache_seed::SeedTargets::HostAndWasm,
++            if compile_wasm {
++                cache_seed::SeedTargets::HostAndWasm
++            } else {
++                cache_seed::SeedTargets::Host
++            },
+         )
+     } else {
+         json!({"status":"not_needed","reason":"verified_native_and_wasm_reused"})
+diff --git a/crates/engine_cli/src/toolchain/cache_seed.rs b/crates/engine_cli/src/toolchain/cache_seed.rs
+index 77111d4d..7472328d 100644
+--- a/crates/engine_cli/src/toolchain/cache_seed.rs
++++ b/crates/engine_cli/src/toolchain/cache_seed.rs
+@@ -24,19 +24,55 @@ const MAX_DEPTH: usize = 32;
+ const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+ pub(super) const SOURCE_VARIABLE: &str = "ENGINE_BUILD_CACHE_SOURCE";
+
+-#[derive(Clone, Copy)]
++const WASM_TARGET: &str = "wasm32-unknown-unknown";
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
++#[serde(rename_all = "snake_case")]
+ pub(super) enum SeedTargets {
+     Host,
+     HostAndWasm,
++    WasmOnly,
+ }
+
+ impl SeedTargets {
+     fn roots(self) -> &'static [&'static str] {
+         match self {
+             Self::Host => &[""],
+-            Self::HostAndWasm => &["", "wasm32-unknown-unknown"],
++            Self::HostAndWasm => &["", WASM_TARGET],
++            Self::WasmOnly => &[WASM_TARGET],
+         }
+     }
++
++    /// An existing native profile can receive one entirely absent Wasm tree.
++    /// Never merge files into an existing Cargo output directory.
++    fn for_destination(self, target: &Path, profile: &str) -> Result<Self, CliError> {
++        if !entry_exists(target)? {
++            return Ok(self);
++        }
++        if self != Self::HostAndWasm {
++            return Err(skip("cache_seed_target_exists"));
++        }
++        plain_directory(target)?;
++        if entry_exists(&target.join(WASM_TARGET))? || !entry_exists(&target.join(profile))? {
++            return Err(skip("cache_seed_target_exists"));
++        }
++        let host = target.join(profile);
++        plain_directory(&host)?;
++        if !entry_exists(&host.join("deps"))? {
++            return Err(skip("cache_seed_target_exists"));
++        }
++        plain_directory(&host.join("deps"))?;
++        Ok(Self::WasmOnly)
++    }
++}
++
++// A dangling symlink also occupies its destination.
++fn entry_exists(path: &Path) -> Result<bool, CliError> {
++    match fs::symlink_metadata(path) {
++        Ok(_) => Ok(true),
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
++        Err(error) => Err(CliError::io(path, error)),
++    }
+ }
+
+ pub(super) fn seed(
+@@ -123,13 +159,13 @@ fn seed_from(
+     if source == root {
+         return Err(skip("cache_seed_same_project"));
+     }
+-    if target_directory(root)
+-        .try_exists()
+-        .map_err(|error| CliError::io(root, error))?
+-        || fs::symlink_metadata(target_directory(root)).is_ok()
+-    {
+-        return Err(skip("cache_seed_target_exists"));
+-    }
++    let profile_directory = if profile == BuildProfile::Dev {
++        "debug"
++    } else {
++        "release"
++    };
++    let destination = target_directory(root);
++    let scope = targets.for_destination(&destination, profile_directory)?;
+     plain_directory(&source.join(".engine"))?;
+     let source_target = target_directory(&source);
+     plain_directory(&source_target)?;
+@@ -165,14 +201,12 @@ fn seed_from(
+         return Err(skip("cache_seed_inputs_mismatch"));
+     }
+     check_compiler(&source_target)?;
++    if scope == SeedTargets::WasmOnly {
++        check_compiler(&destination)?;
++    }
+     let excluded = project_packages(root, graph)?;
+-    let profile_directory = if profile == BuildProfile::Dev {
+-        "debug"
+-    } else {
+-        "release"
+-    };
+     let mut plan = CopyPlan::default();
+-    for target in targets.roots() {
++    for target in scope.roots() {
+         for directory in ["deps", "build", ".fingerprint"] {
+             let relative = Path::new(target).join(profile_directory).join(directory);
+             let path = source_target.join(&relative);
+@@ -205,13 +239,22 @@ fn seed_from(
+         profile,
+         &source_inputs.source_hash,
+     )?;
+-    if fs::symlink_metadata(target_directory(root)).is_ok() {
++    if targets.for_destination(&destination, profile_directory)? != scope {
+         return Err(skip("cache_seed_target_exists"));
+     }
+-    fs::rename(stage.path(), target_directory(root)).map_err(|error| CliError::io(root, error))?;
++    let (from, to) = if scope == SeedTargets::WasmOnly {
++        (
++            stage.path().join(WASM_TARGET),
++            destination.join(WASM_TARGET),
++        )
++    } else {
++        (stage.path().to_owned(), destination)
++    };
++    fs::rename(from, &to).map_err(|error| CliError::io(&to, error))?;
+     Ok(
+         json!({"status":"seeded","source":source,"copied_files":plan.files.len(),"copied_bytes":plan.bytes,
+-        "strategy":"independent_copies","cargo_revalidation_required":true,
++        "strategy":"independent_copies","scope":scope,
++        "cargo_revalidation_required":true,
+         "project_packages_excluded":excluded}),
+     )
+ }
+@@ -544,6 +587,50 @@ mod tests {
+         assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
+     }
+
++    #[test]
++    fn paired_build_can_seed_only_an_absent_wasm_tree_after_native_feedback() {
++        let root = tempfile::tempdir().unwrap();
++        let target = root.path().join("target");
++        let select = || SeedTargets::HostAndWasm.for_destination(&target, "debug");
++        assert_eq!(select().unwrap(), SeedTargets::HostAndWasm);
++        fs::create_dir(&target).unwrap();
++        assert_eq!(select().unwrap_err().code, "cache_seed_target_exists");
++        fs::create_dir_all(target.join("debug/deps")).unwrap();
++        assert_eq!(select().unwrap(), SeedTargets::WasmOnly);
++        assert_eq!(select().unwrap().roots(), &[WASM_TARGET]);
++        assert!(SeedTargets::Host.for_destination(&target, "debug").is_err());
++        assert!(
++            SeedTargets::HostAndWasm
++                .for_destination(&target, "release")
++                .is_err()
++        );
++        fs::create_dir(target.join(WASM_TARGET)).unwrap();
++        assert_eq!(select().unwrap_err().code, "cache_seed_target_exists");
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn partial_seed_refuses_aliased_host_and_occupied_wasm_paths() {
++        use std::os::unix::fs::symlink;
++        let root = tempfile::tempdir().unwrap();
++        let target = root.path().join("target");
++        fs::create_dir_all(target.join("debug/deps")).unwrap();
++        symlink(&target, root.path().join("alias")).unwrap();
++        symlink(root.path().join("absent"), target.join(WASM_TARGET)).unwrap();
++        for (path, reason) in [
++            (root.path().join("alias"), "cache_seed_unsafe_directory"),
++            (target, "cache_seed_target_exists"),
++        ] {
++            assert_eq!(
++                SeedTargets::HostAndWasm
++                    .for_destination(&path, "debug")
++                    .unwrap_err()
++                    .code,
++                reason
++            );
++        }
++    }
++
+     #[test]
+     fn busy_source_does_not_wait_or_create_a_destination_target() {
+         let root = tempfile::tempdir().unwrap();

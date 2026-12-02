@@ -313,6 +313,59 @@ identity. Host load varied enough that the two savings differ substantially.
 The clock measures development verification, excluding the initial native warmup,
 release packaging, and browser or device execution.
 
+## Wasm-only seeding after native feedback
+
+The shipped seeder leaves an existing private Cargo target intact. On November
+27, 2026, we tested extending it to copy a compatible donor's Wasm dependencies
+after Workshop had already built and played natively. The experimental CLI
+installed only the absent Wasm target directory. Cargo revalidated its contents
+and compiled the destination's own game and wrapper. The candidate missed its
+performance threshold and remains an [experiment patch](../scripts/fixtures/workshop-wasm-only-seed.patch).
+
+Both disposable copies ran the same Focus scenario before iteration verification.
+Each started with an independently compiled native cache. The first used no
+donor and became the second's donor. The paired build clock includes admission,
+copying, Cargo and packaging.
+
+| Workshop development build on a shared Apple Silicon Mac | Unseeded | Wasm-only seed |
+| --- | ---: | ---: |
+| Paired build | 506.3 s | 599.7 s |
+| Wasm Cargo | 500.6 s | 588.8 s |
+| Wasm Cargo artifacts compiled / fresh | 191 / 50 | 124 / 117 |
+| Native Cargo artifacts compiled / fresh | 0 / 250 | 0 / 250 |
+| Seed admission and copy | — | 4.5 s, 936 MiB |
+
+The seeded build alone exceeded the unseeded **entire iteration** (570.2 s).
+This single pair on a busy host measures wall time and compiler work counts.
+It does not attribute the extra 93.4 s to copying. Both copies published
+identical native/Wasm payload hashes. Their 12 scenario input and final
+snapshot hashes matched, including exact native/Wasm state and save checks.
+The timed seeded run reached its final tool guard after about 698 s and was
+rejected because the benchmark helper had been edited during the run. Keep
+that failed receipt separate from the subsequent untimed iteration check, which
+passed all 12 scenarios and final freshness on the same retained publication
+with the tools frozen.
+Sampled peak space for both project trees was 13.28 GiB. Offline cleanup
+removed 13.01 GiB of compiler output after the timed pair.
+
+To reproduce the recorded experiment, use a clean worktree at `cefc0c1a`.
+That revision includes the matching SDK, helper and patch. Use the pinned native/Wasm toolchain
+and Node. Allow space for both project targets and the usual 12 GiB free-space
+reserve. Freeze source and verification helpers throughout both runs.
+
+```sh
+git apply --check scripts/fixtures/workshop-wasm-only-seed.patch
+git apply scripts/fixtures/workshop-wasm-only-seed.patch
+cargo build -p engine_cli --bin engine --locked -j2
+python3 scripts/check-workshop-wasm-seed.py --output test-results/NEW_WASM_SEED_PAIR
+```
+
+The helper records each complete iteration, seed receipt, Cargo counts, sampled
+disk use and cleanup. A valid pair with slower verification records
+`performance_gate.keep = false` and exits nonzero. Once finished, remove the
+experiment with `git apply --reverse scripts/fixtures/workshop-wasm-only-seed.patch`
+and rebuild the CLI before using that checkout for ordinary work.
+
 ## First browser submission
 
 The build harness does not include browser launch in its compiler timing. For
