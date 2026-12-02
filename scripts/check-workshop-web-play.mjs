@@ -17,8 +17,9 @@ import {
 const options = argumentsMap();
 assert(
   options.has('project') && options.has('output'),
-  'Supply --project WARM_WORKSHOP --output NEW_DIRECTORY',
+  'Supply --project WORKSHOP --output NEW_DIRECTORY',
 );
+const coldStart = options.has('cold-start');
 const project = resolve(options.get('project'));
 const output = resolve(options.get('output'));
 const pairs = boundedInteger(options, 'pairs', 2, 1, 10);
@@ -27,7 +28,9 @@ assert(
   [-2, 2].includes(expectedLane),
   'Expected -2 for Workshop or 2 for the missed-delivery regression',
 );
-const engine = fileURLToPath(new URL('../target/debug/engine', import.meta.url));
+const engine = options.has('engine')
+  ? resolve(options.get('engine'))
+  : fileURLToPath(new URL('../target/debug/engine', import.meta.url));
 // An older launcher can drive the same current worker through its retained
 // directory operation. This isolates the handoff while keeping Wasm identical.
 const baselineEngine = options.has('baseline-engine')
@@ -35,13 +38,22 @@ const baselineEngine = options.has('baseline-engine')
   : null;
 const engineDir = resolve(project, '.engine');
 const status = (name) => readFile(resolve(engineDir, name), 'utf8');
-const dev = JSON.parse(await status('build-status-dev.json'));
-assert.equal(dev.status, 'ready');
-assert.equal(
-  JSON.parse(await status('build-status.json')).build_id,
-  dev.build_id,
-  'Select the current dev fixture first',
-);
+async function selectedPreview() {
+  return existsSync(resolve(engineDir, 'build-status.json')) ? status('build-status.json') : null;
+}
+const warmBuild = coldStart ? null : JSON.parse(await status('build-status-dev.json'));
+if (coldStart) {
+  assert(!existsSync(engineDir), 'Cold play requires a fresh Workshop fixture');
+  assert(!baselineEngine && !options.has('pairs'), 'Use a single standalone launch for cold play');
+  assert(!process.env.ENGINE_BUILD_CACHE_SOURCE, 'Cold play requires an absent cache donor');
+} else {
+  assert.equal(warmBuild.status, 'ready');
+  assert.equal(
+    JSON.parse(await status('build-status.json')).build_id,
+    warmBuild.build_id,
+    'Select the current dev fixture first',
+  );
+}
 function checkReleaseAbsent() {
   for (const path of [
     'build-status-release.json',
@@ -52,7 +64,12 @@ function checkReleaseAbsent() {
 }
 checkReleaseAbsent();
 await mkdir(output);
-const report = { passed: false, build_id: dev.build_id, expected_lane: expectedLane, runs: [] };
+const report = {
+  passed: false,
+  build_id: warmBuild?.build_id ?? null,
+  expected_lane: expectedLane,
+  runs: [],
+};
 
 async function exercise(page) {
   const wait = (field, value) =>
@@ -129,7 +146,8 @@ async function verifySavedDelivery(page) {
 async function measure(browser, mode, verifySave) {
   const studio = mode === 'studio';
   const args = studio ? ['dev'] : ['play', '--target', 'web', '--profile', 'dev', '--no-open'];
-  const selected = await status('build-status.json');
+  const selected = await selectedPreview();
+  if (!coldStart) assert(selected, 'Select the current dev fixture first');
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.addInitScript(() => {
     window.workshop = () =>
@@ -141,11 +159,13 @@ async function measure(browser, mode, verifySave) {
   const start = performance.now();
   const executable = mode === 'baseline' ? baselineEngine : engine;
   const child = spawn(executable, [...args, '--project', project, '--port', '0'], {
-    detached: true,
+    // The cold-profile driver owns the process group, including Cargo and rustc.
+    detached: !coldStart,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
   let buildPlan;
+  const buildPhases = [];
   child.stdout.on('data', (bytes) => {
     log = (log + bytes).slice(-16384);
   });
@@ -163,15 +183,18 @@ async function measure(browser, mode, verifySave) {
           return;
         }
         if (event.phase === 'build_plan') buildPlan = event;
+        if (coldStart && event.engine_progress && event.status === 'ended') {
+          buildPhases.push({ phase: event.phase, seconds: event.seconds });
+        }
         if (event.event === (studio ? 'server_ready' : 'play_ready')) done(event);
       });
     });
-    const event = await withTimeout(ready, 120000, mode + ' readiness');
+    const event = await withTimeout(ready, coldStart ? 1800000 : 120000, mode + ' readiness');
     const readyTime = performance.now();
     await page.goto(new URL('/?backend=webgl&measure=1', event.url).href, {
       waitUntil: 'domcontentloaded',
     });
-    let build;
+    let build, firstFrame;
     if (studio) {
       await page.waitForFunction(() => window.engineStudio?.progress().ready);
       const frames = await page.evaluate(() => engineStudio.progress().submitted_frames);
@@ -189,17 +212,29 @@ async function measure(browser, mode, verifySave) {
         30000,
         'Standalone first frame',
       );
+      firstFrame = performance.now();
+      assert.equal(first.backend, 'Gl');
       await page.waitForFunction(() => enginePlayer.progress().tick > 0);
       build = first.build_id;
     }
     const playable = performance.now();
+    const dev = warmBuild ?? JSON.parse(await status('build-status-dev.json'));
+    assert.equal(dev.status, 'ready');
     assert.equal(build, dev.build_id);
-    assert.equal(buildPlan?.status, 'reused', 'Expected a warm dev launch');
-    assert.deepEqual(buildPlan.artifact_actions, {
-      native: 'reused',
-      wasm: 'reused',
-      web: 'reused',
-    });
+    if (coldStart) {
+      assert.equal(buildPlan?.status, 'planned');
+      assert(buildPlan.plan.native && buildPlan.plan.wasm && buildPlan.plan.web);
+    } else {
+      assert.equal(JSON.parse(selected).build_id, build);
+      assert.equal(buildPlan?.status, 'reused', 'Expected a warm dev launch');
+      assert.deepEqual(buildPlan.artifact_actions, {
+        native: 'reused',
+        wasm: 'reused',
+        web: 'reused',
+      });
+    }
+    if (report.build_id) assert.equal(report.build_id, build);
+    report.build_id = build;
     const lane = await exercise(page);
     const finished = performance.now();
     if (verifySave) report.save_continuation = await verifySavedDelivery(page);
@@ -227,18 +262,18 @@ async function measure(browser, mode, verifySave) {
       }
       for (const path of ['/api/project', '/app.js'])
         assert.equal((await fetch(new URL(path, event.url))).status, 404);
-      assert.equal(
-        await status('build-status.json'),
-        selected,
-        'Standalone changed the selected preview',
-      );
+      assert.equal(await selectedPreview(), selected, 'Standalone changed the selected preview');
     }
     checkReleaseAbsent();
     return {
       mode,
       build_id: build,
+      ...(coldStart ? { build_phases: buildPhases } : {}),
       observed_lane: lane,
       ready_ms: Math.round(readyTime - start),
+      ...(firstFrame === undefined
+        ? {}
+        : { command_to_first_frame_ms: Math.round(firstFrame - start) }),
       command_to_playable_ms: Math.round(playable - start),
       url_to_playable_ms: Math.round(playable - readyTime),
       playable_to_delivery_ms: Math.round(finished - playable),
@@ -246,11 +281,12 @@ async function measure(browser, mode, verifySave) {
     };
   } finally {
     if (child.pid && child.exitCode === null && child.signalCode === null)
-      process.kill(-child.pid, 'SIGTERM');
+      process.kill(coldStart ? child.pid : -child.pid, 'SIGTERM');
     try {
       await withTimeout(closed, 10000, 'Server shutdown');
     } catch (error) {
-      process.kill(-child.pid, 'SIGKILL');
+      if (!coldStart || (child.exitCode === null && child.signalCode === null))
+        process.kill(coldStart ? child.pid : -child.pid, 'SIGKILL');
       await withTimeout(closed, 10000, 'Forced shutdown');
       throw error;
     } finally {
@@ -260,8 +296,7 @@ async function measure(browser, mode, verifySave) {
   }
 }
 
-const browser = await launchBrowser();
-try {
+async function checkWarmLaunches(browser) {
   // A worker dispatched just before another build publishes must refuse the stale pin.
   const refusedOutput = resolve(output, 'stale-publication');
   for (const operation of ['dev_web_play', 'dev_web_play_package']) {
@@ -282,7 +317,6 @@ try {
     assert.equal(JSON.parse(refused.stdout).error.code, 'build_inputs_changed');
     assert(!existsSync(refusedOutput));
   }
-  report.browser = browser.version();
   for (let pair = 0; pair < pairs; pair++) {
     const other = baselineEngine ? 'baseline' : 'studio';
     for (const mode of pair % 2 ? ['standalone', other] : [other, 'standalone']) {
@@ -290,6 +324,16 @@ try {
       report.runs.push(row);
       console.log(JSON.stringify(row));
     }
+  }
+}
+
+const browser = await launchBrowser();
+try {
+  report.browser = browser.version();
+  if (coldStart) {
+    report.runs.push(await measure(browser, 'standalone', true));
+  } else {
+    await checkWarmLaunches(browser);
   }
   report.passed = true;
 } catch (error) {
