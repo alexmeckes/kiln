@@ -12,10 +12,10 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import time
 from build_storage import finish_proof, require_build_space
+from proof_process import start_process_group, stop_process_group
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAINS = ("simulation", "authoring", "presentation", "editor", "native", "wasm")
@@ -28,6 +28,17 @@ def require(condition, message):
 
 def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+def run_logged(command, stdout_path, stderr_path, timeout, environment=None):
+    # Write evidence as the command runs; descendants may inherit these files.
+    # Stop the entire owned group before returning or unwinding a timeout.
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        child = start_process_group(command, env=environment, stdout=stdout, stderr=stderr)
+        try:
+            return child.wait(timeout=timeout)
+        finally:
+            stop_process_group(child)
 
 
 def digest(path):
@@ -188,28 +199,27 @@ class Harness:
                 observed[path] = path.read_bytes() if path.exists() else None
         started = time.monotonic()
         program = executable or self.engine
-        result = subprocess.run([str(program), *map(str, arguments)],
-                                env=environment or self.environment, capture_output=True,
-                                text=True, timeout=self.args.timeout)
-        (self.output / f"{label}.stdout.json").write_text(result.stdout)
-        (self.output / f"{label}.stderr.txt").write_text(result.stderr)
+        stdout_path = self.output / f"{label}.stdout.json"
+        returncode = run_logged([str(program), *map(str, arguments)], stdout_path,
+                                self.output / f"{label}.stderr.txt", self.args.timeout,
+                                environment or self.environment)
         elapsed = round((time.monotonic() - started) * 1000, 3)
         for path, before in observed.items():
             after = path.read_bytes() if path.exists() else None
             require(after == before, f"Read-only build status changed {path}")
         self.report["commands"].append({"sequence":self.sequence, "executable":str(program), "arguments":list(map(str, arguments)),
-                                        "elapsed_ms":elapsed, "exit_code":result.returncode,
+                                        "elapsed_ms":elapsed, "exit_code":returncode,
                                         "expected_failure":failure})
         self.write_report()
         try:
-            envelope = json.loads(result.stdout)
+            envelope = json.loads(stdout_path.read_bytes())
         except ValueError as error:
             raise AssertionError(f"CLI did not return JSON: {label}") from error
         if failure:
-            require(result.returncode != 0 and envelope.get("ok") is False, f"Expected failure {label}")
+            require(returncode != 0 and envelope.get("ok") is False, f"Expected failure {label}")
             require(envelope["error"]["code"] == failure, envelope)
             return envelope["error"]
-        require(result.returncode == 0 and envelope.get("ok") is True, envelope)
+        require(returncode == 0 and envelope.get("ok") is True, envelope)
         return envelope["result"]
 
     def request(self, command, payload, failure=None):
@@ -263,50 +273,41 @@ class Harness:
         require(native["passed"] is True, native)
         native_path = self.output / f"native-{self.sequence:03d}.json"
         save(native_path, native)
-        result = subprocess.run(["node", "--input-type=module", "-e", WASM_PROOF,
-                                 build["web"], str(self.project / "scenes/main.scene.json"),
-                                 str(request_path), str(native_path), str(self.output / "original-checkpoint.json"), mode],
-                                capture_output=True, text=True, timeout=120)
-        (self.output / f"wasm-{self.sequence:03d}.stdout.json").write_text(result.stdout)
-        (self.output / f"wasm-{self.sequence:03d}.stderr.txt").write_text(result.stderr)
-        require(result.returncode == 0, result.stderr)
-        self.report["phases"][-1]["runtime"] = json.loads(result.stdout)
+        stdout_path = self.output / f"wasm-{self.sequence:03d}.stdout.json"
+        stderr_path = self.output / f"wasm-{self.sequence:03d}.stderr.txt"
+        returncode = run_logged(
+            ["node", "--input-type=module", "-e", WASM_PROOF, build["web"],
+             str(self.project / "scenes/main.scene.json"), str(request_path), str(native_path),
+             str(self.output / "original-checkpoint.json"), mode],
+            stdout_path, stderr_path, 120)
+        if returncode:
+            raise AssertionError(stderr_path.read_text())
+        self.report["phases"][-1]["runtime"] = json.loads(stdout_path.read_bytes())
 
     def start_build(self, label, gate=None):
         environment = dict(self.environment)
         environment["BUILD_PROOF_CALLER"] = label
         if gate:
             environment["BUILD_PROOF_CARGO_GATE"] = str(gate)
-        stdout = (self.output / f"{label}.stdout.json").open("w")
-        stderr = (self.output / f"{label}.stderr.txt").open("w")
-        process = subprocess.Popen([str(self.engine), "build", "--project", str(self.project),
-                                    "--profile", "dev"], env=environment, stdout=stdout, stderr=stderr,
-                                   start_new_session=True)
+        command = [str(self.engine), "build", "--project", str(self.project), "--profile", "dev"]
+        with (self.output / f"{label}.stdout.json").open("wb") as stdout, (
+                self.output / f"{label}.stderr.txt").open("wb") as stderr:
+            process = start_process_group(command, env=environment, stdout=stdout, stderr=stderr)
         self.children.append(process)
-        return {"label":label, "process":process, "stdout":stdout, "stderr":stderr,
-                "started":time.monotonic()}
+        return {"label":label, "process":process, "started":time.monotonic()}
 
     def close(self):
-        for process in self.children:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=15)
+        while self.children:
+            stop_process_group(self.children[-1])
+            self.children.pop()
 
     def finish_build(self, child, failure=None):
         process = child["process"]
         try:
             process.wait(timeout=self.args.timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=15)
-            raise
         finally:
-            child["stdout"].close()
-            child["stderr"].close()
+            stop_process_group(process)
+            self.children.remove(process)
         envelope = json.loads((self.output / f"{child['label']}.stdout.json").read_text())
         self.report["commands"].append({"phase":child["label"], "concurrent":True,
             "elapsed_ms":round((time.monotonic() - child["started"]) * 1000, 3),

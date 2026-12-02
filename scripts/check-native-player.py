@@ -6,7 +6,6 @@ packaged resources, saves and Wasm bindings; it never creates a game project.
 """
 
 import argparse
-from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -14,12 +13,11 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import signal
 import subprocess
-import time
 
 from build_storage import finish_proof, require_build_space
 from native_desktop import require_unlocked_desktop
+from proof_process import start_process_group, stop_process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_SOURCES = (
@@ -27,6 +25,7 @@ FIXTURE_SOURCES = (
     'crates/engine_runtime/examples/native_player.rs',
     'crates/engine_desktop/examples/native_fixture.rs',
     'scripts/check-native-player.py',
+    'scripts/proof_process.py',
     'Cargo.lock',
     'crates/engine_desktop/src/native/offscreen.rs',
     'crates/engine_desktop/src/native_capture.rs',
@@ -140,50 +139,13 @@ def artifact_identity(path):
     return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': sha256_file(path)}
 
 
-def stop_process_group(child):
-    """Reap this proof's process tree before any cache maintenance can run."""
-    if os.name == 'nt':
-        if child.poll() is None:
-            subprocess.run(
-                ['taskkill', '/PID', str(child.pid), '/T', '/F'],
-                capture_output=True, timeout=15, check=False,
-            )
-            try:
-                child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5)
-        return
-
-    # The leader may already have exited while descendants still own its fresh
-    # process group. Clean that group on both successful and failed commands.
-    with suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGTERM)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            os.killpg(child.pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.02)
-    else:
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-    if child.poll() is None:
-        child.wait(timeout=5)
-
-
 def run_command(output, command, name, timeout=600, require_success=True):
     """Log one command and own compiler/device descendants through finally."""
-    process_options = (
-        {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
-        if os.name == 'nt' else {'start_new_session': True}
-    )
     log_path = output / f'{name}.log'
     with log_path.open('w', encoding='utf-8') as log:
-        with subprocess.Popen(
+        with start_process_group(
             [str(argument) for argument in command], cwd=ROOT,
-            stdout=log, stderr=subprocess.STDOUT, **process_options,
+            stdout=log, stderr=subprocess.STDOUT,
         ) as child:
             try:
                 status = child.wait(timeout=timeout)

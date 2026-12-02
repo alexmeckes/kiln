@@ -77,6 +77,11 @@ exports remain. A failed cleanup is recorded in `storage_cleanup`, rather than
 masking the original proof result. `--keep-build-cache` explicitly retains all
 artifacts for an ongoing investigation; clean that project when finished.
 
+The build-domain verifier writes command output directly to its run directory.
+On POSIX it starts a fresh process group for each build or replay and stops that
+group before inspecting or removing the private cache. This also covers a timed
+out command and a compiler child that outlives its launcher.
+
 These proof entrypoints require 12 GiB of free space before compilation.
 This is headroom, not a guarantee of the final run's size. Build-domain cache
 seeding requires a prior run made with `--keep-build-cache`; cache copies remain
