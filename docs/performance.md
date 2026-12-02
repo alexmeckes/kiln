@@ -1,5 +1,22 @@
 # Web packaging and performance evidence
 
+## Rechecking a warm build before play
+
+Seven alternating Workshop pairs compared the same in-memory launcher before
+and after reusing source dependency resolution during the final warm-build
+check. Each run rehashed the source inventory and verified the same immutable
+game publication. Median command-to-ready time on one Mac fell from 968 to
+845 ms, and command-to-playable-frame in Chromium/WebGL fell from 1,565 to
+1,442 ms. Command to observed delivery fell from 4,486 to 4,366 ms. All 14 runs
+reached the same lane with real keyboard input and both launchers served the
+same bytes. The native/Wasm conformance and save continuation check passed.
+
+Four additional public build runs edited a source with unchanged size and
+mtime, added a source, removed a source, or changed the manifest build settings
+after artifact verification began. Each returned `build_inputs_changed` and
+preserved both selected and dev publication records. The check used a retained
+publication after its private compiler cache was retired.
+
 ## Warm standalone dev launch
 
 Five alternating launcher pairs on one Mac used the same Workshop dev publication

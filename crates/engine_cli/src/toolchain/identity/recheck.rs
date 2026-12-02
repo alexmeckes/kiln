@@ -183,7 +183,7 @@ impl NativeObservation {
     fn changed(&self, input: &str) -> CliError {
         CliError::new(
             "build_inputs_changed",
-            "Build inputs changed during native feedback",
+            "Build inputs changed since source observation",
             json!({"before":self.inputs.source_hash,"input":input}),
         )
     }

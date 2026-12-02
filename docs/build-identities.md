@@ -331,6 +331,13 @@ Wasm payload hashes, the complete browser package, and retained input provenance
 are checked before reuse. Generated bindgen JavaScript and all copied package
 files are part of package verification.
 
+On an unchanged build, the CLI resolves source dependencies once, verifies the
+retained publication, then rechecks the original dependency paths and hashes a
+fresh file inventory before reporting reuse. The second check includes literal
+includes, local dependency trees, implicit build scripts, Cargo configuration
+and the declared build environment. A changed input rejects reuse. The next
+command resolves dependencies again.
+
 Within each integrity check, one bounded package scan supplies the raw browser
 hash, the hash with only the Studio build stamp normalized, and the individual
 Wasm hash. These digests share the same observed bytes; nothing is cached across

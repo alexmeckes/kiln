@@ -792,7 +792,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
     validate_dependency_roots(&root, &manifest, &graph)?;
     let observing = PhaseProgress::start("source_observation");
-    let inputs = identity::observe(&root, &manifest, profile)?;
+    let observed = identity::NativeObservation::resolve_profile(&root, &manifest, profile)?;
     drop(observing);
     let previous = saved_profile_status(&root, profile);
     let verifying = PhaseProgress::start("retained_artifact_verification");
@@ -801,17 +801,13 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .filter(|_| previous["provenance"]["format_version"] == 2);
     drop(verifying);
     if previous["status"] == "ready"
-        && previous["source_hash"] == inputs.source_hash
+        && previous["source_hash"] == observed.inputs.source_hash
         && reusable.is_some()
     {
-        let mut current = refresh_status(&root, &manifest, previous)?;
-        if current["current_source_hash"] != inputs.source_hash {
-            return Err(CliError::new(
-                "build_inputs_changed",
-                "Source changed while verifying the retained build; retry with the current inputs",
-                json!({"before":inputs.source_hash,"after":current["current_source_hash"]}),
-            ));
-        }
+        // Payload verification may race a source edit. Read every input again
+        // against the original dependency resolution before reusing the bundle.
+        observed.verify()?;
+        let mut current = refresh_status_from_inputs(&root, previous, &observed.inputs)?;
         current["artifact_actions"] = json!({"native":"reused","wasm":"reused","web":"reused"});
         current["build_reused"] = json!(true);
         current["successful_build_timings_ms"] =
@@ -829,6 +825,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         }
         return Ok(current);
     }
+    let inputs = observed.inputs;
     let mut plan = identity::rebuild_plan(&previous, &inputs);
     if reusable.is_none() {
         plan["native"] = json!(true);
