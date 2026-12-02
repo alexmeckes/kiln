@@ -262,7 +262,14 @@ let checks = 0;
     validation_catalog: 'original-scene-catalog',
   };
   const pending = { request_id: 'original-pending-request' };
-  const state = { connected: false, assets: new Map(), pending, sourceDirty: true };
+  const state = {
+    connected: false,
+    assets: new Map(),
+    loadedAssets: new Set(),
+    projectRefreshGeneration: 0,
+    pending,
+    sourceDirty: true,
+  };
   const context = vm.createContext({
     state,
     query: new URLSearchParams('scene=scenes/selected.scene.json'),
@@ -310,18 +317,23 @@ let checks = 0;
   assert.equal(state.path, 'scenes/selected.scene.json');
   assert.equal(state.revision, observedScene.document_revision);
   assert.equal(state.catalog, observedScene.validation_catalog);
-  assert.equal(state.assets.get('embedded-asset'), initialProject.assets[0]);
+  assert.equal(state.assets.get('embedded-asset').label, initialProject.assets[0].label);
   assert.equal(sceneRenders, 1);
   assert.equal(assetRenders, 1);
   assert.equal(state.pending, pending);
   assert.equal(state.sourceDirty, true);
 
-  projectResponse = { ...initialProject, name: 'Fresh project' };
+  projectResponse = {
+    ...initialProject,
+    name: 'Fresh project',
+    assets: [{ asset_id: 'new-asset' }],
+  };
   requests.length = 0;
   await vm.runInContext('refreshProject()', context);
-  assert.deepEqual(requests, ['/api/project', '/api/assets']);
+  assert.deepEqual(requests, ['/api/project']);
   assert.equal(state.project, projectResponse);
-  assert(state.assets.has('refreshed-asset'));
+  assert(state.assets.has('new-asset'));
+  assert(!state.assets.has('embedded-asset'));
   assert.equal(state.revision, observedScene.document_revision);
   assert.equal(state.catalog, observedScene.validation_catalog);
   assert.equal(state.pending, pending);
@@ -331,6 +343,8 @@ let checks = 0;
   await vm.runInContext('refreshProject(projectWithoutAssets)', context);
   assert.deepEqual(requests, ['/api/assets']);
   assert.equal(state.project, context.projectWithoutAssets);
+  assert(state.assets.has('refreshed-asset'));
+  assert(!state.assets.has('new-asset'));
   state.connected = false;
   requests.length = 0;
   await vm.runInContext('refreshProject()', context);

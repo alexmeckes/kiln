@@ -91,6 +91,7 @@ const state = {
   tool: 'select',
   undo: [],
   redo: [],
+  projectRefreshGeneration: 0,
   assets: new Map(),
   loadedAssets: new Set(),
   pending: null,
@@ -289,15 +290,30 @@ function scenePath(path) {
 // Project discovery and content-addressed asset loading.
 async function refreshProject(observedProject = null) {
   if (!state.connected) return;
-  // Boot can use its just-observed project and embedded assets. Ordinary
-  // refreshes still request their current project and asset observations.
-  state.project = observedProject ?? (await api('/api/project'));
-  $('project-name').textContent = state.project.name || 'Local project';
+  const generation = ++state.projectRefreshGeneration;
+  const previousAssets = new Map(state.assets);
+  const project = observedProject ?? (await api('/api/project'));
+  if (generation !== state.projectRefreshGeneration) return;
+  state.project = project;
+  $('project-name').textContent = project.name || 'Local project';
   renderScenes();
   try {
-    const result = observedProject?.assets ?? (await api('/api/assets'));
-    for (const asset of Array.isArray(result) ? result : result.assets || [])
-      state.assets.set(asset.asset_id || asset.id, asset);
+    const result = project.assets ?? (await api('/api/assets'));
+    if (generation !== state.projectRefreshGeneration) return;
+    const listed = Array.isArray(result) ? result : result.assets;
+    if (!Array.isArray(listed)) throw new Error('Invalid project asset listing');
+    for (const asset of listed) {
+      const id = asset.asset_id || asset.id;
+      // Content IDs preserve renderer import data, including GLB skin metadata.
+      state.assets.set(id, { ...state.assets.get(id), ...asset });
+      previousAssets.delete(id);
+    }
+    for (const [id, previous] of previousAssets) {
+      // An import may have completed while the project request was in flight.
+      if (state.assets.get(id) !== previous) continue;
+      state.assets.delete(id);
+      state.loadedAssets.delete(id);
+    }
     renderAssets();
   } catch (error) {
     record('assets', error.message);
