@@ -433,6 +433,118 @@ let checks = 0;
   );
   checks++;
 }
+// Poll the real Studio reconciliation path with controlled service replies. Active
+// games retain their scene. Local editing always wins over a background response.
+{
+  const elements = new Map();
+  const state = {
+    connected: true,
+    project: { manifest: {} },
+    path: 'scenes/a.json',
+    editor: {},
+    revision: 'scene-a',
+    catalog: 'catalog-a',
+    reload: 'content-a',
+    playing: true,
+  };
+  let content = 'content-b',
+    remote = 'scene-b',
+    reads = 0,
+    publications = 0;
+  let afterRead = () => {},
+    beforePublish = () => {};
+  const context = vm.createContext({
+    state,
+    loadedBuildId: 'stable-build',
+    document: { activeElement: null },
+    editing: () => false,
+    setTimeout() {},
+    record() {},
+    scenePath: (path) => path,
+    refreshProject() {},
+    refreshPrefabs() {},
+    $: (id) => {
+      if (!elements.has(id)) elements.set(id, { dataset: {}, hidden: true });
+      return elements.get(id);
+    },
+    api: async (path) => {
+      if (path === '/api/reload')
+        return { status: 'ready', build_id: 'stable-build', content_revision: content };
+      reads++;
+      afterRead();
+      return { scene: {}, document_revision: remote, validation_catalog: 'catalog-' + remote };
+    },
+    activateScene: async (_scene, revision, _history, admit) => {
+      beforePublish();
+      if (!admit()) return false;
+      state.revision = revision;
+      publications++;
+      return true;
+    },
+  });
+  const start = source.indexOf('function buildNeedsReload(');
+  vm.runInContext(source.slice(start, source.indexOf('// Application startup', start)), context);
+  const poll = () => vm.runInContext('pollBuild()', context);
+  await poll();
+  await poll();
+  assert.equal(reads, 1, 'An unchanged poll while playing must not re-read the scene');
+  assert(elements.get('build-status').textContent.includes('Scene changed'));
+  assert.equal(state.revision, 'scene-a');
+  assert.equal(publications, 0);
+
+  // The author can undo the edit during Play. Drop the notice without loading a game.
+  content = 'content-c';
+  remote = 'scene-a';
+  await poll();
+  assert.equal(state.externalScene, null);
+  assert.equal(elements.get('reload-build').hidden, true);
+  content = 'content-d';
+  remote = 'scene-d';
+  await poll();
+  state.playing = false;
+  state.pending = { request_id: 'uncertain-transaction' };
+  await poll();
+  assert.equal(publications, 0);
+  state.pending = null;
+  await poll();
+  assert.equal(publications, 1);
+  assert.equal(state.revision, 'scene-d');
+  assert.equal(state.catalog, 'catalog-scene-d');
+  assert.equal(elements.get('reload-build').hidden, true);
+
+  // A draft that begins during the service read or candidate preparation survives
+  // that poll. Only a later clean poll may admit a new revision and catalog.
+  content = 'content-e';
+  remote = 'scene-e';
+  afterRead = () => {
+    state.sourceDirty = true;
+  };
+  await poll();
+  assert.equal(publications, 1);
+  assert.equal(state.reload, 'content-d');
+  afterRead = () => {};
+  state.sourceDirty = false;
+  beforePublish = () => {
+    state.sourceDirty = true;
+  };
+  await poll();
+  assert.equal(publications, 1);
+  assert.equal(state.reload, 'content-d');
+  assert.equal(state.catalog, 'catalog-scene-d');
+  beforePublish = () => {};
+  state.sourceDirty = false;
+  afterRead = () => {
+    state.path = 'scenes/b.json';
+  };
+  await poll();
+  assert.equal(publications, 1, 'A late observation for a previous scene is discarded');
+  assert.equal(state.reload, 'content-d');
+  afterRead = () => {};
+  await poll();
+  assert.equal(publications, 2);
+  assert.equal(state.reload, 'content-e');
+  checks++;
+}
 assert(source.includes('progress: studioProgress'));
 assert.equal(
   source.split('const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID').length - 1,

@@ -118,6 +118,7 @@ const state = {
   saves: null,
   build: null,
   reload: null,
+  externalScene: null,
   prefabs: [],
 };
 const playtest = mountPlaytest({
@@ -392,7 +393,7 @@ async function loadAssets(scene, options = {}) {
   }
   renderAssets();
 }
-async function activateScene(scene, revision = '', preserveHistory = false) {
+async function activateScene(scene, revision = '', preserveHistory = false, canPublish = null) {
   audioPanel.invalidate();
   const token = runtimeGeneration.begin(state.editor);
   const candidate = WasmSimulation.editor(JSON.stringify(scene), 1);
@@ -401,12 +402,16 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
     await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, token);
     await state.renderer.prepare_scene_render_pipeline?.(candidate);
     if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
+    // A draft or guarded edit can begin while the external scene's assets load.
+    if (canPublish && !canPublish())
+      throw new DOMException('External scene observation superseded', 'AbortError');
     profiler.span('editor.first_draw_submission', () => drawSubmitted(candidate));
   } catch (error) {
     candidate.free();
     // A newer candidate owns admission after superseding this token. Its
     // programs may still be compiling and must not be pruned by old cleanup.
     if (token.isCurrent()) pruneStudioAssets();
+    if (canPublish && error.name === 'AbortError') return false;
     throw error;
   }
   stopGame(false, [candidate]);
@@ -444,6 +449,7 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   renderScenes();
   syncState();
   savedStatus();
+  return true;
 }
 const effectsPanel = new EffectsPanel({
   root: $('effects-panel'),
@@ -3352,6 +3358,45 @@ function buildNeedsReload(status) {
   const selected = status.identities?.simulation ?? status.source_hash;
   return Boolean(current && selected && selected !== current);
 }
+function sceneRefreshAllowed() {
+  return (
+    !state.pending &&
+    !state.busy &&
+    !state.sourceDirty &&
+    !state.runtimeLoading &&
+    !state.rendererRecovering &&
+    !editing({ target: document.activeElement })
+  );
+}
+async function reconcileExternalScene() {
+  const { path, revision, editor } = state;
+  const isCurrent = () =>
+    state.path === path &&
+    state.revision === revision &&
+    state.editor === editor &&
+    sceneRefreshAllowed();
+  const loaded = await api(scenePath(path));
+  if (!isCurrent()) return false;
+  if (loaded.document_revision !== revision) {
+    if (state.playing) {
+      // Remember the observed revision without replacing a live game. On Stop,
+      // read the file again: a later edit or undo may already have superseded it.
+      state.externalScene = { path, revision: loaded.document_revision };
+      return true;
+    }
+    const accepted = await activateScene(
+      loaded.scene,
+      loaded.document_revision,
+      false,
+      () => !state.playing && isCurrent(),
+    );
+    if (!accepted) return false;
+    state.catalog = loaded.validation_catalog;
+    record('scene reloaded', 'Loaded external source changes');
+  }
+  state.externalScene = null;
+  return true;
+}
 async function pollBuild() {
   if (!state.connected || !state.project?.manifest) return;
   try {
@@ -3372,39 +3417,35 @@ async function pollBuild() {
         .filter((d) => d.level === 'error' || d.level === 'warning')
         .map((d) => d.rendered || `${d.level}: ${d.message}`)
         .join('\n') || (status.error ? pretty(status.error) : '');
-    if (buildNeedsReload(status)) {
+    const buildChanged = buildNeedsReload(status);
+    if (buildChanged && sceneRefreshAllowed()) {
       $('reload-build').hidden = false;
-      if (
-        !state.pending &&
-        !state.busy &&
-        !state.sourceDirty &&
-        !editing({ target: document.activeElement })
-      )
-        reloadReadyBuild();
+      reloadReadyBuild();
+      return;
     }
+    if (
+      state.externalScene &&
+      (state.externalScene.path !== state.path || state.externalScene.revision === state.revision)
+    )
+      state.externalScene = null;
     if (!state.reload) state.reload = status.content_revision;
-    else if (
+    const contentChanged = status.content_revision !== state.reload;
+    if (
       status.status === 'ready' &&
-      status.content_revision !== state.reload &&
-      !state.pending &&
-      !state.busy &&
-      !state.sourceDirty &&
-      !editing({ target: document.activeElement })
+      sceneRefreshAllowed() &&
+      (contentChanged || (state.externalScene && !state.playing))
     ) {
-      const loaded = await api(scenePath(state.path));
-      if (loaded.document_revision !== state.revision) {
-        if (state.playing) {
-          $('reload-build').hidden = false;
-          el.textContent = 'Scene changed · reload to restart with the saved scene';
-        } else {
-          await activateScene(loaded.scene, loaded.document_revision);
-          state.catalog = loaded.validation_catalog;
-          record('scene reloaded', 'Loaded external source changes');
-        }
+      if ((await reconcileExternalScene()) && contentChanged) {
+        await refreshProject();
+        await refreshPrefabs();
+        state.reload = status.content_revision;
       }
-      await refreshProject();
-      await refreshPrefabs();
-      state.reload = status.content_revision;
+    }
+    $('reload-build').hidden = !buildChanged && !state.externalScene;
+    if (status.status === 'ready' && !buildChanged && state.externalScene) {
+      el.textContent = state.playing
+        ? 'Scene changed · stop to load the saved scene'
+        : 'Scene changed · waiting for local edits to finish';
     }
   } catch (error) {
     record('build service', error.message);

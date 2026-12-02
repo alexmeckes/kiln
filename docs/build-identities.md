@@ -25,7 +25,11 @@ Its service can reuse dependency resolution after rechecking source bytes, file
 membership and path lookups. Each request derives both profiles using the current
 environment, reads their current publication records and observes authored content
 under the project guard. An external scene edit can therefore change the content
-revision while keeping the same selected build.
+revision while keeping the same selected build. During Play, Studio shows the
+external scene change and lets the current session continue. After Stop, the
+next poll loads the latest saved scene and its validation catalog once local
+edits are clear. A pending transaction or unsaved Scene JSON draft takes
+precedence over an in-flight refresh.
 
 ## Stable project build settings
 
