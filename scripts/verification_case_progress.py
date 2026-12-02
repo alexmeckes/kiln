@@ -26,7 +26,7 @@ def case_event(row, case, paths, engine, project, timeout):
             event['details_truncated'] = True
         if causes:
             event['cause'] = causes[0]
-        rerun = scenario_rerun(engine, project, path, timeout)
+        rerun = scenario_rerun(engine, project, path, timeout, case['scenario'].get('ticks', 1))
         if rerun:
             event['rerun'] = rerun['command']
     return event
@@ -48,9 +48,12 @@ def encoded_notice(event):
 
 
 @contextmanager
-def watch_cases(group, paths, engine, project, timeout):
+def watch_cases(group, paths, engine, project, timeout, announced=None):
     # The private directory is fresh for each batch. Numeric slots refer to the
     # prepared input order; a worker publishes each file by an atomic rename.
+    # `announced` holds case ids already noticed: a batch retried after the
+    # worker's output limit reruns cases its rejected attempt may have announced.
+    announced = set() if announced is None else announced
     with tempfile.TemporaryDirectory(prefix='engine-verify-cases-') as temp:
         directory = Path(temp)
         stop = threading.Event()
@@ -67,7 +70,9 @@ def watch_cases(group, paths, engine, project, timeout):
                         raise ValueError('Case exceeds compact progress limit')
                     row = json.loads(path.read_bytes())
                     event = case_event(row, case, paths, engine, project, timeout)
-                    print(encoded_notice(event), file=sys.stderr, flush=True)
+                    if case['id'] not in announced:
+                        print(encoded_notice(event), file=sys.stderr, flush=True)
+                        announced.add(case['id'])
                     path.unlink()
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     print(f'Live scenario progress unavailable: {error}', file=sys.stderr, flush=True)

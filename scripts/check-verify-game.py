@@ -5,6 +5,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -166,6 +168,22 @@ class WorkflowTests(unittest.TestCase):
         (self.project / case).write_text('{}')
         runner.stage = 'simulation'
         self.assertNotIn('reruns', runner.failure_remediation(evidence))
+
+    def test_native_rerun_deadline_follows_scenario_ticks(self):
+        runner = FakeRunner(self.args)
+        runner.stage = 'native-feedback'
+        runner.paths = ['test.json']
+        runner.declared_scenarios = {'test.json'}
+        self.args.timeout = 1800
+        evidence = {'causes': [{'scenario': 'test.json'}]}
+        (self.project / 'test.json').write_text('{"ticks": 10000}')
+        command = runner.failure_remediation(evidence)['reruns'][0]['command']
+        self.assertEqual(command[-2:], ['--timeout-ms', '250000'])
+        # Valid JSON that is not a scenario object, or non-integer ticks, gets no rerun.
+        for raw in ('{"ticks": "x"}', 'null', '[1]', '7'):
+            with self.subTest(raw=raw):
+                (self.project / 'test.json').write_text(raw)
+                self.assertNotIn('reruns', runner.failure_remediation(evidence))
 
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
@@ -451,7 +469,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(summary['passed'])
         self.assertFalse(summary['full_acceptance'])
 
-    def run_failed_native_case(self, scenario_result, source=None):
+    def run_failed_native_case(self, scenario_result, source=None, timeout=30):
         import hashlib
         source = source or {'path': 'scene.json', 'ticks': 2,
                             'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
@@ -468,12 +486,12 @@ class WorkflowTests(unittest.TestCase):
         engine = self.project / 'fake-engine'
         engine.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps({{"ok": True, "result": {failed!r}}}))\n')
         engine.chmod(0o755)
-        self.args.timeout = 30
+        self.args.timeout = timeout
         runner = workflow.Runner(self.args)
         with self.assertRaises(workflow.Failure) as error:
             runner.command('native-feedback', [sys.executable,
                 str(Path(__file__).with_name('verify-native-feedback.py')), '--project', str(self.project),
-                '--engine', str(engine), '--suite', str(suite),
+                '--engine', str(engine), '--suite', str(suite), '--timeout', str(timeout),
                 '--output', str(self.output / 'native-feedback')], envelope=False)
         runner.record_failure(error.exception.evidence)
         summary = runner.summary()
@@ -491,6 +509,70 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(retained['result'], failed)
 
         return details
+
+    def test_native_gate_requests_the_batch_deadline(self):
+        # Asserts on the retained request file and the report's batch summary.
+        source = {'path': 'scene.json', 'ticks': 10000,
+                  'assertions': [{'path': '/tick', 'op': 'eq', 'value': -1}]}
+        for timeout, expected in ((1800, 250000), (1, 1000)):
+            with self.subTest(timeout=timeout):
+                shutil.rmtree(self.output / 'native-feedback', ignore_errors=True)
+                self.run_failed_native_case({'passed': False, 'assertions': [
+                    {'path': '/tick', 'op': 'eq', 'expected': -1, 'actual': 2,
+                     'actual_exists': True, 'passed': False}]}, source=source, timeout=timeout)
+                native = self.output / 'native-feedback'
+                request = json.loads((native / 'batch-0.request.json').read_text())
+                self.assertEqual(request['timeout_ms'], expected)
+                report = json.loads((native / 'report.json').read_text())
+                self.assertEqual([b['timeout_ms'] for b in report['batches']], [expected])
+
+    def test_native_gate_halves_a_batch_the_worker_output_limit_rejects(self):
+        import hashlib
+        # Four short cases plan as batch 0; the last case's ticks fill batch 1 alone.
+        raws = [json.dumps({'path': 'scene.json', 'ticks': 2})] * 4 + [json.dumps({'path': 'scene.json', 'ticks': 72000})]
+        names = [f'test{i}.json' for i in range(5)]
+        for name, raw in zip(names, raws):
+            (self.project / name).write_text(raw)
+        suite = self.output / 'suite.json'
+        suite.write_text(json.dumps({'result': {'suite_id': 'suite', 'manifest_revision': 'manifest',
+            'case_count': 5, 'cases': [{'path': n, 'revision': hashlib.sha256(raw.encode()).hexdigest()}
+                                       for n, raw in zip(names, raws)]}}))
+        # The fake engine publishes a live progress row for every case it runs, then
+        # rejects any request of more than two cases with the worker's output-limit
+        # error and passes smaller ones.
+        engine = self.project / 'fake-engine'
+        engine.write_text(f'#!{sys.executable}\nimport json, os, sys\n'
+            'cases = json.load(open(sys.argv[sys.argv.index("--request") + 1]))["cases"]\n'
+            'live = os.environ["ENGINE_VERIFY_CASE_PROGRESS_DIR"]\n'
+            'for i, c in enumerate(cases):\n'
+            '    open(os.path.join(live, "partial"), "w").write(json.dumps({"id": c["id"], "outcome": "passed"}))\n'
+            '    os.rename(os.path.join(live, "partial"), os.path.join(live, f"{i}.json"))\n'
+            'if len(cases) > 2:\n'
+            '    print(json.dumps({"ok": False, "error": {"code": "debug_worker_output_limit", "details": {},'
+            ' "message": "Worker output exceeded its byte limit"}})); sys.exit(1)\n'
+            'print(json.dumps({"ok": True, "result": {"scope": "native_feedback_batch", "acceptance": False,'
+            ' "passed": True, "case_count": len(cases), "source_hash": "s", "native_sha256": "n",'
+            ' "cases": [{"id": c["id"], "outcome": "passed", "result": {"passed": True}} for c in cases]}}))\n')
+        engine.chmod(0o755)
+        native = self.output / 'native-feedback'
+        completed = subprocess.run([sys.executable, str(Path(__file__).with_name('verify-native-feedback.py')),
+            '--project', str(self.project), '--engine', str(engine), '--suite', str(suite),
+            '--output', str(native)], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        report = json.loads((native / 'report.json').read_text())
+        self.assertTrue(report['passed'])
+        self.assertEqual([c['id'] for c in report['cases']], ['0', '1', '2', '3', '4'])
+        # Both halves name planned batch 0, so the tick plan stays auditable after a split.
+        self.assertEqual([b['planned_batch'] for b in report['batches']], [0, 0, 1])
+        self.assertEqual([b['timeout_ms'] for b in report['batches']], [120000, 120000, 1800000])
+        evidence = json.loads((native / 'evidence.json').read_text())
+        self.assertEqual([b['request'] for b in evidence['batches']],
+                         ['batch-0.request.json', 'batch-1.request.json', 'batch-2.request.json'])
+        self.assertEqual([[c['id'] for c in json.loads((native / b['request']).read_text())['cases']]
+                          for b in evidence['batches']], [['0', '1'], ['2', '3'], ['4']])
+        # The rejected attempt announced cases 0-3; their reruns are not announced again.
+        notices = [json.loads(line) for line in completed.stderr.splitlines() if '"native_scenario"' in line]
+        self.assertEqual([n['id'] for n in notices], ['0', '1', '2', '3', '4'])
 
     def test_native_assertion_process_reaches_compact_findings_before_build(self):
         details = self.run_failed_native_case({'passed': False,

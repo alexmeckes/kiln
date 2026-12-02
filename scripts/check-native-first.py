@@ -60,6 +60,16 @@ class NativeGateTests(unittest.TestCase):
             event['cause']['message'] = '界' * 8000
             self.assertLessEqual(len(encoded_notice(event).encode()), 8192)
 
+    def test_live_rerun_deadline_follows_the_pinned_scenario_ticks(self):
+        from verification_case_progress import case_event
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary).resolve()
+            (project / 'long.json').touch()
+            row = {'id': '0', 'outcome': 'failed', 'result': {'passed': False}}
+            event = case_event(row, {'id': '0', 'scenario': {'ticks': 10000}}, {'0': 'long.json'},
+                               'engine', project, 1800)
+            self.assertEqual(event['rerun'][-2:], ['--timeout-ms', '250000'])
+
     def failed_case(self, result, *, error=None, checkpoint=None):
         row = {'id': '0', 'outcome': 'failed', 'result': result}
         if error is not None:
@@ -244,12 +254,27 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual([c['scenario'] for c in causes], [str(i) for i in range(8)])
         self.assertTrue(truncated)
 
-    def test_batches_preserve_order_and_both_existing_bounds(self):
+    def test_deadline_follows_batch_ticks_within_timeout(self):
+        table = {(3593, 1800): 120000, (4800, 1800): 120000, (66921, 120): 120000, (66921, 60): 60000,
+                 (10, 1): 1000, (4801, 1800): 120025, (17737, 14400): 443425, (66921, 1800): 1673025,
+                 (66921, 14400): 1673025, (66921, 600): 600000, (72000, 14400): 1800000,
+                 (100000, 14400): 1800000}
+        for (ticks, timeout), expected in table.items():
+            with self.subTest(ticks=ticks, timeout=timeout):
+                self.assertEqual(gate.deadline_ms(ticks, timeout), expected)
+        self.assertEqual(gate.BATCH_TICKS, 72000)
+        self.assertEqual(gate.MAX_DEADLINE_MS, 1800000)
+
+    def test_batches_preserve_order_and_case_and_time_bounds(self):
+        def ids(ticks):
+            cases = [{'id': str(i), 'scenario': {'ticks': n}} for i, n in enumerate(ticks)]
+            return [[c['id'] for c in g] for g in gate.batches(cases)]
         cases = [{'id': str(i), 'scenario': {'ticks': 0}} for i in range(128)]
         groups = list(gate.batches(cases))
         self.assertEqual([len(g) for g in groups], [50, 50, 28])
-        cases = [{'id': str(i), 'scenario': {'ticks': n}} for i, n in enumerate([60000, 40000, 1, 100000])]
-        self.assertEqual([[c['id'] for c in g] for g in gate.batches(cases)], [['0', '1'], ['2'], ['3']])
+        self.assertEqual(ids([60000, 40000, 1, 100000]), [['0'], ['1', '2'], ['3']])
+        self.assertEqual(ids([72000, 1]), [['0'], ['1']])
+        self.assertEqual(ids([71999, 1]), [['0', '1']])
 
     def test_preparation_preserves_assertions_saves_and_checks_original_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
