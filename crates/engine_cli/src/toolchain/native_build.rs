@@ -138,12 +138,11 @@ pub(super) fn prepare_with_guard(
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
-    let compact_feedback =
-        matches!(purpose, NativeUse::Feedback | NativeUse::Capture) && has_feedback_example(&graph);
-    if compact_feedback {
+    let example = compact_example(&graph, purpose);
+    if let Some(name) = example {
         arguments.extend([
             "--example",
-            "engine_project",
+            name,
             "--features",
             "engine_project_native/engine-feedback-worker",
         ]);
@@ -165,10 +164,10 @@ pub(super) fn prepare_with_guard(
     let ((), (native, executable_hash)) = independent_reads(
         || sources.verify(),
         || {
-            let output = if compact_feedback {
-                &artifacts.feedback_example
-            } else {
-                &artifacts.native
+            let output = match example {
+                Some("engine_authoring") => &artifacts.authoring_example,
+                Some(_) => &artifacts.feedback_example,
+                None => &artifacts.native,
             };
             let native = artifact_path(&root, output.clone(), "native")?;
             let hash = file_digest(&native)?;
@@ -203,31 +202,35 @@ struct PublishedNative {
 /// A gated example leaves the normal binary, default features and publication
 /// intact. Cargo includes dev dependencies in example builds, so use the normal
 /// wrapper if the example could introduce another dependency or feature.
-pub(super) fn has_feedback_example(graph: &Value) -> bool {
-    let Some(packages) = graph["packages"].as_array() else {
-        return false;
+pub(super) fn compact_example(graph: &Value, purpose: NativeUse) -> Option<&'static str> {
+    let name = match purpose {
+        NativeUse::Feedback | NativeUse::Capture => "engine_project",
+        NativeUse::Authoring => "engine_authoring",
+        NativeUse::Play(_) => return None,
     };
-    let Some(members) = graph["workspace_members"].as_array() else {
-        return false;
-    };
-    packages.iter().any(|package| {
-        package["name"] == "engine_project_native"
-            && members.contains(&package["id"])
-            && package["features"]["engine-feedback-worker"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-            && package["dependencies"]
-                .as_array()
-                .is_some_and(|deps| deps.iter().all(|dep| dep["kind"] != "dev"))
-            && package["targets"].as_array().is_some_and(|targets| {
-                targets.iter().any(|target| {
-                    target["name"] == "engine_project"
-                        && target["kind"] == json!(["example"])
-                        && target["crate_types"] == json!(["bin"])
-                        && target["required-features"] == json!(["engine-feedback-worker"])
+    let packages = graph["packages"].as_array()?;
+    let members = graph["workspace_members"].as_array()?;
+    packages
+        .iter()
+        .any(|package| {
+            package["name"] == "engine_project_native"
+                && members.contains(&package["id"])
+                && package["features"]["engine-feedback-worker"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && package["dependencies"]
+                    .as_array()
+                    .is_some_and(|deps| deps.iter().all(|dep| dep["kind"] != "dev"))
+                && package["targets"].as_array().is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target["name"] == name
+                            && target["kind"] == json!(["example"])
+                            && target["crate_types"] == json!(["bin"])
+                            && target["required-features"] == json!(["engine-feedback-worker"])
+                    })
                 })
-            })
-    })
+        })
+        .then_some(name)
 }
 
 fn published_native(
@@ -382,7 +385,22 @@ mod tests {
                              "required-features": ["engine-feedback-worker"]}]
             }]
         });
-        assert!(has_feedback_example(&graph));
+        assert_eq!(
+            compact_example(&graph, NativeUse::Feedback),
+            Some("engine_project")
+        );
+        assert_eq!(compact_example(&graph, NativeUse::Authoring), None);
+        let mut authoring = graph.clone();
+        authoring["packages"][0]["targets"][0]["name"] = json!("engine_authoring");
+        assert_eq!(
+            compact_example(&authoring, NativeUse::Authoring),
+            Some("engine_authoring")
+        );
+        assert_eq!(compact_example(&authoring, NativeUse::Feedback), None);
+        assert_eq!(
+            compact_example(&authoring, NativeUse::Play(BuildProfile::Dev)),
+            None
+        );
         for (pointer, value) in [
             ("/workspace_members", json!([])),
             ("/packages/0/targets", json!([])),
@@ -395,7 +413,11 @@ mod tests {
         ] {
             let mut other = graph.clone();
             *other.pointer_mut(pointer).unwrap() = value;
-            assert!(!has_feedback_example(&other), "{pointer}");
+            assert_eq!(
+                compact_example(&other, NativeUse::Feedback),
+                None,
+                "{pointer}"
+            );
         }
     }
 }

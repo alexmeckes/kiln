@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import statistics
 import subprocess
 import time
@@ -100,6 +101,30 @@ def check_completion(ask, project):
             'assertions': state['assertions'], 'fields': state['fields']}
 
 
+def prepare_schema_binary(engine, project, directory, env):
+    if (project / '.engine/target/debug/engine_project').is_file():
+        return
+    # Use native authoring's locked Cargo settings and factory environment.
+    # The extra full binary supplies the complete schema after timing finishes.
+    request = directory / 'inspect.json'
+    request.write_text(json.dumps({'operation': 'inspect', 'path': 'scenes/main.scene.json'}))
+    shim = directory / 'schema-bin/cargo'
+    shim.parent.mkdir()
+    shim.write_text(
+        '#!/usr/bin/env python3\nimport os, sys\n'
+        'args = sys.argv[1:]\n'
+        'if ("--example", "engine_authoring") in zip(args, args[1:]):\n'
+        '    args.extend(["--bin", "engine_project"])\n'
+        'cargo = os.environ["WORKSHOP_SCHEMA_CARGO"]\nos.execv(cargo, [cargo, *args])\n')
+    shim.chmod(0o755)
+    schema_env = dict(env, WORKSHOP_SCHEMA_CARGO=shutil.which('cargo'),
+                      PATH=str(shim.parent) + os.pathsep + env['PATH'])
+    result = workshop['run_owned'](
+        [engine, 'native-authoring', '--project', project, '--request', request],
+        1200, env=schema_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result.check_returncode()
+
+
 def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
     directory.mkdir()
     require_build_space(directory)
@@ -165,15 +190,7 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
                       **compiler_summary(directory / 'compiler.jsonl'),
                       target_bytes=allocated_bytes(project / '.engine/target'))
         if nm:
-            # Schema belongs to the full authoring binary. A private feedback
-            # build can now finish without linking it. Prepare it after timing.
-            if not (project / '.engine/target/debug/engine_project').is_file():
-                request = directory / 'inspect.json'
-                request.write_text(json.dumps({'operation': 'inspect', 'path': 'scenes/main.scene.json'}))
-                result = workshop['run_owned'](
-                    [engine, 'native-authoring', '--project', project, '--request', request],
-                    1200, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                result.check_returncode()
+            prepare_schema_binary(engine, project, directory, env)
             report['feature_inventory'] = inventory(project, scene, nm, workshop['run_owned'])
         if comparison != 'cli-opt':
             report['game_code_edit'] = check_game_code_edit(engine, project, directory, env)

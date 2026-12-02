@@ -1967,6 +1967,11 @@ name = "engine_project"
 path = "src/feedback.rs"
 required-features = ["engine-feedback-worker"]
 
+[[example]]
+name = "engine_authoring"
+path = "src/authoring.rs"
+required-features = ["engine-feedback-worker"]
+
 [dependencies]
 game = {{ path = "../game" }}
 engine_runtime = {{ path = {}, default-features = false }}
@@ -2003,6 +2008,10 @@ engine_cli = {{ path = {}, default-features = false }}
         (
             "app_native/src/feedback.rs",
             include_str!("../templates/feedback.rs").into(),
+        ),
+        (
+            "app_native/src/authoring.rs",
+            include_str!("../templates/authoring.rs").into(),
         ),
         (
             "app_web/src/lib.rs",
@@ -2161,10 +2170,21 @@ mod tests {
             String::from_utf8_lossy(&resolved.stderr)
         );
         let graph: Value = serde_json::from_slice(&resolved.stdout).unwrap();
-        assert!(native_build::has_feedback_example(&graph));
+        assert_eq!(
+            native_build::compact_example(&graph, native_build::NativeUse::Feedback),
+            Some("engine_project")
+        );
+        assert_eq!(
+            native_build::compact_example(&graph, native_build::NativeUse::Authoring),
+            Some("engine_authoring")
+        );
         assert_eq!(
             fs::read_to_string(project.join("app_native/src/feedback.rs")).unwrap(),
             include_str!("../templates/feedback.rs")
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("app_native/src/authoring.rs")).unwrap(),
+            include_str!("../templates/authoring.rs")
         );
         assert_eq!(fs::read(lock).unwrap(), original);
     }

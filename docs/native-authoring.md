@@ -38,6 +38,51 @@ changing the lock during compilation can waste the entire dependency build and
 requires a new source observation. Missing offline dependencies need separate
 resolution.
 
+## Compact private authoring worker
+
+Workshop links a dedicated executable for private native authoring. The gameplay
+worker keeps its own link target, so inspecting a scene after a Rust edit leaves
+the first gameplay assertion on the same executable. Each authoring context
+pins the actual executable used for that observation. A current dev publication
+continues to supply its full worker.
+
+New game scaffolds include both workers. To enable the authoring worker in an
+existing native wrapper, declare the empty `engine-feedback-worker` feature in
+`app_native/Cargo.toml` and add this example.
+
+```toml
+[[example]]
+name = "engine_authoring"
+path = "src/authoring.rs"
+required-features = ["engine-feedback-worker"]
+```
+
+Pass the same application factory in `app_native/src/authoring.rs`.
+
+```rust
+fn main() {
+    engine_cli::authoring_entry_with_application(game::application);
+}
+```
+
+Wrappers with dev dependencies or without the gated target continue to use the
+full private binary. To measure the combined edit, assertion and inspection,
+compare against a coordinator with compact gameplay support and full native
+authoring. The comparison checks the complete scenario, save continuation and
+inspection result, and requires identical gameplay executable bytes.
+
+On a shared Mac, the full Workshop edit, gameplay assertion and scene
+inspection took 4.27 s median with the full authoring binary and 3.67 s
+with the dedicated worker. Eight of nine pairs were faster. Inspection
+itself fell from 2.01 s to 1.68 s median. Using the generated starter's Cargo
+profile on the same fixture, the combined loop fell from 4.22 s to 3.66 s median
+and all nine pairs were faster. Gameplay feedback stayed at 1.98 s median.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases rust --inspect-after-rust \
+  --compare-engine PREVIOUS_CLI --samples 9 --output NEW_DIRECTORY
+```
+
 ## Discover and observe
 
 The request contains one bounded operation. Discover uses the existing focused

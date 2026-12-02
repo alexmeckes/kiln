@@ -285,10 +285,13 @@ class Proof:
         changed = copy.deepcopy(request)
         changed['params']['operations'][0]['value'] += ' changed'
         self.apply('changed-request-same-id', observed, changed, failure='request_id_conflict')
-        self.write_source(compiled_source)
         stale = copy.deepcopy(request)
         stale['request_id'] = self.prefix + '-stale-source'
+        # Keep a distinct source generation so this tests the code guard even
+        # when the edited scene is not itself a compiled input.
+        self.write_source(self.original_source)
         self.apply('stale-source-context', observed, stale, failure='native_authoring_context_conflict')
+        self.write_source(compiled_source)
         current = self.inspect('inspect-renamed-focus')
         stale['request_id'] = self.prefix + '-stale-revision'
         stale['params']['validation_catalog'] = current['result']['validation_catalog']

@@ -93,6 +93,7 @@ impl CargoReport {
 pub(super) struct CargoArtifacts {
     pub native: Option<PathBuf>,
     pub feedback_example: Option<PathBuf>,
+    pub authoring_example: Option<PathBuf>,
     pub wasm: Option<PathBuf>,
     pub desktop: Option<PathBuf>,
     pub android: Option<PathBuf>,
@@ -120,6 +121,13 @@ impl CargoArtifacts {
                     } else {
                         self.native = Some(path.into());
                     }
+                }
+            }
+            Some("engine_authoring")
+                if message["target"]["kind"] == serde_json::json!(["example"]) =>
+            {
+                if let Some(path) = message["executable"].as_str() {
+                    self.authoring_example = Some(path.into());
                 }
             }
             Some("engine-game" | "engine-native") => {
@@ -499,16 +507,26 @@ fn observe_test_failure(bytes: &[u8], report: &mut CargoReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, io::Cursor};
 
     #[test]
-    fn full_and_feedback_executables_are_selected_independently() {
+    fn full_and_private_worker_executables_are_selected_independently() {
         let mut artifacts = CargoArtifacts::default();
-        for (kind, executable) in [
-            ("bin", "/target/engine_project"),
-            ("example", "/target/examples/engine_project"),
+        for (kind, name, executable) in [
+            (
+                "example",
+                "engine_authoring",
+                "/target/examples/engine_authoring",
+            ),
+            ("bin", "engine_project", "/target/engine_project"),
+            (
+                "example",
+                "engine_project",
+                "/target/examples/engine_project",
+            ),
         ] {
             artifacts.observe(&serde_json::json!({
-                "reason": "compiler-artifact", "target": {"kind": [kind], "name": "engine_project"},
+                "reason": "compiler-artifact", "target": {"kind": [kind], "name": name},
                 "executable": executable
             }));
         }
@@ -520,8 +538,11 @@ mod tests {
             artifacts.feedback_example,
             Some(PathBuf::from("/target/examples/engine_project"))
         );
+        assert_eq!(
+            artifacts.authoring_example,
+            Some(PathBuf::from("/target/examples/engine_authoring"))
+        );
     }
-    use std::{fs, io::Cursor};
 
     #[cfg(unix)]
     #[test]

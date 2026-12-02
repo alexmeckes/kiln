@@ -129,6 +129,28 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
     }
 
 
+def inspect_after_feedback(engine, project, out, label, row, environment, started):
+    request = out / (label + '-inspect-request.json')
+    request.write_text(json.dumps({'operation': 'inspect', 'path': str(SCENE)}))
+    inspect_started = time.perf_counter()
+    command = [engine, 'native-authoring', '--project', project, '--request', request]
+    completed = run_owned(command, 5400, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={**environment, 'WORKSHOP_CARGO_LOG': str(out / (label + '-inspect-cargo.log'))})
+    finished = time.perf_counter()
+    result_path = out / (label + '-inspect-result.json')
+    result_path.write_bytes(completed.stdout)
+    (out / (label + '-inspect.log')).write_bytes(completed.stderr)
+    envelope = json.loads(completed.stdout)
+    require(completed.returncode == 0 and envelope['ok'], f'Inspection failed: see {result_path}')
+    result = envelope['result']
+    context = result['context']
+    require(context['source_hash'] == row['source_hash'] and context['identities']['simulation'] == row['simulation'],
+            f'{label} inspected a different build from gameplay feedback')
+    row.update(feedback_seconds=row['seconds'], inspect_seconds=finished - inspect_started,
+               seconds=finished - started, inspect_native_sha256=context['native_sha256'],
+               inspect_result_sha256=hashlib.sha256(json.dumps(result['result'], sort_keys=True).encode()).hexdigest())
+
+
 def restore(project, originals, last_written):
     for path, data in originals.items():
         if last_written[path] != data:
@@ -163,6 +185,8 @@ def main():
                         help='Alternate coordinators on matched edits and compare complete scenario and save results')
     parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
+    parser.add_argument('--inspect-after-rust', action='store_true',
+                        help='Time the Rust edit through native feedback and a guarded scene inspection')
     parser.add_argument('--require-publication', action='store_true',
                         help='Require the current CLI to reuse a dev publication for every scene or HUD edit, including warmup')
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
@@ -176,6 +200,8 @@ def main():
             'Use a disposable project outside the source fixture')
     require(not out.is_relative_to(project), 'Keep evidence outside the project')
     require(len(args.cases) == len(set(args.cases)), 'Select each case once')
+    if args.inspect_after_rust:
+        require(args.cases == ['rust'], 'Use --inspect-after-rust with --cases rust')
     if args.require_publication:
         require('rust' not in args.cases and args.owned_project,
                 'Publication reuse needs --owned-project and --cases scene and/or hud')
@@ -226,7 +252,10 @@ def main():
                         # preceding arm just measured the same Focus duration.
                         measure(engine, project, out, kind, variant + 32, name + '-reset',
                                 originals, last_written, environment)
+                    started = time.perf_counter()
                     row = measure(engine, project, out, kind, variant, name, originals, last_written, environment)
+                    if args.inspect_after_rust:
+                        inspect_after_feedback(engine, project, out, name, row, environment, started)
                     if args.require_publication and arm == 'current':
                         require(row['build_route'] == 'publication' and row['compiled_artifacts'] == 0,
                                 f'{label} did not reuse the published native worker; inspect {name}-result.json')
@@ -239,8 +268,10 @@ def main():
                     print(name, round(row['seconds'], 3), flush=True)
                 if len(pair) == 2:
                     keys = ['source_hash', 'simulation', 'scenario_sha256', 'pixel_sha256']
-                    if kind != 'rust':
+                    if kind != 'rust' or args.inspect_after_rust:
                         keys.append('native_sha256')
+                    if args.inspect_after_rust:
+                        keys.append('inspect_result_sha256')
                     for key in keys:
                         require(pair[0][key] == pair[1][key], f'{label} coordinators disagree on {key}')
             verify_samples(kind, samples, args.baseline)

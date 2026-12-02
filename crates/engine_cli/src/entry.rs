@@ -54,17 +54,16 @@ pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) 
 /// Entry point for the optional private Cargo feedback target. Keeping this
 /// dispatch separate lets the linker omit the editor, export and CLI commands.
 pub fn feedback_entry_with_application(factory: engine_runtime::ApplicationFactory) {
-    let mut args = std::env::args_os().skip(1);
-    let operation = args.next();
-    let watched = args.next().as_deref() == Some(std::ffi::OsStr::new("--parent-watch"))
-        && args.next().is_none();
     let _attestation = ApplicationEntryAttestation::enter(true);
-    let (output, result) = match operation.as_deref().and_then(|name| name.to_str()) {
-        Some("feedback-worker") if watched => (
+    let (output, result) = match watched_worker_command()
+        .as_deref()
+        .and_then(|name| name.to_str())
+    {
+        Some("feedback-worker") => (
             CommandOutput::Worker,
             crate::toolchain::feedback::worker(Some(factory)),
         ),
-        Some("feedback-session-worker") if watched => (
+        Some("feedback-session-worker") => (
             CommandOutput::Streaming,
             crate::toolchain::feedback::session::worker(Some(factory)),
         ),
@@ -78,6 +77,32 @@ pub fn feedback_entry_with_application(factory: engine_runtime::ApplicationFacto
         ),
     };
     write_result(output, result, false);
+}
+
+/// Entry point for private native authoring. A separate target keeps authoring
+/// operations out of the gameplay worker's link and launch path.
+pub fn authoring_entry_with_application(factory: engine_runtime::ApplicationFactory) {
+    let result = if watched_worker_command().as_deref()
+        == Some(std::ffi::OsStr::new("native-authoring-worker"))
+    {
+        let _attestation = ApplicationEntryAttestation::enter(true);
+        crate::toolchain::native_authoring::worker(Some(factory))
+    } else {
+        Err(CliError::new(
+            "invalid_arguments",
+            "Expected a parent-watched native authoring command",
+            serde_json::Value::Null,
+        ))
+    };
+    write_result(CommandOutput::Worker, result, false);
+}
+
+fn watched_worker_command() -> Option<std::ffi::OsString> {
+    let mut args = std::env::args_os().skip(1);
+    let operation = args.next()?;
+    (args.next().as_deref() == Some(std::ffi::OsStr::new("--parent-watch"))
+        && args.next().is_none())
+    .then_some(operation)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
