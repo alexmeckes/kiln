@@ -1118,7 +1118,13 @@ fn may_have_rust_include(source: &str) -> bool {
     // Names such as include_runtime and included_assets are ordinary identifiers.
     // For a macro, the lexer must reach a bang after the complete name. Fall
     // back to lexing when a comment or character literal could disappear.
-    if source.contains("cfg_attr") && source.contains("path") && source.contains("include") {
+    // A conditional module path requires an assignment. Serde's conditional
+    // derives often share a file with ordinary path variables.
+    let conditional_path = source.contains("cfg_attr")
+        && source
+            .match_indices("path")
+            .any(|(index, name)| trim(&source[index + name.len()..]).starts_with(['=', '/', '\'']));
+    if conditional_path && source.contains("include") {
         // Attribute tokens can also appear inside a macro input.
         return true;
     }
@@ -1148,7 +1154,7 @@ fn may_have_rust_include(source: &str) -> bool {
         };
         let attribute = trim(attribute);
         attribute.starts_with("path")
-            || attribute.starts_with("cfg_attr")
+            || (conditional_path && attribute.starts_with("cfg_attr"))
             || attribute.starts_with(['/', '\''])
     })
 }

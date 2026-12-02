@@ -24,6 +24,12 @@ such as `include_runtime` can skip tokenization. Literal macros, conditional
 module paths and ambiguous syntax still go through the dependency scanner.
 Both implementations returned identical build status and input digests.
 
+In a second paired Workshop trial, skipping conditional derives that cannot
+assign a module path reduced warm status from **205 to 195 ms** and source
+observation from **174 to 164 ms**. Both SDKs produced identical dev and
+release input digests. Conditional module paths with comments or nested
+attributes still received full parsing.
+
 ## Native authoring after compiler-cache cleanup
 
 With Workshop's dev publication intact and its compiler cache absent, discovering

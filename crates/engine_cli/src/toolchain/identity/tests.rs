@@ -875,6 +875,9 @@ fn include_prefilter_skips_ordinary_names_and_preserves_macro_tokens() {
 
 #[test]
 fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
+    assert!(!may_have_rust_include(
+        "#[cfg_attr(feature = \"serde\", derive(Serialize))] fn include_runtime(path: &Path) {}"
+    ));
     for source in [
         "# [ path = \"child.rs\"] mod child;",
         "#/*outer /*nested*/ */[path=\"child.rs\"] mod child;",
@@ -883,6 +886,8 @@ fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
         // in text that the Rust compiler itself would not admit as an attribute.
         "#'x'[path=\"child.rs\"]",
         "#['é'path=\"child.rs\"]",
+        "#[cfg_attr(unix, path /* gap */ = \"child.rs\")]",
+        "#[cfg_attr(unix, path 'é' = \"child.rs\")]",
     ] {
         assert_eq!(
             rust_includes(source),
@@ -1227,12 +1232,22 @@ fn source_observation_benchmark() {
     ))
     .unwrap();
     let mut samples = Vec::new();
+    let mut profile_samples = Vec::new();
     let mut expected = None;
+    let mut expected_release = None;
     for _ in 0..6 {
         let started = std::time::Instant::now();
         let sources = observe_sources(&root, &manifest).unwrap();
         let seconds = started.elapsed().as_secs_f64();
+        let profiles_started = std::time::Instant::now();
         let inputs = sources.for_profile(BuildProfile::Dev);
+        let release = sources.for_profile(BuildProfile::Release);
+        profile_samples.push(profiles_started.elapsed().as_secs_f64());
+        let release_identity = hash(previous(&release));
+        assert_eq!(
+            expected_release.get_or_insert(release_identity.clone()),
+            &release_identity
+        );
         let identity = hash(serde_json::to_value(&inputs).unwrap());
         if let Some(expected) = &expected {
             assert_eq!(&identity, expected);
@@ -1253,7 +1268,8 @@ fn source_observation_benchmark() {
     }
     println!(
         "{}",
-        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks})
+        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks,
+            "release_digest":expected_release,"both_profiles_seconds":profile_samples})
     );
 }
 
