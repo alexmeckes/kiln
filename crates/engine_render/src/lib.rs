@@ -4,6 +4,8 @@
 //! input routing, application factory, checkpoint store, or simulation stepping.
 //! Its source can therefore change independently of simulation compatibility.
 
+mod source_stamp;
+
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod platform;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]

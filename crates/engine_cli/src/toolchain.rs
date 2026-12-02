@@ -868,7 +868,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     "--target",
                     "wasm32-unknown-unknown",
                 ],
-                cargo::FactoryEnvironment::simulation(&inputs.identities.simulation),
+                cargo::FactoryEnvironment::wasm(&inputs),
                 &mut diagnostics,
                 profile,
                 CargoPhase::WasmBuild,
@@ -1643,7 +1643,7 @@ fn test_project_scope(
     let bindings = cargo::FactoryEnvironment {
         simulation: build["identities"]["simulation"].as_str().unwrap(),
         authoring: build["identities"]["authoring"].as_str().unwrap(),
-        cli_sources: published.as_ref().and_then(cli_source_stamp::from_inputs),
+        sources: published.as_ref(),
     };
     let rust_tests = run_cargo(
         &root,

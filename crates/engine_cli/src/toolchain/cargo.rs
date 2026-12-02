@@ -194,7 +194,7 @@ pub(super) fn project_metadata(root: &Path) -> Process {
 pub(super) struct FactoryEnvironment<'a> {
     pub simulation: &'a str,
     pub authoring: &'a str,
-    pub cli_sources: Option<String>,
+    pub sources: Option<&'a super::identity::BuildInputs>,
 }
 
 impl<'a> FactoryEnvironment<'a> {
@@ -202,15 +202,15 @@ impl<'a> FactoryEnvironment<'a> {
         Self {
             simulation: &inputs.identities.simulation,
             authoring: &inputs.identities.authoring,
-            cli_sources: super::cli_source_stamp::from_inputs(inputs),
+            sources: Some(inputs),
         }
     }
 
-    pub fn simulation(simulation: &'a str) -> Self {
+    pub fn wasm(inputs: &'a super::identity::BuildInputs) -> Self {
         Self {
-            simulation,
-            authoring: simulation,
-            cli_sources: None,
+            simulation: &inputs.identities.simulation,
+            authoring: &inputs.identities.simulation,
+            sources: Some(inputs),
         }
     }
 }
@@ -235,11 +235,22 @@ pub(super) fn run_cargo(
         .env("ENGINE_PROJECT_AUTHORING_ID", bindings.authoring)
         .envs(profile.environment());
     super::BuildSettings::for_project(root)?.apply(&mut command);
-    super::cli_source_stamp::configure(
+    use super::cli_source_stamp::{CLI, RENDERER};
+    let wasm = matches!(phase, CargoPhase::WasmBuild);
+    let cli_stamp = bindings
+        .sources
+        .filter(|_| !wasm)
+        .and_then(|inputs| CLI.for_inputs(inputs));
+    CLI.configure(&mut command, root, profile, cli_stamp.as_deref(), None)?;
+    let renderer_stamp = bindings
+        .sources
+        .and_then(|inputs| RENDERER.for_inputs(inputs));
+    RENDERER.configure(
         &mut command,
         root,
         profile,
-        bindings.cli_sources.as_deref(),
+        renderer_stamp.as_deref(),
+        wasm.then_some("wasm32-unknown-unknown"),
     )?;
     if super::has_manifest(root)
         && matches!(
@@ -657,7 +668,7 @@ mod tests {
                 FactoryEnvironment {
                     simulation: &"a".repeat(64),
                     authoring: &"b".repeat(64),
-                    cli_sources: None,
+                    sources: None,
                 },
                 &mut Vec::new(),
                 BuildProfile::Dev,
@@ -678,7 +689,7 @@ mod tests {
             FactoryEnvironment {
                 simulation: &"a".repeat(64),
                 authoring: &"b".repeat(64),
-                cli_sources: None,
+                sources: None,
             },
             &mut Vec::new(),
             BuildProfile::Dev,
@@ -712,7 +723,7 @@ mod tests {
             FactoryEnvironment {
                 simulation: &"a".repeat(64),
                 authoring: &"b".repeat(64),
-                cli_sources: None,
+                sources: None,
             },
             &mut diagnostics,
             BuildProfile::Dev,

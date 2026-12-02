@@ -234,6 +234,21 @@ edits keep the same CLI digest. On an existing compiler cache, a
 `engine_cli` unit that predates the digest. The cleanup names that package,
 the active profile and the project's private target directory.
 
+Project native and Wasm builds also pass a separate content digest to
+`engine_render` when the selected SDK supports it. An edited shader with its
+original length and modification time still recompiles the renderer for that
+target. This covers native screenshot feedback and the Wasm renderer in a
+paired build. Gameplay and Studio edits leave the renderer digest unchanged.
+An existing cache can report the same migration event with
+`package: "engine_render"`. Wasm migration targets `wasm32-unknown-unknown`.
+
+On Workshop, a same-length shader edit with the timestamp restored previously
+returned the old HUD pixels. With the digest, the edited native screenshot
+matched the ordinary shader rebuild byte for byte. The edited Wasm package also
+contained the new shared shader. Workshop promotes the renderer into its
+simulation identity through the desktop host. Its checkpoint checksums
+therefore change across that edit, even when the gameplay state is identical.
+
 The native identity check used by build and native Play allows 30 seconds for
 the factory to exit and 250 ms for inherited output pipes to close after exit.
 `application_identity_probe` reports `reason: timeout` or
