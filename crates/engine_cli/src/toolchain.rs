@@ -176,7 +176,7 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
             } => project.inspect_source(&relative),
             Command::Inspect { .. } => project.inspect(&relative),
             Command::Check { .. } => {
-                let value = project.inspect(&relative)?;
+                let value = project.inspect_with_runtime(&relative, false)?;
                 Ok(
                     json!({"valid":true,"document_id":value["document_id"],"document_revision":value["document_revision"],"scene_revision":value["scene_revision"],"validation_catalog":value["validation_catalog"],"diagnostics":[]}),
                 )
@@ -1503,7 +1503,19 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             command: Command::Schema,
         }),
         "project" => project.describe(),
-        "inspect" => project.inspect(text("path")?),
+        "inspect" => {
+            let include_runtime = match args.get("include_runtime") {
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    CliError::new(
+                        "invalid_request",
+                        "include_runtime must be a boolean",
+                        json!({}),
+                    )
+                })?,
+                None => true,
+            };
+            project.inspect_with_runtime(text("path")?, include_runtime)
+        }
         "inspect_source" => project.inspect_source(text("path")?),
         "transaction" => {
             let _guard = project.authored_guard()?;

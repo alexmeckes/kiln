@@ -44,7 +44,15 @@ file membership, path lookups, environment and executable identity before
 returning a read or committing an edit. A Rust edit that preserved size and
 mtime after worker admission rejected both operations and left the scene intact.
 
-## Listing authored scenes in Studio
+## Checking and listing authored scenes
+
+Checking Workshop's entry scene with `engine check` took **353 ms** after
+skipping game startup, down from **392 ms**. Each median uses six warm
+invocations after one warmup, alternating both SDKs on the same compiled
+game. A counter in the fixture's native startup system recorded one call
+per check before the change and zero afterward. Both versions returned
+identical edit guards and rejected the same invalid game component. Full
+inspection still invoked startup and returned its runtime catalog.
 
 On Workshop, the median warm `GET /api/project` request fell from **179 to
 156 ms** for one scene and from **943 to 551 ms** for 16 scenes. Each median

@@ -71,16 +71,28 @@ impl Project {
     }
 
     pub fn inspect(&self, relative: &str) -> Result<Value, CliError> {
-        if let Some(result) =
-            crate::toolchain::dispatch(&self.root, "inspect", json!({"path":relative}))
-        {
+        self.inspect_with_runtime(relative, true)
+    }
+
+    // Both modes recover pending authored work and validate the selected game's
+    // components. Only full inspection needs startup and the live runtime catalog.
+    pub(crate) fn inspect_with_runtime(
+        &self,
+        relative: &str,
+        include_runtime: bool,
+    ) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "inspect",
+            json!({"path":relative, "include_runtime":include_runtime}),
+        ) {
             return result;
         }
         let inspection = {
             let _guard = self.authored_guard()?;
             self.read_inspection(relative)?
         };
-        Ok(inspection.finish(true))
+        Ok(inspection.finish(include_runtime))
     }
 
     /// Read once while the caller owns the project guard. Creation and inspection

@@ -672,6 +672,38 @@ fn file_simulation_releases_source_locks_before_game_startup() {
 }
 
 #[test]
+fn selected_worker_can_validate_with_the_same_guards_without_startup() {
+    use std::process::{Command, Stdio};
+
+    let fixture = Fixture::new();
+    let inspect = |request: Value| {
+        let mut worker = Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["project-operation", "--operation", "inspect", "--project"])
+            .arg(&fixture.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(worker.stdin.take().unwrap(), &request).unwrap();
+        let output = worker.wait_with_output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let path = "scenes/test.scene.json";
+    let mut full = inspect(json!({"path":path}));
+    assert_eq!(full["ok"], true);
+    assert!(
+        full["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime_catalog")
+            .is_some_and(|catalog| catalog.is_object())
+    );
+    assert_eq!(inspect(json!({"path":path, "include_runtime":false})), full);
+    let malformed = inspect(json!({"path":path, "include_runtime":"false"}));
+    assert_eq!(malformed["error"]["code"], "invalid_request");
+}
+
+#[test]
 fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
     let fixture = Fixture::new();
     let compare = |relative: &str| {
