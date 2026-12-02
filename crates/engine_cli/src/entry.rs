@@ -1,6 +1,9 @@
 use crate::{Cli, CliError, Command, execute};
 use clap::{Parser, error::ErrorKind};
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    io::{self, BufWriter, Write},
+};
 
 thread_local! {
     static SAFE_APPLICATION_ENTRY: Cell<bool> = const { Cell::new(false) };
@@ -48,8 +51,31 @@ pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) 
     main_entry_for_application(Some(factory));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandOutput {
+    Pretty,
+    Worker,
+    Streaming,
+}
+
+impl CommandOutput {
+    fn for_command(command: &Command) -> Self {
+        match command {
+            Command::Mcp { .. }
+            | Command::FeedbackSession { .. }
+            | Command::FeedbackSessionWorker { .. } => Self::Streaming,
+            Command::ProjectOperation { .. }
+            | Command::NativeAuthoringWorker { .. }
+            | Command::FeedbackWorker { .. }
+            | Command::DebugWorker { .. }
+            | Command::ChangeJobWorker { .. } => Self::Worker,
+            _ => Self::Pretty,
+        }
+    }
+}
+
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
-    let mut protocol_stdout = false;
+    let mut output = CommandOutput::Pretty;
     let mut check_outcome = false;
     let result = match Cli::try_parse() {
         Ok(cli) => {
@@ -63,12 +89,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
                     | Command::Verify(_)
                     | Command::VerifyPackage { .. }
             );
-            protocol_stdout = matches!(
-                &cli.command,
-                Command::Mcp { .. }
-                    | Command::FeedbackSession { .. }
-                    | Command::FeedbackSessionWorker { .. }
-            );
+            output = CommandOutput::for_command(&cli.command);
             execute_with_application(cli, factory)
         }
         Err(error)
@@ -86,7 +107,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
             serde_json::Value::Null,
         )),
     };
-    if protocol_stdout {
+    if output == CommandOutput::Streaming {
         if let Err(error) = result {
             eprintln!("{}", serde_json::json!({"error":error}));
             std::process::exit(1);
@@ -96,14 +117,28 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
     let (value, success) = match result {
         Ok(value) => {
             let success = !check_outcome || value["passed"] == true;
-            (serde_json::json!({ "ok": true, "result": value }), success)
+            let mut envelope = serde_json::json!({ "ok": true });
+            envelope["result"] = value;
+            (envelope, success)
         }
         Err(error) => (serde_json::json!({ "ok": false, "error": error }), false),
     };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&value).expect("JSON response serialization")
-    );
+    // Stream large snapshots through a fixed buffer. Workers exchange compact
+    // JSON while commands shown to a user retain their indented output.
+    let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout().lock());
+    let written = if output == CommandOutput::Worker {
+        serde_json::to_writer(&mut stdout, &value)
+    } else {
+        serde_json::to_writer_pretty(&mut stdout, &value)
+    };
+    if let Err(error) = written
+        .map_err(io::Error::other)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush())
+    {
+        eprintln!("Could not write the command response: {error}");
+        std::process::exit(1);
+    }
     if !success {
         std::process::exit(1);
     }

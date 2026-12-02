@@ -35,7 +35,7 @@ As of October 29, 2026, these recent additions are implemented:
 | Capability | Available contract |
 | --- | --- |
 | Engine-only scene capture | A guarded scene-only preview produces a browser image with shared player UI and exact native/Wasm snapshot/checkpoint checks, without compiling or exporting. Manifest games retain native-feedback/publication capture routes. [Scope and command](scene-capture.md), [fresh-agent trial](styling-authoring-trial.md). |
-| Standalone playtesting | `engine play` opens a native window on macOS; `--target web` serves the standalone browser player. Reuses release export, retains save identity and does not hot-reload. [Launch commands](../README.md#play-without-the-editor). |
+| Standalone playtesting | `engine play` opens a native window on macOS; `--target web` serves the standalone browser player. Web play defaults to release and can reuse a verified manifest dev build with `--profile dev`. Relaunch after edits. [Launch commands](../README.md#play-without-the-editor). |
 | Large numbers | Opt-in `engine_core::numeric::BigNum`, `EngineBuilder::enable_big_numbers()`, canonical saves, UI formatting tokens, numeric scenario assertions and discovery. [Numeric bounds](big-numbers.md). |
 | Interactive collection rows | Up to three per-row buttons, presentation-only live updates, current-tick activation events, lifetime/source guards, mouse/touch/keyboard input and save restoration. [Collection API](ui-collections.md#collection-buttons-and-live-prices). |
 

@@ -58,7 +58,11 @@ Application-wide rules run against the complete merged scene during apply, so a
 game's required player or mission singleton need not be part of the fragment.
 
 Studio instantiates imported skins through the same preparation operation and
-guarded transaction. Source transforms are retained; use the root scale and an
+guarded transaction. Refreshing the project keeps the imported filename and skin
+metadata for each content ID still in the asset library. Removing the file
+externally removes its card on the next refresh.
+
+Source transforms are retained. Use the root scale and an
 art-only child anchor to fit character height and feet without changing collision.
 
 ## Explicit retarget preparation

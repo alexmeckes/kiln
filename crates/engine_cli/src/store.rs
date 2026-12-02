@@ -161,11 +161,21 @@ pub fn digest(bytes: &[u8]) -> String {
 /// Stream complete executable bytes. A worker integrity check need not retain
 /// a copy of its binary while another process runs.
 pub(crate) fn file_digest(path: &Path) -> Result<String, CliError> {
+    Ok(bounded_file_digest(path, u64::MAX)?.0)
+}
+
+/// Return the digest and number of bytes actually read, even if the file's size
+/// changes during the scan. Read at most one extra byte to detect overflow.
+pub(crate) fn bounded_file_digest(path: &Path, maximum: u64) -> Result<(String, u64), CliError> {
     let file = File::open(path).map_err(|error| CliError::io(path, error))?;
-    let mut input = std::io::BufReader::with_capacity(128 * 1024, file);
+    let mut input =
+        std::io::BufReader::with_capacity(128 * 1024, file.take(maximum.saturating_add(1)));
     let mut hash = Sha256::new();
-    std::io::copy(&mut input, &mut hash).map_err(|error| CliError::io(path, error))?;
-    Ok(format!("{:x}", hash.finalize()))
+    let size = std::io::copy(&mut input, &mut hash).map_err(|error| CliError::io(path, error))?;
+    if size > maximum {
+        return Err(file_size_limit(path, maximum));
+    }
+    Ok((format!("{:x}", hash.finalize()), size))
 }
 
 pub fn catalog_revision() -> String {
@@ -185,13 +195,17 @@ pub fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
         .read_to_end(&mut bytes)
         .map_err(|error| CliError::io(path, error))?;
     if bytes.len() as u64 > maximum {
-        return Err(CliError::new(
-            "size_limit",
-            "File exceeds the allowed byte limit",
-            json!({ "path": path, "maximum": maximum }),
-        ));
+        return Err(file_size_limit(path, maximum));
     }
     Ok(bytes)
+}
+
+fn file_size_limit(path: &Path, maximum: u64) -> CliError {
+    CliError::new(
+        "size_limit",
+        "File exceeds the allowed byte limit",
+        json!({ "path": path, "maximum": maximum }),
+    )
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
@@ -1253,7 +1267,7 @@ mod numeric_guard_tests {
 
 #[cfg(test)]
 mod digest_tests {
-    use super::{digest, file_digest};
+    use super::{bounded_file_digest, digest, file_digest};
 
     #[test]
     fn backend_preserves_sha256_known_answers() {
@@ -1282,6 +1296,16 @@ mod digest_tests {
             assert_eq!(digest(&bytes), expected, "{} bytes", bytes.len());
             std::fs::write(&path, &bytes).unwrap();
             assert_eq!(file_digest(&path).unwrap(), expected);
+            let length = bytes.len() as u64;
+            assert_eq!(
+                bounded_file_digest(&path, length).unwrap(),
+                (expected.to_owned(), length)
+            );
+            if length > 0 {
+                let error = bounded_file_digest(&path, length - 1).unwrap_err();
+                assert_eq!(error.code, "size_limit");
+                assert_eq!(error.details["maximum"], length - 1);
+            }
         }
     }
 }

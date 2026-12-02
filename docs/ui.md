@@ -268,8 +268,8 @@ silently. Discover the exact contract as operation `ui-layout-batch`.
 The response's ordered `results` contain the complete single-query envelopes,
 including revisions, layout, diagnostics and mapped input. The operation dispatches
 to the current application once, holds one project observation guard, and admits
-each distinct scene path once. Layout measurement remains local to each immutable
-query. There is no retained cache, startup, simulation advance or authored write.
+each distinct scene path once. Viewports for the same document share its semantic
+revision. Each query measures its own layout and maps its own input. There is no retained cache, startup, simulation advance or authored write.
 The observation guard coordinates public project operations; arbitrary external
 file writes remain outside that locking contract.
 
@@ -287,7 +287,10 @@ remain failures.
 
 Repeat exact single/batch comparisons and deliberately broken UI checks with
 `scripts/check-ui-layout-batch.py`; see the [scripts guide](../scripts/README.md).
-Measured evidence is recorded in [batch acceptance](ui-layout-batch-acceptance.json).
+On the Workshop scene, sharing the revision reduced the median for a 16-viewport
+worker call from 94.3 to 87.7 ms across eight warm pairs. The guarded three-viewport
+authoring command took about 0.68 s in both versions. See the original
+[batch acceptance](ui-layout-batch-acceptance.json) for the batching comparison.
 
 After a Rust edit, [native authoring](native-authoring.md#check-authored-ui-before-wasm)
 exposes this same batch solver without compiling Wasm or selecting a publication.

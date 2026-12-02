@@ -160,7 +160,7 @@ cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
 
 ```sh
 target/debug/engine build --project ../my-game --profile dev
-target/debug/engine test --project ../my-game
+target/debug/engine test --project ../my-game --compact
 ```
 
 Then choose how to run it:
@@ -235,7 +235,7 @@ relaunch; concurrent native play sessions for the same project are rejected.
 Saves live outside that package. The default development app ID derives from the
 project's absolute path: use `--app-id com.example.mygame` for a stable identity
 across moves or to match an exported app. `--data-dir PATH` isolates test saves; a relative path (including `..`) resolves against the current directory before the build.
-`--profile` applies only to native play. See [native player bounds](docs/native-player.md). The convenience native launcher
+See [native player bounds](docs/native-player.md). The convenience native launcher
 currently targets macOS; Windows retains the existing native export/open route.
 
 To use the standalone browser player instead (also available on Linux):
@@ -243,6 +243,18 @@ To use the standalone browser player instead (also available on Linux):
 ```sh
 target/debug/engine play --project ../my-game --target web
 ```
+
+Web play defaults to release. When iterating on an `engine.toml` game, launch the
+standalone player from the same dev build used by Studio:
+
+```sh
+target/debug/engine play --project ../my-game --target web --profile dev --no-open --port 0
+```
+
+The launcher verifies and reuses a current dev publication, or builds one if
+needed. The current SDK loads the admitted game into memory directly and preserves
+the selected preview. For scene-only projects, omit
+`--profile` to use the supplied browser files.
 
 The web path serves no Studio files or project-editing API. Keep the terminal
 running; Ctrl-C stops its server. `--target web --no-open` prints a structured
@@ -336,10 +348,13 @@ use [native authoring](docs/native-authoring.md): `native-authoring --project
 transactions, pins the native catalog, and leaves browser build selection alone.
 Its guarded UI layout batch checks several viewports before Wasm compilation.
 
+To check every declared native regression, run `test --project ../my-game --compact`
+and read `result.passed`. The [compact report](docs/game-verification.md#complete-declared-suite)
+keeps the Rust test outcome, assertion verdicts, state hashes and save continuation
+results. Omit `--compact` when you need the full evidence requested by the scenarios.
+
 Follow with `verify --mode iteration` for matching native/Wasm state and saves,
 then [full target verification](#verify-and-export) for packaging and devices.
-An explicit feedback batch does not claim coverage of the whole declared suite.
-Use `result.passed`, not just `ok` or a successful compile.
 
 The [quickstart check table](docs/agent-quickstart.md#choose-the-smallest-useful-check)
 covers successive scene edits, HUD assertions, frame captures and target acceptance.
@@ -417,7 +432,7 @@ For example:
 
 ```sh
 target/debug/engine build --project examples/tactics-game --profile dev
-target/debug/engine test --project examples/tactics-game
+target/debug/engine test --project examples/tactics-game --compact
 target/debug/engine dev --project examples/tactics-game --port 4180
 ```
 

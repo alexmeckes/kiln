@@ -137,8 +137,21 @@ pub(super) fn finish(
     let missing = requested.saturating_sub(rows.len());
     result["ui_observation_summary"] = json!({"requested":requested,"observed":rows.len(),"passed":passed,"failed":rows.len()-passed,"missing":missing});
     let success = missing == 0 && passed == requested;
-    result["ui_observations"] = json!(rows);
+    result["ui_observations"] = Value::Array(rows);
     success
+}
+
+pub(super) fn continuation_matches(original: &Value, restored: &Value, checkpoint: u32) -> bool {
+    let eligible = original
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["at"].as_u64().unwrap() >= u64::from(checkpoint));
+    if eligible.clone().eq(restored.as_array().unwrap()) {
+        return true;
+    }
+    // Keep the full-array numeric comparison for equivalent JSON number spellings.
+    super::semantic_equal(&Value::Array(eligible.cloned().collect()), restored)
 }
 
 pub(super) fn request_schema(assertions: Value) -> Value {
@@ -155,6 +168,20 @@ pub(super) fn request_schema(assertions: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_matches_only_the_requested_suffix_in_author_order() {
+        let original = json!([{"at":3,"x":1},{"at":0},{"at":2}]);
+        let restored = json!([{"at":3,"x":1.0},{"at":2}]);
+        assert!(continuation_matches(&original, &restored, 2));
+        assert!(!continuation_matches(&original, &json!([{"at":2}]), 2));
+        assert!(!continuation_matches(
+            &original,
+            &json!([{"at":2},{"at":3,"x":1}]),
+            2
+        ));
+        assert!(continuation_matches(&original, &json!([]), 4));
+    }
 
     #[test]
     fn evidence_budget_is_shared_and_rejects_without_retaining_a_partial_row() {

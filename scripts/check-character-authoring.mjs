@@ -17,6 +17,7 @@ const functions = [
   between('function applyLocally(', 'function select('),
   between('function transform(', 'async function createEntity('),
   between('async function spawnMesh(', 'async function importAsset('),
+  between('async function refreshProject(', 'function renderScenes('),
 ].join('\n');
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const assetId = 'a'.repeat(64);
@@ -37,6 +38,7 @@ function fixture() {
   };
   const state = {
     connected: true,
+    projectRefreshGeneration: 0,
     project: { project_id: 'project-a' },
     path: 'scenes/a.scene.json',
     revision: 'revision-a',
@@ -99,6 +101,8 @@ function fixture() {
     record() {},
     savedStatus() {},
     renderInspector() {},
+    renderAssets() {},
+    renderScenes() {},
     select: (id) => {
       state.selected = id;
     },
@@ -122,6 +126,11 @@ function fixture() {
     fetch: async (path, options) => {
       const payload = options?.body ? JSON.parse(options.body) : null;
       server.calls.push({ path, payload: copy(payload) });
+      if (path === '/api/project') {
+        const snapshot = copy(server.projectSnapshot);
+        if (server.projectGate) await server.projectGate.promise;
+        return response(true, { ok: true, result: snapshot });
+      }
       if (path === '/api/character') {
         const operation = payload.operation;
         const gate = operation === 'inspect' ? server.inspectGate : server.prepareGate;
@@ -223,7 +232,12 @@ await test('Prepare then create the entire character in one guarded transaction'
   await f.context.spawnMesh(assetId);
   assert.deepEqual(
     f.server.calls.map((c) => c.path),
-    ['/api/character', '/api/character', '/api/apply', '/api/scene?path=scenes%2Fa.scene.json'],
+    [
+      '/api/character',
+      '/api/character',
+      '/api/apply',
+      '/api/scene?path=scenes%2Fa.scene.json&include_runtime=false',
+    ],
   );
   const prepare = f.server.calls[1].payload,
     apply = f.server.calls[2].payload;
@@ -239,6 +253,47 @@ await test('Prepare then create the entire character in one guarded transaction'
   assert.equal(f.storage.size, 0);
   assert.deepEqual(f.busyTransitions, [true, false, true, false]);
   assert.equal(f.validations.length, 1);
+});
+await test('Asset refresh preserves skinned imports and removes only observed missing rows', async () => {
+  const f = fixture();
+  const removed = 'b'.repeat(64),
+    imported = 'c'.repeat(64);
+  f.state.assets.set(removed, { name: 'Removed' });
+  f.state.loadedAssets.add(removed);
+  f.server.projectSnapshot = {
+    project_id: 'project-a',
+    assets: [{ asset_id: assetId, kind: 'mesh', bytes: 17 }],
+  };
+  f.server.projectGate = deferred();
+  const refresh = f.context.refreshProject();
+  f.state.assets.set(imported, { name: 'Just imported' });
+  f.server.projectGate.resolve();
+  await refresh;
+  assert.deepEqual(
+    f.server.calls.map((c) => c.path),
+    ['/api/project'],
+  );
+  assert.equal(f.state.assets.get(assetId).name, 'Character');
+  assert.equal(f.state.assets.get(assetId).bytes, 17);
+  assert(!f.state.assets.has(removed) && !f.state.loadedAssets.has(removed));
+  assert(f.state.assets.has(imported));
+  await f.context.spawnMesh(assetId);
+  assert.equal(f.server.calls[1].path, '/api/character');
+  assert.equal(f.server.commits, 1);
+});
+await test('A late project response cannot restore a removed asset', async () => {
+  const f = fixture();
+  f.server.projectSnapshot = { project_id: 'project-a', assets: [{ asset_id: assetId }] };
+  const firstGate = deferred();
+  f.server.projectGate = firstGate;
+  const earlier = f.context.refreshProject();
+  f.server.projectGate = null;
+  f.server.projectSnapshot = { project_id: 'project-a', assets: [] };
+  await f.context.refreshProject();
+  firstGate.resolve();
+  await earlier;
+  assert(!f.state.assets.has(assetId));
+  assert(!f.state.loadedAssets.has(assetId));
 });
 for (const field of ['path', 'revision', 'scene', 'project', 'catalog']) {
   await test(`Changed ${field} while preparing refuses stale authoring`, async () => {

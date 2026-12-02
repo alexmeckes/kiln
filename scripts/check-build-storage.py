@@ -226,6 +226,43 @@ class StorageTests(unittest.TestCase):
             module.main()
         self.assertFalse((self.engine / 'target').exists())
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups and file locks')
+    def test_logged_proof_releases_descendant_files_after_leader_exit_or_timeout(self):
+        import fcntl
+        import runpy
+
+        run_logged = runpy.run_path(str(Path(__file__).with_name('check-build-domains.py')))['run_logged']
+        worker = self.project / 'worker.py'
+        worker.write_text("""
+import fcntl, pathlib, subprocess, sys, time
+lock = pathlib.Path(sys.argv[2])
+ready = lock.with_suffix('.ready')
+if sys.argv[1] == 'child':
+    with lock.open('w') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        ready.touch()
+        time.sleep(12)
+else:
+    subprocess.Popen([sys.executable, __file__, 'child', str(lock)])
+    while not ready.exists():
+        time.sleep(.01)
+    if sys.argv[1] == 'timeout':
+        time.sleep(12)
+""")
+        for mode in ('exit', 'timeout'):
+            with self.subTest(mode=mode):
+                lock = self.project / mode
+                command = [sys.executable, str(worker), mode, str(lock)]
+                logs = [lock.with_suffix('.out'), lock.with_suffix('.err')]
+                if mode == 'exit':
+                    self.assertEqual(run_logged(command, *logs, timeout=5), 0)
+                else:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        run_logged(command, *logs, timeout=2)
+                self.assertTrue(lock.with_suffix('.ready').exists())
+                with lock.open() as file:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -491,36 +491,32 @@ impl PreparedScenario {
         }
         let mut result = run.finish(&self.request)?;
         if let Some(restored) = continuation {
-            let restored = restored.finish(&self.request)?;
+            let checkpoint = self.request.checkpoint_at.unwrap();
+            let mut restored = restored.finish_state(&self.request)?;
             let mut passed = restored["passed"] == true
                 && semantic_equal(&result["snapshot"], &restored["snapshot"]);
-            result["continuation"] = json!({
-                "passed":passed, "checkpoint_at":self.request.checkpoint_at,
-                "continued_input_frames":self.request.ticks - self.request.checkpoint_at.unwrap(),
-                "save":save, "restored_snapshot":restored["snapshot"], "fault":restored["fault"]
+            let mut evidence = json!({
+                "checkpoint_at": checkpoint,
+                "continued_input_frames": self.request.ticks - checkpoint
             });
+            evidence["save"] = save;
+            evidence["restored_snapshot"] = restored["snapshot"].take();
+            evidence["fault"] = restored["fault"].take();
             if !self.request.ui_observations.is_empty() {
-                let original: Vec<_> = result["ui_observations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| {
-                        row["at"].as_u64().unwrap()
-                            >= u64::from(self.request.checkpoint_at.unwrap())
-                    })
-                    .cloned()
-                    .collect();
-                let matches = semantic_equal(&json!(original), &restored["ui_observations"])
-                    && restored["ui_observation_summary"]["missing"] == 0;
-                result["continuation"]["restored_ui_observations"] =
-                    restored["ui_observations"].clone();
-                result["continuation"]["restored_ui_observation_summary"] =
-                    restored["ui_observation_summary"].clone();
-                result["continuation"]["ui_observations_match"] = json!(matches);
+                let matches = ui::continuation_matches(
+                    &result["ui_observations"],
+                    &restored["ui_observations"],
+                    checkpoint,
+                ) && restored["ui_observation_summary"]["missing"] == 0;
+                evidence["restored_ui_observations"] = restored["ui_observations"].take();
+                evidence["restored_ui_observation_summary"] =
+                    restored["ui_observation_summary"].take();
+                evidence["ui_observations_match"] = Value::Bool(matches);
                 passed &= matches;
-                result["continuation"]["passed"] = json!(passed);
             }
-            result["passed"] = json!(result["passed"] == true && passed);
+            evidence["passed"] = Value::Bool(passed);
+            result["continuation"] = evidence;
+            result["passed"] = Value::Bool(result["passed"] == true && passed);
         }
         Ok(result)
     }
@@ -703,7 +699,17 @@ impl ScenarioRun {
     }
 
     pub fn finish(mut self, request: &ScenarioRequest) -> Result<Value, CliError> {
-        let (snapshot, tick, catalog) = match &self.runtime {
+        self.metadata["catalog"] = match &self.runtime {
+            ScenarioRuntime::Scene(simulation) => simulation.catalog(),
+            ScenarioRuntime::Session(session) => session.active().catalog(),
+        };
+        self.finish_state(request)
+    }
+
+    // The restored run contributes its full snapshot, verdict and UI evidence.
+    // Only the original run publishes the application catalog.
+    fn finish_state(mut self, request: &ScenarioRequest) -> Result<Value, CliError> {
+        let (snapshot, tick) = match &self.runtime {
             ScenarioRuntime::Scene(simulation) => {
                 let snapshot = match simulation.engine().snapshot() {
                     Ok(snapshot) => wire_value(&snapshot)?,
@@ -715,11 +721,7 @@ impl ScenarioRun {
                 if self.fault.is_none() {
                     self.fault = snapshot["fault"].as_str().map(|s| Value::String(s.into()));
                 }
-                (
-                    snapshot,
-                    json!(simulation.engine().tick()),
-                    simulation.catalog(),
-                )
+                (snapshot, json!(simulation.engine().tick()))
             }
             ScenarioRuntime::Session(session) => {
                 let snapshot = match session.snapshot() {
@@ -737,7 +739,7 @@ impl ScenarioRun {
                 }
                 self.metadata["session_status"] = wire_value(&session.status())?;
                 let tick = snapshot["session_tick"].clone();
-                (snapshot, tick, session.active().catalog())
+                (snapshot, tick)
             }
         };
         let assertions = evaluate_assertions(&snapshot, &request.assertions, self.fault.is_some());
@@ -747,20 +749,16 @@ impl ScenarioRun {
             self.ui_start_boundary,
             self.ui_observations,
         );
-        let fields = json!({
-            "passed": self.fault.is_none() && ui_passed && assertions.iter().all(|a| a["passed"] == true),
-            "assertions": assertions,
-            "tick": tick,
-            "requested_ticks": request.ticks,
-            "seed": request.seed,
-            "state_hash": snapshot["state_hash"],
-            "catalog": catalog,
-            "fault": self.fault,
-            "snapshot": snapshot,
-        });
-        if let Value::Object(fields) = fields {
-            self.metadata.as_object_mut().unwrap().extend(fields);
-        }
+        let passed =
+            self.fault.is_none() && ui_passed && assertions.iter().all(|a| a["passed"] == true);
+        self.metadata["passed"] = Value::Bool(passed);
+        self.metadata["assertions"] = Value::Array(assertions);
+        self.metadata["tick"] = tick;
+        self.metadata["requested_ticks"] = Value::from(request.ticks);
+        self.metadata["seed"] = Value::from(request.seed);
+        self.metadata["state_hash"] = snapshot["state_hash"].clone();
+        self.metadata["fault"] = self.fault.unwrap_or(Value::Null);
+        self.metadata["snapshot"] = snapshot;
         Ok(self.metadata)
     }
 }

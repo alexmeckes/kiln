@@ -1,5 +1,221 @@
 # Web packaging and performance evidence
 
+## Returning large test reports
+
+Workshop's 12-case `engine test` took **9.17 s** with buffered JSON output,
+down from **9.46 s**, and peak resident memory fell from **201 to 153 MiB**.
+These are medians of five alternating warm pairs after one warmup pair on
+one Mac. The selected worker sent 8.66 MB to the coordinator, down from
+23.84 MB. All twelve case results matched, including save continuation.
+Public output kept its indentation. A smaller scene inspection produced the
+same 568,729 bytes and took 364 ms versus 332 ms in this trial.
+
+The Workshop native scenario worker also reuses owned snapshot and UI evidence
+when assembling checkpoint results. Across five alternating warm pairs on one Mac,
+its complete 12-case suite took 4.78 s before and 4.73 s after. Compact output took
+4.73 s before and 4.67 s after. The single Focus case stayed at about 0.85 s.
+Both implementations returned identical full and compact evidence, including
+failed assertions, a reordered UI request and save continuation. These timings
+cover the scenario worker and exclude Cargo tests.
+
+Moving completed case results directly into the suite report reduced peak
+resident memory for the full public Workshop test from **152.5 to 100.9 MiB**.
+Elapsed time was essentially flat at 9.20 s before and 9.19 s after. The full
+scenario worker alone went from 152.2 to 100.2 MiB. The compact worker used
+about 51 MiB in both versions. These are medians of five alternating warm pairs
+on one Mac, measured with `/usr/bin/time -l`. All 12 case results matched. A
+declaration edit during the second case invalidated the run and returned the
+same 12 completed case results under the original suite ID.
+
+## Rebuilding after a CLI-only SDK edit
+
+A warm Workshop dev build after an edit confined to CLI code took **5.53 s**,
+down from **7.71 s**. Cargo compiled one native wrapper and the build reused
+the published Wasm byte for byte. The previous SDK compiled both wrappers
+and rejected the original save. With the narrower dependency classification,
+the original save continued to the same state on native and Wasm. An old
+authoring query still failed its guard, and a fresh query succeeded.
+
+These are single rebuilds on one Mac. A second candidate run took 5.83 s.
+With the Cargo cache removed, a native rebuild took 280 s and still reused
+the published Wasm. Reading build status became more expensive on this
+fixture, from 203 to 223 ms across seven warm paired observations. Edits to
+the actual game, to desktop code consumed by mobile, and to CLI code after
+adding it as a game dependency each changed the simulation identity.
+See the [build identity contract](build-identities.md) for the upgrade boundary.
+
+Tightening the Rust include scan brought warm Workshop `build-status` from
+**223 to 204 ms** across eleven paired observations on identical sources.
+The source observation itself fell from **192 to 172 ms**. Ordinary identifiers
+such as `include_runtime` can skip tokenization. Literal macros, conditional
+module paths and ambiguous syntax still go through the dependency scanner.
+Both implementations returned identical build status and input digests.
+
+In a second paired Workshop trial, skipping conditional derives that cannot
+assign a module path reduced warm status from **205 to 195 ms** and source
+observation from **174 to 164 ms**. Both SDKs produced identical dev and
+release input digests. Conditional module paths with comments or nested
+attributes still received full parsing.
+
+Parsing short SDK include lists during the parallel source scan reduced
+Workshop status from **190 to 153 ms** in eleven further warm pairs. Source
+observation fell from **160 to 122 ms**. Seven separate resource measurements
+gave median peak memory of 25.9 and 26.2 MiB respectively. The index lasts
+one observation. Relative paths resolve at each consuming file, and a pinned
+read still rejects a change between scanning and dependency resolution.
+
+## Native authoring after compiler-cache cleanup
+
+With Workshop's dev publication intact and its compiler cache absent, discovering
+the Focus action took **1.67 s** through the retained worker. The previous SDK
+took **275.75 s** to return the same result from the same starting publication
+and rebuilt about 3 GiB of Cargo output. These were single command-to-result
+observations on one Mac. A separate cold control took 276.34 s.
+
+On the retained worker, scene inspection took 1.03 s, a two-viewport UI check
+1.21 s and a guarded scene edit 1.20 s. With broken Rust source, retrying the
+committed edit returned its original receipt in 8 ms. None of these operations
+created a compiler cache. A changed Rust source took the normal Cargo path.
+Changing a packaged asset during an edit or a same-size Rust source during
+inspection rejected the in-flight operation. The original scene and build
+selection were restored and the native/Wasm save continuation passed.
+See the [native authoring contract](native-authoring.md) for reuse conditions.
+
+For repeated authoring commands on the same retained Workshop worker, the SDK
+now rechecks the dependency graph it resolved on entry. Median Focus discovery
+fell from **950 to 812 ms**, and scene inspection from **944 to 808 ms**. These
+were six warm measurements per command and SDK after one warmup, alternating
+order on one Mac. Both SDKs returned identical results and authoring contexts.
+The worker independently resolves the graph on entry and rechecks source bytes,
+file membership, path lookups, environment and executable identity before
+returning a read or committing an edit. A Rust edit that preserved size and
+mtime after worker admission rejected both operations and left the scene intact.
+
+## Checking and listing authored scenes
+
+Checking Workshop's entry scene with `engine check` took **353 ms** after
+skipping game startup, down from **392 ms**. Each median uses six warm
+invocations after one warmup, alternating both SDKs on the same compiled
+game. A counter in the fixture's native startup system recorded one call
+per check before the change and zero afterward. Both versions returned
+identical edit guards and rejected the same invalid game component. Full
+inspection still invoked startup and returned its runtime catalog.
+
+Studio's validated scene request took **54 ms** and returned **33,015 bytes**
+on the same Workshop fixture. Full inspection took **85 ms** and returned
+**291,029 bytes**. These are nine warm alternating requests per route on one
+service. Both returned the same authored scene and original edit guards.
+On WebGL and WebGPU, Studio used those guards to save and undo an edit,
+loaded an external edit after Play stopped, and preserved a local draft when
+an older response arrived.
+
+On Workshop, the median warm `GET /api/project` request fell from **179 to
+156 ms** for one scene and from **943 to 551 ms** for 16 scenes. Each median
+uses five requests after one warmup on one Mac. The larger fixture contained
+15 Workshop scenes and one invalid JSON file. Discovery still validates each
+scene with the selected application and reports individual errors. It skips
+building a full inspection response and hashing a validation catalog for each
+scene row. The project capabilities still report the current catalog once.
+
+Both versions returned the same scene rows, project revision, assets and invalid
+scene diagnostic. The build record and its corresponding capabilities catalog
+identified each version's publication. Workshop's native/Wasm state and save
+continuation passed.
+
+## Idle Studio watcher CPU
+
+On Workshop, the dev watcher used **1.33 CPU seconds per ten wall seconds**
+after reusing dependency resolution across unchanged polls. The previous watcher
+used 2.87 CPU seconds. Each median comes from three ten-second samples on one
+Mac using the same game publication, with no browser connected. These numbers
+measure the supervisor process alone.
+
+A same-size Rust edit with its original mtime triggered a rebuild and served a
+new application stamp. An invalid manifest produced a diagnostic while the
+last-good player stayed available. A compiler failure preserved that player,
+and restoring the original source returned the service to ready. When its child
+was terminated during a separate invalid manifest edit, the supervisor reported
+the exit. Workshop's native/Wasm state and save continuation also passed.
+
+The Studio service also checks for changes when the browser calls `/api/reload`.
+In a separate Workshop comparison, the median warm HTTP request fell from
+**107.4 ms to 48.8 ms**. Median service CPU for nine requests fell from 1.53 s
+to 0.92 s. Each worker served the same publication on the same Mac for three
+groups of nine requests. Timings exclude the interval between browser polls.
+Full responses matched the uncached build-status operation after scene edits,
+a same-size Rust edit with its mtime restored, and manifest repair. Chromium
+observed two automatic polls on the rendered Workshop scene. Native/Wasm state
+and save continuation passed on the same publication.
+
+## Rechecking a warm build before play
+
+Seven alternating Workshop pairs compared the same in-memory launcher before
+and after reusing source dependency resolution during the final warm-build
+check. Each run rehashed the source inventory and verified the same immutable
+game publication. Median command-to-ready time on one Mac fell from 968 to
+845 ms, and command-to-playable-frame in Chromium/WebGL fell from 1,565 to
+1,442 ms. Command to observed delivery fell from 4,486 to 4,366 ms. All 14 runs
+reached the same lane with real keyboard input and both launchers served the
+same bytes. The native/Wasm conformance and save continuation check passed.
+
+Four additional public build runs edited a source with unchanged size and
+mtime, added a source, removed a source, or changed the manifest build settings
+after artifact verification began. Each returned `build_inputs_changed` and
+preserved both selected and dev publication records. The check used a retained
+publication after its private compiler cache was retired.
+
+## Warm standalone dev launch
+
+Five alternating launcher pairs on one Mac used the same Workshop dev publication
+and Chromium 158/WebGL. The baseline launcher requested the worker's durable
+directory export. The updated launcher requested the same admitted game as
+in-memory documents and content hashes. Both served identical bytes at all 37
+advertised URLs, including the Wasm and both asset aliases. Real keyboard input
+reproduced the seeded wrong delivery lane in all ten runs.
+
+| Median elapsed time | Directory handoff | Direct handoff |
+| --- | ---: | ---: |
+| Command to ready URL | 1,301 ms | 986 ms |
+| Command to first observed playable frame | 1,889 ms | 1,573 ms |
+| Playable frame to delivery result | 2,925 ms | 2,924 ms |
+| Command to delivery result | 4,812 ms | 4,496 ms |
+
+In three preliminary launches, watching the original export directory showed
+356–367 ms from its creation to package publication and another 18–19 ms to URL
+readiness. The direct handoff saves the per-file durable writes and readback.
+Source and build verification, game admission and hash checks still run before
+the URL appears. The 316 ms improvement to a playable frame measures a warm
+launcher with Chromium already running and a fresh browser context per run.
+
+Use the [Workshop comparison](../scripts/README.md#manual-play-comparison) with
+`--baseline-engine` to repeat the same-publication check.
+
+## Workshop standalone dev play and Studio
+
+Three paired Chromium/WebGL runs on one Mac used the same warm Workshop dev
+publication and a fresh browser context per launch. The order alternated by pair.
+Each run held A, launched and missed, returned to center with D and delivered
+with Space. With the seeded shot-count regression, both players moved the gate
+to lane `+2`. A separate control pair restored Workshop's score-based rule and
+both players moved the gate to `−2`.
+
+| Median elapsed time | Studio (`engine dev`) | Standalone (`engine play --target web --profile dev`) |
+| --- | ---: | ---: |
+| Command to ready URL | 622 ms | 1,274 ms |
+| URL to first observed playable frame | 1,173 ms | 590 ms |
+| Playable frame to delivery result | 2,918 ms | 2,918 ms |
+| Command to delivery result | 4,715 ms | 4,781 ms |
+
+Standalone loaded sooner once it advertised a URL. Preparing the standalone
+package took longer before readiness, leaving end-to-end time within 66 ms in
+this sample. The frame observation requires a submitted frame and an advancing
+simulation. Studio's measurement includes clicking Play. Chromium was already
+running and the build was warm. The logs confirmed reuse of all three artifacts
+(native, Wasm and web) on every measured launch.
+
+Run the [Workshop launch comparison](../scripts/README.md#manual-play-comparison)
+to repeat the timings on another host.
+
 ## Workshop validation profile and rejected theme cache — 2026-11-13
 
 **The runtime optimization from this pass was rejected.** Eight alternating
@@ -1566,6 +1782,21 @@ The harness also includes an all-visible overview to expose culling overhead.
 every selected case. Source snapshots and checkpoints are compared exactly;
 the existing sprite color acceptance uses fixed expected ACES display values
 at exposure 1 (255→232 and 128→154), retaining its three-byte tolerance.
+
+## Peak memory during focused discovery
+
+On a dev-published Workshop project, streaming publication hashes reduced the
+SDK discovery command's median peak resident memory from **150.6 MiB to
+39.7 MiB**. The same component search took 502 ms before and 492 ms after.
+The compared SDK executables dispatched to the same published game worker,
+in a package with a 75.9 MB native executable and a 51.6 MB Wasm module.
+
+On one Mac, eight rounds rotated the previous SDK, changed SDK and the direct
+game worker. The measurements above use the last seven rounds and macOS
+`/usr/bin/time -l`. The worker alone took 244 ms with a 39.7 MiB peak.
+Every response matched. A stale Rust source and a modified package asset
+produced the same errors as before, restoring both files preserved the original
+selection, and the published game's native/Wasm save continuation passed.
 
 ## Agent discovery — 2026-10-09
 

@@ -292,7 +292,10 @@ impl McpAdapter {
                 crate::toolchain::build_with_profile(self.project.root(), request.profile)
             }
             "engine_build_status" => crate::toolchain::status(self.project.root()),
-            "engine_test" => crate::toolchain::test_project(self.project.root()),
+            "engine_test" => crate::toolchain::test_project_with_options(
+                self.project.root(),
+                crate::toolchain::TestOptions::from_args(&args)?,
+            ),
             "engine_inspect" => {
                 let source_only = args
                     .get("source_only")
@@ -426,8 +429,8 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_test",
-            "Build the current application and execute manifest scenario assertions",
-            json!({}),
+            "Run Rust tests and every declared scenario. Request compact evidence to omit full snapshots",
+            json!({"compact":{"type":"boolean","default":false}}),
             vec![],
             false,
         ),

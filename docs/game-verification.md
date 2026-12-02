@@ -481,6 +481,33 @@ uses this operation before and after building. Scenario bytes are checked again
 before replay and at completion; source/build guards cover the remaining stages.
 Never refresh a conflicting pin just to continue an old verification run.
 
+Run `engine test --project ROOT --compact` for Rust tests and bounded native
+evidence from every declared scenario. HTTP `POST /api/test` and the MCP
+`engine_test` tool accept `{"compact": true}`. All three run the original
+suite and preserve its `suite_id`, assertion verdicts, state hashes and save
+continuation checks. Cases with authored projection paths keep those fields.
+Each compact case reports omitted details in `result.response`. Omit the
+flag to use each scenario's authored response mode and inspect full snapshots.
+If a full run returns `test_evidence_limit`, retry with `--compact` to run the
+same declared cases within the 96 MiB suite budget. If compact output also
+exceeds the budget, inspect the last completed case and the next declared case
+using individual feedback requests. The partial suite report has no passing verdict.
+See the [compact response contract](scenario-feedback.md).
+
+On Workshop's unchanged 12-case suite, compact output reduced the public
+report from 23.85 MB to 0.52 MB. The median command took 9.02 s versus
+9.40 s for full output across four warm alternating pairs on one Mac. The
+CLI, HTTP and MCP returned identical compact case results, including the
+checkpoint continuation verdicts.
+
+Within one `engine test` run, the scenario worker retains the parsed dependency
+graph. It rechecks file bytes, paths, build settings and the selected package
+after preparation and after gameplay. On Workshop's 12-case suite, those two
+build checks each fell from about 115 to 76 ms. Seven alternating pairs on the
+same dev build measured 4.85 versus 4.81 seconds for the complete scenario
+phase. Changing a Rust source, declared test, scene or packaged stylesheet
+during gameplay invalidated the run in all four cases.
+
 Verification supports the manifest's maximum of **128 scenarios**, the ordinary
 scenario limit of **100,000 ticks per case**, and an **8 MiB complete pinned suite**
 (including encoded sources/requests). It does not inherit change evaluation's

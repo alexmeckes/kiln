@@ -3,11 +3,13 @@ mod android;
 mod application_identity;
 mod cache_seed;
 mod cargo;
+mod cli_source_stamp;
 mod desktop;
 pub mod feedback;
 pub mod native_authoring;
 mod native_build;
 pub(crate) mod native_play;
+pub(crate) mod web_play;
 pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
 mod physics_selection;
@@ -23,6 +25,7 @@ pub(crate) mod prerequisites;
 mod progress;
 mod service_process;
 mod test_suite;
+pub use test_suite::TestOptions;
 
 use cargo::CargoArtifacts;
 use cargo::{CargoPhase, run_cargo};
@@ -175,7 +178,7 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
             } => project.inspect_source(&relative),
             Command::Inspect { .. } => project.inspect(&relative),
             Command::Check { .. } => {
-                let value = project.inspect(&relative)?;
+                let value = project.inspect_with_runtime(&relative, false)?;
                 Ok(
                     json!({"valid":true,"document_id":value["document_id"],"document_revision":value["document_revision"],"scene_revision":value["scene_revision"],"validation_catalog":value["validation_catalog"],"diagnostics":[]}),
                 )
@@ -495,12 +498,6 @@ fn save_failed_status(
     Ok(())
 }
 
-fn refresh_status(root: &Path, manifest: &Manifest, value: Value) -> Result<Value, CliError> {
-    let profile = selected_profile(&value);
-    let current = identity::observe(root, manifest, profile)?;
-    refresh_status_from_inputs(root, value, &current)
-}
-
 fn refresh_status_from_inputs(
     root: &Path,
     mut value: Value,
@@ -629,6 +626,13 @@ fn input_difference(
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     let sources = identity::observe_sources(&root, &manifest)?;
+    status_from_sources(&root, &sources)
+}
+
+fn status_from_sources(
+    root: &Path,
+    sources: &identity::SourceObservation,
+) -> Result<Value, CliError> {
     let dev = sources.for_profile(BuildProfile::Dev);
     let release = sources.for_profile(BuildProfile::Release);
     let refresh = |value: Value| {
@@ -636,15 +640,15 @@ pub fn status(path: &Path) -> Result<Value, CliError> {
             BuildProfile::Dev => &dev,
             BuildProfile::Release => &release,
         };
-        refresh_status_from_inputs(&root, value, inputs)
+        refresh_status_from_inputs(root, value, inputs)
     };
-    let mut value = refresh(saved_status(&root))?;
+    let mut value = refresh(saved_status(root))?;
     // Export preserves the selected preview. Check each retained profile against
     // its own build environment so callers can verify a release without selecting
     // it or accidentally treating an older publication as current source.
     value["retained_profiles"] = json!({
-        "dev": refresh(saved_profile_status(&root, BuildProfile::Dev))?,
-        "release": refresh(saved_profile_status(&root, BuildProfile::Release))?
+        "dev": refresh(saved_profile_status(root, BuildProfile::Dev))?,
+        "release": refresh(saved_profile_status(root, BuildProfile::Release))?
     });
     Ok(value)
 }
@@ -756,12 +760,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     drop(waiting);
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
     let resolving = PhaseProgress::start("dependency_resolution");
-    let mut metadata_command = Process::new("cargo");
-    metadata_command
-        .arg(crate::toolchain::prerequisites::rust_selector())
-        .args(["metadata", "--format-version", "1"])
-        .env_remove(cache_seed::SOURCE_VARIABLE)
-        .current_dir(&root);
+    let mut metadata_command = cargo::project_metadata(&root);
     manifest.build.apply(&mut metadata_command);
     physics_selection::metadata_features(&manifest, &mut metadata_command)?;
     let metadata = metadata_command
@@ -791,7 +790,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
     validate_dependency_roots(&root, &manifest, &graph)?;
     let observing = PhaseProgress::start("source_observation");
-    let inputs = identity::observe(&root, &manifest, profile)?;
+    let observed = identity::NativeObservation::resolve_profile(&root, &manifest, profile)?;
     drop(observing);
     let previous = saved_profile_status(&root, profile);
     let verifying = PhaseProgress::start("retained_artifact_verification");
@@ -800,17 +799,13 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .filter(|_| previous["provenance"]["format_version"] == 2);
     drop(verifying);
     if previous["status"] == "ready"
-        && previous["source_hash"] == inputs.source_hash
+        && previous["source_hash"] == observed.inputs.source_hash
         && reusable.is_some()
     {
-        let mut current = refresh_status(&root, &manifest, previous)?;
-        if current["current_source_hash"] != inputs.source_hash {
-            return Err(CliError::new(
-                "build_inputs_changed",
-                "Source changed while verifying the retained build; retry with the current inputs",
-                json!({"before":inputs.source_hash,"after":current["current_source_hash"]}),
-            ));
-        }
+        // Payload verification may race a source edit. Read every input again
+        // against the original dependency resolution before reusing the bundle.
+        observed.verify()?;
+        let mut current = refresh_status_from_inputs(&root, previous, &observed.inputs)?;
         current["artifact_actions"] = json!({"native":"reused","wasm":"reused","web":"reused"});
         current["build_reused"] = json!(true);
         current["successful_build_timings_ms"] =
@@ -828,6 +823,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         }
         return Ok(current);
     }
+    let inputs = observed.inputs;
     let mut plan = identity::rebuild_plan(&previous, &inputs);
     if reusable.is_none() {
         plan["native"] = json!(true);
@@ -872,8 +868,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     "--target",
                     "wasm32-unknown-unknown",
                 ],
-                &inputs.identities.simulation,
-                &inputs.identities.simulation,
+                cargo::FactoryEnvironment::simulation(&inputs.identities.simulation),
                 &mut diagnostics,
                 profile,
                 CargoPhase::WasmBuild,
@@ -922,8 +917,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                         run_cargo(
                             &root,
                             &["build", "--locked", "-p", "engine_project_native"],
-                            &inputs.identities.simulation,
-                            &inputs.identities.authoring,
+                            cargo::FactoryEnvironment::native(&inputs),
                             &mut diagnostics,
                             profile,
                             CargoPhase::NativeBuild,
@@ -1074,6 +1068,10 @@ fn require_unchanged_inputs(
     expected: &str,
 ) -> Result<(), CliError> {
     let actual = fingerprint(root, manifest, profile)?;
+    require_source_hash(expected, &actual)
+}
+
+fn require_source_hash(expected: &str, actual: &str) -> Result<(), CliError> {
     if actual != expected {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -1172,26 +1170,24 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
             json!({"build_id":id}),
         ));
     }
-    for (name, file) in [
-        ("native", base.join(executable_name("engine_project"))),
-        ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
-    ] {
-        // Versioned publications obtain Wasm's digest from the complete browser
-        // scan below. Legacy publications still need this independent payload read.
-        if name == "wasm" && status["provenance"]["format_version"] == 2 {
-            continue;
-        }
-        let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
-        if status["provenance"]["payloads"][name] != digest(&bytes) {
+    let verify_payload = |name: &str, file: PathBuf| {
+        if status["provenance"]["payloads"][name] != crate::store::file_digest(&file)? {
             return Err(CliError::new(
                 "build_corrupt",
                 "Compiled payload differs from its provenance",
                 json!({"path":file}),
             ));
         }
-    }
+        Ok(())
+    };
+    let native = || verify_payload("native", base.join(executable_name("engine_project")));
     if status["provenance"]["format_version"] == 2 {
-        verify_publication(&base, status, id)?;
+        // The complete browser scan covers Wasm. It can run alongside the
+        // native digest, with native errors retaining their original priority.
+        native_build::independent_reads(native, || verify_publication(&base, status, id))?;
+    } else {
+        native()?;
+        verify_payload("wasm", base.join("web/pkg/engine_web_bg.wasm"))?;
     }
     Ok(base)
 }
@@ -1216,6 +1212,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
     let input_bytes = read_bounded(&base.join("inputs.json"), MAX_SOURCE_BYTES)?;
     let inputs: identity::BuildInputs =
         serde_json::from_slice(&input_bytes).map_err(|_| corrupt())?;
+    let input_hash = digest(&input_bytes);
     let identities =
         serde_json::to_value(&inputs.identities).map_err(crate::serialization_error)?;
     if &stored != provenance
@@ -1224,7 +1221,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         || inputs.source_hash != status["source_hash"]
         || identities != status["identities"]
         || identities != provenance["identities"]
-        || provenance["input_hash"] != digest(&input_bytes)
+        || provenance["input_hash"] != input_hash
         || identities.as_object().is_none_or(|fields| {
             fields.values().any(|value| {
                 value.as_str().is_none_or(|value| {
@@ -1243,7 +1240,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         || hashes.wasm.is_none()
         || publication_identity(
             &inputs.source_hash,
-            &digest(&input_bytes),
+            &input_hash,
             provenance["payloads"]["native"]
                 .as_str()
                 .ok_or_else(corrupt)?,
@@ -1288,7 +1285,10 @@ pub fn current_build(root: &Path) -> Result<Value, CliError> {
 
 /// Verify a selected publication without compiling or persisting refreshed status.
 pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
-    let build = status(root)?;
+    verify_current_status(root, status(root)?)
+}
+
+fn verify_current_status(root: &Path, build: Value) -> Result<Value, CliError> {
     if build["status"] != "ready" || build["stale"] == true {
         return Err(CliError::new(
             "build_not_fresh",
@@ -1345,7 +1345,7 @@ fn call_application(
     let result = child
         .wait_with_output()
         .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
-    let envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
+    let mut envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
         CliError::new(
             "application_protocol",
             e.to_string(),
@@ -1353,7 +1353,7 @@ fn call_application(
         )
     })?;
     if envelope["ok"] == true {
-        Ok(envelope["result"].clone())
+        Ok(envelope["result"].take())
     } else {
         let e = &envelope["error"];
         Err(CliError::new(
@@ -1505,7 +1505,19 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             command: Command::Schema,
         }),
         "project" => project.describe(),
-        "inspect" => project.inspect(text("path")?),
+        "inspect" => {
+            let include_runtime = match args.get("include_runtime") {
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    CliError::new(
+                        "invalid_request",
+                        "include_runtime must be a boolean",
+                        json!({}),
+                    )
+                })?,
+                None => true,
+            };
+            project.inspect_with_runtime(text("path")?, include_runtime)
+        }
         "inspect_source" => project.inspect_source(text("path")?),
         "transaction" => {
             let _guard = project.authored_guard()?;
@@ -1543,6 +1555,18 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "dev_web_play_package" => web_play::stage_pinned(
+            &project,
+            text("path")?,
+            crate::project::package::Destination::DevPlay,
+            text("build_id")?,
+        ),
+        "dev_web_play" => web_play::stage_pinned(
+            &project,
+            text("path")?,
+            crate::project::package::Destination::Directory(Path::new(text("output")?)),
+            text("build_id")?,
+        ),
         "native_play_content" => native_play::execute_content(&project, &args),
         "export" => project.export_with_options(
             text("path")?,
@@ -1560,15 +1584,23 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
-    test_project_scope(root, false)
+    test_project_with_options(root, TestOptions::default())
+}
+
+pub fn test_project_with_options(root: &Path, options: TestOptions) -> Result<Value, CliError> {
+    test_project_scope(root, false, options)
 }
 
 /// Independent Rust-test evidence for coordinators that already own scenario results.
 pub fn test_rust_project(root: &Path) -> Result<Value, CliError> {
-    test_project_scope(root, true)
+    test_project_scope(root, true, TestOptions::default())
 }
 
-fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
+fn test_project_scope(
+    root: &Path,
+    rust_only: bool,
+    options: TestOptions,
+) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
@@ -1586,11 +1618,16 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
         // union, including an enabled physics2d feature from the host.
         arguments.extend(["-p", "engine_project_native"]);
     }
+    let published = published_inputs(&root, &build);
+    let bindings = cargo::FactoryEnvironment {
+        simulation: build["identities"]["simulation"].as_str().unwrap(),
+        authoring: build["identities"]["authoring"].as_str().unwrap(),
+        cli_sources: published.as_ref().and_then(cli_source_stamp::from_inputs),
+    };
     let rust_tests = run_cargo(
         &root,
         &arguments,
-        build["identities"]["simulation"].as_str().unwrap(),
-        build["identities"]["authoring"].as_str().unwrap(),
+        bindings,
         &mut diagnostics,
         selected_profile(&build),
         CargoPhase::RustTests,
@@ -1618,7 +1655,10 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
     }
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
-    let args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
+    let mut args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
+    if options.compact {
+        args["compact"] = json!(true);
+    }
     // Read-only dispatch verifies the immutable selected executable and never
     // compiles. The worker prepares all authored sources before any callback.
     let result = match dispatch_read_only(&root, "test_scenarios", args.clone()) {
@@ -1629,6 +1669,9 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
         Ok(result) => result,
         Err(cause) => test_suite::failure(&args, cause),
     };
+    if options.compact {
+        test_suite::compact_worker_report(&mut result)?;
+    }
     result["rust_tests"] = json!("passed");
     result["rust_test_output"] = json!(rust_tests.report.summary());
     result["test_timings_seconds"] =
@@ -1638,7 +1681,51 @@ fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
 }
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {
-    let mut result = status(root)?;
+    with_content_revision(root, status(root)?)
+}
+
+/// Reuse parsed dependencies locally. Every observation rechecks source bytes,
+/// lookup paths, build settings and the current environment for each profile.
+#[derive(Default)]
+struct BuildObservations {
+    resolved: Option<(identity::SourceReadSet, identity::SourceObservation)>,
+}
+
+impl BuildObservations {
+    fn status(&mut self, root: &Path, manifest: &Manifest) -> Result<Value, CliError> {
+        let sources = match &self.resolved {
+            Some((reads, sources)) if reads.matches(root, manifest, sources) => sources,
+            _ => {
+                &self
+                    .resolved
+                    .insert(identity::SourceReadSet::resolve(root, manifest)?)
+                    .1
+            }
+        };
+        status_from_sources(root, sources)
+    }
+}
+
+/// A service owns one resolved dependency graph. Publication records and authored
+/// revisions are always read fresh, including immediately after external writes.
+#[derive(Default)]
+pub(crate) struct ReloadStatus {
+    sources: std::sync::Mutex<BuildObservations>,
+}
+
+impl ReloadStatus {
+    pub(crate) fn poll(&self, path: &Path) -> Result<Value, CliError> {
+        let (root, manifest) = manifest(path)?;
+        let status = self
+            .sources
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .status(&root, &manifest)?;
+        with_content_revision(&root, status)
+    }
+}
+
+fn with_content_revision(root: &Path, mut result: Value) -> Result<Value, CliError> {
     let project = Project::open(root)?;
     // The supervisor may not contain the project's registry. Polling observes
     // a coherent group or reports pending recovery; it never republishes data.
@@ -1739,6 +1826,7 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     };
     let mut child = start(&initial)?;
     let mut attempted = initial["source_hash"].as_str().unwrap().to_owned();
+    let mut observation: Option<identity::NativeObservation> = None;
     loop {
         std::thread::sleep(Duration::from_millis(750));
         // Check the owned service before fallible manifest reads. An invalid
@@ -1746,14 +1834,21 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
         if let Some(exit) = child.try_wait()? {
             return Err(exit.error(ServiceMode::Dev));
         }
-        let value = match manifest(&root).and_then(|(_, manifest)| {
-            refresh_status(
-                &root,
-                &manifest,
-                saved_profile_status(&root, BuildProfile::Dev),
-            )
+        let current = match manifest(&root).and_then(|(_, manifest)| {
+            // An idle watcher still reads the input bytes. Only resolve their
+            // dependency paths again when an input or the selected SDK changes.
+            if let Some(sources) = &observation
+                && sources.same_sdk(&manifest)
+                && sources.verify().is_ok()
+            {
+                return Ok(sources.inputs.source_hash.clone());
+            }
+            let sources = identity::NativeObservation::resolve(&root, &manifest)?;
+            let current = sources.inputs.source_hash.clone();
+            observation = Some(sources);
+            Ok(current)
         }) {
-            Ok(value) => value,
+            Ok(current) => current,
             Err(error) => {
                 eprintln!(
                     "{}",
@@ -1762,9 +1857,8 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
                 continue;
             }
         };
-        let current = value["current_source_hash"].as_str().unwrap_or("");
         if current != attempted {
-            attempted = current.into();
+            attempted = current;
             match build_with_profile(&root, BuildProfile::Dev) {
                 Ok(next) => {
                     if next["build_id"] != active {
@@ -2508,6 +2602,11 @@ mod tests {
             verified_build(&root, &status).unwrap_err().code,
             "build_corrupt"
         );
+        let native = bundle.join(native_name);
+        fs::write(&native, b"wrong native").unwrap();
+        let error = verified_build(&root, &status).unwrap_err();
+        assert_eq!(error.code, "build_corrupt");
+        assert_eq!(error.details["path"], json!(native));
     }
 
     #[test]

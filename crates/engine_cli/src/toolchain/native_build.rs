@@ -2,16 +2,14 @@
 use super::{
     BuildProfile, BuildSelectionGuard, artifact_path,
     cargo::{self, CargoPhase},
-    identity::NativeObservation,
+    identity::{BuildInputs, NativeObservation},
     manifest, prerequisites,
     progress::PhaseProgress,
-    require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
 
@@ -63,10 +61,6 @@ pub(super) fn prepare_with_guard(
     };
     let play = matches!(purpose, NativeUse::Play(_));
     let (root, manifest) = manifest(project.root())?;
-    // Reject stale observed work before Cargo can compile a newer application.
-    if let Some(expected) = expected_source {
-        require_unchanged_inputs(&root, &manifest, profile, expected)?;
-    }
     let resolve_dependencies = || {
         let started = Instant::now();
         let _phase = play.then(|| PhaseProgress::start("dependency_resolution"));
@@ -79,30 +73,43 @@ pub(super) fn prepare_with_guard(
         let sources = NativeObservation::resolve_profile(&root, &manifest, profile)?;
         Ok((sources, started.elapsed().as_secs_f64() * 1000.))
     };
-    // Play may reconcile Cargo.lock, so its source observation must follow resolution.
-    // Locked feedback can perform these independent reads concurrently.
-    let ((graph, resolution_ms), (sources, mut integrity_ms)) = if play {
-        (resolve_dependencies()?, observe()?)
-    } else {
-        independent_reads(resolve_dependencies, observe)?
+    let check_publication = |sources: &NativeObservation| {
+        let started = Instant::now();
+        let publication = match purpose {
+            NativeUse::Authoring | NativeUse::Feedback => published_native(&root, &sources.inputs),
+            NativeUse::Play(_) | NativeUse::Capture => None,
+        };
+        (publication, started.elapsed().as_secs_f64() * 1000.)
     };
+    let observe_candidate = || {
+        let (sources, observe_ms) = observe()?;
+        let (publication, check_ms) = check_publication(&sources);
+        Ok((sources, publication, observe_ms + check_ms))
+    };
+    // Locked metadata and immutable publication reads are independent. A request
+    // with an original authoring context must check its source hash before Cargo.
+    let ((graph, resolution_ms), (sources, publication, mut integrity_ms)) =
+        if let Some(expected) = expected_source {
+            let (sources, observe_ms) = observe()?;
+            super::require_source_hash(expected, &sources.inputs.source_hash)?;
+            let (dependencies, (publication, check_ms)) =
+                independent_reads(resolve_dependencies, || Ok(check_publication(&sources)))?;
+            (dependencies, (sources, publication, observe_ms + check_ms))
+        } else if play {
+            // Play may reconcile Cargo.lock. Observe its source identity afterwards.
+            (resolve_dependencies()?, observe_candidate()?)
+        } else {
+            independent_reads(resolve_dependencies, observe_candidate)?
+        };
     let inputs = &sources.inputs;
-    if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
-        return Err(CliError::new(
-            "build_inputs_changed",
-            "Source changed before native compilation",
-            json!({"expected":expected_source,"actual":inputs.source_hash}),
-        ));
-    }
-    // A completed project's compiler cache may have been retired while its
-    // immutable dev bundle is still current. Only CPU feedback uses that binary.
-    let checking = Instant::now();
-    if purpose == NativeUse::Feedback
-        && std::fs::symlink_metadata(super::target_directory(&root))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        && let Some(publication) = published_native(&root, &sources)
-    {
+    // An edit during metadata must invalidate both publication reuse and a guarded
+    // fallback build. Never advance an authoring request to the changed sources.
+    if publication.is_some() || expected_source.is_some() {
+        let checking = Instant::now();
         sources.verify()?;
+        integrity_ms += checking.elapsed().as_secs_f64() * 1000.;
+    }
+    if let Some(publication) = publication {
         return Ok(PreparedNativeBuild {
             _selection: selection,
             artifact: NativeArtifact {
@@ -116,11 +123,10 @@ pub(super) fn prepare_with_guard(
                 build_cache_seed: json!({"status":"not_needed","reason":"verified_publication_reused"}),
                 native_ms: 0.,
                 resolution_ms,
-                integrity_ms: integrity_ms + checking.elapsed().as_secs_f64() * 1000.,
+                integrity_ms,
             },
         });
     }
-    integrity_ms += checking.elapsed().as_secs_f64() * 1000.;
     let build_cache_seed = super::cache_seed::seed(
         &root,
         &manifest,
@@ -139,8 +145,7 @@ pub(super) fn prepare_with_guard(
     let artifacts = cargo::run_cargo(
         &root,
         &arguments,
-        &inputs.identities.simulation,
-        &inputs.identities.authoring,
+        cargo::FactoryEnvironment::native(inputs),
         &mut diagnostics,
         profile,
         CargoPhase::NativeBuild,
@@ -180,13 +185,13 @@ struct PublishedNative {
     sha256: String,
 }
 
-fn published_native(root: &Path, sources: &NativeObservation) -> Option<PublishedNative> {
+fn published_native(root: &Path, inputs: &BuildInputs) -> Option<PublishedNative> {
     let status = super::saved_profile_status(root, BuildProfile::Dev);
-    if !sources.inputs.boundary.fallback_reasons.is_empty()
+    if !inputs.boundary.fallback_reasons.is_empty()
         || status["status"] != "ready"
         || status["profile"] != "dev"
         || status["provenance"]["format_version"] != 2
-        || status["source_hash"] != sources.inputs.source_hash
+        || status["source_hash"] != inputs.source_hash
     {
         return None;
     }
@@ -211,10 +216,30 @@ fn published_native(root: &Path, sources: &NativeObservation) -> Option<Publishe
     })
 }
 
+/// A retained worker must still belong to the originally admitted publication
+/// at the operation's result or precommit boundary.
+pub(super) fn matches_published_native(
+    root: &Path,
+    inputs: &BuildInputs,
+    id: &str,
+    native: &Path,
+    executable_hash: &str,
+) -> bool {
+    published_native(root, inputs).is_some_and(|current| {
+        current.id == id && current.path == native && current.sha256 == executable_hash
+    })
+}
+
 impl NativeArtifact {
     pub(super) fn verify_publication(&self) -> Result<(), CliError> {
         if let Some(id) = &self.publication_id
-            && published_native(&self.root, &self.sources).is_none_or(|current| current.id != *id)
+            && !matches_published_native(
+                &self.root,
+                &self.sources.inputs,
+                id,
+                &self.native,
+                &self.executable_hash,
+            )
         {
             return Err(CliError::new(
                 "feedback_build_changed",
@@ -231,12 +256,7 @@ fn dependencies(
     manifest: &super::Manifest,
     locked: bool,
 ) -> Result<Value, CliError> {
-    let mut command = Command::new("cargo");
-    command
-        .arg(prerequisites::rust_selector())
-        .args(["metadata", "--format-version", "1"])
-        .env_remove(super::cache_seed::SOURCE_VARIABLE)
-        .current_dir(root);
+    let mut command = cargo::project_metadata(root);
     if locked {
         command.arg("--locked");
     }
@@ -256,6 +276,20 @@ fn dependencies(
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
     super::validate_dependency_roots(root, manifest, &graph)?;
     Ok(graph)
+}
+
+// Both observations must finish before invoking game code or exposing a result.
+pub(super) fn verify_build_boundary<T>(
+    warm: bool,
+    sources: impl FnOnce() -> Result<T, CliError>,
+    executables: impl FnOnce() -> Result<(), CliError> + Send,
+) -> Result<T, CliError> {
+    if warm {
+        return independent_reads(sources, executables).map(|(value, ())| value);
+    }
+    let value = sources()?;
+    executables()?;
+    Ok(value)
 }
 
 /// Join both observations at the same guard boundary, preserving error priority.

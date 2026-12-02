@@ -8,10 +8,22 @@ target/debug/engine native-authoring --project /absolute/game \
   --request /absolute/game/.engine/scratch/author.json
 ```
 
-This explicit dev workflow compiles only the project's native application, using
-its existing private Cargo cache. It does not create or select a publication,
-update Studio, or change the selected browser bundle. Normal discovery and
-authoring operations keep their existing paired-build behavior.
+After a Rust edit, this workflow compiles the project's native application in
+its private Cargo cache. When the project has a current, verified dev publication,
+native authoring uses its published game executable and leaves the compiler
+cache alone. Inspect `build_route` for `cargo` or `publication`.
+The publication route reports its `build_id` and zero `timings_ms.native_cargo`.
+Both routes preserve Studio's selected build.
+
+Reuse requires a compatible versioned publication, complete dependency tracking
+and a matching source identity. Admission verifies the whole package. The
+worker checks the original executable and publication again before returning a
+read or committing an edit. The final check runs after the game's identity
+factory returns. If a source file or packaged asset changes during that call,
+the worker rejects the edit before the scene journal records a receipt.
+A stale or damaged publication at initial preparation falls back to the
+usual locked native build. All edit contexts, catalog guards and exact retry
+rules below apply to both routes.
 
 If dependency resolution rejects an outdated `Cargo.lock`, keep the build locked
 and repair the project metadata explicitly. For an SDK checkout that already has
@@ -60,6 +72,14 @@ a confirmed conflict; do not just replace its guards. A successful mutation
 returns the committed receipt without inventing a refreshed native context.
 Scene content can itself be a compiled input, so the mutation may make its own
 original context stale. Read again before preparing another mutation.
+
+Guarded apply and UI layout check the original source hash before invoking Cargo.
+While Cargo resolves locked dependencies, the coordinator can verify the retained
+dev publication. It rechecks the observed inputs before using the executable or
+starting a fallback compile. On Workshop, seven alternating warm pairs on the
+same Mac reduced a guarded rename from 985 to 964 ms and a two-viewport layout
+check from 853 to 828 ms. Combined user and system CPU time across the command
+and its children fell from 1.51 to 1.25 seconds for each operation.
 
 If a response is lost, retry the **identical complete request**, including its
 context and request ID. Context is included in the journal's request identity;

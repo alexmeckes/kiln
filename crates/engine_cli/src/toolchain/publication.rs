@@ -123,8 +123,22 @@ fn hash_directory(
                 normalized_app,
             )?;
         } else if kind.is_file() {
-            let bytes = read_bounded(&path, MAX_PACKAGE_BYTES)?;
-            *total_bytes += bytes.len() as u64;
+            let relative = path
+                .strip_prefix(root)
+                .expect("package child")
+                .to_string_lossy()
+                .replace('\\', "/");
+            // Only stamped Studio source needs its bytes for normalization.
+            let studio = if let Some(id) = normalize_build.filter(|_| relative == "app.js") {
+                Some((id, read_bounded(&path, MAX_PACKAGE_BYTES)?))
+            } else {
+                None
+            };
+            let (hash, size) = match &studio {
+                Some((_, bytes)) => (digest(bytes), bytes.len() as u64),
+                None => crate::store::bounded_file_digest(&path, MAX_PACKAGE_BYTES)?,
+            };
+            *total_bytes += size;
             if *total_bytes > MAX_PACKAGE_BYTES || files.len() >= 10_000 {
                 return Err(CliError::new(
                     "size_limit",
@@ -132,15 +146,7 @@ fn hash_directory(
                     json!({"maximum_bytes":MAX_PACKAGE_BYTES,"maximum_files":10000}),
                 ));
             }
-            let relative = path
-                .strip_prefix(root)
-                .expect("package child")
-                .to_string_lossy()
-                .replace('\\', "/");
-            let hash = digest(&bytes);
-            if relative == "app.js"
-                && let Some(build_id) = normalize_build
-            {
+            if let Some((build_id, bytes)) = studio {
                 let source = String::from_utf8(bytes).map_err(|error| {
                     CliError::new("build_corrupt", error.to_string(), json!({"path":path}))
                 })?;

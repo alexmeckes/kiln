@@ -62,6 +62,14 @@ dies when the coordinator disappears. Trusted game code can retain Rust globals
 in that process. Use the one-shot command for games that need fresh process
 globals on every edit, and for GPU captures.
 
+The worker releases the project lock while the game factory reports its compiled
+identities. An edit that finishes during the first check can enter the scenario
+about to be prepared. After preparation, an edit to a pinned scene rejects the
+request with `feedback_source_changed` in the worker error. Rerun against the
+new revision. In a Workshop trial a guarded rename completed in 0.50–0.59 s
+during each of the three held identity checks. Previously each writer was still
+waiting when the test released the check after three seconds.
+
 Close stdin to finish. The session also exits after 64 requests or two minutes
 waiting for the next line. It releases the build lock between requests and uses
 the project's existing native build cache. To measure first-request time and 12
@@ -81,12 +89,28 @@ versus 1.77 s one-shot. Both medians exclude the first request.
 
 ### Resume after compiler-cache cleanup
 
-When a game's `.engine/target` is absent, CPU feedback checks its own retained
-dev publication before compiling. The first session request, one-shot feedback
-and batches report `build_route: "publication"`, the `build_id` and zero
+CPU feedback checks the game's retained dev publication before compiling,
+including when `.engine/target` already contains Cargo artifacts. On a match,
+the first session request, one-shot feedback and batches report
+`build_route: "publication"`, the `build_id` and zero
 `timings_ms.native_cargo`. Locked Cargo metadata still runs on admission. Later
 requests on the same worker report `"reused"` with the pinned build ID.
 The game's current scene and inputs are read on every request.
+
+On a shared Mac, an empty Cargo target directory used to trigger a 274-second
+rebuild of 244 artifacts for Workshop's Focus scenario. With the same dev
+publication and empty directory, feedback returned in 5.03 seconds and left the
+directory empty. With a fully warm Cargo cache, one-shot Focus feedback fell
+from 1,001 to 825 ms and native authoring discovery from 1,312 to 738 ms
+(medians of seven alternating pairs after warmup). A gameplay source edit
+still compiled the game and native wrapper.
+
+A warm session checks the compiled inputs and retained publication concurrently
+when multiple cores are available. On the same Workshop publication, a one-tick
+assertion with checkpoint continuation went from **445 to 401 ms**, and the
+30-tick Focus scenario went from **494 to 450 ms**. Each median uses eleven
+paired requests after warmup on one Mac. Changing either a Rust source or a
+packaged stylesheet while preserving its size and timestamp rejected reuse.
 
 Reuse requires an exact source match and a complete, verified dev bundle. A
 missing or damaged bundle, changed build inputs, or conservative dependency
@@ -161,8 +185,16 @@ python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
 
 The check warms each route, then changes its input three times. It checks the
 edited value, save continuation, screenshot receipts, and the identities and
-Cargo compilation counts. The JSON report records individual wall times and
-Cargo commands. Add `--check-invalidation` to change Rust or a literal dependency
+Cargo compilation counts. The JSON report records the worker's build route,
+individual wall times and Cargo commands. With `--owned-project`, run the check
+in the environment used to build the retained publication. The helper preserves
+the caller's `WASM_BINDGEN` setting, which participates in build identity even
+for a native request. On one Workshop run after cache cleanup, preserving that
+setting reduced first scene feedback from 278.5 s and 244 compilations to 0.92 s
+and zero compilations. All four edited scene results and their save continuation
+verdicts matched. A fresh project still requires a first build.
+
+Add `--check-invalidation` to change Rust or a literal dependency
 after startup admission while preserving file size and timestamp. On macOS it
 also replaces Cargo's executable and the launch link in separate live runs. Each
 mutation must reject the result. The check restores the inputs and removes its

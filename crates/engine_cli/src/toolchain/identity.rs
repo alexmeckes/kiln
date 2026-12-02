@@ -20,8 +20,8 @@ use std::{
 
 mod inventory;
 mod recheck;
-pub(super) use recheck::NativeObservation;
 use recheck::Resolution;
+pub(super) use recheck::{NativeObservation, SourceReadSet};
 
 const FORMAT_VERSION: u32 = 2;
 const MAX_FILES: usize = 10_000;
@@ -41,6 +41,10 @@ pub(super) struct Identities {
 pub(super) struct BoundaryEvidence {
     pub promotions: Vec<String>,
     pub fallback_reasons: Vec<String>,
+    // The source hash includes this uncapped set. Two resolvers that classify
+    // the same files differently must never select the same publication.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    simulation_authoring_crates: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -151,8 +155,8 @@ fn observe_with_environment(
     Ok(observe_sources(root, manifest)?.with_environment(profile, environment))
 }
 
-/// One source observation can derive every profile's identity. It is local to a
-/// single operation, never a persistent cache: the next request reads bytes again.
+/// One source observation can derive every profile's identity. Reuse across
+/// requests requires rechecking its complete filesystem read set.
 pub(super) struct SourceObservation {
     files: BTreeMap<String, String>,
     domains: BTreeMap<String, Domain>,
@@ -171,14 +175,14 @@ pub(super) fn observe_sources(
 fn source_inventory(
     root: &Path,
     sdk: &Path,
-    mut without_directives: Option<&mut BTreeSet<String>>,
+    mut directives: Option<&mut inventory::DirectiveIndex>,
 ) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
-        if let Some(set) = without_directives.as_deref_mut()
+        if let Some(index) = directives.as_deref_mut()
             && inventory::has_no_directives(extension, bytes)
         {
-            set.insert(hash.to_owned());
+            index.insert(hash.to_owned(), inventory::Directives::Absent);
         }
     };
     super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
@@ -205,7 +209,7 @@ fn source_inventory(
     }
     let crates = sdk.join("crates");
     if crates.is_dir() {
-        inventory::sdk_crates(sdk, &crates, &mut files, without_directives)?;
+        inventory::sdk_crates(sdk, &crates, &mut files, directives)?;
     }
     Ok(normalize_keys(files))
 }
@@ -225,8 +229,8 @@ fn resolve_sources(
 ) -> Result<SourceObservation, CliError> {
     // Key by content, since a literal include can add or replace a file entry
     // during closure expansion. Unindexed files always use the full parser.
-    let mut without_directives = BTreeSet::new();
-    let mut files = source_inventory(root, sdk, Some(&mut without_directives))?;
+    let mut directives = inventory::DirectiveIndex::new();
+    let mut files = source_inventory(root, sdk, Some(&mut directives))?;
     let mut boundary = BoundaryEvidence::default();
     local_dependency_closure(root, sdk, &mut files, resolution)?;
     let promotions = inspect_manifests(root, sdk, &files, &mut boundary, resolution)?;
@@ -234,8 +238,12 @@ fn resolve_sources(
         .keys()
         .map(|key| (key.clone(), domain(key)))
         .collect::<BTreeMap<_, _>>();
-    for value in domains.values_mut() {
-        if (*value == Domain::Authoring && promotions.authoring)
+    for (key, value) in &mut domains {
+        let owner = key
+            .strip_prefix("sdk/crates/")
+            .and_then(|path| path.split_once('/'));
+        if (*value == Domain::Authoring
+            && owner.is_some_and(|(name, _)| boundary.simulation_authoring_crates.contains(name)))
             || (*value == Domain::Renderer && promotions.renderer)
             || (*value == Domain::Host && promotions.host)
         {
@@ -248,7 +256,7 @@ fn resolve_sources(
         &mut files,
         &mut domains,
         &mut boundary,
-        &without_directives,
+        &directives,
         resolution,
     )?;
     promote_shared_web_imports(root, sdk, &files, &mut domains, &mut boundary, resolution)?;
@@ -578,7 +586,6 @@ fn local_dependency_closure(
 
 #[derive(Default)]
 struct Promotions {
-    authoring: bool,
     renderer: bool,
     host: bool,
 }
@@ -670,6 +677,15 @@ fn inspect_manifests(
         .values()
         .filter(|document| document.value.get("package").is_some())
     {
+        if target_leaves_package(&document.value) {
+            record(
+                &mut boundary.fallback_reasons,
+                format!(
+                    "external_cargo_target:{}",
+                    path_key(&document.directory, root, sdk)
+                ),
+            );
+        }
         let build = document
             .value
             .get("package")
@@ -821,7 +837,14 @@ fn inspect_manifests(
             break;
         }
     }
-    result.authoring = !promoted_authoring.is_empty();
+    for (role, name) in [
+        (PackageRole::Cli, "engine_cli"),
+        (PackageRole::Desktop, "engine_desktop"),
+    ] {
+        if promoted_authoring.contains(&role) {
+            boundary.simulation_authoring_crates.insert(name.to_owned());
+        }
+    }
     for (_, key) in build_scripts {
         record(
             &mut boundary.fallback_reasons,
@@ -829,6 +852,25 @@ fn inspect_manifests(
         );
     }
     Ok(result)
+}
+
+/// A Cargo target can use a different package's source tree without a dependency
+/// edge. Keep the full simulation input set for these atypical layouts.
+fn target_leaves_package(manifest: &toml::Value) -> bool {
+    let listed = ["bin", "example", "test", "bench"]
+        .into_iter()
+        .filter_map(|name| manifest.get(name)?.as_array())
+        .flatten();
+    manifest
+        .get("lib")
+        .into_iter()
+        .chain(listed)
+        .filter_map(|target| target.get("path")?.as_str())
+        .any(|path| {
+            Path::new(path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        })
 }
 
 /// Cargo may place normal, dev and build edges under target selectors. Inspect
@@ -865,7 +907,7 @@ fn include_closure(
     files: &mut BTreeMap<String, String>,
     domains: &mut BTreeMap<String, Domain>,
     boundary: &mut BoundaryEvidence,
-    without_directives: &BTreeSet<String>,
+    directives: &inventory::DirectiveIndex,
     resolution: &mut Resolution<'_>,
 ) -> Result<(), CliError> {
     let mut visited = BTreeMap::new();
@@ -885,15 +927,25 @@ fn include_closure(
         for key in pending {
             let selected = domains[&key];
             visited.insert(key.clone(), selected);
-            if without_directives.contains(&files[&key]) {
+            let expected_hash = &files[&key];
+            let indexed = directives.get(expected_hash);
+            if matches!(indexed, Some(inventory::Directives::Absent)) {
                 continue;
             }
             let Some(path) = key_path(&key, root, sdk) else {
                 continue;
             };
-            let bytes = resolution.read_source(&path, &files[&key])?;
-            let source = String::from_utf8_lossy(&bytes);
-            for include in rust_includes(&source) {
+            let bytes = resolution.read_source(&path, expected_hash)?;
+            // Pinned reads already checked the digest. Read-only status can
+            // race an edit and must parse the bytes it actually read.
+            let includes = if let Some(inventory::Directives::Parsed(paths)) = indexed
+                && (resolution.plan.is_some() || digest(&bytes) == *expected_hash)
+            {
+                std::borrow::Cow::Borrowed(paths.as_ref())
+            } else {
+                std::borrow::Cow::Owned(rust_includes(&String::from_utf8_lossy(&bytes)))
+            };
+            for include in includes.iter() {
                 let Some(relative) = include else {
                     record(
                         &mut boundary.fallback_reasons,
@@ -925,6 +977,14 @@ fn include_closure(
                 // A cross-boundary textual inclusion is not a crate dependency:
                 // the consumer compiles these bytes directly. Common is safe
                 // even for unknown data extensions and mixed consumers.
+                if selected != Domain::Authoring && target_domain == Domain::Authoring {
+                    // An included Rust module can bring in siblings through plain
+                    // `mod name;` without any Cargo edge or literal include path.
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("cross_crate_authoring_include:{key}:{target_key}"),
+                    );
+                }
                 if selected != target_domain && target_domain != Domain::Simulation {
                     domains.insert(target_key.clone(), Domain::Simulation);
                     record(
@@ -970,8 +1030,15 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     if !may_have_rust_include(source) {
         return Vec::new();
     }
+    parse_rust_includes(source)
+}
+
+fn parse_rust_includes(source: &str) -> Vec<Option<String>> {
     let tokens = tokens(source);
     let mut output = Vec::new();
+    if source.contains("cfg_attr") && source.contains("path") {
+        conditional_module_paths(&tokens, &mut output);
+    }
     for (index, token) in tokens.iter().enumerate() {
         if matches!(token, Token::Punctuation(b'#'))
             && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'[')))
@@ -1022,12 +1089,67 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     output
 }
 
+/// Each comma after a cfg_attr predicate can start an attribute. A `path`
+/// inside the predicate or inside a different attribute is not a module path.
+fn conditional_module_paths(tokens: &[Token<'_>], output: &mut Vec<Option<String>>) {
+    let mut depth = 0usize;
+    let mut conditionals = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|i| tokens.get(i));
+        match token {
+            Token::Punctuation(b'(') => {
+                depth += 1;
+                if matches!(previous, Some(Token::Identifier("cfg_attr"))) {
+                    conditionals.push(depth);
+                }
+            }
+            Token::Punctuation(b')') => {
+                if conditionals.last() == Some(&depth) {
+                    conditionals.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Token::Identifier("path")
+                if conditionals.last() == Some(&depth)
+                    && matches!(previous, Some(Token::Punctuation(b',')))
+                    && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'='))) =>
+            {
+                output.push(match tokens.get(index + 2) {
+                    Some(Token::Literal(value)) => value.value(),
+                    _ => None,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Reject only text that cannot start a recognized directive. Ordinary `path`
 /// variables are common in large Rust files; they do not warrant tokenizing the
 /// entire file. Comments and character literals can disappear in the lexer, so
 /// encountering either near an attribute deliberately falls back to full parsing.
 fn may_have_rust_include(source: &str) -> bool {
-    if source.contains("include") {
+    // Names such as include_runtime and included_assets are ordinary identifiers.
+    // For a macro, the lexer must reach a bang after the complete name. Fall
+    // back to lexing when a comment or character literal could disappear.
+    // A conditional module path requires an assignment. Serde's conditional
+    // derives often share a file with ordinary path variables.
+    let conditional_path = source.contains("cfg_attr")
+        && source
+            .match_indices("path")
+            .any(|(index, name)| trim(&source[index + name.len()..]).starts_with(['=', '/', '\'']));
+    if conditional_path && source.contains("include") {
+        // Attribute tokens can also appear inside a macro input.
+        return true;
+    }
+    if source.match_indices("include").any(|(index, name)| {
+        let suffix = &source[index + name.len()..];
+        let suffix = suffix
+            .strip_prefix("_bytes")
+            .or_else(|| suffix.strip_prefix("_str"))
+            .unwrap_or(suffix);
+        trim(suffix).starts_with(['!', '/', '\''])
+    }) {
         return true;
     }
     if !source.contains("path") {
@@ -1045,7 +1167,9 @@ fn may_have_rust_include(source: &str) -> bool {
             return false;
         };
         let attribute = trim(attribute);
-        attribute.starts_with("path") || attribute.starts_with(['/', '\''])
+        attribute.starts_with("path")
+            || (conditional_path && attribute.starts_with("cfg_attr"))
+            || attribute.starts_with(['/', '\''])
     })
 }
 
@@ -1058,12 +1182,12 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
 /// function body. JavaScript retains its full history for regex disambiguation.
 struct SourceTokens<'a> {
     values: Vec<Token<'a>>,
-    javascript: bool,
+    keep_all: bool,
     remaining: usize,
 }
 impl<'a> SourceTokens<'a> {
     fn push(&mut self, token: Token<'a>) {
-        if self.javascript {
+        if self.keep_all {
             self.values.push(token);
             return;
         }
@@ -1087,7 +1211,7 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token<'_>> {
     let mut index = 0;
     let mut output = SourceTokens {
         values: Vec::new(),
-        javascript,
+        keep_all: javascript || (source.contains("cfg_attr") && source.contains("path")),
         remaining: 0,
     };
     while index < bytes.len() {
