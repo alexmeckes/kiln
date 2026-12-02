@@ -894,7 +894,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             // serial. Once Wasm is linked, bindgen owns only its staging output
             // and can overlap native linking and the factory identity probe.
             // Join both paths before observing sources or publishing any bytes.
-            let (native_artifacts, native_ms, native_artifact) = packaging::with_native(
+            let native_build = packaging::with_native(
                 || {
                     let _bindgen_progress = PhaseProgress::start("package_bindgen");
                     if compile_wasm {
@@ -938,10 +938,12 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                             .expect("verified native reuse")
                             .join(executable_name("engine_project"))
                     };
-                    application_identity::verify(&root, &native_artifact, &inputs.identities)?;
-                    Ok((native_artifacts, native_ms, native_artifact))
+                    let capabilities =
+                        application_identity::verify(&root, &native_artifact, &inputs.identities)?;
+                    Ok((native_artifacts, native_ms, native_artifact, capabilities))
                 },
             )?;
+            let (native_artifacts, native_ms, native_artifact, capabilities) = native_build;
             require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
             let payload_progress = PhaseProgress::start("package_payloads");
             verify_bridge(&web)?;
@@ -963,21 +965,29 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     .map_err(|error| CliError::io(&web, error))?,
             );
             let web_source_hash = publication::web_hash(&web, None)?;
+            // Older publications did not track the native renderer. Only carry
+            // capture eligibility across reuse from a verified, attested bundle.
+            let native_capture = capabilities.native_capture
+                && (compile_native || previous["provenance"]["native_capture"] == true);
             let build_id = publication_identity(
                 &inputs.source_hash,
                 &input_hash,
                 &native_hash,
                 &wasm_hash,
                 &web_source_hash,
+                native_capture,
             );
             publication::stamp_studio(&web, &build_id)?;
             let payloads = json!({"native":native_hash,"wasm":wasm_hash,"web":publication::web_hash(&web, None)?});
-            let provenance = json!({
+            let mut provenance = json!({
                 "format_version":2,"build_id":build_id,"source_hash":inputs.source_hash,
                 "identities":inputs.identities,"input_hash":input_hash,"web_source_hash":web_source_hash,
                 "application":manifest.name,"payloads":payloads,"bindgen":BINDGEN_VERSION,
                 "cargo_target_scope":"project_private","profile":profile,"profile_overrides":profile.environment()
             });
+            if native_capture {
+                provenance["native_capture"] = json!(true);
+            }
             atomic_write_new(
                 &staging.join("provenance.json"),
                 &serde_json::to_vec_pretty(&provenance).map_err(crate::serialization_error)?,
@@ -1082,13 +1092,21 @@ fn require_source_hash(expected: &str, actual: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn publication_identity(source: &str, inputs: &str, native: &str, wasm: &str, web: &str) -> String {
-    digest(
-        &serde_json::to_vec(
-            &json!({"source":source,"inputs":inputs,"native":native,"wasm":wasm,"web":web}),
-        )
-        .expect("publication identity JSON"),
-    )
+fn publication_identity(
+    source: &str,
+    inputs: &str,
+    native: &str,
+    wasm: &str,
+    web: &str,
+    native_capture: bool,
+) -> String {
+    let mut fields = json!({"source":source,"inputs":inputs,"native":native,"wasm":wasm,"web":web});
+    // Bind the positive attestation to the exact executable while preserving
+    // the content address of every ordinary and pre-capability publication.
+    if native_capture {
+        fields["native_capture"] = json!(true);
+    }
+    digest(&serde_json::to_vec(&fields).expect("publication identity JSON"))
 }
 
 fn bindgen_package(manifest: &Manifest, wasm: &Path, web: &Path) -> Result<(), CliError> {
@@ -1248,6 +1266,7 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
                 .as_str()
                 .ok_or_else(corrupt)?,
             provenance["web_source_hash"].as_str().ok_or_else(corrupt)?,
+            provenance["native_capture"] == true,
         ) != id
     {
         return Err(corrupt());
@@ -1425,7 +1444,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
     // A compact, registration-only probe for the build publisher. It must not
     // open a project, dispatch to a previous build or execute gameplay startup.
     if operation == "build_identity" {
-        return application_identity::inspect();
+        let mut identity = application_identity::inspect()?;
+        identity["native_capture"] = json!(cfg!(feature = "native-capture"));
+        return Ok(identity);
     }
     let maximum = if operation == "discover" {
         crate::discovery::MAX_REQUEST_BYTES as u64
@@ -2542,6 +2563,7 @@ mod tests {
             &digest(b"native"),
             &digest(b"wasm"),
             &web_source_hash,
+            false,
         );
         publication::stamp_studio(&stage.join("web"), &id).unwrap();
         let provenance = json!({"format_version":2,"build_id":id,"source_hash":hash,"identities":identities,"input_hash":digest(&input_bytes),"web_source_hash":web_source_hash,"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm"),"web":publication::web_hash(&stage.join("web"), None).unwrap()}});
@@ -2555,6 +2577,16 @@ mod tests {
         fs::rename(&stage, &bundle).unwrap();
         let status = json!({"build_id":id,"source_hash":hash,"identities":identities,"provenance":provenance,"native":bundle.join(executable_name("engine_project")),"web":bundle.join("web")});
         assert_eq!(verified_build(&root, &status).unwrap(), bundle);
+        let mut forged = status.clone();
+        forged["provenance"]["native_capture"] = json!(true);
+        let receipt = bundle.join("provenance.json");
+        let original_receipt = fs::read(&receipt).unwrap();
+        fs::write(&receipt, serde_json::to_vec(&forged["provenance"]).unwrap()).unwrap();
+        assert_eq!(
+            verified_build(&root, &forged).unwrap_err().code,
+            "build_corrupt"
+        );
+        fs::write(receipt, original_receipt).unwrap();
         let native_name = executable_name("engine_project");
         for relative in [
             native_name.as_str(),

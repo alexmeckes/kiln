@@ -68,16 +68,49 @@ Outputs use create-new writes; existing images are never overwritten. Earlier
 images can remain if a later capture, source recheck or worker deadline fails.
 Such files are incomplete evidence, not a successful feedback result.
 
-Only requests containing captures enable the optional GPU capture dependency in
-the project's native dev executable. Ordinary feedback stays CPU-only. Both
-routes use the same project-owned Cargo cache and selected game factory; neither
-creates or selects a paired publication. The first capture build can compile GPU
-dependencies, so record cold setup separately from warm edit-to-image latency.
+By default, the first capture compiles the GPU dependencies into the project's
+private native dev worker. Subsequent captures reuse the project's Cargo cache.
+Ordinary feedback only needs the CPU worker.
+
+For a project that frequently needs screenshots after compiler-cache cleanup,
+add `"native-capture"` to the existing `engine_cli` dependency's `features` in
+`app_native/Cargo.toml`. Keep its existing path and other feature settings. Then run
+`engine build --project ROOT --profile dev` once. The paired build now pays the
+GPU compilation cost up front and retains one capture-capable native executable
+in the normal publication. Its receipt has `provenance.native_capture: true`.
+
+On a matching dev publication, `feedback --captures` returns
+`build_route: "publication"`, the original `build_id` and zero
+`timings_ms.native_cargo`. It still runs the scenario and renders each requested
+frame on the GPU. A renderer source edit rebuilds both the opted-in native
+worker and Wasm on the next paired build. A missing capability, stale build,
+or damaged package falls back to the project-private native capture build.
+
 GPU initialization, rendering and readback are inside the existing supervised
 worker deadline; compilation is outside it. No persistent renderer process is
 left behind.
 
 ## Repeatable check
+
+To test the retained executable after compiler-cache cleanup, use a disposable
+Workshop with a capture-capable dev publication in the same build environment:
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --owned-project /absolute/workshop-copy \
+  --cases hud --require-publication --output test-results/NEW_RETAINED_HUD_CHECK
+```
+
+The check requires publication reuse for the first image and every measured edit,
+compares the rendered colors, and verifies the save continuation. It restores
+the scene and releases the disposable compiler cache.
+
+On December 2, 2026, two CLI versions ran the same Workshop publication on
+one Mac after removing the project's Cargo cache before each run. The first
+HUD screenshot took 327.23 seconds and compiled 274 artifacts through Cargo.
+Reusing the published executable took 4.17 seconds and compiled zero artifacts.
+Across the next three edits, median times were 1.00 and 0.86 seconds respectively.
+All four PNGs matched byte for byte, as did the scenario and save-continuation
+results. These timings start after the opt-in paired build.
 
 ```sh
 python3 scripts/check-native-feedback-capture.py \

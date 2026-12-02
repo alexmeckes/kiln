@@ -76,8 +76,8 @@ pub(super) fn prepare_with_guard(
     let check_publication = |sources: &NativeObservation| {
         let started = Instant::now();
         let publication = match purpose {
-            NativeUse::Authoring | NativeUse::Feedback => published_native(&root, &sources.inputs),
-            NativeUse::Play(_) | NativeUse::Capture => None,
+            NativeUse::Play(_) => None,
+            _ => published_native(&root, &sources.inputs, purpose == NativeUse::Capture),
         };
         (publication, started.elapsed().as_secs_f64() * 1000.)
     };
@@ -185,12 +185,17 @@ struct PublishedNative {
     sha256: String,
 }
 
-fn published_native(root: &Path, inputs: &BuildInputs) -> Option<PublishedNative> {
+fn published_native(
+    root: &Path,
+    inputs: &BuildInputs,
+    require_capture: bool,
+) -> Option<PublishedNative> {
     let status = super::saved_profile_status(root, BuildProfile::Dev);
     if !inputs.boundary.fallback_reasons.is_empty()
         || status["status"] != "ready"
         || status["profile"] != "dev"
         || status["provenance"]["format_version"] != 2
+        || (require_capture && status["provenance"]["native_capture"] != true)
         || status["source_hash"] != inputs.source_hash
     {
         return None;
@@ -225,7 +230,7 @@ pub(super) fn matches_published_native(
     native: &Path,
     executable_hash: &str,
 ) -> bool {
-    published_native(root, inputs).is_some_and(|current| {
+    published_native(root, inputs, false).is_some_and(|current| {
         current.id == id && current.path == native && current.sha256 == executable_hash
     })
 }

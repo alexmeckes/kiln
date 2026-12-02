@@ -185,6 +185,11 @@ identify authored runtime content. Runtime catalog, initial content and profile
 checks remain required when loading an exact checkpoint; matching simulation
 identities alone do not guarantee that an arbitrary save can load.
 
+A native dev wrapper can opt into [feedback screenshots](native-feedback-capture.md#bounds-and-build-effects).
+The publisher probes the executable and binds a positive `provenance.native_capture`
+attestation into the publication ID. A change to the shared renderer then schedules
+both native and Wasm compilation. Existing CPU-only publications keep their IDs.
+
 ## Bind identities in the application factory
 
 The small `game::application()` factory binds both build-tool values before
@@ -305,7 +310,7 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 | Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |
 | --- | --- | --- | --- | --- | --- |
 | Studio-only module/CSS | Reuse | Reuse | Refresh | Compatible if its other guards match | Retained |
-| Rust renderer/shader | Reuse | Compile | Refresh | Compatible if its other guards match | Retained |
+| Rust renderer/shader | Compile for a capture-capable publication, otherwise reuse | Compile | Refresh | Compatible if its other guards match | Retained |
 | Native CLI authoring implementation | Compile | Reuse | Refresh | Compatible if its other guards match | Invalidated |
 | Platform host driver (`engine_platform_host`) | Compile | Compile | Refresh | Compatible if its other guards match | Retained |
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |

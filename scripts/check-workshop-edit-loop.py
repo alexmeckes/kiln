@@ -162,6 +162,8 @@ def main():
                         help='Alternate a previous coordinator on identical scene or HUD edits and worker bytes')
     parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
+    parser.add_argument('--require-publication', action='store_true',
+                        help='Require the current CLI to reuse a dev publication for every scene or HUD edit, including warmup')
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
     parser.add_argument('--keep-build-cache', action='store_true', help='Keep the private cache for an immediate follow-up')
     parser.add_argument('--check-invalidation', action='store_true',
@@ -173,6 +175,9 @@ def main():
             'Use a disposable project outside the source fixture')
     require(not out.is_relative_to(project), 'Keep evidence outside the project')
     require(len(args.cases) == len(set(args.cases)), 'Select each case once')
+    if args.require_publication:
+        require('rust' not in args.cases and args.owned_project,
+                'Publication reuse needs --owned-project and --cases scene and/or hud')
     if args.compare_engine:
         require('rust' not in args.cases and not args.baseline,
                 'Use --compare-engine with --cases scene and/or hud on a single current SDK')
@@ -217,6 +222,9 @@ def main():
                         restore(project, originals, last_written)
                     name = label if arm == 'current' else f'{label}-previous'
                     row = measure(engine, project, out, kind, variant, name, originals, last_written, environment)
+                    if args.require_publication and arm == 'current':
+                        require(row['build_route'] == 'publication' and row['compiled_artifacts'] == 0,
+                                f'{label} did not reuse the published native worker; inspect {name}-result.json')
                     group = case if arm == 'current' else case['previous']
                     if index < 0:
                         group['warmup'] = row

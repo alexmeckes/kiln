@@ -18,7 +18,7 @@ const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
 const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
 const checks = [];
 
-async function fixture(name) {
+async function fixture(name, nativeCapture = false) {
   const project = join(temporary, name);
   const files = new Map([
     ['app.js', Buffer.from(`${marker}\n`)],
@@ -54,6 +54,7 @@ async function fixture(name) {
     native: nativeHash,
     wasm: wasmHash,
     web: webSourceHash,
+    nativeCapture,
   });
   files.set('app.js', Buffer.from(`${marker.replace('null', JSON.stringify(buildId))}\n`));
   const provenance = {
@@ -70,6 +71,7 @@ async function fixture(name) {
     },
     application: 'Descriptive fixture metadata',
   };
+  if (nativeCapture) provenance.native_capture = true;
   const base = join(project, '.engine/builds', buildId);
   const web = join(base, 'web');
   for (const [path, bytes] of files) {
@@ -168,6 +170,13 @@ try {
   assert.equal(verified.files.size, valid.files.size);
   assert.equal(verified.webHash, valid.provenance.payloads.web);
   checks.push('Valid complete format2 publication admitted');
+
+  const capable = await fixture('capture-capable', true);
+  await verifyBuildPublication(request(capable));
+  delete capable.provenance.native_capture;
+  await writeFile(join(capable.base, 'provenance.json'), JSON.stringify(capable.provenance));
+  await assert.rejects(verifyBuildPublication(request(capable)), /Recomputed publication identity/);
+  checks.push('Native capture capability is bound to the publication identity');
 
   const mutations = [
     [

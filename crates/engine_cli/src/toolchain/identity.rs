@@ -367,12 +367,18 @@ pub(super) fn rebuild_plan(previous: &Value, current: &BuildInputs) -> Value {
     let same = |key: &str, value: &str| prior[key].as_str() == Some(value);
     let simulation_compatible = same("simulation", &current.identities.simulation);
     let authoring_compatible = same("authoring", &current.identities.authoring);
-    let native = !same("native", &current.identities.native);
     let wasm = !same("wasm", &current.identities.wasm);
+    // The Wasm identity includes the shared renderer. An opted-in native
+    // executable also links it, so it must follow renderer-only edits.
+    let capture_renderer_changed = previous["provenance"]["native_capture"] == true && wasm;
+    let native = !same("native", &current.identities.native) || capture_renderer_changed;
     let web = prior.is_null() || previous["source_hash"].as_str() != Some(&current.source_hash);
     let mut reason = Vec::new();
     if prior.is_null() {
         reason.push("missing_versioned_build_identity");
+    }
+    if capture_renderer_changed {
+        reason.push("native_capture_renderer_changed");
     }
     if !simulation_compatible {
         reason.push("simulation_inputs_changed");

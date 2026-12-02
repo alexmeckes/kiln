@@ -41,8 +41,10 @@ export function hashStringMap(entries) {
   );
 }
 
-export function publicationIdentity({ source, inputs, native, wasm, web }) {
-  return hashStringMap(Object.entries({ source, inputs, native, wasm, web }));
+export function publicationIdentity({ source, inputs, native, wasm, web, nativeCapture = false }) {
+  const fields = { source, inputs, native, wasm, web };
+  if (nativeCapture) fields.native_capture = true;
+  return hashStringMap(Object.entries(fields));
 }
 
 async function regularFile(path, maximum) {
@@ -238,6 +240,7 @@ export async function verifyBuildPublication({
       native: nativeHash,
       wasm: wasmHash,
       web: hashes.source,
+      nativeCapture: provenance.native_capture === true,
     }),
     buildId,
     'Recomputed publication identity differs from the pinned build',
