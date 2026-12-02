@@ -496,12 +496,6 @@ fn save_failed_status(
     Ok(())
 }
 
-fn refresh_status(root: &Path, manifest: &Manifest, value: Value) -> Result<Value, CliError> {
-    let profile = selected_profile(&value);
-    let current = identity::observe(root, manifest, profile)?;
-    refresh_status_from_inputs(root, value, &current)
-}
-
 fn refresh_status_from_inputs(
     root: &Path,
     mut value: Value,
@@ -1749,6 +1743,7 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     };
     let mut child = start(&initial)?;
     let mut attempted = initial["source_hash"].as_str().unwrap().to_owned();
+    let mut observation: Option<identity::NativeObservation> = None;
     loop {
         std::thread::sleep(Duration::from_millis(750));
         // Check the owned service before fallible manifest reads. An invalid
@@ -1756,14 +1751,21 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
         if let Some(exit) = child.try_wait()? {
             return Err(exit.error(ServiceMode::Dev));
         }
-        let value = match manifest(&root).and_then(|(_, manifest)| {
-            refresh_status(
-                &root,
-                &manifest,
-                saved_profile_status(&root, BuildProfile::Dev),
-            )
+        let current = match manifest(&root).and_then(|(_, manifest)| {
+            // An idle watcher still reads the input bytes. Only resolve their
+            // dependency paths again when an input or the selected SDK changes.
+            if let Some(sources) = &observation
+                && sources.same_sdk(&manifest)
+                && sources.verify().is_ok()
+            {
+                return Ok(sources.inputs.source_hash.clone());
+            }
+            let sources = identity::NativeObservation::resolve(&root, &manifest)?;
+            let current = sources.inputs.source_hash.clone();
+            observation = Some(sources);
+            Ok(current)
         }) {
-            Ok(value) => value,
+            Ok(current) => current,
             Err(error) => {
                 eprintln!(
                     "{}",
@@ -1772,9 +1774,8 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
                 continue;
             }
         };
-        let current = value["current_source_hash"].as_str().unwrap_or("");
         if current != attempted {
-            attempted = current.into();
+            attempted = current;
             match build_with_profile(&root, BuildProfile::Dev) {
                 Ok(next) => {
                     if next["build_id"] != active {

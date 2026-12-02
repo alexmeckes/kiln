@@ -1,5 +1,20 @@
 # Web packaging and performance evidence
 
+## Idle Studio watcher CPU
+
+On Workshop, the dev watcher used **1.33 CPU seconds per ten wall seconds**
+after reusing dependency resolution across unchanged polls. The previous watcher
+used 2.87 CPU seconds. Each median comes from three ten-second samples on one
+Mac using the same game publication, with no browser connected. These numbers
+measure the supervisor process alone.
+
+A same-size Rust edit with its original mtime triggered a rebuild and served a
+new application stamp. An invalid manifest produced a diagnostic while the
+last-good player stayed available. A compiler failure preserved that player,
+and restoring the original source returned the service to ready. When its child
+was terminated during a separate invalid manifest edit, the supervisor reported
+the exit. Workshop's native/Wasm state and save continuation also passed.
+
 ## Rechecking a warm build before play
 
 Seven alternating Workshop pairs compared the same in-memory launcher before

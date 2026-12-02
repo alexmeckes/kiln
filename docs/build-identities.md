@@ -361,6 +361,12 @@ attempt with `build_inputs_changed`; it cannot publish a mixed bundle. Compilati
 or packaging failure preserves the previously selected successful bundle. New
 exports require a current coherent release rather than silently shipping it.
 
+The Studio dev watcher reads the manifest and rechecks input bytes at each
+poll. Its running process retains the last resolved dependency paths. A changed
+input or a switch to another SDK triggers fresh resolution. A malformed manifest
+leaves the last successful service running, and termination of that service still
+reports `dev_server_exit`.
+
 Studio receives a build ID stamped into the packaged `app.js` that actually
 executes. Polling a newer selected publication does not change that stamp. The
 editor reloads on a new publication even when the simulation is compatible, but
