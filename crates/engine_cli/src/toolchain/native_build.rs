@@ -203,7 +203,7 @@ struct PublishedNative {
 /// A gated example leaves the normal binary, default features and publication
 /// intact. Cargo includes dev dependencies in example builds, so use the normal
 /// wrapper if the example could introduce another dependency or feature.
-fn has_feedback_example(graph: &Value) -> bool {
+pub(super) fn has_feedback_example(graph: &Value) -> bool {
     let Some(packages) = graph["packages"].as_array() else {
         return false;
     };

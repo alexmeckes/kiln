@@ -38,13 +38,13 @@ painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
 ## Smaller workers for Rust gameplay edits
 
-Workshop links a smaller native executable for private `feedback` and
+Workshop and new projects created by `engine new PATH --template game` link a smaller native executable for private `feedback` and
 `feedback-session` builds. After a gameplay edit, the linker and the OS have
 less code to process before the scenario can run. The coordinator still
 prefers a verified dev publication when one matches. Authoring, play and
 publication use the full application binary.
 
-To opt in, add this target to the native wrapper's `Cargo.toml`. If the
+To enable this in an existing project, add this target to the native wrapper's `Cargo.toml`. If the
 wrapper already has a `[features]` table, add the empty feature to that table.
 
 ```toml
@@ -76,6 +76,13 @@ On one Mac, nine matched Workshop Focus-duration edits took 2.166 s median
 with the full wrapper and 1.917 s with the compact worker. All nine pairs
 compiled two Rust artifacts per edit and returned identical gameplay and save
 continuation results. These measurements cover edits after the first build.
+
+With the starter Cargo profile, the same nine Workshop edits took 2.669 s
+median with the full wrapper and 2.113 s with the compact worker. All nine
+pairs were faster. Two cold comparisons compiled 244 artifacts each time.
+The compact and full workers took 257 s and 241 s in the first comparison,
+then 244 s and 286 s when the run order was reversed. The cold runs showed
+no consistent winner on this shared machine.
 
 To compare the compact and full workers, use a coordinator that predates
 compact worker selection for `PREVIOUS_CLI`. The helper alternates the two

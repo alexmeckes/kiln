@@ -1955,7 +1955,23 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_model")
     );
     let native = format!(
-        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_cli = {{ path = {}, default-features = false }}\n",
+        r#"{}[[bin]]
+name = "engine_project"
+path = "src/main.rs"
+
+[features]
+engine-feedback-worker = []
+
+[[example]]
+name = "engine_project"
+path = "src/feedback.rs"
+required-features = ["engine-feedback-worker"]
+
+[dependencies]
+game = {{ path = "../game" }}
+engine_runtime = {{ path = {}, default-features = false }}
+engine_cli = {{ path = {}, default-features = false }}
+"#,
         package("engine_project_native"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_cli")
@@ -1983,6 +1999,10 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         (
             "app_native/src/main.rs",
             include_str!("../templates/native.rs").into(),
+        ),
+        (
+            "app_native/src/feedback.rs",
+            include_str!("../templates/feedback.rs").into(),
         ),
         (
             "app_web/src/lib.rs",
@@ -2131,15 +2151,7 @@ mod tests {
         let original = fs::read(&lock).unwrap();
         let resolved = Process::new("cargo")
             .arg(prerequisites::rust_selector())
-            .args([
-                "tree",
-                "--locked",
-                "--offline",
-                "-p",
-                "engine_project_native",
-                "--depth",
-                "0",
-            ])
+            .args(["metadata", "--locked", "--offline", "--format-version", "1"])
             .current_dir(&project)
             .output()
             .unwrap();
@@ -2147,6 +2159,12 @@ mod tests {
             resolved.status.success(),
             "{}",
             String::from_utf8_lossy(&resolved.stderr)
+        );
+        let graph: Value = serde_json::from_slice(&resolved.stdout).unwrap();
+        assert!(native_build::has_feedback_example(&graph));
+        assert_eq!(
+            fs::read_to_string(project.join("app_native/src/feedback.rs")).unwrap(),
+            include_str!("../templates/feedback.rs")
         );
         assert_eq!(fs::read(lock).unwrap(), original);
     }
