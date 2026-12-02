@@ -1,0 +1,19 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 240,
+  "seed": 17,
+  "checkpoint_at": 100,
+  "device_inputs": [
+    {"sample": {"keys": ["KeyA"]}, "hold": 40},
+    {"sample": {"keys": ["Space"]}},
+    {"sample": {}, "hold": 59},
+    {"sample": {"keys": ["KeyD"]}, "hold": 40},
+    {"sample": {"keys": ["Space"]}}
+  ],
+  "assertions": [
+    {"path": "/resources/workshop.state@1/shots", "op": "eq", "value": 2},
+    {"path": "/resources/workshop.state@1/misses", "op": "eq", "value": 1},
+    {"path": "/resources/workshop.state@1/score", "op": "eq", "value": 1},
+    {"path": "/resources/workshop.state@1/target_x", "op": "eq", "value": -2}
+  ]
+}
