@@ -70,6 +70,14 @@ returns the committed receipt without inventing a refreshed native context.
 Scene content can itself be a compiled input, so the mutation may make its own
 original context stale. Read again before preparing another mutation.
 
+Guarded apply and UI layout check the original source hash before invoking Cargo.
+While Cargo resolves locked dependencies, the coordinator can verify the retained
+dev publication. It rechecks the observed inputs before using the executable or
+starting a fallback compile. On Workshop, seven alternating warm pairs on the
+same Mac reduced a guarded rename from 985 to 964 ms and a two-viewport layout
+check from 853 to 828 ms. Combined user and system CPU time across the command
+and its children fell from 1.51 to 1.25 seconds for each operation.
+
 If a response is lost, retry the **identical complete request**, including its
 context and request ID. Context is included in the journal's request identity;
 reusing the ID with another context or payload is a conflict. A completed receipt

@@ -1073,6 +1073,10 @@ fn require_unchanged_inputs(
     expected: &str,
 ) -> Result<(), CliError> {
     let actual = fingerprint(root, manifest, profile)?;
+    require_source_hash(expected, &actual)
+}
+
+fn require_source_hash(expected: &str, actual: &str) -> Result<(), CliError> {
     if actual != expected {
         return Err(CliError::new(
             "build_inputs_changed",

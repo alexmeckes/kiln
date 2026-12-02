@@ -5,7 +5,6 @@ use super::{
     identity::{BuildInputs, NativeObservation},
     manifest, prerequisites,
     progress::PhaseProgress,
-    require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
@@ -63,10 +62,6 @@ pub(super) fn prepare_with_guard(
     };
     let play = matches!(purpose, NativeUse::Play(_));
     let (root, manifest) = manifest(project.root())?;
-    // Reject stale observed work before Cargo can compile a newer application.
-    if let Some(expected) = expected_source {
-        require_unchanged_inputs(&root, &manifest, profile, expected)?;
-    }
     let resolve_dependencies = || {
         let started = Instant::now();
         let _phase = play.then(|| PhaseProgress::start("dependency_resolution"));
@@ -79,28 +74,43 @@ pub(super) fn prepare_with_guard(
         let sources = NativeObservation::resolve_profile(&root, &manifest, profile)?;
         Ok((sources, started.elapsed().as_secs_f64() * 1000.))
     };
-    // Play may reconcile Cargo.lock, so its source observation must follow resolution.
-    // Locked feedback can perform these independent reads concurrently.
-    let ((graph, resolution_ms), (sources, mut integrity_ms)) = if play {
-        (resolve_dependencies()?, observe()?)
-    } else {
-        independent_reads(resolve_dependencies, observe)?
+    let check_publication = |sources: &NativeObservation| {
+        let started = Instant::now();
+        let publication = match purpose {
+            NativeUse::Authoring | NativeUse::Feedback => published_native(&root, &sources.inputs),
+            NativeUse::Play(_) | NativeUse::Capture => None,
+        };
+        (publication, started.elapsed().as_secs_f64() * 1000.)
     };
+    let observe_candidate = || {
+        let (sources, observe_ms) = observe()?;
+        let (publication, check_ms) = check_publication(&sources);
+        Ok((sources, publication, observe_ms + check_ms))
+    };
+    // Locked metadata and immutable publication reads are independent. A request
+    // with an original authoring context must check its source hash before Cargo.
+    let ((graph, resolution_ms), (sources, publication, mut integrity_ms)) =
+        if let Some(expected) = expected_source {
+            let (sources, observe_ms) = observe()?;
+            super::require_source_hash(expected, &sources.inputs.source_hash)?;
+            let (dependencies, (publication, check_ms)) =
+                independent_reads(resolve_dependencies, || Ok(check_publication(&sources)))?;
+            (dependencies, (sources, publication, observe_ms + check_ms))
+        } else if play {
+            // Play may reconcile Cargo.lock. Observe its source identity afterwards.
+            (resolve_dependencies()?, observe_candidate()?)
+        } else {
+            independent_reads(resolve_dependencies, observe_candidate)?
+        };
     let inputs = &sources.inputs;
-    if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
-        return Err(CliError::new(
-            "build_inputs_changed",
-            "Source changed before native compilation",
-            json!({"expected":expected_source,"actual":inputs.source_hash}),
-        ));
-    }
-    // CPU feedback and authoring use the ordinary game executable. Its
-    // publication is verified independently of the state of Cargo's cache.
-    let checking = Instant::now();
-    if matches!(purpose, NativeUse::Feedback | NativeUse::Authoring)
-        && let Some(publication) = published_native(&root, inputs)
-    {
+    // An edit during metadata must invalidate both publication reuse and a guarded
+    // fallback build. Never advance an authoring request to the changed sources.
+    if publication.is_some() || expected_source.is_some() {
+        let checking = Instant::now();
         sources.verify()?;
+        integrity_ms += checking.elapsed().as_secs_f64() * 1000.;
+    }
+    if let Some(publication) = publication {
         return Ok(PreparedNativeBuild {
             _selection: selection,
             artifact: NativeArtifact {
@@ -114,11 +124,10 @@ pub(super) fn prepare_with_guard(
                 build_cache_seed: json!({"status":"not_needed","reason":"verified_publication_reused"}),
                 native_ms: 0.,
                 resolution_ms,
-                integrity_ms: integrity_ms + checking.elapsed().as_secs_f64() * 1000.,
+                integrity_ms,
             },
         });
     }
-    integrity_ms += checking.elapsed().as_secs_f64() * 1000.;
     let build_cache_seed = super::cache_seed::seed(
         &root,
         &manifest,

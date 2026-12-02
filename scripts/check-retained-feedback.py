@@ -51,6 +51,41 @@ def main():
         run_proof(root, out, engine, target, status_path)
 
 
+def check_guarded_metadata_edit(out, source, bundle, blocked, env, call_author):
+    # A guarded request must reject an edit during locked metadata even
+    # when a damaged publication would normally send it to the compiler.
+    scene_name = 'scenes/main.scene.json'
+    guarded = out / 'guarded-layout.json'
+    guarded.write_text(json.dumps({'operation': 'inspect', 'path': scene_name}))
+    inspected = call_author(guarded, env)['result']
+    scene = inspected['result']
+    guarded.write_text(json.dumps({
+        'operation': 'ui_layout_batch',
+        'context': inspected['context'],
+        'request': {
+            'validation_catalog': scene['validation_catalog'],
+            'queries': [{'query': {'scene': scene_name, 'viewport': [390, 844]},
+                         'document_revision': scene['document_revision']}],
+        },
+    }))
+    original = source.read_bytes()
+    addition = out / 'metadata-edit.txt'
+    addition.write_bytes(b'\n// Workshop edit during dependency resolution\n')
+    with replaced(bundle / 'provenance.json', b'{}'):
+        try:
+            before = blocked.stat().st_size
+            reply = call_author(guarded, {
+                **env, 'WORKSHOP_EDIT_AFTER_METADATA': str(source), 'WORKSHOP_METADATA_EDIT': str(addition)})
+            require(source.read_bytes() == original + addition.read_bytes(), 'Metadata edit did not run')
+            require(not reply['ok'] and reply['error']['code'] == 'native_authoring_context_conflict'
+                    and blocked.stat().st_size == before, 'Guarded request attempted to compile changed inputs')
+        finally:
+            current = source.read_bytes()
+            if current != original:
+                require(current == original + addition.read_bytes(), f'Preserving concurrent edit to {source}')
+                source.write_bytes(original)
+
+
 def run_proof(root, out, engine, target, status_path):
     status_bytes = status_path.read_bytes()
     status = json.loads(status_bytes)
@@ -64,20 +99,32 @@ def run_proof(root, out, engine, target, status_path):
             and Path(status['native']) == bundle / 'engine_project', 'Expected a ready local dev publication')
     out.mkdir()
     shim = out / 'cargo'
-    shim.write_text('#!/bin/sh\ncase " $* " in *" build "*) echo blocked >> "$BLOCKED_BUILD"; exit 91;; esac\nexec "$REAL_CARGO" "$@"\n')
+    shim.write_text('''#!/bin/sh
+case " $* " in
+  *" build "*) echo blocked >> "$BLOCKED_BUILD"; exit 91 ;;
+  *" metadata "*)
+    if [ -n "$WORKSHOP_EDIT_AFTER_METADATA" ]; then
+      "$REAL_CARGO" "$@" || exit $?
+      cat "$WORKSHOP_METADATA_EDIT" >> "$WORKSHOP_EDIT_AFTER_METADATA"
+      exit $?
+    fi ;;
+esac
+exec "$REAL_CARGO" "$@"
+''')
     shim.chmod(0o755)
     blocked = out / 'build-attempts'
     blocked.touch()
     env = {**os.environ, 'PATH': str(out) + os.pathsep + os.environ['PATH'], 'REAL_CARGO': shutil.which('cargo'),
            'BLOCKED_BUILD': str(blocked), 'CARGO_NET_OFFLINE': 'true'}
     env.pop('ENGINE_BUILD_CACHE_SOURCE', None)
+    env.pop('WORKSHOP_EDIT_AFTER_METADATA', None)
     case_path = root / 'tests/focus-active.scenario.json'
     case = json.loads(case_path.read_bytes())
     report = {'build_id': status['build_id'], 'passed': False}
 
-    def call(command, args, log):
+    def call(command, args, log, *, environment=env):
         result = workshop['run_owned']([engine, command, '--project', root, *args], 180,
-                                       env=env, stdout=subprocess.PIPE, stderr=log)
+                                       env=environment, stdout=subprocess.PIPE, stderr=log)
         return json.loads(result.stdout)
 
     try:
@@ -138,6 +185,10 @@ def run_proof(root, out, engine, target, status_path):
             report['cache_directories'] = ['absent', 'empty', 'populated']
             require(blocked.stat().st_size == 0, 'Current publication attempted compilation')
             source = root / workshop['RULE']
+            def call_author(path, environment):
+                return call('native-authoring', ['--request', path], log, environment=environment)
+            check_guarded_metadata_edit(out, source, bundle, blocked, env, call_author)
+            report['guarded_metadata_edit'] = 'original context rejected before fallback compilation'
             for label, path, data in [('stale_rust', source, source.read_bytes() + b'\n// stale\n'),
                                       ('corrupt_bundle', bundle / 'provenance.json', b'{}')]:
                 with replaced(path, data):
