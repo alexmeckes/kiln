@@ -181,6 +181,10 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
     let Some(ScenarioResponse::Compact { paths }) = selection else {
         return Ok(full);
     };
+    compact_result(&full, paths)
+}
+
+pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, CliError> {
     let assertions = full["assertions"]
         .as_array()
         .expect("completed scenario assertions");
@@ -251,7 +255,7 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
                 }
             }
         }
-        admit_ui_assertions(&mut result, &full, pass)?;
+        admit_ui_assertions(&mut result, full, pass)?;
         for (index, assertion) in assertions
             .iter()
             .enumerate()
