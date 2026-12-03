@@ -1929,20 +1929,21 @@ impl EngineWorld {
             .values()
             .any(|binding| binding.runtime_eligible.is_some())
         {
-            let present = self
+            let names = self
                 .registry
-                .components
-                .iter()
-                .filter_map(|(name, binding)| {
-                    let id = self.ecs.components().get_id(binding.ty)?;
+                .model
+                .runtime_validation_components_matching(|name| {
+                    let Some(binding) = self.registry.components.get(name) else {
+                        return false;
+                    };
+                    let Some(id) = self.ecs.components().get_id(binding.ty) else {
+                        return false;
+                    };
                     self.ecs
                         .archetypes()
                         .iter()
                         .any(|archetype| !archetype.is_empty() && archetype.contains(id))
-                        .then_some(name.as_str())
-                })
-                .collect();
-            let names = self.registry.model.runtime_validation_components(&present);
+                });
             (!names.is_empty()).then_some(names)
         } else {
             None
