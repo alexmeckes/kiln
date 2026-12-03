@@ -22,6 +22,14 @@ Wrapped flow lines are contiguous slices of the ordered child list; sorting stil
 uses `(order, UUID)` and the public report owns all of its IDs. No borrowed tree
 data survives the query.
 
+The tree orders its parent/child edges once, so roots (including detached popups)
+and each sibling list use the same layout order and UUID tie-breaker. Ancestry
+validation reuses one bounded list of borrowed IDs for the query. On the
+21-element Workshop HUD, resolving an authored layout fell from 594 allocation
+calls to 549 at both 800 × 600 and 360 × 640. Run
+`cargo run --locked -p engine_features --example workshop_layout_allocations`
+to measure the authored HUD, a 256-element wide tree and a 32-level chain.
+
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.
 `engine.ui_state@1` supplies current bound text and visibility. Layout and device

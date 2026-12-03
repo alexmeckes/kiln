@@ -613,16 +613,20 @@ impl<'a> Tree<'a> {
                 },
             );
         }
+        // Each chain is bounded to 32 ancestors. Borrow their IDs and reuse the
+        // scratch space across nodes, preserving the first invalid path.
+        let mut ancestors = Vec::new();
         for id in nodes.keys() {
-            let mut visited = BTreeSet::new();
+            ancestors.clear();
             let mut next = Some(id.as_str());
             while let Some(current) = next {
-                if !visited.insert(current) {
+                if ancestors.contains(&current) {
                     return Err(format!("UI parent cycle at {current}"));
                 }
-                if visited.len() > MAX_UI_DEPTH {
+                if ancestors.len() == MAX_UI_DEPTH {
                     return Err(format!("UI ancestry for {id} exceeds32 levels"));
                 }
+                ancestors.push(current);
                 let node = nodes.get(current).ok_or_else(|| {
                     format!(
                         "UI parent {current} referenced by {id} is missing or has no UI element"
@@ -631,35 +635,29 @@ impl<'a> Tree<'a> {
                 next = node.layout.parent.as_deref();
             }
         }
-        let edges = nodes
+        // Sorting the edges once leaves each parent's children and the render
+        // roots in the same (layout order, entity ID) order.
+        let mut edges = nodes
             .iter()
             .map(|(id, node)| {
-                (
-                    id.clone(),
-                    if node.popup.is_some() {
-                        None
-                    } else {
-                        node.layout.parent.clone()
-                    },
-                )
+                let parent = if node.popup.is_some() {
+                    None
+                } else {
+                    node.layout.parent.clone()
+                };
+                (node.layout.order, id.clone(), parent)
             })
             .collect::<Vec<_>>();
+        edges.sort_unstable_by(|(a_order, a_id, _), (b_order, b_id, _)| {
+            (a_order, a_id).cmp(&(b_order, b_id))
+        });
         let mut roots = Vec::new();
-        for (id, parent) in edges {
+        for (_, id, parent) in edges {
             if let Some(parent) = parent {
                 nodes.get_mut(&parent).unwrap().children.push(id);
             } else {
                 roots.push(id);
             }
-        }
-        let order = nodes
-            .iter()
-            .map(|(id, node)| (id.clone(), node.layout.order))
-            .collect::<BTreeMap<_, _>>();
-        roots.sort_by(|a, b| (order[a], a).cmp(&(order[b], b)));
-        for node in nodes.values_mut() {
-            node.children
-                .sort_by(|a, b| (order[a], a).cmp(&(order[b], b)));
         }
         let mut tree = Self {
             nodes,
