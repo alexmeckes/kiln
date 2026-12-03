@@ -168,3 +168,9 @@ browser rendering remains a separate check. The earlier
 [asset-pipeline acceptance record](asset-pipeline-acceptance.json) is historical:
 its Tactics proof required a separate game-configuration repair before this
 declaration contract existed. That evidence is not relabelled as a new run.
+
+## Optional selectors in material validation
+
+An absent or null optional field ends that selector. The resolver checks the concrete JSON pointer limit even when the field is absent. For short paths it can establish that the escaped pointer fits without allocating it. Present fields still produce the complete escaped pointer for diagnostics and collected references.
+
+Run `cargo run --locked -p engine_model --example material_asset_allocations` to check the empty-field allocation bound and measure the current Workshop materials. Across the 28 authored materials in the measured fixture, validation went from 309 allocations to 3 and reference collection from 313 to 7. These counts include collecting one result per material. The example also exercises explicit null, textured and invalid inputs.

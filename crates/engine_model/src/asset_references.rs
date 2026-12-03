@@ -419,9 +419,18 @@ fn walk(
     match segment {
         AssetPathSegment::Field { name, optional } => {
             let fields = value.as_object().ok_or_else(|| shape(path, "an object"))?;
+            let field = fields.get(name);
+            if *optional && field.is_none_or(Value::is_null) {
+                // Escaping a byte can at most double its size. A path that might
+                // reach the limit must retain child_pointer's precise error,
+                // including for absent optional fields under dynamic map keys.
+                if path.len() + 1 + 2 * name.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+                    child_pointer(path, name)?;
+                }
+                return Ok(());
+            }
             let pointer = child_pointer(path, name)?;
-            match fields.get(name) {
-                None | Some(Value::Null) if *optional => (),
+            match field {
                 None => {
                     return Err(Diagnostic::new(
                         "asset_reference_missing",
