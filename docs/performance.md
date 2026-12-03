@@ -1,5 +1,16 @@
 # Web packaging and performance evidence
 
+## Scene hierarchy validation
+
+To measure hierarchy validation, run
+`cargo run --locked -p engine_model --example hierarchy_validation_allocations`.
+The example keeps Workshop’s 61 entity IDs, labels and eight parent links and
+clears the components to isolate hierarchy work. On this native build, complete
+scene validation dropped from 21 allocations (3,700 requested bytes) to four
+(428 bytes). With the same entities arranged as a branching tree, it dropped
+from 73 allocations to 12. The example also checks a flat scene, a chain and a
+cycle. It measures allocator requests during validation and excludes frame timing.
+
 ## Returning large test reports
 
 Workshop's 12-case `engine test` took **9.17 s** with buffered JSON output,

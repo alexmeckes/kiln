@@ -392,33 +392,37 @@ impl Scene {
     }
 
     fn validate_hierarchy(&self, diagnostics: &mut Vec<Diagnostic>) {
-        // Iterative traversal avoids stack overflow even for a malformed deep scene.
-        let mut finished = BTreeSet::<&str>::new();
-        for (start, entity) in &self.entities {
-            if entity.parent.is_none() {
-                finished.insert(start);
-                continue;
-            }
-            let mut chain = BTreeSet::<&str>::new();
-            let mut current = Some(start.as_str());
-            while let Some(id) = current {
-                if finished.contains(id) {
-                    break;
+        use std::collections::btree_map::Entry;
+
+        // An entity has at most one parent. Reaching an earlier walk joins a
+        // completed chain. Revisiting this walk identifies its first repeated ID.
+        let mut visited = BTreeMap::<&str, usize>::new();
+        for (walk, (start, entity)) in self.entities.iter().enumerate() {
+            let mut id = start.as_str();
+            let mut node = entity;
+            while let Some(parent) = node.parent.as_deref() {
+                match visited.entry(id) {
+                    Entry::Occupied(previous) => {
+                        if *previous.get() == walk {
+                            diagnostics.push(Diagnostic::new(
+                                "hierarchy_cycle",
+                                format!("/entities/{}/parent", pointer_segment(id)),
+                                "Entity parenting forms a cycle.",
+                            ));
+                        }
+                        break;
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(walk);
+                    }
                 }
-                if !chain.insert(id) {
-                    diagnostics.push(Diagnostic::new(
-                        "hierarchy_cycle",
-                        format!("/entities/{}/parent", pointer_segment(id)),
-                        "Entity parenting forms a cycle.",
-                    ));
+                let Some(parent_entity) = self.entities.get(parent) else {
+                    // The membership check already diagnosed this missing parent.
                     break;
-                }
-                current = self
-                    .entities
-                    .get(id)
-                    .and_then(|entity| entity.parent.as_deref());
+                };
+                id = parent;
+                node = parent_entity;
             }
-            finished.extend(chain);
         }
     }
 }
