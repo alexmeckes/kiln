@@ -197,12 +197,12 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
     }
     Ok(())
 }
-pub(crate) fn validate_source(source: UiSource<'_>) -> Result<(), String> {
+pub(crate) fn validate_source<'a>(source: UiSource<'a>, ui_ids: &[&'a str]) -> Result<(), String> {
     let mut has_masks = false;
-    for id in source.ids() {
-        if let Some(mask) = source.component::<UiMask>(&id, UI_MASK)? {
+    for id in source.layout_ids(ui_ids) {
+        if let Some(mask) = source.component::<UiMask>(id, UI_MASK)? {
             validate_ui_mask(&mask)?;
-            if !source.has_ui(&id) {
+            if !source.has_ui(id) {
                 return Err("UI mask requires a UI element".into());
             }
             has_masks = true;
@@ -211,8 +211,8 @@ pub(crate) fn validate_source(source: UiSource<'_>) -> Result<(), String> {
     if !has_masks {
         return Ok(());
     }
-    for id in source.ids() {
-        let mut current = Some(id.into_owned());
+    for id in source.layout_ids(ui_ids) {
+        let mut current = Some(id.to_owned());
         let mut visited = std::collections::BTreeSet::new();
         let mut masks = 0;
         while let Some(owner) = current {

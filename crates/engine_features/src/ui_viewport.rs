@@ -126,11 +126,11 @@ impl UiLayoutReport {
             .collect()
     }
 }
-pub(crate) fn validate_source(source: UiSource<'_>) -> Result<(), String> {
+pub(crate) fn validate_source<'a>(source: UiSource<'a>, ui_ids: &[&'a str]) -> Result<(), String> {
     let mut bindings = Vec::new();
-    for id in source.ids() {
-        if let Some(view) = source.component::<UiViewport>(&id, UI_VIEWPORT)? {
-            bindings.push((id.into_owned(), view.into_owned()));
+    for id in source.layout_ids(ui_ids) {
+        if let Some(view) = source.component::<UiViewport>(id, UI_VIEWPORT)? {
+            bindings.push((id.to_owned(), view.into_owned()));
         }
     }
     if bindings.is_empty() {

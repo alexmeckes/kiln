@@ -35,6 +35,7 @@ fn verify_valid_and_invalid_batches(
     assert_eq!(world.presentation_epoch(), 0);
     world.spawn_batch(BTreeMap::new())?;
     assert_eq!(world.presentation_epoch(), 0);
+    assert!(world.iter::<Transform>().next().is_none());
     // Child sorts before parent: group validation must not depend on insertion order.
     world.spawn_batch(BTreeMap::from([
         (CHILD.into(), definition(Some(PARENT))),
@@ -48,6 +49,7 @@ fn verify_valid_and_invalid_batches(
             .collect::<Vec<_>>(),
         vec![CHILD, PARENT]
     );
+    assert_eq!(world.query::<Transform>(), [CHILD, PARENT]);
     assert_eq!(world.iter_pair::<Transform, Transform>().count(), 2);
     assert_eq!(world.world_transform(CHILD)?.translation, [2., 0., 0.]);
     let before = world.scene()?;
@@ -70,6 +72,7 @@ fn verify_valid_and_invalid_batches(
     assert_eq!(world.scene()?, before);
     assert_eq!(world.presentation_epoch(), 1);
     world.despawn(PARENT)?;
+    assert!(world.iter::<Transform>().next().is_none());
     assert_eq!(world.presentation_epoch(), 2);
     assert!(
         world

@@ -303,13 +303,14 @@ struct Tree<'a> {
 }
 impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
-        Self::read_preview(source, &BTreeMap::new())
+        Self::read_preview(source, &source.ui_ids(), &BTreeMap::new())
     }
     fn read_preview(
         source: UiSource<'a>,
+        ui_ids: &[&'a str],
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
-        crate::ui_popup::validate_source(source)?;
+        crate::ui_popup::validate_source(source, ui_ids)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut themes = crate::ui_visual::UiThemes::new();
@@ -318,9 +319,9 @@ impl<'a> Tree<'a> {
         let mut image_bytes = 0u64;
         let mut shaped_labels = 0;
         let mut shaped_bytes = 0;
-        for id in source.ids() {
-            if !source.has_ui(&id) {
-                if source.has_layout_or_control(&id) {
+        for id in source.layout_ids(ui_ids) {
+            if !source.has_ui(id) {
+                if source.has_layout_or_control(id) {
                     return Err(format!("UI layout/control {id} requires {UI}"));
                 }
                 continue;
@@ -329,18 +330,18 @@ impl<'a> Tree<'a> {
                 return Err("UI tree exceeds256 elements".into());
             }
             let mut ui = source
-                .component::<UiElement>(&id, UI)
+                .component::<UiElement>(id, UI)
                 .map_err(|error| format!("UI element {id}: {error}"))?
                 .expect("UI presence was checked on an immutable source");
             crate::validate_ui(&ui).map_err(|e| format!("UI element {id}: {e}"))?;
             let layout = source
-                .component::<UiLayout>(&id, UI_LAYOUT)
+                .component::<UiLayout>(id, UI_LAYOUT)
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
             let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
             let mut visual =
-                crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout, &mut themes)?;
-            let preview = overrides.get(id.as_ref());
+                crate::ui_visual::resolve_style(source, id, &mut ui, &mut layout, &mut themes)?;
+            let preview = overrides.get(id);
             if let Some(patch) = preview {
                 patch.apply(ui.to_mut(), layout.to_mut())?;
                 // Explicit preview paint wins over themed interaction paints.
@@ -362,24 +363,24 @@ impl<'a> Tree<'a> {
                     }
                 }
             }
-            let world_anchor = crate::ui_world_anchor::read(source, &id)?;
+            let world_anchor = crate::ui_world_anchor::read(source, id)?;
             let popup = source
-                .component::<crate::UiPopup>(&id, crate::UI_POPUP)?
+                .component::<crate::UiPopup>(id, crate::UI_POPUP)?
                 .map(Cow::into_owned);
-            let progress = crate::ui_progress::resolve(source, &id)?;
+            let progress = crate::ui_progress::resolve(source, id)?;
             if progress.is_some()
                 && source
-                    .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                    .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
                     .is_some()
             {
                 return Err("UI progress requires a separate element behind typed widgets".into());
             }
             let image = source
-                .component::<crate::UiImage>(&id, crate::UI_IMAGE)?
+                .component::<crate::UiImage>(id, crate::UI_IMAGE)?
                 .map(Cow::into_owned);
             if let Some(image) = &image {
                 if source
-                    .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                    .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
                     .is_some()
                 {
                     return Err("UI images require a separate element behind typed widgets".into());
@@ -399,7 +400,7 @@ impl<'a> Tree<'a> {
             if let Some(visual) = &visual {
                 for image in visual.paints().filter_map(|p| p.face_image.as_ref()) {
                     if source
-                        .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                        .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
                         .is_some()
                     {
                         return Err(
@@ -418,7 +419,7 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
-            if let Some(widget) = source.component::<UiWidget>(&id, crate::UI_WIDGET)?
+            if let Some(widget) = source.component::<UiWidget>(id, crate::UI_WIDGET)?
                 && let crate::UiWidgetKind::Collection { collection } = &widget.control
             {
                 collection.validate()?;
@@ -437,15 +438,15 @@ impl<'a> Tree<'a> {
             }
             validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
             let state = source
-                .component::<UiState>(&id, UI_STATE)
+                .component::<UiState>(id, UI_STATE)
                 .map_err(|e| format!("UI state {id}: {e}"))?;
             if let Some(state) = &state {
                 crate::validate_ui_state(state)?;
             }
             let visible = state.as_ref().map_or(ui.visible, |state| state.visible);
             let localization = match source {
-                UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, &id)?,
-                UiSource::World(world) => crate::ui_locale::world_localization(world, &id)?,
+                UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, id)?,
+                UiSource::World(world) => crate::ui_locale::world_localization(world, id)?,
             };
             let mut plain_text = localization.as_ref().map_or_else(
                 || {
@@ -458,7 +459,7 @@ impl<'a> Tree<'a> {
             if let Some(text) = preview.and_then(|p| p.text.as_ref()) {
                 plain_text.clone_from(text);
             }
-            let text = source.component::<UiText>(&id, UI_TEXT)?;
+            let text = source.component::<UiText>(id, UI_TEXT)?;
             let bitmap_font = match text.as_ref().and_then(|t| t.bitmap.as_ref()) {
                 Some(b) => {
                     if !bitmap_fonts.contains_key(&b.font) {
@@ -545,7 +546,7 @@ impl<'a> Tree<'a> {
                 .transpose()?
                 .unwrap_or([ui.rect[2], ui.rect[3]]);
             let control = source
-                .component::<UiControl>(&id, UI_CONTROL)
+                .component::<UiControl>(id, UI_CONTROL)
                 .map_err(|e| format!("UI control {id}: {e}"))?;
             if let Some(control) = &control {
                 crate::validate_ui_control(control)?;
@@ -555,9 +556,9 @@ impl<'a> Tree<'a> {
                     ));
                 }
             }
-            let widget = source.component::<UiWidget>(&id, UI_WIDGET)?;
+            let widget = source.component::<UiWidget>(id, UI_WIDGET)?;
             let drag_source_enabled = source
-                .component::<crate::UiDragSource>(&id, crate::UI_DRAG_SOURCE)?
+                .component::<crate::UiDragSource>(id, crate::UI_DRAG_SOURCE)?
                 .map(|drag| {
                     crate::validate_ui_drag_source(&drag)?;
                     Ok::<_, String>(!drag.disabled)
@@ -572,7 +573,7 @@ impl<'a> Tree<'a> {
                         return Err("Widget conflicts with click/virtual control".into());
                     }
                     let state = source
-                        .component::<UiWidgetState>(&id, UI_WIDGET_STATE)?
+                        .component::<UiWidgetState>(id, UI_WIDGET_STATE)?
                         .map_or_else(|| widget.initial_state(), |state| state.into_owned());
                     crate::validate_widget_value(widget, &state.value, false)?;
                     Ok(state)
@@ -583,7 +584,7 @@ impl<'a> Tree<'a> {
                 Node {
                     bitmap_font,
                     motion: source
-                        .component::<crate::UiMotion>(&id, crate::UI_MOTION)?
+                        .component::<crate::UiMotion>(id, crate::UI_MOTION)?
                         .map(|m| {
                             crate::validate_ui_motion(&m)?;
                             Ok::<_, String>(m.offset)
@@ -665,8 +666,8 @@ impl<'a> Tree<'a> {
             heights: RefCell::new(BTreeMap::new()),
         };
         tree.measure_containers()?;
-        crate::ui_mask::validate_source(source)?;
-        crate::ui_viewport::validate_source(source)?;
+        crate::ui_mask::validate_source(source, ui_ids)?;
+        crate::ui_viewport::validate_source(source, ui_ids)?;
         Ok(tree)
     }
     fn measure_containers(&mut self) -> Result<(), String> {
@@ -1604,7 +1605,8 @@ fn resolve_from_source_projected(
     }
     let request = &effective_request;
     request.validate()?;
-    let tree = Tree::read_preview(source, overrides)?;
+    let ui_ids = source.ui_ids();
+    let tree = Tree::read_preview(source, &ui_ids, overrides)?;
     if grid.is_some() {
         validate_grid_tree(&tree)?;
     }
@@ -1731,7 +1733,7 @@ fn resolve_from_source_projected(
     // Diagnose overlap only after shared routing has resolved that eligibility.
     crate::ui_mask::apply(source, &mut resolver.report)?;
     crate::ui_viewport::apply(source, &mut resolver.report)?;
-    crate::ui_focus::apply(source, &mut resolver.report)?;
+    crate::ui_focus::apply(source, &ui_ids, &mut resolver.report)?;
     let active = resolver
         .report
         .elements

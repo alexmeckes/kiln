@@ -1440,7 +1440,15 @@ impl EngineWorld {
     /// Allocation-free, stable UUID order. Collect IDs first if the caller needs
     /// to mutate this world; the iterator intentionally retains a shared borrow.
     pub fn iter<T: Component>(&self) -> impl Iterator<Item = (&str, &T)> {
-        self.entities.iter().filter_map(|(id, meta)| {
+        // Bevy registers a component when it first enters this world. For a
+        // dormant type there is no matching UUID, even in a populated world.
+        let entities = self
+            .ecs
+            .components()
+            .get_id(TypeId::of::<T>())
+            .map(|_| self.entities.iter())
+            .unwrap_or_default();
+        entities.filter_map(|(id, meta)| {
             self.ecs
                 .get::<T>(meta.entity)
                 .map(|value| (id.as_str(), value))
@@ -1457,16 +1465,7 @@ impl EngineWorld {
         })
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
-        // Bevy registers a type when it first enters this world. An absent type
-        // cannot match any entity; avoid scanning every UUID for dormant features.
-        if self.ecs.components().get_id(TypeId::of::<T>()).is_none() {
-            return Vec::new();
-        }
-        self.entities
-            .iter()
-            .filter(|(_, m)| self.ecs.get::<T>(m.entity).is_some())
-            .map(|(id, _)| id.clone())
-            .collect()
+        self.iter::<T>().map(|(id, _)| id.to_owned()).collect()
     }
     pub fn contains(&self, id: &str) -> bool {
         self.entities.contains_key(id)
