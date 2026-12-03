@@ -690,3 +690,80 @@ fn resolution_rejects_declared_references_outside_the_closed_composition() {
         .any(|error| error.code == "invalid_prefab_reference")
     );
 }
+
+#[test]
+fn prefab_types_share_full_schemas_and_do_not_schedule_systems() {
+    let mut focused = EngineBuilder::new();
+    focused.add_plugin(PrefabTypesPlugin).unwrap();
+    let before = focused.catalog();
+    assert!(before["systems"].as_array().unwrap().is_empty());
+    assert!(!focused.model_registry().contains(SEQUENCE));
+    assert!(!focused.model_registry().contains(ANIMATION));
+    let mut full = EngineBuilder::new();
+    full.add_plugin(FeaturesTypesPlugin).unwrap();
+    for component in [PREFAB_INSTANCE, PREFAB_COMPOSITION] {
+        assert_eq!(
+            before["components"][component],
+            full.catalog()["components"][component]
+        );
+    }
+    assert!(focused.add_plugin(FeaturesPlugin).is_err());
+    assert!(focused.add_plugin(PrefabTypesPlugin).is_err());
+    assert_eq!(before, focused.catalog());
+    let before = full.catalog();
+    assert!(full.add_plugin(PrefabTypesPlugin).is_err());
+    assert_eq!(before, full.catalog());
+}
+
+#[test]
+fn focused_prefabs_validate_anchor_identity_and_source_at_admission_and_restore() {
+    for focused in [true, false] {
+        let mut b = EngineBuilder::new();
+        if focused {
+            b.add_plugin(PrefabTypesPlugin).unwrap();
+        } else {
+            b.add_plugin(FeaturesTypesPlugin).unwrap();
+        }
+        let mut template = base();
+        template
+            .entities
+            .get_mut(ROOT)
+            .unwrap()
+            .components
+            .remove(TUNING);
+        let resolved = resolve(SOURCE, vec![(SOURCE, template)], &b);
+        let expanded = expand_resolved_prefab(
+            &resolved,
+            &instance(BASE, SOURCE),
+            &BTreeMap::new(),
+            b.model_registry(),
+        )
+        .unwrap();
+        let authored = scene(expanded);
+        let run = b.clone().build(authored.clone(), 9).unwrap();
+        let original = run.checkpoint().unwrap();
+        for (field, forged, message) in [
+            ("instance_id", json!(VARIANT), "Prefab instance_id"),
+            (
+                "source",
+                json!("prefabs/different.prefab.json"),
+                "Composition source must match",
+            ),
+        ] {
+            let mut changed = authored.clone();
+            changed
+                .entities
+                .get_mut(INSTANCE)
+                .unwrap()
+                .components
+                .get_mut(PREFAB_INSTANCE)
+                .unwrap()[field] = forged;
+            let error = b.clone().build(changed.clone(), 9).err().unwrap();
+            assert!(error.contains(message), "{error}");
+            let mut cp = original.clone();
+            cp.scene = changed;
+            assert!(run.restored_candidate(cp).is_err());
+            assert_eq!(run.checkpoint().unwrap(), original);
+        }
+    }
+}

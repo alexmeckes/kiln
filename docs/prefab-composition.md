@@ -5,6 +5,19 @@ typed parameters. Resolution produces ordinary engine entities with one owning
 instance anchor. These authoring features work with registered game components;
 they do not introduce game rules or a second runtime scene graph.
 
+## Using prefabs in a focused game
+
+Install `engine_features::PrefabTypesPlugin` on the game builder to register
+instance links, composition links and their anchor checks. Install the component
+owners that the template uses on the same builder before resolving and expanding
+the source. For example, a nested part that uses authored transform clips needs
+`PrefabTypesPlugin` and `AnimationPlugin`. Prefab metadata adds no tick system.
+The full `FeaturesTypesPlugin` and `FeaturesPlugin` already include both links.
+
+The existing composition fixture checks stable nested identities, anchor ownership
+and save continuation across native and Wasm. Run
+`node crates/engine_features/examples/verify_prefab_composition.mjs`.
+
 ## Sources, identities and precedence
 
 A flat `.prefab.json` document keeps its existing format, semantic revision and

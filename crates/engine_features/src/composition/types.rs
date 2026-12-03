@@ -2,7 +2,7 @@
 use crate::*;
 use engine_core::{EngineBuilder, Plugin};
 use engine_model::{Diagnostic, Scene};
-use serde_json::{Value, json};
+use serde_json::json;
 
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
@@ -43,48 +43,7 @@ impl Plugin for FeaturesTypesPlugin {
         super::ui_bundle::register_types(builder)?;
         super::audio_bundle::register_sources(builder)?;
         super::input_bundle::register_types(builder)?;
-        builder.register_component::<PrefabLink>(PREFAB_INSTANCE,json!({
-            "requires": ["engine.transform3d@1"],
-            "description": "Persistent anchored prefab metadata; mapping/overrides use stable local template UUIDs.",
-            "fields": {
-                "template_id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "template_revision": {
-                    "type": "string",
-                    "format": "sha256"
-                },
-                "instance_id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "source": {
-                    "type": "string_or_null"
-                },
-                "entity_map": {
-                    "type": "object"
-                },
-                "overrides": {
-                    "type": "array",
-                    "max_length": 1024
-                }
-            }
-        }),validate_prefab_link)?;
-        builder.register_component::<PrefabCompositionLink>(
-            PREFAB_COMPOSITION,
-            json!({
-                "requires":[PREFAB_INSTANCE],
-                "description":"Pinned prefab source closure and named parameter intent. Local override identities stay in source space; the prefab link owns expanded entities.",
-                "fields":{
-                    "root":{"type":"object"},
-                    "dependencies":{"type":"array","max_length":MAX_PREFAB_SOURCES},
-                    "parameters":{"type":"object"},
-                    "overrides":{"type":"array","max_length":1024}
-                }
-            }),
-            validate_prefab_composition_link,
-        )?;
+        super::prefab_bundle::register_types(builder)?;
         builder.register_component::<GridMap>(GRID_MAP, grid_map_schema(), validate_grid)?;
         navigation2d::register(builder)?;
         builder.register_component::<GridOccupant>(
@@ -149,30 +108,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     for (id, entity) in &scene.entities {
         let path = format!("/entities/{id}/components");
         super::animation_bundle::validate_targets(entity, &path, &mut errors);
-        if let Some(value) = entity.components.get(PREFAB_INSTANCE)
-            && value.get("instance_id").and_then(Value::as_str) != Some(id)
-        {
-            errors.push(Diagnostic::new(
-                "prefab_anchor_identity",
-                &path,
-                "Prefab instance_id must equal its anchor entity ID",
-            ));
-        }
-        if let Some(value) = entity.components.get(PREFAB_COMPOSITION)
-            && let Ok(composition) = serde_json::from_value::<PrefabCompositionLink>(value.clone())
-            && entity
-                .components
-                .get(PREFAB_INSTANCE)
-                .and_then(|link| link.get("source"))
-                .and_then(Value::as_str)
-                != Some(composition.root.path.as_str())
-        {
-            errors.push(Diagnostic::new(
-                "prefab_composition_source",
-                &path,
-                "Composition source must match its prefab instance source",
-            ));
-        }
+        super::prefab_bundle::validate_anchor(id, entity, &path, &mut errors);
         if entity.components.contains_key(UI) {
             ui_count += 1;
         }
