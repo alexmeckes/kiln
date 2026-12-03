@@ -251,6 +251,15 @@ That command explicitly reports `scope: "rust_tests"` and
 tests and the declared scenario suite. The verifier combines Rust-test evidence
 with the accepted native scenarios, and retains both reports.
 
+On a cold build the early feedback worker can differ from the published native
+executable. The declared-test stage then runs the published binary and pins its
+complete request and result files in the test report. Parity can reuse each
+exact match from this stage. The case’s `native_evidence.stage` is `test` and
+its `file` and `sha256` identify the result under `test/`. The verifier checks
+the selected build ID, executable digest, source inventory, manifest, suite and
+request before consuming the result. Wasm still executes every case and checks
+save continuation and UI. Missing or corrupted admitted attachments fail the run.
+
 A parity request that adds a checkpoint to a scenario without one runs natively
 again: it is a different request. An incompatible native binary also requires
 execution. Missing or modified indexed files, changed suite revisions and bad

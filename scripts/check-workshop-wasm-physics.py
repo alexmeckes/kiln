@@ -70,7 +70,14 @@ def compare_evidence(directory):
     native = json.loads((directory / 'native-feedback/report.json').read_text())
     receipts = {row['path']: row for row in native['cases']}
     for case in cases:
-        if case['native_reused']:
+        if case.get('native_evidence', {}).get('stage') == 'test':
+            # The selected executable was run during declared tests on an early-feedback miss.
+            index = case['index'] - 1
+            require(case['native_evidence']['file'] == f'case-{index}.json', 'Unexpected test evidence path')
+            raw = (directory / 'test' / f'case-{index}.json').read_bytes()
+            require(hashlib.sha256(raw).hexdigest() == case['native_evidence']['sha256'], 'Test evidence changed')
+            scenario = json.loads(raw)['result']
+        elif case['native_reused']:
             receipt = receipts[case['path']]
             batch = receipt['evidence']
             if batch not in batches:
