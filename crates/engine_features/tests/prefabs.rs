@@ -350,3 +350,36 @@ fn wildcard_remapping_is_atomic_and_deduplicates_overlapping_selectors() {
     );
     assert_eq!(e.components["test.refs@1"]["history"], json!(ROOT));
 }
+
+#[test]
+fn generated_identity_keeps_its_wire_spelling_and_rejects_alternate_forms() {
+    let generated = prefab_entity_id(TEMPLATE, INSTANCE, CHILD).unwrap();
+    assert_eq!(generated, "37e587ce-b5e0-8dcd-a6ed-9dfcffdda8aa");
+    let expansion = expand_prefab(&template(), &instance(), builder().model_registry()).unwrap();
+    let value = &expansion.entities[INSTANCE].components[PREFAB_INSTANCE];
+    let link: PrefabLink = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(link.entity_map[CHILD], generated);
+    for invalid in [
+        generated.to_uppercase(),
+        generated.replace('-', ""),
+        format!("{{{generated}}}"),
+        format!("urn:uuid:{generated}"),
+    ] {
+        for (template, instance, local) in [
+            (invalid.as_str(), INSTANCE, CHILD),
+            (TEMPLATE, invalid.as_str(), CHILD),
+            (TEMPLATE, INSTANCE, invalid.as_str()),
+        ] {
+            assert_eq!(
+                prefab_entity_id(template, instance, local).unwrap_err(),
+                "Prefab identities must be canonical UUIDs"
+            );
+        }
+        let mut wrong_mapping = link.clone();
+        wrong_mapping.entity_map.insert(CHILD.into(), invalid);
+        assert_eq!(
+            validate_prefab_link(&wrong_mapping).unwrap_err(),
+            "Prefab entity mapping must have unique canonical UUIDs"
+        );
+    }
+}

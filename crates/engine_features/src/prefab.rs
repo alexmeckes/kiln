@@ -2,11 +2,12 @@
 //! Prefab placement belongs to a stable anchor; generated child edits must be
 //! represented by explicit overrides before a template rebase can replace them.
 use engine_core::{Component, Transform};
-use engine_model::{ComponentRegistry, Diagnostic, EntityDef, Scene};
+use engine_model::{ComponentRegistry, Diagnostic, EntityDef, Scene, parse_canonical_uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 mod composition;
 pub use composition::*;
 pub const PREFAB_INSTANCE: &str = "engine.prefab_instance@1";
@@ -74,7 +75,7 @@ pub struct PrefabExpansion {
     pub entities: BTreeMap<String, EntityDef>,
 }
 fn id(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|v| v.hyphenated().to_string() == value)
+    parse_canonical_uuid(value).is_some()
 }
 fn error(code: &str, path: impl Into<String>, message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::new(code, path, message)]
@@ -95,23 +96,35 @@ pub fn prefab_entity_id(
     instance_id: &str,
     local_id: &str,
 ) -> Result<String, String> {
-    if ![template_id, instance_id, local_id].iter().all(|s| id(s)) {
+    let [Some(template), Some(instance), Some(local)] =
+        [template_id, instance_id, local_id].map(parse_canonical_uuid)
+    else {
         return Err("Prefab identities must be canonical UUIDs".into());
-    }
+    };
+    Ok(derived_entity_uuid(template, instance, local)
+        .hyphenated()
+        .to_string())
+}
+
+fn derived_entity_uuid(template: Uuid, instance: Uuid, local: Uuid) -> Uuid {
     let mut hash = Sha256::new();
     hash.update(b"engine-prefab-uuid-v8\0");
-    for value in [template_id, instance_id, local_id] {
-        hash.update(uuid::Uuid::parse_str(value).unwrap().as_bytes());
+    for id in [template, instance, local] {
+        hash.update(id.as_bytes());
     }
     let mut bytes: [u8; 16] = hash.finalize()[..16].try_into().unwrap();
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(uuid::Uuid::from_bytes(bytes).hyphenated().to_string())
+    Uuid::from_bytes(bytes)
 }
 pub fn validate_prefab_link(link: &PrefabLink) -> Result<(), String> {
-    if !id(&link.template_id)
-        || !id(&link.instance_id)
-        || !crate::asset_id(&link.template_revision)
+    let (Some(template), Some(instance)) = (
+        parse_canonical_uuid(&link.template_id),
+        parse_canonical_uuid(&link.instance_id),
+    ) else {
+        return Err("Invalid prefab identity, revision, source or capacity".into());
+    };
+    if !crate::asset_id(&link.template_revision)
         || link.entity_map.len() > 4095
         || link.overrides.len() > 1024
         || link
@@ -123,12 +136,13 @@ pub fn validate_prefab_link(link: &PrefabLink) -> Result<(), String> {
     }
     let mut ids = BTreeSet::new();
     for (local, world) in &link.entity_map {
-        if !id(local)
-            || !id(world)
-            || world == &link.instance_id
-            || !ids.insert(world)
-            || prefab_entity_id(&link.template_id, &link.instance_id, local)? != *world
-        {
+        let valid = parse_canonical_uuid(local).is_some_and(|local| {
+            // The derived spelling is canonical by construction. Comparing the original
+            // text also rejects alternate spellings of the same UUID.
+            let derived = derived_entity_uuid(template, instance, local);
+            derived.hyphenated().encode_lower(&mut [0; 36]) == world.as_str()
+        });
+        if !valid || world == &link.instance_id || !ids.insert(world) {
             return Err("Prefab entity mapping must have unique canonical UUIDs".into());
         }
     }
