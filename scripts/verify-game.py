@@ -383,6 +383,8 @@ class Runner:
 
     def failure_remediation(self, evidence):
         default = {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."}
+        if "tool_changes" in evidence:
+            return {"summary": "Restore the original tools and process environment to resume, or start a fresh verification."}
         if self.stage != "native-feedback":
             return default
         reruns = []
@@ -422,7 +424,7 @@ class Runner:
             "message": evidence["message"], "expected": "Completed passing evidence for the selected target",
             "actual": "Verification stopped; later stages remain unverified",
             "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", []),
-                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code", "causes_truncated")
+                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code", "causes_truncated", "tool_changes")
                            if key in evidence}},
             "remediation": self.failure_remediation(evidence),
         })
@@ -737,7 +739,10 @@ def main():
                 runner.receipts.recheck_tools()
                 runner.receipts.release_lease()
     except ResumeError as error:
-        runner.record_failure({"code": "resume_rejected", "message": str(error)})
+        evidence = {"code": "resume_rejected", "message": str(error)}
+        if error.tool_changes is not None:
+            evidence["tool_changes"] = error.tool_changes
+        runner.record_failure(evidence)
     except Failure as error:
         runner.record_failure(error.evidence)
     except (OSError, ValueError, KeyError, KeyboardInterrupt) as error:

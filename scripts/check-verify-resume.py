@@ -90,14 +90,42 @@ class ResumeTests(unittest.TestCase):
 
     def test_verifier_change_rejected(self):
         (self.sdk / 'scripts/verify-game.py').write_text('new verifier')
-        with self.assertRaisesRegex(ResumeError, 'tools'):
+        with self.assertRaisesRegex(ResumeError, 'guarded tool file') as mismatch:
             self.resumed()
+        self.assertEqual(mismatch.exception.tool_changes, {
+            'changed_file_count': 1, 'removed_file_count': 0, 'current_files': ['verify-game.py'],
+            'environment_changed': False})
 
     def test_environment_change_rejected_without_recording_values(self):
         with patch.dict(os.environ, {'GAME_CUSTOM_SETTING': '--some-option'}):
-            with self.assertRaisesRegex(ResumeError, 'tools'):
+            with self.assertRaisesRegex(ResumeError, 'process environment') as mismatch:
                 self.resumed()
-        self.assertNotIn('--some-option', self.receipts.path.read_text())
+        self.assertEqual(mismatch.exception.tool_changes, {
+            'changed_file_count': 0, 'removed_file_count': 0, 'current_files': [],
+            'environment_changed': True})
+        for secret in ('GAME_CUSTOM_SETTING', '--some-option'):
+            self.assertNotIn(secret, self.receipts.path.read_text())
+            self.assertNotIn(secret, str(mismatch.exception.tool_changes))
+
+    def test_added_and_removed_tools_and_environment_have_bounded_diagnostics(self):
+        (self.sdk / 'scripts/verify-game.py').unlink()
+        for i in range(10):
+            (self.sdk / f'scripts/added-{i}.py').write_text('new tool')
+        with patch.dict(os.environ, {'PRIVATE_GAME_VAR': 'private-value'}):
+            with self.assertRaisesRegex(ResumeError, '11 guarded tool files and process environment') as mismatch:
+                self.receipts.recheck_tools()
+        self.assertEqual(mismatch.exception.tool_changes, {
+            'changed_file_count': 11, 'removed_file_count': 1,
+            'current_files': [f'added-{i}.py' for i in range(8)], 'environment_changed': True})
+
+    def test_malformed_tools_receipt_still_rejects_before_admission(self):
+        metadata = json.loads(self.receipts.path.read_text())
+        metadata['tools'] = {'files': [], 'environment': 'private-value'}
+        atomic_json(self.receipts.path, metadata)
+        with self.assertRaisesRegex(ResumeError, 'Malformed verification tools receipt') as error:
+            self.resumed()
+        self.assertIsNone(error.exception.tool_changes)
+        self.assertNotIn('private-value', str(error.exception))
 
     def test_mode_change_rejected(self):
         with self.assertRaisesRegex(ResumeError, 'options'):
@@ -312,6 +340,25 @@ print(json.dumps({'ok':True,'result':result}))
             self.assertEqual(third.returncode, 0, third.stderr.decode() + third.stdout.decode())
             self.assertEqual(json.loads((root/'third/report.json').read_text())['reused_stages'],
                              ['native-feedback','build','test','ui','simulation'])
+
+            calls_before = (root/'calls').read_bytes()
+            changed_env = {**os.environ, 'PRIVATE_FIXTURE_SETTING': 'private-fixture-value'}
+            rejected = subprocess.run(base + ['--timeout','5','--resume',str(root/'third/report.json'),
+                                               '--output',str(root/'changed-environment')],
+                                      env=changed_env, capture_output=True, timeout=20)
+            self.assertNotEqual(rejected.returncode, 0)
+            raw = (root/'changed-environment/report.json').read_text()
+            report = json.loads(raw)
+            self.assertEqual(report['error']['code'], 'resume_rejected')
+            details = report['findings'][0]['details']['tool_changes']
+            self.assertEqual(details, {'environment_changed': True, 'changed_file_count': 0,
+                                       'removed_file_count': 0, 'current_files': []})
+            self.assertEqual(details, report['error']['tool_changes'])
+            self.assertEqual(report['reused_stages'], [])
+            self.assertEqual(calls_before, (root/'calls').read_bytes())
+            for secret in ('PRIVATE_FIXTURE_SETTING', 'private-fixture-value'):
+                self.assertNotIn(secret, raw)
+                self.assertNotIn(secret.encode(), rejected.stdout + rejected.stderr)
 
 
 class OwnedCleanupTests(unittest.TestCase):

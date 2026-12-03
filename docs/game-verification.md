@@ -344,6 +344,14 @@ missing/corrupt evidence, or a possibly live previous child reject resume before
 reusing that evidence. Start a fresh verification after changing source; resume
 never replaces original guards with newer observations to claim an old result.
 
+When `resume_rejected` reports changed verification tools, read
+`findings[].details.tool_changes`. `environment_changed` compares the process
+environment fingerprint. `changed_file_count` includes added, modified and
+removed guarded tools. `removed_file_count` counts removed paths, and
+`current_files` lists up to eight added or modified tool basenames. Environment
+variable names and values stay private. Restore the original inputs to resume
+or start a fresh verification with the new inputs.
+
 Matching completed `native-feedback`, `build`, `test`, `ui` and `simulation` stages can be reused.
 Native feedback is reusable only after a paired build has also been accepted;
 otherwise it reruns using the retained native compiler cache.
