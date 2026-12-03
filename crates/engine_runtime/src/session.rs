@@ -61,6 +61,7 @@ pub struct SessionStepProfile {
 }
 
 struct SessionProfiler<'a> {
+    options: engine_core::ProfileOptions,
     clock: ProfileClock<'a>,
     report: SessionStepProfile,
 }
@@ -942,7 +943,18 @@ impl WorldSession {
         input: InputState,
         now_ms: &mut dyn FnMut() -> f64,
     ) -> (Result<(), SessionError>, SessionStepProfile) {
+        self.step_profiled_with_options(input, now_ms, engine_core::ProfileOptions::default())
+    }
+
+    /// Apply optional child timings to the active scene on this session step.
+    pub fn step_profiled_with_options(
+        &mut self,
+        input: InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+        options: engine_core::ProfileOptions,
+    ) -> (Result<(), SessionError>, SessionStepProfile) {
         let mut profiler = SessionProfiler {
+            options,
             clock: ProfileClock::new(now_ms),
             report: SessionStepProfile {
                 session_before: self.session_tick,
@@ -979,10 +991,11 @@ impl WorldSession {
         admitted?;
         let tick_before = self.active.engine().tick();
         let stepped = if let Some(p) = &mut profiler {
-            let (result, tick) = self
-                .active
-                .engine_mut()
-                .step_profiled(input, &mut || p.clock.now_ms());
+            let (result, tick) = self.active.engine_mut().step_profiled_with_options(
+                input,
+                &mut || p.clock.now_ms(),
+                p.options,
+            );
             p.report.tick = Some(tick);
             result
         } else if let Some(trace) = trace {

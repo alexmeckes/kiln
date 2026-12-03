@@ -111,7 +111,7 @@ pub use system_watch::{
 mod skin;
 mod sprite_skin2d;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
-pub use profiling::{ProfileSample, TickProfile};
+pub use profiling::{ProfileOptions, ProfileSample, TickProfile};
 pub use skin::{RenderSkin, Skin};
 pub use sprite_skin2d::{
     MAX_SPRITE_SKIN_TRIANGLES, MAX_SPRITE_SKIN_VERTICES, RenderSpriteSkin2d, SPRITE_SKIN2D,
@@ -549,6 +549,7 @@ pub struct EngineBuilder {
     startup: Vec<RegisteredSystem>,
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
+    restore_validator_names: BTreeMap<usize, &'static str>,
     // Host configuration like the validation policy: never catalog identity (EI-004).
     validation_watermarks: Vec<(String, ValidationWatermark)>,
 }
@@ -588,6 +589,7 @@ impl EngineBuilder {
             startup: vec![],
             reconcile: vec![],
             restore_validators: vec![],
+            restore_validator_names: BTreeMap::new(),
             validation_watermarks: vec![],
         };
         let runtime_callbacks = out.registry.model.capture_scene_validator_registrations();
@@ -993,6 +995,32 @@ impl EngineBuilder {
         self.restore_validators.push(validator);
         self
     }
+    /// Register the same invariant with a stable name for opt-in diagnostic timings.
+    /// Labels are unique within the application and never enter the catalog or a save.
+    pub fn add_named_restore_validator(
+        &mut self,
+        name: &'static str,
+        validator: WorldValidator,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err("Invalid restore validator name".into());
+        }
+        if self
+            .restore_validator_names
+            .values()
+            .any(|registered| *registered == name)
+        {
+            return Err(format!("Duplicate restore validator name: {name}"));
+        }
+        self.restore_validator_names
+            .insert(self.restore_validators.len(), name);
+        Ok(self.add_restore_validator(validator))
+    }
     /// Register an outbound-state watermark (at most 4, unique names). Under
     /// `ValidationPolicy::Periodic`, a step on which any watermark differs from its
     /// value at the end of the previous step runs complete-world validation before it
@@ -1061,6 +1089,7 @@ impl EngineBuilder {
         self.startup.clear();
         self.reconcile.clear();
         self.restore_validators.clear();
+        self.restore_validator_names.clear();
         self
     }
     pub fn model_registry(&self) -> &ComponentRegistry {
@@ -1195,6 +1224,7 @@ impl EngineBuilder {
             systems,
             reconcile,
             restore_validators: self.restore_validators,
+            restore_validator_names: Arc::new(self.restore_validator_names),
             catalog,
             fingerprint,
             source_revision: scene.revision(),
@@ -2124,6 +2154,7 @@ pub struct Engine {
     systems: Vec<RegisteredSystem>,
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
+    restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
     catalog: Value,
     fingerprint: String,
     source_revision: String,
@@ -2366,7 +2397,17 @@ impl Engine {
         input: InputState,
         now_ms: &mut dyn FnMut() -> f64,
     ) -> (Result<(), String>, TickProfile) {
-        let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms);
+        self.step_profiled_with_options(input, now_ms, ProfileOptions::default())
+    }
+
+    /// Profile a single step with optional child timings on the same host clock.
+    pub fn step_profiled_with_options(
+        &mut self,
+        input: InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+        options: ProfileOptions,
+    ) -> (Result<(), String>, TickProfile) {
+        let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms, options);
         let result = self.step_inner(input, None, Some(&mut profiler), None);
         let report = profiler.finish(self.tick(), &result);
         (result, report)
@@ -2549,12 +2590,12 @@ impl Engine {
             self.world.tick += 1;
         }
         if full.is_some() {
-            let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
-                for validate in &self.restore_validators {
-                    validate(&self.world)?;
-                }
-                Ok(())
-            });
+            let restored = profiling::observe_restore_validation(
+                &mut profiler,
+                &self.restore_validators,
+                &self.restore_validator_names,
+                &self.world,
+            );
             if let Err(error) = restored {
                 self.fault = Some(error.clone());
                 return Err(error);
@@ -2713,6 +2754,7 @@ impl Engine {
             systems: self.systems.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
+            restore_validator_names: self.restore_validator_names.clone(),
             catalog: self.catalog.clone(),
             fingerprint: self.fingerprint.clone(),
             source_revision: self.source_revision.clone(),

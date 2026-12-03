@@ -27,7 +27,7 @@ impl Plugin for TweenPlugin {
         runtime_tweens::install(builder)?;
         // The core invokes this pure invariant checker at startup, completed
         // ticks, candidate edits and restore, without sampling or writing targets.
-        builder.add_restore_validator(runtime_tweens::validate_world);
+        builder.add_named_restore_validator("features.tweens", runtime_tweens::validate_world)?;
         builder.register_extension(
             "engine.tween.composition@1",
             json!({

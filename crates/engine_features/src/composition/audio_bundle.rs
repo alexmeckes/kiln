@@ -72,7 +72,7 @@ impl Plugin for AudioPlugin {
         builder.add_startup_system(SystemDescriptor::new("audio.initialize"), initialize)?;
         install_systems(builder)?;
         builder.add_reconcile_system(SystemDescriptor::new("audio.reconcile"), initialize)?;
-        builder.add_restore_validator(validate_world);
+        builder.add_named_restore_validator("features.audio", validate_world)?;
         Ok(())
     }
 }
