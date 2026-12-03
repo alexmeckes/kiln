@@ -340,9 +340,9 @@ fn platform_entropy(dev: bool) -> Result<Option<[u8; 16]>> {
 /// A7: everything `engine_host_prepare` does after the configuration is validated. Runs on any
 /// thread and fires no callback.
 pub(crate) fn prepare(config: Config) -> Result<Prepared> {
-    crash::install();
     fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&config.data_dir).map_err(|e| e.to_string())?;
+    crash::install(&root, config.build, &config.app_version);
     let dev = config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0;
     let result = prepare_in(config, &root);
     if let Err(error) = &result {
@@ -675,6 +675,12 @@ impl Host {
         host.services
             .attach(host.runtime.engine().world(), &mut host.cb)?;
         if let Some(reason) = recovery {
+            crash::record(
+                "restore_failed",
+                &reason,
+                Some(host.runtime.engine().tick()),
+                &host.diag.breadcrumbs.snapshot(),
+            );
             host.phase = HandlePhase::Recovery;
             host.diag.failure = Some(reason.clone());
             host.cb.fault(
@@ -735,6 +741,12 @@ impl Host {
             return;
         }
         self.diag.breadcrumbs.push(message);
+        crash::record(
+            code.name(),
+            message,
+            Some(self.runtime.engine().tick()),
+            &self.diag.breadcrumbs.snapshot(),
+        );
         self.diag.lab.lifecycle(LabEvent::Fault(message));
         self.diag.failure = Some(message.to_owned());
         self.phase = HandlePhase::Faulted;

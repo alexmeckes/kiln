@@ -25,7 +25,6 @@ impl Breadcrumbs {
             self.ring.push_back(byte);
         }
     }
-    #[allow(dead_code)] // REL-9
     pub fn snapshot(&self) -> Vec<u8> {
         self.ring.iter().copied().collect()
     }

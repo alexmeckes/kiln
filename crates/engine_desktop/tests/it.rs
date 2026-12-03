@@ -9,6 +9,10 @@ pub mod lab_feature_parity;
 #[path = "mobile_device_loss.rs"]
 pub mod mobile_device_loss;
 
+// REL-9a: `last-fault.json`; it needs no lab request.
+#[path = "mobile_crash.rs"]
+pub mod mobile_crash;
+
 #[path = "mobile_platform_audit.rs"]
 pub mod mobile_platform_audit;
 
