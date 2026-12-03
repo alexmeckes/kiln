@@ -160,19 +160,13 @@ impl Rec {
         rec
     }
     fn json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "format": FORMAT,
             "kind": self.kind,
             "message": self.message,
             "location": location_json(&self.location),
             "thread": self.thread,
             "frames": frames_json(&self.frames),
-            "panic": self.panic.as_ref().map(|hook| json!({
-                "message": hook.message,
-                "location": location_json(&hook.location),
-                "thread": hook.thread,
-                "frames": frames_json(&hook.frames),
-            })),
             "app_version": self.app_version,
             "build": self.build,
             "tick": self.tick,
@@ -180,7 +174,17 @@ impl Rec {
             "written_utc_ms": SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
-        })
+        });
+        // A2.3: the key is present only on a record that carries an unreported hook record.
+        if let Some(hook) = &self.panic {
+            value["panic"] = json!({
+                "message": hook.message,
+                "location": location_json(&hook.location),
+                "thread": hook.thread,
+                "frames": frames_json(&hook.frames),
+            });
+        }
+        value
     }
     /// One line of JSON of at most 16 KiB: the breadcrumbs shrink first, then the messages,
     /// then the frames.
@@ -393,7 +397,7 @@ mod tests {
         assert!(value["breadcrumbs"].as_str().unwrap().len() <= TAIL);
         assert!(value["breadcrumbs"].as_str().unwrap().starts_with("line"));
         assert_eq!(value["tick"], 9);
-        assert!(value["location"].is_null() && value["panic"].is_null());
+        assert!(value["location"].is_null() && value.get("panic").is_none());
     }
 
     #[test]
@@ -428,7 +432,7 @@ mod tests {
         assert_eq!(first["panic"]["thread"], "worker");
         assert_eq!(first["panic"]["frames"][0]["image"], "libx.so");
         record("runtime_error", "again", Some(6), b"");
-        assert!(read(dir.path())["panic"].is_null());
+        assert!(read(dir.path()).get("panic").is_none());
     }
 
     #[test]
@@ -444,6 +448,6 @@ mod tests {
         assert_eq!(value["location"]["line"], 3);
         assert_eq!(value["tick"], 11);
         assert_eq!(value["breadcrumbs"], "crumb\n");
-        assert!(value["panic"].is_null());
+        assert!(value.get("panic").is_none());
     }
 }
