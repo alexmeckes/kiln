@@ -191,7 +191,8 @@ impl Rec {
     fn render(mut self) -> String {
         loop {
             let mut text = self.json().to_string();
-            if text.len() <= MAX_RECORD {
+            // The bound counts the trailing newline.
+            if text.len() < MAX_RECORD {
                 text.push('\n');
                 return text;
             }
@@ -398,6 +399,48 @@ mod tests {
         assert!(value["breadcrumbs"].as_str().unwrap().starts_with("line"));
         assert_eq!(value["tick"], 9);
         assert!(value["location"].is_null() && value.get("panic").is_none());
+    }
+
+    /// Escaped control bytes (6 bytes each) plus 0-5 plain bytes walk the record across the
+    /// 16 KiB boundary one byte at a time; the trailing newline counts toward the bound.
+    #[test]
+    fn records_at_the_boundary_count_the_newline() {
+        let _serial = serial();
+        let dir = tempfile::tempdir().unwrap();
+        target(dir.path());
+        let ring = [1u8; TAIL];
+        let target = Target {
+            root: dir.path().to_owned(),
+            build: 7,
+            app_version: "1.2.3".into(),
+        };
+        let mut at_bound = None;
+        for pad in 0..6 {
+            for controls in 0..=MAX_MESSAGE - pad {
+                let message = format!("{}{}", "x".repeat(pad), "\u{1}".repeat(controls));
+                // What `record` writes, without the file system.
+                let text = Rec::new(
+                    "runtime_error",
+                    truncate(&message, MAX_MESSAGE),
+                    Some(9),
+                    breadcrumb_tail(&ring),
+                    &target,
+                )
+                .render();
+                assert!(text.len() <= MAX_RECORD, "{pad} {controls}: {}", text.len());
+                if text.len() == MAX_RECORD {
+                    at_bound = Some(message);
+                }
+            }
+        }
+        let message = at_bound.expect("the sweep reaches the bound");
+        lock().hook = None;
+        record("runtime_error", &message, Some(9), &ring);
+        let bytes = fs::read(dir.path().join("crash/last-fault.json")).unwrap();
+        assert_eq!(bytes.len(), MAX_RECORD);
+        assert!(bytes.ends_with(b"\n"));
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["message"], message.as_str());
     }
 
     #[test]
