@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Recorded JSON comparison controls; no runtime, compiler or browser required."""
 import copy
+from pathlib import Path
+import runpy
 import unittest
 
 from verification_diagnostics import (
@@ -16,6 +18,21 @@ class DifferenceTests(unittest.TestCase):
             difference = first_difference(left, right)
             self.assertEqual(difference['status'], 'different')
             self.assertEqual(difference['path'], '')
+
+    def test_workshop_ui_digests_across_evidence_routes(self):
+        checker = Path(__file__).with_name('check-workshop-wasm-physics.py')
+        digest = runpy.run_path(str(checker))['state_digest']
+        def observation(alpha):
+            return [{'assertions': [{'expected': [0, 0.25, 0.75, alpha]}]}]
+
+        self.assertEqual(digest(observation(1)), digest(observation(1.0)))
+        self.assertEqual(digest([-0.0]), digest([0]))
+        for left, right in [(True, 1), ('1', 1), (1.0000000000000002, 1),
+                            (2**53 + 1, float(2**53)), ([0, 1], [1, 0]), ({}, {'x': None})]:
+            self.assertNotEqual(digest(left), digest(right))
+        for value in (float('inf'), float('-inf'), float('nan')):
+            with self.assertRaises(ValueError):
+                digest(value)
 
     def test_missing_null_escaped_keys_and_array_order(self):
         difference = first_difference({'a~/b': None}, {})

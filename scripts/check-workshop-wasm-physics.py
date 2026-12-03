@@ -59,8 +59,19 @@ def call(engine, project, output, stage, args, env):
 
 
 def state_digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                     allow_nan=False).encode()).hexdigest()
+    # The native batch can emit 1.0 where the test bridge emits 1. Normalize
+    # only exact integral floats. Keep booleans, strings and fractions distinct.
+    def normalize(item):
+        if isinstance(item, float) and item.is_integer():
+            return int(item)
+        if isinstance(item, list):
+            return [normalize(element) for element in item]
+        if isinstance(item, dict):
+            return {key: normalize(element) for key, element in item.items()}
+        return item
+
+    encoded = json.dumps(normalize(value), sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def compare_evidence(directory):
