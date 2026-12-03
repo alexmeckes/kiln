@@ -320,13 +320,15 @@ fn resolve(
     budget: &mut ResolutionBudget,
     references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
+    // Sibling paths and declarations share capacity within this component only.
+    let mut path = String::new();
     for declaration in declarations {
         walk(
             component,
             declaration.kind,
             &declaration.path,
             value,
-            "",
+            &mut path,
             budget,
             references,
         )?;
@@ -334,25 +336,28 @@ fn resolve(
     Ok(())
 }
 
-fn child_pointer(parent: &str, key: &str) -> Result<String, Diagnostic> {
+fn push_segment(path: &mut String, key: &str) -> Result<(), Diagnostic> {
     // Check the raw key before allocating its escaped form. An untrusted map
     // key may itself be much larger than the complete allowed result pointer.
-    if parent.len() + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    if path.len() + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            parent,
+            path.as_str(),
             "Concrete asset reference pointer exceeds 1024 bytes.",
         ));
     }
-    let pointer = format!("{parent}/{}", pointer_segment(key));
-    if pointer.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    let escaped = pointer_segment(key);
+    if path.len() + 1 + escaped.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            parent,
+            path.as_str(),
             "Escaped asset reference pointer exceeds 1024 bytes.",
         ));
     }
-    Ok(pointer)
+    path.reserve(1 + escaped.len());
+    path.push('/');
+    path.push_str(&escaped);
+    Ok(())
 }
 
 fn shape(path: &str, expected: &str) -> Diagnostic {
@@ -368,7 +373,7 @@ fn walk(
     kind: AssetKind,
     segments: &[AssetPathSegment],
     value: &Value,
-    path: &str,
+    path: &mut String,
     budget: &mut ResolutionBudget,
     references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
@@ -376,7 +381,7 @@ fn walk(
     if budget.visits > MAX_ASSET_REFERENCE_VISITS {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            path,
+            path.as_str(),
             "Asset resolution exceeds 65536 visited values per entity.",
         ));
     }
@@ -392,7 +397,7 @@ fn walk(
             .ok_or_else(|| {
                 Diagnostic::new(
                     "invalid_asset_id",
-                    path,
+                    path.as_str(),
                     "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
                 )
             })?;
@@ -400,7 +405,7 @@ fn walk(
         if budget.references > MAX_RESOLVED_ASSET_REFERENCES {
             return Err(Diagnostic::new(
                 "asset_reference_limit",
-                path,
+                path.as_str(),
                 "Asset resolution exceeds 4096 references per entity.",
             ));
         }
@@ -409,57 +414,52 @@ fn walk(
         if let Some(references) = references {
             references.push(ResolvedAssetReference {
                 component: component.into(),
-                field: path.into(),
+                field: path.clone(),
                 asset_id: asset_id.into(),
                 kind,
             });
         }
         return Ok(());
     };
+    let parent_len = path.len();
     match segment {
         AssetPathSegment::Field { name, optional } => {
             let fields = value.as_object().ok_or_else(|| shape(path, "an object"))?;
             let field = fields.get(name);
             if *optional && field.is_none_or(Value::is_null) {
                 // Escaping a byte can at most double its size. A path that might
-                // reach the limit must retain child_pointer's precise error,
+                // reach the limit must retain the precise pointer error,
                 // including for absent optional fields under dynamic map keys.
                 if path.len() + 1 + 2 * name.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
-                    child_pointer(path, name)?;
+                    push_segment(path, name)?;
+                    path.truncate(parent_len);
                 }
                 return Ok(());
             }
-            let pointer = child_pointer(path, name)?;
-            match field {
-                None => {
-                    return Err(Diagnostic::new(
-                        "asset_reference_missing",
-                        pointer,
-                        "Required declared asset reference field is missing.",
-                    ));
-                }
-                Some(value) => walk(component, kind, rest, value, &pointer, budget, references)?,
-            }
+            push_segment(path, name)?;
+            let child = field.ok_or_else(|| {
+                Diagnostic::new(
+                    "asset_reference_missing",
+                    path.as_str(),
+                    "Required declared asset reference field is missing.",
+                )
+            })?;
+            walk(component, kind, rest, child, path, budget, references)?;
+            path.truncate(parent_len);
         }
         AssetPathSegment::ArrayItems { max_items } => {
             let values = value.as_array().ok_or_else(|| shape(path, "an array"))?;
             if values.len() > *max_items as usize {
                 return Err(Diagnostic::new(
                     "asset_reference_limit",
-                    path,
+                    path.as_str(),
                     format!("Declared asset array exceeds its {max_items}-item bound."),
                 ));
             }
             for (index, value) in values.iter().enumerate() {
-                walk(
-                    component,
-                    kind,
-                    rest,
-                    value,
-                    &child_pointer(path, &index.to_string())?,
-                    budget,
-                    references,
-                )?;
+                push_segment(path, &index.to_string())?;
+                walk(component, kind, rest, value, path, budget, references)?;
+                path.truncate(parent_len);
             }
         }
         AssetPathSegment::ObjectValues { max_entries } => {
@@ -467,7 +467,7 @@ fn walk(
             if values.len() > *max_entries as usize {
                 return Err(Diagnostic::new(
                     "asset_reference_limit",
-                    path,
+                    path.as_str(),
                     format!("Declared asset map exceeds its {max_entries}-entry bound."),
                 ));
             }
@@ -476,15 +476,9 @@ fn walk(
             let mut entries: Vec<_> = values.iter().collect();
             entries.sort_by_key(|(key, _)| *key);
             for (key, value) in entries {
-                walk(
-                    component,
-                    kind,
-                    rest,
-                    value,
-                    &child_pointer(path, key)?,
-                    budget,
-                    references,
-                )?;
+                push_segment(path, key)?;
+                walk(component, kind, rest, value, path, budget, references)?;
+                path.truncate(parent_len);
             }
         }
     }
