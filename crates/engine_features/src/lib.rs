@@ -204,3 +204,9 @@ pub struct AudioTypesPlugin;
 /// Shared source transport, cue mixing and music runtime with reconciliation and
 /// save validation. Includes AudioTypesPlugin; hosts supply assets and devices.
 pub struct AudioPlugin;
+
+/// Authored transform and material clips, playback state and target validation.
+pub struct AnimationTypesPlugin;
+
+/// Tick-based clip playback with entity reconciliation, marker events and checkpoint validation.
+pub struct AnimationPlugin;

@@ -490,3 +490,108 @@ fn hud_labels_share_one_resource_projection_per_update() {
     }
     assert_eq!(measure(1), measure(32));
 }
+
+#[test]
+fn focused_animation_owns_only_clips_and_preserves_full_bundle_boundaries() {
+    let mut types = EngineBuilder::new();
+    types.add_plugin(AnimationTypesPlugin).unwrap();
+    assert!(types.catalog()["systems"].as_array().unwrap().is_empty());
+    let mut focused = EngineBuilder::new();
+    focused.add_plugin(AnimationPlugin).unwrap();
+    let catalog = focused.catalog();
+    assert_eq!(catalog["systems"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["systems"][0]["name"], "features.animation");
+    for absent in [RIG, SEQUENCE, UI, INPUT_MAP, AUDIO_SOURCE, PARTICLE_EMITTER] {
+        assert!(!focused.model_registry().contains(absent), "{absent}");
+    }
+    let mut full = EngineBuilder::new();
+    full.add_plugin(FeaturesPlugin).unwrap();
+    for component in [ANIMATION, ANIMATION_STATE] {
+        assert_eq!(
+            types.catalog()["components"][component],
+            full.catalog()["components"][component]
+        );
+        assert_eq!(
+            catalog["components"][component],
+            full.catalog()["components"][component]
+        );
+    }
+    assert!(types.add_plugin(AnimationPlugin).is_err());
+    assert!(focused.add_plugin(FeaturesPlugin).is_err());
+    assert_eq!(catalog, focused.catalog());
+    assert!(full.add_plugin(AnimationPlugin).is_err());
+}
+
+#[test]
+fn focused_animation_validates_targets_and_rejects_invalid_saved_position() {
+    let builder = demo::builder_with_animation(true).unwrap();
+    let scene = demo::scene(&builder, true).unwrap();
+    let mut bad = scene.clone();
+    bad.entities
+        .get_mut(demo::ENTITY)
+        .unwrap()
+        .components
+        .remove("engine.material@1");
+    let error = builder.clone().build(bad, 7).err().unwrap();
+    assert!(error.contains("lacks its target component"), "{error}");
+    let run = builder.build(scene, 7).unwrap();
+    let before = run.checkpoint().unwrap();
+    let mut forged = before.clone();
+    forged
+        .scene
+        .entities
+        .get_mut(demo::ENTITY)
+        .unwrap()
+        .components
+        .get_mut(ANIMATION_STATE)
+        .unwrap()["position_ticks"] = json!(7);
+    assert!(run.restored_candidate(forged).is_err());
+    assert_eq!(run.checkpoint().unwrap(), before);
+}
+
+#[test]
+fn admitting_an_animated_entity_initializes_only_its_new_playback() {
+    const NEW: &str = "70000000-0000-4000-8000-000000000013";
+    for focused in [false, true] {
+        let builder = demo::builder_with_animation(focused).unwrap();
+        let scene = demo::scene(&builder, true).unwrap();
+        let mut run = builder.build(scene, 7).unwrap();
+        run.advance(3, InputState::default()).unwrap();
+        let admitted = run
+            .edited_candidate(|world| {
+                pause_animation(world, demo::ENTITY)?;
+                world
+                    .get_mut::<Transform>(demo::ENTITY)
+                    .unwrap()
+                    .translation = [42., 0., 0.];
+                world.spawn(
+                    NEW,
+                    engine_model::EntityDef {
+                        label: "Admitted clip".into(),
+                        parent: None,
+                        components: [
+                            ("engine.transform3d@1".into(), json!(Transform::default())),
+                            (
+                                ANIMATION.into(),
+                                json!({"duration_ticks":4,"tracks":[{
+                                    "property":"translation","keys":[{"tick":0,"value":[9,0,0]}]
+                                }]}),
+                            ),
+                        ]
+                        .into(),
+                    },
+                )
+            })
+            .unwrap();
+        let world = admitted.world();
+        let retained = world.get::<AnimationState>(demo::ENTITY).unwrap();
+        assert!(!retained.playing);
+        assert_eq!(retained.position_ticks, 3);
+        assert_eq!(
+            world.get::<Transform>(demo::ENTITY).unwrap().translation[0],
+            42.
+        );
+        assert!(world.get::<AnimationState>(NEW).unwrap().playing);
+        assert_eq!(world.get::<Transform>(NEW).unwrap().translation[0], 9.);
+    }
+}

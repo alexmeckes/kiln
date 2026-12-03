@@ -8,6 +8,23 @@ Property targets and runtime tweens are also independently selectable, so UI can
 animate without installing sequence playback, rigs or other feature domains.
 Audio sources and cue mixing can be selected independently as well.
 
+## Authored keyframe animation
+
+Install `engine_features::AnimationPlugin` to play authored transform and material
+tracks. It registers `engine.animation@1`, `engine.animation_state@1` and the
+`features.animation` tick system. Register the 3D physics plugin first when
+animation must run before its physics step. For schema inspection alone, choose
+`AnimationTypesPlugin`. The full `FeaturesPlugin` already includes the player.
+
+Both compositions check that the entity owns the target for every track.
+Startup and entity reconciliation initialize new clips at their first pose.
+Restoring an exact checkpoint preserves the sampled pose and playback position.
+Game controls can call `play_animation`, `pause_animation` and `seek_animation`.
+The existing `feature_demo` exercises a looping clip with all six properties
+alongside focused input, audio and UI. Run
+`node crates/engine_features/examples/verify_features.mjs` to compare native and
+Wasm playback and save continuation.
+
 ## Select the contracts explicitly
 
 ```rust
@@ -29,6 +46,8 @@ builder.add_plugin(InputPlugin)?;
 | `InputPlugin` | `InputTypesPlugin` and action checks at startup, entity reconciliation, completed ticks and restoration | Register every mapped logical action; hosts call `map_inputs` on device samples. No scheduled input system is added. |
 | `PropertyTargetsPlugin` | Shared immutable typed property adapters | Install the target's component owner separately. No components, state or systems are added. |
 | `TweenPlugin` | Saved tween ledger, ownership-scope adapter, invariant validator and `features.tweens` | Install property targets first; select UI, clocks and ownership scopes as needed. |
+| `AnimationTypesPlugin` | Authored keyframe clips, playback state and track target validation | Transform, shape or material on each target entity. |
+| `AnimationPlugin` | `AnimationTypesPlugin`, clip initialization, reconciliation, playback and restore validation | Game code owns playback controls. |
 | `AudioTypesPlugin` | Source/mixer/environment types, validators and declared asset dependencies | Authoring only; no transport initialization or ticking. |
 | `AudioPlugin` | `AudioTypesPlugin`, transport/mixer initialization, reconciliation, two systems and restore validation | Supply assets/devices through the host; select physics explicitly for physical occlusion. |
 

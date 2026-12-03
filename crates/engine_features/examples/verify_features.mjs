@@ -1,5 +1,5 @@
 // Run from any directory: node crates/engine_features/examples/verify_features.mjs
-// Exercises an reusable animation, audio transport, UI bindings and logical input controls through actual native and Wasm builds.
+// Exercises reusable animation, audio transport, UI bindings and logical input controls through actual native and Wasm builds.
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ const run = (program, args, capture = false) =>
   execFileSync(program, args, {
     cwd: root,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
   });
 const native = JSON.parse(
@@ -43,7 +44,8 @@ const require = createRequire(import.meta.url);
 const wasm = JSON.parse(
   require(resolve(root, 'target/features-node/feature_demo.js')).run_feature_demo(),
 );
-assert.equal(native.ok, true);
+assert.equal(native.ok, true, native.error);
+assert.equal(native.result.focused.checkpoint_roundtrip, true);
 assert.deepEqual(wasm, native);
 const result = {
   ok: true,
@@ -52,6 +54,11 @@ const result = {
   tick: native.result.snapshot.tick,
   state_hash: native.result.snapshot.state_hash,
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,
+  focused: {
+    state_hash: native.result.focused.snapshot.state_hash,
+    checkpoint_roundtrip: native.result.focused.checkpoint_roundtrip,
+    systems: native.result.focused.catalog.systems.map((system) => system.name),
+  },
   systems: native.result.catalog.systems.map((system) => system.name),
   actions: native.result.catalog.actions,
 };
