@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProfileOptions {
     pub restore_validators: bool,
+    pub world_validation_stages: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -32,6 +33,9 @@ pub struct TickProfile {
     /// Actual callback executions nested inside the restore_validation phase, in registration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restore_validators: Vec<ProfileSample>,
+    /// Stages reached within a full world-validation phase, in execution order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_validation_stages: Vec<ProfileSample>,
     pub fault: Option<String>,
     pub failed_phase: Option<String>,
     /// Invalid/nonmonotonic clock readings invalidate timing, never gameplay.
@@ -123,6 +127,23 @@ pub(crate) fn observe_phase<T>(
     observe(profiler, SampleKind::Phase, name, operation)
 }
 
+pub(crate) fn observe_world_validation(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    world: &EngineWorld,
+) -> Result<(), String> {
+    observe_nested(profiler, SampleKind::Phase, "world_validation", |parent| {
+        world.validate_stages(parent.filter(|p| p.options.world_validation_stages))
+    })
+}
+
+pub(crate) fn observe_world_stage<T>(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    name: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    observe(profiler, SampleKind::WorldStage, name, operation)
+}
+
 /// Detailed profiles time each attempted callback once. The outer phase uses the
 /// same clock as its children and includes their instrumentation overhead.
 pub(crate) fn observe_restore_validation(
@@ -184,6 +205,7 @@ enum SampleKind {
     Phase,
     System,
     Validator,
+    WorldStage,
 }
 
 /// Both instrumented and ordinary stepping call the same operation exactly once.
@@ -212,6 +234,7 @@ fn observe_nested<T>(
         profiler.report.failed_phase = Some(name.to_owned());
     }
     let samples = match kind {
+        SampleKind::WorldStage => &mut profiler.report.world_validation_stages,
         SampleKind::Validator => &mut profiler.report.restore_validators,
         SampleKind::System => &mut profiler.report.systems,
         SampleKind::Phase => &mut profiler.report.phases,

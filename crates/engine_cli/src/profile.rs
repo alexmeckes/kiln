@@ -42,6 +42,9 @@ pub struct ProfileRequest {
     /// Include nested samples for restore validators actually reached by measured ticks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restore_validators: bool,
+    /// Time the stages reached inside each complete world validation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub world_validation_stages: bool,
     /// Validation policy of the measured runs (`docs/validation-policy.md`): `"full"`
     /// (default; omitted from the request digest) or `{"periodic": N}`, N in 1..=600.
     /// The unprofiled reference and warmups always run Full, so `exact_snapshot_replay`
@@ -178,6 +181,7 @@ pub fn request_schema() -> Value {
             "runs": {"type":"integer","minimum":1,"maximum":10,"default":default_runs()},
             "warmup_runs": {"type":"integer","minimum":0,"maximum":3,"default":default_warmup()},
             "max_samples": {"type":"integer","minimum":0,"maximum":MAX_SAMPLES,"default":default_samples()},
+            "world_validation_stages": {"type":"boolean","default":false,"description":"Time the invariants, projection, model and resource stages reached during full world validation."},
             "restore_validators": {"type":"boolean","default":false,"description":"Time each attempted complete-world invariant within the restore validation phase."},
             "validation": {
                 "description": "Validation policy of the measured runs; the reference and warmups run full. Periodic requires a scene scenario.",
@@ -408,6 +412,12 @@ impl Measurements {
         for phase in &tick.phases {
             self.add(format!("phase.{}", phase.name), phase.duration_ms)?;
         }
+        for stage in &tick.world_validation_stages {
+            self.add(
+                format!("world_validation.{}", stage.name),
+                stage.duration_ms,
+            )?;
+        }
         for validator in &tick.restore_validators {
             // A session's scenes can install different validators at the same index.
             let key = match scene_id.as_ref() {
@@ -616,6 +626,7 @@ fn measure_run(
     let mut run = prepared.start()?;
     let options = ProfileOptions {
         restore_validators: request.restore_validators,
+        world_validation_stages: request.world_validation_stages,
     };
     if let ScenarioRuntime::Scene(simulation) = &mut run.runtime {
         check_validator_series(simulation.engine(), options)?;
@@ -818,6 +829,11 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
             "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
         },
     });
+    if request.world_validation_stages {
+        report["measurement_contract"]["world_validation_sampling"] = json!(
+            "world_validation.* measures stages actually reached inside phase.world_validation. Partial ticks produce no child samples. A fault includes the failing stage."
+        );
+    }
     if request.restore_validators {
         report["measurement_contract"]["restore_validator_sampling"] = json!(
             "Each restore_validator.* series samples only attempted callbacks, including failures and zero-duration events. phase.restore_validation includes these nested samples. Anonymous #N labels identify a registration index and are scoped to the active scene in session reports."
@@ -921,6 +937,7 @@ mod tests {
                     max_samples: 0,
                     options: ProfileOptions {
                         restore_validators: true,
+                        world_validation_stages: true,
                     },
                 },
                 &mut || 0.,
@@ -935,6 +952,7 @@ mod tests {
                 .series
                 .contains_key("restore_validator.features.combined")
         );
+        assert_eq!(measurements.series["world_validation.model"], [0., 0.]);
         assert_eq!(measurements.transition_events.prepare.attempted, 1);
         assert_eq!(measurements.transition_events.prepare.succeeded, 1);
         assert_eq!(measurements.transition_events.activation.attempted, 1);

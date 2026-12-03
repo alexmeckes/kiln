@@ -106,6 +106,7 @@ fn detailed_profiles_observe_callbacks_once_in_order_and_stop_at_the_first_fault
     use engine_core::{InputState, ProfileOptions, ValidationPolicy};
     let options = ProfileOptions {
         restore_validators: true,
+        ..Default::default()
     };
     let mut builder = EngineBuilder::new();
     for invalid in ["", "#0", "with/slash"] {

@@ -97,6 +97,7 @@ fn metrics(e: &mut Engine) -> Result<Value, String> {
             &mut || 0.,
             ProfileOptions {
                 restore_validators: true,
+                world_validation_stages: true,
             },
         );
         result?;
@@ -106,6 +107,14 @@ fn metrics(e: &mut Engine) -> Result<Value, String> {
         }
         if !profile.clock_valid || profile.restore_validators.len() != e.restore_validator_count() {
             return Err("Incomplete idle restore validator profile".into());
+        }
+        if !profile
+            .world_validation_stages
+            .iter()
+            .map(|s| (s.name.as_str(), s.duration_ms))
+            .eq(["invariants", "projection", "model", "resources"].map(|name| (name, 0.)))
+        {
+            return Err("Incomplete idle world validation profile".into());
         }
         names.push(
             profile

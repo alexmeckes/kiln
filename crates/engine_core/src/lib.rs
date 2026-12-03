@@ -1947,12 +1947,52 @@ impl EngineWorld {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_lifecycle()?;
-        jobs::validate_world(self)?;
-        spatial_overlaps::validate_world(self)?;
-        swept_triggers::validate_world(self)?;
-        self.validate_relationships()?;
-        self.validate_change_tracking()?;
+        self.validate_stages(None)
+    }
+
+    fn validate_stages(
+        &self,
+        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
+    ) -> Result<(), String> {
+        use profiling::observe_world_stage;
+        observe_world_stage(&mut profiler, "invariants", || {
+            self.validate_lifecycle()?;
+            jobs::validate_world(self)?;
+            spatial_overlaps::validate_world(self)?;
+            swept_triggers::validate_world(self)?;
+            self.validate_relationships()?;
+            self.validate_change_tracking()
+        })?;
+        let (scene, live) =
+            observe_world_stage(&mut profiler, "projection", || self.validation_scene())?;
+        observe_world_stage(&mut profiler, "model", || {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            let errors = if live.is_empty() {
+                scene.validate_with_registry(&self.registry.model)
+            } else {
+                scene.validate_runtime_projection(&self.registry.model, &live)
+            };
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(serde_json::to_string(&errors).unwrap())
+            }
+        })?;
+        observe_world_stage(&mut profiler, "resources", || {
+            for (name, binding) in &self.registry.resources {
+                (binding.validate)(self.resources[name].as_ref())
+                    .map_err(|e| format!("Resource {name}: {e}"))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn validation_scene(
+        &self,
+    ) -> Result<(Scene, engine_model::RuntimeValidationValues<'_>), String> {
         let live_components = if self
             .registry
             .components
@@ -1978,26 +2018,7 @@ impl EngineWorld {
             None
         };
         let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
-        let scene = scene.expect("Materialized validation projection");
-        let errors = {
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            let _staging_phase = entity_lifecycle::staging_bench::enter(
-                entity_lifecycle::staging_bench::Phase::ModelValidation,
-            );
-            if live.is_empty() {
-                scene.validate_with_registry(&self.registry.model)
-            } else {
-                scene.validate_runtime_projection(&self.registry.model, &live)
-            }
-        };
-        if !errors.is_empty() {
-            return Err(serde_json::to_string(&errors).unwrap());
-        }
-        for (name, b) in &self.registry.resources {
-            (b.validate)(self.resources[name].as_ref())
-                .map_err(|e| format!("Resource {name}: {e}"))?;
-        }
-        Ok(())
+        Ok((scene.expect("Materialized validation projection"), live))
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
         self.cached_world_matrix(id)
@@ -2566,9 +2587,7 @@ impl Engine {
             if periodic {
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
-            if let Err(error) = profiling::observe_phase(&mut profiler, "world_validation", || {
-                self.world.validate()
-            }) {
+            if let Err(error) = profiling::observe_world_validation(&mut profiler, &self.world) {
                 self.fault = Some(error.clone());
                 return Err(error);
             }

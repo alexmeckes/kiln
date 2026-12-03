@@ -67,6 +67,43 @@ fn restore_validator_details_are_opt_in_and_replay_the_same_snapshot() {
 }
 
 #[test]
+fn world_validation_stage_counts_follow_the_requested_policy() {
+    let (_directory, project) = fixture();
+    let mut body = request(6);
+    let plain = profile(&project, body.clone());
+    body["world_validation_stages"] = json!(false);
+    let default = profile(&project, body.clone());
+    assert_eq!(
+        default["identity"]["request_digest"],
+        plain["identity"]["request_digest"]
+    );
+    assert!(default["timings"].get("world_validation.model").is_none());
+    body["world_validation_stages"] = json!(true);
+    let full = profile(&project, body.clone());
+    assert_ne!(
+        full["identity"]["request_digest"],
+        plain["identity"]["request_digest"]
+    );
+    body["validation"] = json!({"periodic": 3});
+    let partial = profile(&project, body);
+    let count = partial["timings"]["world_validation.model"]["count"]
+        .as_u64()
+        .unwrap();
+    assert!((1..12).contains(&count));
+    for (report, samples) in [(&full, 12), (&partial, count)] {
+        assert_eq!(report["reference"], plain["reference"]);
+        assert_eq!(report["passed"], true);
+        assert_eq!(report["timings"]["phase.world_validation"]["count"], 12);
+        for stage in ["invariants", "projection", "model", "resources"] {
+            assert_eq!(
+                report["timings"][format!("world_validation.{stage}")]["count"],
+                samples
+            );
+        }
+    }
+}
+
+#[test]
 fn profiling_accepts_compact_preferences_without_weakening_full_checks() {
     let (_directory, project) = fixture();
     let mut body = request(2);
