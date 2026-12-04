@@ -69,9 +69,8 @@ fn validate_target(scene: &Scene, id: &str) -> Result<(), String> {
             return Err(format!("Navigation behavior target requires {component}"));
         }
     }
-    let agent: NavigationAgent2d =
-        serde_json::from_value(entity.components[NAVIGATION_AGENT2D].clone())
-            .map_err(|error| error.to_string())?;
+    let agent = NavigationAgent2d::deserialize(&entity.components[NAVIGATION_AGENT2D])
+        .map_err(|error| error.to_string())?;
     if !scene.entities.get(&agent.grid).is_some_and(|mesh| {
         mesh.components
             .contains_key(engine_features::NAVIGATION_GRID2D)

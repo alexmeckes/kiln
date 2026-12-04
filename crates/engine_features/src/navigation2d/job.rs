@@ -318,12 +318,8 @@ impl RuntimeJob for NavigationRouteJob2d {
     type Output = NavigationRouteResult2d;
 
     fn reserved_bytes(input: &Self::Input) -> Result<usize, String> {
-        let input_bytes = serde_json::to_vec(input)
-            .map_err(|error| error.to_string())?
-            .len();
-        let query_bytes = serde_json::to_vec(&input.query)
-            .map_err(|error| error.to_string())?
-            .len();
+        let input_bytes = crate::json_byte_len(input)?;
+        let query_bytes = crate::json_byte_len(&input.query)?;
         let base64_bytes = |bytes: usize| bytes.div_ceil(3) * 4;
         // Active state: fixed labels/parents, at most one heap entry per cell,
         // and <=512 reverse indices. Terminal state clears those large vectors;

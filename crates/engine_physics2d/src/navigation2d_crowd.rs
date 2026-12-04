@@ -2,7 +2,6 @@
 use super::*;
 use engine_features::PreparedNavigation2d;
 use glam::Vec2;
-use std::collections::BTreeMap;
 pub const NAVIGATION_CROWD2D: &str = "engine.navigation_crowd2d@1";
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,34 +42,43 @@ pub(super) fn policy(p: &NavigationCrowd2d) -> Result<(), String> {
 pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     b.register_component::<NavigationCrowd2d>(NAVIGATION_CROWD2D,json!({"requires":[NAVIGATION_AGENT2D],"description":"Opt-in deterministic local XY crowd steering. Nine serial velocity candidates use one prior-motion neighbor frame and sampled grid clearance. No deadlock or dense-crowd guarantee.","fields":{"neighbor_distance":"0.1..100 meters","horizon_ticks":"1..120","priority":"-128..127"}}),policy).map(|_| ())
 }
-pub(super) fn capture(
+pub(super) struct CrowdFrameEntry {
+    pub grid: String,
+    pub neighbor: NavigationNeighbor2d,
+}
+pub(super) fn capture_with_followers(
     w: &EngineWorld,
-) -> Result<BTreeMap<String, (String, NavigationNeighbor2d)>, String> {
-    let mut frame = BTreeMap::new();
-    for id in w.query_active::<NavigationAgent2d>() {
-        let a = w.get::<NavigationAgent2d>(&id).unwrap();
-        let (position, profile, _) = runtime::geometry(w, &id, a)?;
+    followers: &[runtime::FollowerSnapshot],
+) -> Result<Vec<CrowdFrameEntry>, String> {
+    if w.iter::<NavigationCrowd2d>().next().is_none() {
+        return Ok(Vec::new());
+    }
+    let mut frame = Vec::with_capacity(followers.len());
+    for follower in followers {
+        if !follower.active {
+            continue;
+        }
+        let a = w.get::<NavigationAgent2d>(&follower.id).unwrap();
         let velocity = w
-            .get::<crate::TopDownMotor2d>(&id)
+            .get::<crate::TopDownMotor2d>(&follower.id)
             .and_then(|m| m.receipt.as_ref())
             .map_or([0.; 2], |r| {
                 r.applied_translation
                     .map(|v| v * engine_core::TICK_HZ as f32)
             });
-        let priority = w.get::<NavigationCrowd2d>(&id).map_or(0, |p| p.priority);
-        frame.insert(
-            id.clone(),
-            (
-                a.grid.clone(),
-                NavigationNeighbor2d {
-                    entity: id,
-                    position,
-                    velocity,
-                    radius: profile.radius + profile.skin_width,
-                    priority,
-                },
-            ),
-        );
+        let priority = w
+            .get::<NavigationCrowd2d>(&follower.id)
+            .map_or(0, |p| p.priority);
+        frame.push(CrowdFrameEntry {
+            grid: a.grid.clone(),
+            neighbor: NavigationNeighbor2d {
+                entity: follower.id.clone(),
+                position: follower.start,
+                velocity,
+                radius: follower.profile.radius + follower.profile.skin_width,
+                priority,
+            },
+        });
     }
     if frame.len() > 64 {
         return Err("Crowd exceeds64 followers".into());
@@ -180,21 +188,25 @@ pub(super) fn sample(
     profile: NavigationProfile2d,
     desired: [f32; 2],
     grid: &PreparedNavigation2d,
-    frame: &BTreeMap<String, (String, NavigationNeighbor2d)>,
+    frame: &[CrowdFrameEntry],
 ) -> Result<Option<NavigationCrowdSample2d>, String> {
+    if frame.is_empty() {
+        return Ok(None);
+    }
     let Some(policy) = w.get::<NavigationCrowd2d>(id) else {
         return Ok(None);
     };
     let agent = w.get::<NavigationAgent2d>(id).unwrap();
+    let start_vec = Vec2::from_array(start);
     let neighbors = frame
         .iter()
-        .filter(|(key, (g, n))| {
-            key.as_str() != id
-                && *g == agent.grid
-                && (Vec2::from_array(n.position) - Vec2::from_array(start)).length()
+        .filter(|entry| {
+            entry.neighbor.entity.as_str() != id
+                && entry.grid == agent.grid
+                && (Vec2::from_array(entry.neighbor.position) - start_vec).length()
                     <= policy.neighbor_distance
         })
-        .map(|(_, (_, n))| n.clone())
+        .map(|entry| entry.neighbor.clone())
         .collect();
     let mut s = NavigationCrowdSample2d {
         owner: id.into(),
@@ -207,8 +219,7 @@ pub(super) fn sample(
         .iter()
         .enumerate()
     {
-        s.clear[i] =
-            grid.segment_clear(start, (Vec2::from_array(start) + *v * horizon).to_array())?;
+        s.clear[i] = grid.segment_clear(start, (start_vec + *v * horizon).to_array())?;
     }
     Ok(Some(s))
 }

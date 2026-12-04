@@ -104,17 +104,10 @@ impl Plugin for PhysicsNavigationBudgeted2dPlugin {
 pub(super) fn enabled(world: &EngineWorld) -> bool {
     world.resource::<Planning>().is_some()
 }
-/// Query membership is already stable UUID order. The saved cursor gives every
-/// active follower a capture opportunity even when earlier UUIDs keep retargeting.
-pub(super) fn order_followers(world: &EngineWorld, ids: &mut [String]) {
-    let Some(cursor) = world
+pub(super) fn admission_cursor(world: &EngineWorld) -> Option<&str> {
+    world
         .resource::<Planning>()
-        .and_then(|p| p.admission_cursor.as_ref())
-    else {
-        return;
-    };
-    let next = ids.partition_point(|id| id <= cursor);
-    ids.rotate_left(next);
+        .and_then(|p| p.admission_cursor.as_deref())
 }
 pub(super) fn owner_replaced(world: &EngineWorld, id: &str) -> bool {
     world
@@ -165,55 +158,61 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     let Some(planning) = world.resource::<Planning>() else {
         return Ok(());
     };
-    let requests = planning.requests.clone();
-    for (id, captured) in requests {
-        if !matches(world, &id, &captured)? {
-            cancel(world, &id)?;
-            if let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
-                && state.status == NavigationStatus2d::Pending
-            {
-                state.status = NavigationStatus2d::Idle;
-                state.reason = NavigationReason2d::SourceChanged;
-                state.planned_tick = None;
-                world.insert(&id, state)?;
+    if !planning.requests.is_empty() {
+        let requests = planning.requests.clone();
+        for (id, captured) in requests {
+            if !matches(world, &id, &captured)? {
+                cancel(world, &id)?;
+                if let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
+                    && state.status == NavigationStatus2d::Pending
+                {
+                    state.status = NavigationStatus2d::Idle;
+                    state.reason = NavigationReason2d::SourceChanged;
+                    state.planned_tick = None;
+                    world.insert(&id, state)?;
+                }
             }
         }
     }
     // Entity-only persistent travel does not carry scene-local jobs. A fresh
     // destination ledger restarts planning at its next real gameplay tick.
-    for id in world.query::<NavigationAgentState2d>() {
-        let state = world.get::<NavigationAgentState2d>(&id).unwrap();
-        if state.status == NavigationStatus2d::Pending
-            && state.reason == NavigationReason2d::Planning
-            && !world
-                .resource::<Planning>()
-                .unwrap()
-                .requests
-                .contains_key(&id)
-        {
-            let mut state = state.clone();
-            state.status = NavigationStatus2d::Idle;
-            state.reason = NavigationReason2d::SourceChanged;
-            state.planned_tick = None;
-            world.insert(&id, state)?;
-        }
+    let orphaned: Vec<String> = {
+        let requests = &world.resource::<Planning>().unwrap().requests;
+        world
+            .iter::<NavigationAgentState2d>()
+            .filter(|&(id, state)| {
+                state.status == NavigationStatus2d::Pending
+                    && state.reason == NavigationReason2d::Planning
+                    && !requests.contains_key(id)
+            })
+            .map(|(id, _)| id.to_owned())
+            .collect()
+    };
+    for id in orphaned {
+        let mut state = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
+        state.status = NavigationStatus2d::Idle;
+        state.reason = NavigationReason2d::SourceChanged;
+        state.planned_tick = None;
+        world.insert(&id, state)?;
     }
     // Cache only a validated immutable core input identity. Restored or replaced
     // queues get fresh identities even when their saved handles are unchanged.
-    let requests = world.resource::<Planning>().unwrap().requests.clone();
-    for captured in requests.values() {
-        let identity = certify_input(world, captured)?;
-        world
-            .resource_mut::<cache::Navigation2dCache>()
-            .unwrap()
-            .planning_inputs
-            .insert(
-                captured.handle.ticket(),
-                PlanningInputCertificate {
-                    identity,
-                    captured: captured.clone(),
-                },
-            );
+    if !world.resource::<Planning>().unwrap().requests.is_empty() {
+        let requests = world.resource::<Planning>().unwrap().requests.clone();
+        for captured in requests.values() {
+            let identity = certify_input(world, captured)?;
+            world
+                .resource_mut::<cache::Navigation2dCache>()
+                .unwrap()
+                .planning_inputs
+                .insert(
+                    captured.handle.ticket(),
+                    PlanningInputCertificate {
+                        identity,
+                        captured: captured.clone(),
+                    },
+                );
+        }
     }
     Ok(())
 }
@@ -373,9 +372,10 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         if shared::enabled(world) {
             return Ok(());
         }
-        if world.query::<NavigationAgentState2d>().iter().any(|id| {
-            world.get::<NavigationAgentState2d>(id).unwrap().status == NavigationStatus2d::Pending
-        }) {
+        if world
+            .iter::<NavigationAgentState2d>()
+            .any(|(_, state)| state.status == NavigationStatus2d::Pending)
+        {
             return Err("Navigation2D pending state requires budgeted planning plugin".into());
         }
         return Ok(());
@@ -388,11 +388,10 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         }
         certify_input(world, captured)?;
     }
-    for id in world.query::<NavigationAgentState2d>() {
-        let state = world.get::<NavigationAgentState2d>(&id).unwrap();
+    for (id, state) in world.iter::<NavigationAgentState2d>() {
         if state.status == NavigationStatus2d::Pending
             && state.reason == NavigationReason2d::Planning
-            && !planning.requests.contains_key(&id)
+            && !planning.requests.contains_key(id)
         {
             return Err("Navigation2D pending state has no scene-local job".into());
         }

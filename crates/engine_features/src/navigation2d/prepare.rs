@@ -34,12 +34,14 @@ pub fn prepare_navigation_grid2d(
     let preparation_hash = engine_core::canonical_hash(&(&source_hash, profile, excluded_cells))?;
     let width = usize::from(map.width);
     let stride = width + 1;
+    let has_exclusions = !excluded_cells.is_empty();
     let mut blocked_prefix = vec![0; stride * (usize::from(map.height) + 1)];
     for y in 0..usize::from(map.height) {
         let mut row = 0;
+        let row_offset = y * width;
         for x in 0..width {
-            let blocked =
-                map.costs[y * width + x] == 0 || excluded_cells.contains(&[x as u16, y as u16]);
+            let blocked = map.costs[row_offset + x] == 0
+                || (has_exclusions && excluded_cells.contains(&[x as u16, y as u16]));
             row += u32::from(blocked);
             blocked_prefix[(y + 1) * stride + x + 1] = blocked_prefix[y * stride + x + 1] + row;
         }
@@ -49,6 +51,14 @@ pub fn prepare_navigation_grid2d(
         origin[0] + f64::from(map.width) * f64::from(frame.cell_size[0]),
         origin[1] + f64::from(map.height) * f64::from(frame.cell_size[1]),
     ];
+    let centers = [
+        (0..map.width)
+            .map(|index| validation::axis_center(frame, 0, index))
+            .collect(),
+        (0..map.height)
+            .map(|index| validation::axis_center(frame, 1, index))
+            .collect(),
+    ];
     let mut prepared = PreparedNavigation2d {
         map: map.clone(),
         eligible: map.clone(),
@@ -57,17 +67,15 @@ pub fn prepare_navigation_grid2d(
         exclusions: excluded_cells.clone(),
         source_hash,
         preparation_hash,
-        centers: [map.width, map.height].map(|count| Vec::with_capacity(usize::from(count))),
+        centers,
         bounds: [origin, maximum],
         half_extent: f64::from(profile.radius) + f64::from(profile.skin_width),
         blocked_prefix,
     };
-    for (axis, count) in [map.width, map.height].into_iter().enumerate() {
-        prepared.centers[axis] = (0..count)
-            .map(|index| validation::axis_center(frame, axis, index))
-            .collect();
-    }
     for index in 0..map.costs.len() {
+        if prepared.eligible.costs[index] == 0 {
+            continue;
+        }
         let cell = [(index % width) as u16, (index / width) as u16];
         let point = prepared.center(cell);
         if !prepared.swept_rectangle_clear(point, point) {

@@ -4,17 +4,52 @@ use crate::{TopDownIntentMode2d, TopDownMotor2d, state::PhysicsState};
 use engine_core::{TickContext, Transform};
 use engine_features::{NavigationProfile2d, NavigationRouteStatus2d, PreparedNavigation2d};
 use glam::Vec2;
+use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-pub(super) fn geometry(
-    world: &EngineWorld,
+struct FollowScratch {
+    followers: Vec<FollowerSnapshot>,
+    prepared: Vec<Arc<PreparedNavigation2d>>,
+}
+
+impl FollowScratch {
+    fn new() -> Self {
+        Self {
+            followers: Vec::new(),
+            prepared: Vec::new(),
+        }
+    }
+}
+
+struct CompleteUpdate {
+    id: String,
+    status: NavigationStatus2d,
+    reason: NavigationReason2d,
+    blocked_ticks: u32,
+    receipt: TopDownReceipt2d,
+}
+
+thread_local! {
+    static FOLLOW_SCRATCH: RefCell<FollowScratch> = RefCell::new(FollowScratch::new());
+    static COMPLETE_SCRATCH: RefCell<Vec<CompleteUpdate>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) struct FollowerSnapshot {
+    pub id: String,
+    pub active: bool,
+    pub start: [f32; 2],
+    pub profile: NavigationProfile2d,
+    pub controller: TopDownController2d,
+}
+
+pub(super) fn geometry_ref<'a>(
+    world: &'a EngineWorld,
     id: &str,
     agent: &NavigationAgent2d,
-) -> Result<([f32; 2], NavigationProfile2d, TopDownController2d), String> {
+) -> Result<([f32; 2], NavigationProfile2d, &'a TopDownController2d), String> {
     validation::agent(agent)?;
     let controller = world
         .get::<TopDownController2d>(id)
-        .ok_or("Navigation2D requires TopDownController2d")?
-        .clone();
+        .ok_or("Navigation2D requires TopDownController2d")?;
     if world.get::<TopDownMotor2d>(id).is_none() || agent.speed > controller.max_speed {
         return Err(
             "Navigation2D requires a top-down motor and speed <= controller max_speed".into(),
@@ -28,24 +63,24 @@ pub(super) fn geometry(
     let cached = physics
         .and_then(|state| state.links.get(id))
         .filter(|link| link.last_local == *local && link.parent_matrix == parent);
-    let transform = if let Some(link) = cached {
-        link.world_template.clone()
+    let transform: Cow<'_, Transform> = if let Some(link) = cached {
+        Cow::Borrowed(&link.world_template)
     } else {
-        crate::geometry::world_transform(local, parent)?
+        Cow::Owned(crate::geometry::world_transform(local, parent)?)
     };
     let start = cached
         .and_then(|link| physics?.world.bodies.get(link.body))
         .map(|body| body.translation().to_array())
         .unwrap_or([transform.translation[0], transform.translation[1]]);
     crate::top_down::validate_geometry(
-        &controller,
+        controller,
         world
             .get::<crate::RigidBody2d>(id)
             .ok_or("Navigation2D body missing")?,
         world
             .get::<crate::Collider2d>(id)
             .ok_or("Navigation2D collider missing")?,
-        &transform,
+        transform.as_ref(),
     )?;
     let profile = NavigationProfile2d {
         radius: transform.scale[0] * 0.5,
@@ -53,6 +88,15 @@ pub(super) fn geometry(
     };
     engine_features::validate_navigation_profile2d(&profile)?;
     Ok((start, profile, controller))
+}
+
+pub(super) fn geometry(
+    world: &EngineWorld,
+    id: &str,
+    agent: &NavigationAgent2d,
+) -> Result<([f32; 2], NavigationProfile2d, TopDownController2d), String> {
+    let (start, profile, controller) = geometry_ref(world, id, agent)?;
+    Ok((start, profile, controller.clone()))
 }
 fn route_matches(
     state: &NavigationAgentState2d,
@@ -173,25 +217,566 @@ pub(super) fn at_final_waypoint(state: &NavigationAgentState2d) -> bool {
         .is_some_and(|route| state.waypoint + 1 == route.waypoints.len())
 }
 
+fn plan_sync(
+    state: &mut NavigationAgentState2d,
+    agent: &NavigationAgent2d,
+    prepared: &PreparedNavigation2d,
+    start: [f32; 2],
+    tick: u64,
+    fresh: bool,
+) -> Result<(), String> {
+    if !fresh && state.planned_tick.is_some() {
+        if state.replan_count >= agent.max_replans {
+            state.status = NavigationStatus2d::Blocked;
+            state.reason = NavigationReason2d::ReplanLimit;
+            return Ok(());
+        }
+        state.replan_count += 1;
+    }
+    state.planned_tick = Some(tick);
+    let result = prepared.route(
+        start,
+        agent
+            .destination
+            .ok_or("Navigation2D plan requires destination")?,
+        agent.max_cost,
+    )?;
+    accept_route(state, result);
+    Ok(())
+}
+
+#[inline]
+fn same_agent_bits(a: &NavigationAgent2d, b: &NavigationAgent2d) -> bool {
+    a == b
+        && a.speed.to_bits() == b.speed.to_bits()
+        && a.arrival_radius.to_bits() == b.arrival_radius.to_bits()
+        && match (a.destination, b.destination) {
+            (Some(da), Some(db)) => {
+                da[0].to_bits() == db[0].to_bits() && da[1].to_bits() == db[1].to_bits()
+            }
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_sample_in_place(
+    state: &mut NavigationAgentState2d,
+    tick: u64,
+    prepared: &PreparedNavigation2d,
+    agent: &NavigationAgent2d,
+    profile: NavigationProfile2d,
+    controller: &TopDownController2d,
+    start: [f32; 2],
+    target: Option<[f32; 2]>,
+    velocity: [f32; 2],
+    crowd: Option<NavigationCrowdSample2d>,
+    requested_translation: [f32; 2],
+) {
+    if let Some(sample) = state.sample.as_mut() {
+        sample.tick = tick;
+        sample.request_revision = state.request.revision;
+        if sample.source_hash != prepared.source_hash() {
+            sample.source_hash.clear();
+            sample.source_hash.push_str(prepared.source_hash());
+        }
+        if sample.preparation_hash != prepared.preparation_hash() {
+            sample.preparation_hash.clear();
+            sample
+                .preparation_hash
+                .push_str(prepared.preparation_hash());
+        }
+        if !same_agent_bits(&sample.settings, agent) {
+            sample.settings.clone_from(agent);
+        }
+        sample.profile = profile;
+        sample.controller = controller.clone();
+        sample.start = start;
+        sample.target = target;
+        sample.velocity = velocity;
+        sample.requested_translation = requested_translation;
+        sample.crowd = crowd;
+    } else {
+        state.sample = Some(NavigationSample2d {
+            tick,
+            request_revision: state.request.revision,
+            source_hash: prepared.source_hash().into(),
+            preparation_hash: prepared.preparation_hash().into(),
+            settings: agent.clone(),
+            profile,
+            controller: controller.clone(),
+            start,
+            target,
+            velocity,
+            crowd,
+            requested_translation,
+        });
+    }
+}
+
+fn sync_route_cache_from_state(world: &mut EngineWorld, id: &str, route_changed: bool) {
+    let needs_sync = {
+        let cache = world.resource::<cache::Navigation2dCache>().unwrap();
+        let has_route = world
+            .get::<NavigationAgentState2d>(id)
+            .unwrap()
+            .route
+            .is_some();
+        let cached = cache.routes.contains_key(id);
+        route_changed || has_route != cached
+    };
+    if !needs_sync {
+        return;
+    }
+    let route = world
+        .get::<NavigationAgentState2d>(id)
+        .unwrap()
+        .route
+        .clone();
+    let cache = world.resource_mut::<cache::Navigation2dCache>().unwrap();
+    if let Some(route) = route {
+        cache.routes.insert(id.to_owned(), route);
+    } else {
+        cache.routes.remove(id);
+    }
+}
+
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    ownership::before_follow(world)?;
+    if context.tick >= engine_core::MAX_TICK {
+        return Err("Navigation2D sampled intent/source/profile is invalid".into());
+    }
+    let mut scratch = FOLLOW_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::replace(&mut *s, FollowScratch::new()))
+            .unwrap_or_else(|_| FollowScratch::new())
+    });
+    let result = follow_with_scratch(world, context, &mut scratch);
+    scratch.prepared.clear();
+    FOLLOW_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = scratch;
+        }
+    });
+    result
+}
+
+fn follow_with_scratch(
+    world: &mut EngineWorld,
+    context: &TickContext,
+    scratch: &mut FollowScratch,
+) -> Result<(), String> {
+    let follower_count = ownership::before_follow_into(world, &mut scratch.followers)?;
+    let followers = &scratch.followers[..follower_count];
     dynamic::sample(world, context.tick)?;
-    cache::refresh(world)?;
-    ownership::invalidate_changed_routes(world)?;
+    cache::refresh_with_followers_into(world, followers, &mut scratch.prepared)?;
+    let prepared_list = &scratch.prepared[..follower_count];
+    ownership::invalidate_changed_routes_with_followers(world, followers, prepared_list)?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)?;
     shared::publish(world)?;
-    let neighbors = crowd::capture(world)?;
+    if followers.is_empty() {
+        return Ok(());
+    }
+    let neighbors = crowd::capture_with_followers(world, followers)?;
+    let shared_on = shared::enabled(world);
+    let budgeted_on = budgeted::enabled(world);
+    if !shared_on && !budgeted_on {
+        if neighbors.is_empty() {
+            for (follower, prepared) in followers.iter().zip(prepared_list) {
+                if !follower.active {
+                    continue;
+                }
+                let id = follower.id.as_str();
+                let (
+                    agent_enabled,
+                    agent_destination,
+                    agent_speed,
+                    agent_max_cost,
+                    agent_replan_interval_ticks,
+                    agent_max_replans,
+                    agent_clone_if_needed,
+                ) = {
+                    let agent = world.get::<NavigationAgent2d>(id).unwrap();
+                    let state = world.get::<NavigationAgentState2d>(id).unwrap();
+                    validation::state(state)?;
+                    let settings_match = state
+                        .sample
+                        .as_ref()
+                        .is_some_and(|sample| same_agent_bits(&sample.settings, agent));
+                    (
+                        agent.enabled,
+                        agent.destination,
+                        agent.speed,
+                        agent.max_cost,
+                        agent.replan_interval_ticks,
+                        agent.max_replans,
+                        (!settings_match).then(|| agent.clone()),
+                    )
+                };
+                let mut route_changed = false;
+                let velocity = {
+                    let state = world.get_mut::<NavigationAgentState2d>(id).unwrap();
+                    let fresh = state.sample.is_none()
+                        || state.request.revision != state.request.sampled_revision
+                        || state
+                            .sample
+                            .as_ref()
+                            .is_some_and(|sample| !sample.settings.enabled && agent_enabled);
+                    if fresh {
+                        state.replan_count = 0;
+                        state.blocked_ticks = 0;
+                        if state.route.is_some() {
+                            state.route = None;
+                            route_changed = true;
+                        }
+                        state.waypoint = 0;
+                        state.planned_tick = None;
+                    }
+                    let mut next = None;
+                    if !agent_enabled || agent_destination.is_none() {
+                        state.status = if agent_enabled {
+                            NavigationStatus2d::Idle
+                        } else {
+                            NavigationStatus2d::Disabled
+                        };
+                        state.reason = if agent_enabled {
+                            NavigationReason2d::NoDestination
+                        } else {
+                            NavigationReason2d::Disabled
+                        };
+                        if state.route.is_some() {
+                            state.route = None;
+                            route_changed = true;
+                        }
+                        state.waypoint = 0;
+                        state.blocked_ticks = 0;
+                    } else {
+                        let matches = state.route.as_ref().is_some_and(|route| {
+                            route.source_hash == prepared.source_hash()
+                                && route.preparation_hash == prepared.preparation_hash()
+                                && Some(route.query.goal) == agent_destination
+                                && route.query.max_cost == agent_max_cost
+                        });
+                        let due = state.planned_tick.is_none_or(|tick| {
+                            context.tick.saturating_sub(tick)
+                                >= u64::from(agent_replan_interval_ticks)
+                        });
+                        let blocked_replan = state.status == NavigationStatus2d::Following
+                            && state.blocked_ticks >= agent_replan_interval_ticks
+                            && due;
+                        if state.status != NavigationStatus2d::Pending
+                            && (fresh || ((!matches || blocked_replan) && due))
+                        {
+                            if !fresh && state.planned_tick.is_some() {
+                                if state.replan_count >= agent_max_replans {
+                                    state.status = NavigationStatus2d::Blocked;
+                                    state.reason = NavigationReason2d::ReplanLimit;
+                                } else {
+                                    state.replan_count += 1;
+                                    state.planned_tick = Some(context.tick);
+                                    let result = prepared.route(
+                                        follower.start,
+                                        agent_destination
+                                            .ok_or("Navigation2D plan requires destination")?,
+                                        agent_max_cost,
+                                    )?;
+                                    accept_route(state, result);
+                                    route_changed = true;
+                                }
+                            } else {
+                                state.planned_tick = Some(context.tick);
+                                let result = prepared.route(
+                                    follower.start,
+                                    agent_destination
+                                        .ok_or("Navigation2D plan requires destination")?,
+                                    agent_max_cost,
+                                )?;
+                                accept_route(state, result);
+                                route_changed = true;
+                            }
+                        }
+                        let matches_now = state.route.as_ref().is_some_and(|route| {
+                            route.source_hash == prepared.source_hash()
+                                && route.preparation_hash == prepared.preparation_hash()
+                                && Some(route.query.goal) == agent_destination
+                                && route.query.max_cost == agent_max_cost
+                        });
+                        if !matches_now {
+                            if !matches!(
+                                state.status,
+                                NavigationStatus2d::Blocked | NavigationStatus2d::Pending
+                            ) {
+                                state.status = NavigationStatus2d::Idle;
+                                state.reason = NavigationReason2d::SourceChanged;
+                            }
+                        } else if state.status == NavigationStatus2d::Following {
+                            next = target(state, follower.start);
+                            if let Some(point) = next
+                                && !prepared.segment_clear(follower.start, point)?
+                            {
+                                next = None;
+                                if due {
+                                    if state.planned_tick.is_some() {
+                                        if state.replan_count >= agent_max_replans {
+                                            state.status = NavigationStatus2d::Blocked;
+                                            state.reason = NavigationReason2d::ReplanLimit;
+                                        } else {
+                                            state.replan_count += 1;
+                                            state.planned_tick = Some(context.tick);
+                                            let result = prepared.route(
+                                                follower.start,
+                                                agent_destination.ok_or(
+                                                    "Navigation2D plan requires destination",
+                                                )?,
+                                                agent_max_cost,
+                                            )?;
+                                            accept_route(state, result);
+                                            route_changed = true;
+                                        }
+                                    } else {
+                                        state.planned_tick = Some(context.tick);
+                                        let result = prepared.route(
+                                            follower.start,
+                                            agent_destination
+                                                .ok_or("Navigation2D plan requires destination")?,
+                                            agent_max_cost,
+                                        )?;
+                                        accept_route(state, result);
+                                        route_changed = true;
+                                    }
+                                }
+                                if state.status == NavigationStatus2d::Following {
+                                    next = target(state, follower.start).filter(|point| {
+                                        prepared
+                                            .segment_clear(follower.start, *point)
+                                            .unwrap_or(false)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let velocity = velocity(follower.start, next, agent_speed);
+                    state.request.sampled_revision = state.request.revision;
+                    let requested_translation = crate::top_down::requested_translation(
+                        &follower.controller,
+                        velocity,
+                        context.dt,
+                    );
+                    if let Some(sample) = state.sample.as_mut() {
+                        sample.tick = context.tick;
+                        sample.request_revision = state.request.revision;
+                        if sample.source_hash != prepared.source_hash() {
+                            sample.source_hash.clear();
+                            sample.source_hash.push_str(prepared.source_hash());
+                        }
+                        if sample.preparation_hash != prepared.preparation_hash() {
+                            sample.preparation_hash.clear();
+                            sample
+                                .preparation_hash
+                                .push_str(prepared.preparation_hash());
+                        }
+                        if let Some(agent_owned) = agent_clone_if_needed {
+                            sample.settings = agent_owned;
+                        }
+                        sample.profile = follower.profile;
+                        sample.controller = follower.controller.clone();
+                        sample.start = follower.start;
+                        sample.target = next;
+                        sample.velocity = velocity;
+                        sample.requested_translation = requested_translation;
+                        sample.crowd = None;
+                    } else {
+                        state.sample = Some(NavigationSample2d {
+                            tick: context.tick,
+                            request_revision: state.request.revision,
+                            source_hash: prepared.source_hash().into(),
+                            preparation_hash: prepared.preparation_hash().into(),
+                            settings: agent_clone_if_needed.unwrap(),
+                            profile: follower.profile,
+                            controller: follower.controller.clone(),
+                            start: follower.start,
+                            target: next,
+                            velocity,
+                            crowd: None,
+                            requested_translation,
+                        });
+                    }
+                    velocity
+                };
+                crate::submit_top_down_velocity_once(world, id, velocity)?;
+                sync_route_cache_from_state(world, id, route_changed);
+            }
+            return Ok(());
+        }
+        for (follower, prepared) in followers.iter().zip(prepared_list) {
+            if !follower.active {
+                continue;
+            }
+            let id = &follower.id;
+            validation::state(world.get::<NavigationAgentState2d>(id).unwrap())?;
+            let mut state = std::mem::take(world.get_mut::<NavigationAgentState2d>(id).unwrap());
+            let mut route_changed = false;
+            let step_result: Result<[f32; 2], String> = (|| {
+                let agent = world.get::<NavigationAgent2d>(id).unwrap();
+                let fresh = state.sample.is_none()
+                    || state.request.revision != state.request.sampled_revision
+                    || state
+                        .sample
+                        .as_ref()
+                        .is_some_and(|sample| !sample.settings.enabled && agent.enabled);
+                if fresh {
+                    state.replan_count = 0;
+                    state.blocked_ticks = 0;
+                    if state.route.is_some() {
+                        state.route = None;
+                        route_changed = true;
+                    }
+                    state.waypoint = 0;
+                    state.planned_tick = None;
+                }
+                let mut next = None;
+                if !agent.enabled || agent.destination.is_none() {
+                    state.status = if agent.enabled {
+                        NavigationStatus2d::Idle
+                    } else {
+                        NavigationStatus2d::Disabled
+                    };
+                    state.reason = if agent.enabled {
+                        NavigationReason2d::NoDestination
+                    } else {
+                        NavigationReason2d::Disabled
+                    };
+                    if state.route.is_some() {
+                        state.route = None;
+                        route_changed = true;
+                    }
+                    state.waypoint = 0;
+                    state.blocked_ticks = 0;
+                } else {
+                    let matches = route_matches(&state, agent, prepared);
+                    let due = state.planned_tick.is_none_or(|tick| {
+                        context.tick.saturating_sub(tick) >= u64::from(agent.replan_interval_ticks)
+                    });
+                    let blocked_replan = state.status == NavigationStatus2d::Following
+                        && state.blocked_ticks >= agent.replan_interval_ticks
+                        && due;
+                    if state.status != NavigationStatus2d::Pending
+                        && (fresh || ((!matches || blocked_replan) && due))
+                    {
+                        plan_sync(
+                            &mut state,
+                            agent,
+                            prepared,
+                            follower.start,
+                            context.tick,
+                            fresh,
+                        )?;
+                        route_changed = true;
+                    }
+                    if !route_matches(&state, agent, prepared) {
+                        if !matches!(
+                            state.status,
+                            NavigationStatus2d::Blocked | NavigationStatus2d::Pending
+                        ) {
+                            state.status = NavigationStatus2d::Idle;
+                            state.reason = NavigationReason2d::SourceChanged;
+                        }
+                    } else if state.status == NavigationStatus2d::Following {
+                        next = target(&mut state, follower.start);
+                        if let Some(point) = next
+                            && !prepared.segment_clear(follower.start, point)?
+                        {
+                            next = None;
+                            if due {
+                                plan_sync(
+                                    &mut state,
+                                    agent,
+                                    prepared,
+                                    follower.start,
+                                    context.tick,
+                                    false,
+                                )?;
+                                route_changed = true;
+                            }
+                            if state.status == NavigationStatus2d::Following {
+                                next = target(&mut state, follower.start).filter(|point| {
+                                    prepared
+                                        .segment_clear(follower.start, *point)
+                                        .unwrap_or(false)
+                                });
+                            }
+                        }
+                    }
+                }
+                let desired = velocity(follower.start, next, agent.speed);
+                let crowd = crowd::sample(
+                    world,
+                    id,
+                    follower.start,
+                    follower.profile,
+                    desired,
+                    prepared,
+                    &neighbors,
+                )?;
+                let velocity = if let Some(sample) = &crowd {
+                    crowd::resolve(
+                        follower.start,
+                        follower.profile.radius + follower.profile.skin_width,
+                        desired,
+                        sample,
+                    )?
+                } else {
+                    desired
+                };
+                state.request.sampled_revision = state.request.revision;
+                let requested_translation = crate::top_down::requested_translation(
+                    &follower.controller,
+                    velocity,
+                    context.dt,
+                );
+                write_sample_in_place(
+                    &mut state,
+                    context.tick,
+                    prepared,
+                    agent,
+                    follower.profile,
+                    &follower.controller,
+                    follower.start,
+                    next,
+                    velocity,
+                    crowd,
+                    requested_translation,
+                );
+                Ok(velocity)
+            })();
+            *world.get_mut::<NavigationAgentState2d>(id).unwrap() = state;
+            let velocity = step_result?;
+            crate::submit_top_down_velocity_once(world, id, velocity)?;
+            sync_route_cache_from_state(world, id, route_changed);
+        }
+        return Ok(());
+    }
     let mut admissions_remaining = MAX_NAVIGATION_ADMISSIONS_PER_TICK2D;
     let mut extractions_remaining = shared::MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK2D;
-    let mut ids = world.query_active::<NavigationAgent2d>();
-    budgeted::order_followers(world, &mut ids);
-    shared::order_followers(world, &mut ids);
-    for id in ids {
-        let agent = world.get::<NavigationAgent2d>(&id).unwrap().clone();
-        let (start, profile, controller) = geometry(world, &id, &agent)?;
-        let prepared = cache::observed_preparation(world, &agent, profile)?;
-        let mut state = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
+    let mut active_indices: Vec<usize> = followers
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, f)| f.active.then_some(idx))
+        .collect();
+    if let Some(cursor) = budgeted::admission_cursor(world)
+        .or_else(|| shared::admission_cursor(world))
+        .map(str::to_owned)
+    {
+        let next =
+            active_indices.partition_point(|&idx| followers[idx].id.as_str() <= cursor.as_str());
+        active_indices.rotate_left(next);
+    }
+    for idx in active_indices {
+        let follower = &followers[idx];
+        let prepared = &prepared_list[idx];
+        let id = &follower.id;
+        let agent = world.get::<NavigationAgent2d>(id).unwrap().clone();
+        let mut state = world.get::<NavigationAgentState2d>(id).unwrap().clone();
         validation::state(&state)?;
         let fresh = state.sample.is_none()
             || state.request.revision != state.request.sampled_revision
@@ -222,10 +807,10 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             state.waypoint = 0;
             state.blocked_ticks = 0;
         } else {
-            let planning = if shared::enabled(world) {
-                shared::poll(world, &id, &mut state, &mut extractions_remaining)?
+            let planning = if shared_on {
+                shared::poll(world, id, &mut state, &mut extractions_remaining)?
             } else {
-                budgeted::poll(world, &id, &mut state)?
+                budgeted::poll(world, id, &mut state)?
             };
             if !planning
                 && state.status == NavigationStatus2d::Pending
@@ -234,29 +819,29 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     NavigationReason2d::QueueCapacity | NavigationReason2d::AdmissionBudget
                 )
             {
-                if shared::enabled(world) {
+                if shared_on {
                     shared::submit(
                         world,
-                        &id,
+                        id,
                         &mut state,
                         &agent,
-                        &prepared,
-                        start,
+                        prepared,
+                        follower.start,
                         &mut admissions_remaining,
                     )?;
                 } else {
                     budgeted::submit(
                         world,
-                        &id,
+                        id,
                         &mut state,
                         &agent,
-                        &prepared,
-                        start,
+                        prepared,
+                        follower.start,
                         &mut admissions_remaining,
                     )?;
                 }
             }
-            let matches = route_matches(&state, &agent, &prepared);
+            let matches = route_matches(&state, &agent, prepared);
             let due = state.planned_tick.is_none_or(|tick| {
                 context.tick.saturating_sub(tick) >= u64::from(agent.replan_interval_ticks)
             });
@@ -269,19 +854,19 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             {
                 plan(
                     world,
-                    &id,
+                    id,
                     &mut state,
                     PlanRequest {
                         agent: &agent,
-                        prepared: &prepared,
-                        start,
+                        prepared,
+                        start: follower.start,
                         tick: context.tick,
                         fresh,
                         admissions_remaining: &mut admissions_remaining,
                     },
                 )?;
             }
-            if !route_matches(&state, &agent, &prepared) {
+            if !route_matches(&state, &agent, prepared) {
                 // Old policy is never applied while a direct-edit replan is throttled.
                 if !matches!(
                     state.status,
@@ -291,20 +876,20 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     state.reason = NavigationReason2d::SourceChanged;
                 }
             } else if state.status == NavigationStatus2d::Following {
-                next = target(&mut state, start);
+                next = target(&mut state, follower.start);
                 if let Some(point) = next
-                    && !prepared.segment_clear(start, point)?
+                    && !prepared.segment_clear(follower.start, point)?
                 {
                     next = None;
                     if due {
                         plan(
                             world,
-                            &id,
+                            id,
                             &mut state,
                             PlanRequest {
                                 agent: &agent,
-                                prepared: &prepared,
-                                start,
+                                prepared,
+                                start: follower.start,
                                 tick: context.tick,
                                 fresh: false,
                                 admissions_remaining: &mut admissions_remaining,
@@ -312,140 +897,196 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         )?;
                     }
                     if state.status == NavigationStatus2d::Following {
-                        next = target(&mut state, start)
-                            .filter(|point| prepared.segment_clear(start, *point).unwrap_or(false));
+                        next = target(&mut state, follower.start).filter(|point| {
+                            prepared
+                                .segment_clear(follower.start, *point)
+                                .unwrap_or(false)
+                        });
                     }
                 }
             }
         }
-        let desired = velocity(start, next, agent.speed);
-        let crowd = crowd::sample(world, &id, start, profile, desired, &prepared, &neighbors)?;
+        let desired = velocity(follower.start, next, agent.speed);
+        let crowd = crowd::sample(
+            world,
+            id,
+            follower.start,
+            follower.profile,
+            desired,
+            prepared,
+            &neighbors,
+        )?;
         let velocity = if let Some(sample) = &crowd {
-            crowd::resolve(start, profile.radius + profile.skin_width, desired, sample)?
+            crowd::resolve(
+                follower.start,
+                follower.profile.radius + follower.profile.skin_width,
+                desired,
+                sample,
+            )?
         } else {
             desired
         };
         state.request.sampled_revision = state.request.revision;
-        state.sample = Some(NavigationSample2d {
-            tick: context.tick,
-            request_revision: state.request.revision,
-            source_hash: prepared.source_hash().into(),
-            preparation_hash: prepared.preparation_hash().into(),
-            settings: agent,
-            profile,
-            controller: controller.clone(),
-            start,
-            target: next,
+        let requested_translation =
+            crate::top_down::requested_translation(&follower.controller, velocity, context.dt);
+        write_sample_in_place(
+            &mut state,
+            context.tick,
+            prepared,
+            &agent,
+            follower.profile,
+            &follower.controller,
+            follower.start,
+            next,
             velocity,
             crowd,
-            requested_translation: crate::top_down::requested_translation(
-                &controller,
-                velocity,
-                context.dt,
-            ),
-        });
-        crate::submit_top_down_velocity_once(world, &id, velocity)?;
-        if let Some(route) = &state.route {
-            world
-                .resource_mut::<cache::Navigation2dCache>()
-                .unwrap()
-                .routes
-                .insert(id.clone(), route.clone());
-        } else {
-            world
-                .resource_mut::<cache::Navigation2dCache>()
-                .unwrap()
-                .routes
-                .remove(&id);
-        }
-        world.insert(&id, state)?;
+            requested_translation,
+        );
+        crate::submit_top_down_velocity_once(world, id, velocity)?;
+        validation::state(&state)?;
+        *world.get_mut::<NavigationAgentState2d>(id).unwrap() = state;
+        sync_route_cache_from_state(world, id, true);
     }
     Ok(())
 }
 
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let ids = world.query_active::<NavigationAgent2d>();
-    if world
-        .query::<NavigationAgent2d>()
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        != world
+    {
+        let owners = &world
             .resource::<ownership::Navigation2dOwnership>()
             .unwrap()
-            .owners
-    {
-        return Err("Navigation2D membership changed after follow; release before physics".into());
-    }
-    for id in ids {
-        let agent = world.get::<NavigationAgent2d>(&id).unwrap();
-        let mut state = world
-            .get::<NavigationAgentState2d>(&id)
-            .ok_or("Navigation2D state removed after follow")?
-            .clone();
-        let sample = state
-            .sample
-            .as_ref()
-            .ok_or("Navigation2D submission missing")?;
-        let (_, profile, controller) = geometry(world, &id, agent)?;
-        let prepared = cache::observed_preparation(world, agent, profile)?;
-        let motor = world.get::<TopDownMotor2d>(&id).unwrap();
-        let receipt = motor
-            .receipt
-            .as_ref()
-            .ok_or("Navigation2D movement receipt missing")?;
-        if sample.tick != context.tick
-            || sample.request_revision != state.request.revision
-            || sample.crowd.as_ref().map(|s| &s.policy) != world.get::<NavigationCrowd2d>(&id)
-            || sample.crowd.as_ref().is_some_and(|s| s.owner != id)
-            || sample.settings != *agent
-            || sample.profile != profile
-            || sample.controller != controller
-            || sample.source_hash != prepared.source_hash()
-            || sample.preparation_hash != prepared.preparation_hash()
-            || receipt.tick != sample.tick
-            || receipt.intent_mode != TopDownIntentMode2d::Once
-            || receipt.start_position != sample.start
-            || receipt.requested_translation != sample.requested_translation
-            || motor.desired_velocity != [0.; 2]
-            || motor.intent_mode != TopDownIntentMode2d::Held
-        {
-            return Err("Navigation2D intent/source/authority changed between follow and completed physics receipt".into());
+            .owners;
+        let same = world
+            .iter::<NavigationAgent2d>()
+            .map(|(id, _)| id)
+            .eq(owners.iter().map(String::as_str));
+        if !same {
+            return Err(
+                "Navigation2D membership changed after follow; release before physics".into(),
+            );
         }
-        if matches!(
-            state.status,
-            NavigationStatus2d::Following | NavigationStatus2d::Arrived
-        ) {
-            if receipt.started_overlapping {
-                state.status = NavigationStatus2d::Blocked;
-                state.reason = NavigationReason2d::InitialOverlap;
-            } else if at_final_waypoint(&state)
-                && agent.destination.is_some_and(|goal| {
-                    (Vec2::from_array(goal) - Vec2::from_array(receipt.end_position)).length()
-                        <= agent.arrival_radius
-                })
-            {
-                state.status = NavigationStatus2d::Arrived;
-                state.reason = NavigationReason2d::Arrived;
-                state.blocked_ticks = 0;
-            } else {
-                let no_progress = sample.target.is_none_or(|target| {
-                    let target = Vec2::from_array(target);
-                    (target - Vec2::from_array(receipt.end_position)).length() + 1e-5
-                        >= (target - Vec2::from_array(receipt.start_position)).length()
-                });
-                if no_progress {
-                    state.blocked_ticks = (state.blocked_ticks + 1).min(3600);
+    }
+    let mut updates = COMPLETE_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
+    let result = (|| -> Result<(), String> {
+        let mut count = 0usize;
+        {
+            let mut memo = cache::ObservedPreparationMemo::new();
+            for (id, agent) in world.iter::<NavigationAgent2d>() {
+                if !world.is_entity_active(id) {
+                    continue;
+                }
+                let state = world
+                    .get::<NavigationAgentState2d>(id)
+                    .ok_or("Navigation2D state removed after follow")?;
+                let sample = state
+                    .sample
+                    .as_ref()
+                    .ok_or("Navigation2D submission missing")?;
+                let (_, profile, controller) = geometry_ref(world, id, agent)?;
+                let prepared = memo.get(world, agent, profile)?;
+                let motor = world.get::<TopDownMotor2d>(id).unwrap();
+                let receipt = motor
+                    .receipt
+                    .as_ref()
+                    .ok_or("Navigation2D movement receipt missing")?;
+                if sample.tick != context.tick
+                    || sample.request_revision != state.request.revision
+                    || sample.crowd.as_ref().map(|s| &s.policy)
+                        != world.get::<NavigationCrowd2d>(id)
+                    || sample.crowd.as_ref().is_some_and(|s| s.owner != id)
+                    || sample.settings != *agent
+                    || sample.profile != profile
+                    || sample.controller != *controller
+                    || sample.source_hash != prepared.source_hash()
+                    || sample.preparation_hash != prepared.preparation_hash()
+                    || receipt.tick != sample.tick
+                    || receipt.intent_mode != TopDownIntentMode2d::Once
+                    || receipt.start_position != sample.start
+                    || receipt.requested_translation != sample.requested_translation
+                    || motor.desired_velocity != [0.; 2]
+                    || motor.intent_mode != TopDownIntentMode2d::Held
+                {
+                    return Err("Navigation2D intent/source/authority changed between follow and completed physics receipt".into());
+                }
+                crate::top_down::validate_receipt(receipt)?;
+                let mut status = state.status;
+                let mut reason = state.reason;
+                let mut blocked_ticks = state.blocked_ticks;
+                if matches!(
+                    status,
+                    NavigationStatus2d::Following | NavigationStatus2d::Arrived
+                ) {
+                    if receipt.started_overlapping {
+                        status = NavigationStatus2d::Blocked;
+                        reason = NavigationReason2d::InitialOverlap;
+                    } else if at_final_waypoint(state)
+                        && agent.destination.is_some_and(|goal| {
+                            (Vec2::from_array(goal) - Vec2::from_array(receipt.end_position))
+                                .length()
+                                <= agent.arrival_radius
+                        })
+                    {
+                        status = NavigationStatus2d::Arrived;
+                        reason = NavigationReason2d::Arrived;
+                        blocked_ticks = 0;
+                    } else {
+                        let no_progress = sample.target.is_none_or(|target| {
+                            let target = Vec2::from_array(target);
+                            (target - Vec2::from_array(receipt.end_position)).length() + 1e-5
+                                >= (target - Vec2::from_array(receipt.start_position)).length()
+                        });
+                        if no_progress {
+                            blocked_ticks = (blocked_ticks + 1).min(3600);
+                        } else {
+                            blocked_ticks = 0;
+                        }
+                        if blocked_ticks >= agent.blocked_timeout_ticks {
+                            status = NavigationStatus2d::Blocked;
+                            reason = NavigationReason2d::CollisionTimeout;
+                        }
+                    }
+                }
+                if count < updates.len() {
+                    let slot = &mut updates[count];
+                    slot.id.clear();
+                    slot.id.push_str(id);
+                    slot.status = status;
+                    slot.reason = reason;
+                    slot.blocked_ticks = blocked_ticks;
+                    crate::top_down::copy_receipt_into(&mut slot.receipt, receipt);
                 } else {
-                    state.blocked_ticks = 0;
+                    updates.push(CompleteUpdate {
+                        id: id.to_owned(),
+                        status,
+                        reason,
+                        blocked_ticks,
+                        receipt: receipt.clone(),
+                    });
                 }
-                if state.blocked_ticks >= agent.blocked_timeout_ticks {
-                    state.status = NavigationStatus2d::Blocked;
-                    state.reason = NavigationReason2d::CollisionTimeout;
-                }
+                count += 1;
             }
         }
-        state.last_motion = Some(receipt.clone());
-        world.insert(&id, state)?;
-    }
-    Ok(())
+        for update in &updates[..count] {
+            let state = world.get_mut::<NavigationAgentState2d>(&update.id).unwrap();
+            state.status = update.status;
+            state.reason = update.reason;
+            state.blocked_ticks = update.blocked_ticks;
+            if let Some(existing) = state.last_motion.as_mut() {
+                crate::top_down::copy_receipt_into(existing, &update.receipt);
+            } else {
+                state.last_motion = Some(update.receipt.clone());
+            }
+        }
+        Ok(())
+    })();
+    COMPLETE_SCRATCH.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = updates;
+        }
+    });
+    result
 }

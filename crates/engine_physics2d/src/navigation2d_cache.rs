@@ -8,6 +8,7 @@ use engine_features::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -41,20 +42,24 @@ pub(super) struct Navigation2dCache {
 // length-prefixed grid avoid temporary JSON trees without retaining exclusions
 // again in the key. Signed zero must share an entry, as in canonical_hash.
 type PreparationKey = [u8; 32];
+#[inline]
+fn profile_bits(profile: NavigationProfile2d) -> (u32, u32) {
+    let norm = |value: f32| if value == 0. { 0 } else { value.to_bits() };
+    (norm(profile.radius), norm(profile.skin_width))
+}
 fn key(
     agent: &NavigationAgent2d,
     profile: &NavigationProfile2d,
     exclusions: &BTreeSet<engine_features::GridCell>,
 ) -> Result<PreparationKey, String> {
     engine_features::validate_navigation_profile2d(profile)?;
-    let NavigationProfile2d { radius, skin_width } = *profile;
+    let (radius_bits, skin_bits) = profile_bits(*profile);
     let mut hash = Sha256::new();
     hash.update(b"navigation2d-cache-key-v1");
     hash.update((agent.grid.len() as u64).to_be_bytes());
     hash.update(agent.grid.as_bytes());
-    for value in [radius, skin_width] {
-        hash.update(if value == 0. { 0 } else { value.to_bits() }.to_be_bytes());
-    }
+    hash.update(radius_bits.to_be_bytes());
+    hash.update(skin_bits.to_be_bytes());
     hash.update((exclusions.len() as u64).to_be_bytes());
     for [x, y] in exclusions {
         hash.update(x.to_be_bytes());
@@ -83,7 +88,7 @@ pub(super) fn observed_preparation(
     profile: NavigationProfile2d,
 ) -> Result<Arc<PreparedNavigation2d>, String> {
     let (map, frame) = source(world, agent)?;
-    let exclusions = super::dynamic::exclusions(world, agent)?;
+    let exclusions = super::dynamic::exclusions_cow(world, agent);
     let cached = world.resource::<Navigation2dCache>();
     if let Some(cache) = cached
         && let Some(observed) = cache.sources.get(&agent.grid)
@@ -101,81 +106,241 @@ pub(super) fn observed_preparation(
         &exclusions,
     )?))
 }
+
+struct MemoEntry<'a> {
+    grid: &'a str,
+    radius_bits: u32,
+    skin_bits: u32,
+    exclusions: &'a BTreeSet<engine_features::GridCell>,
+    prepared: Arc<PreparedNavigation2d>,
+}
+
+struct UniqueKeyEntry<'a> {
+    grid: &'a str,
+    radius_bits: u32,
+    skin_bits: u32,
+    exclusions: Cow<'a, BTreeSet<engine_features::GridCell>>,
+    key: PreparationKey,
+    profile: NavigationProfile2d,
+}
+
+/// Short-lived deduplication helper for read-only multi-follower passes where
+/// grids, carving, and agent policies do not change during the pass.
+pub(super) struct ObservedPreparationMemo<'a> {
+    entries: Vec<MemoEntry<'a>>,
+}
+impl<'a> ObservedPreparationMemo<'a> {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+    pub(super) fn get(
+        &mut self,
+        world: &'a EngineWorld,
+        agent: &'a NavigationAgent2d,
+        profile: NavigationProfile2d,
+    ) -> Result<Arc<PreparedNavigation2d>, String> {
+        let (r_bits, s_bits) = profile_bits(profile);
+        if let Some(entry) = self.entries.iter().find(|entry| {
+            entry.grid == agent.grid.as_str()
+                && entry.radius_bits == r_bits
+                && entry.skin_bits == s_bits
+                && *entry.exclusions == agent.excluded_cells
+        }) {
+            return Ok(Arc::clone(&entry.prepared));
+        }
+        let prepared = observed_preparation(world, agent, profile)?;
+        self.entries.push(MemoEntry {
+            grid: agent.grid.as_str(),
+            radius_bits: r_bits,
+            skin_bits: s_bits,
+            exclusions: &agent.excluded_cells,
+            prepared: Arc::clone(&prepared),
+        });
+        Ok(prepared)
+    }
+}
+
 /// Refresh each distinct grid once, then prune to the currently admitted followers.
 /// At most 64 profile tables and 16 sources (16,384 total cells) are ever retained.
-pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
-    let ids = world.query::<NavigationAgent2d>();
-    let mut agents = Vec::with_capacity(ids.len());
-    let mut grids = BTreeSet::new();
-    let mut keys = BTreeSet::new();
-    for id in &ids {
-        let agent = world.get::<NavigationAgent2d>(id).unwrap().clone();
-        let (_, profile, _) = super::runtime::geometry(world, id, &agent)?;
-        grids.insert(agent.grid.clone());
-        let exclusions = super::dynamic::exclusions(world, &agent)?;
-        let key = key(&agent, &profile, &exclusions)?;
-        keys.insert(key);
-        agents.push((key, agent, profile, exclusions));
+/// Writes each follower's `Arc<PreparedNavigation2d>` into `out` in the same order.
+pub(super) fn refresh_with_followers_into(
+    world: &mut EngineWorld,
+    followers: &[super::runtime::FollowerSnapshot],
+    out: &mut Vec<Arc<PreparedNavigation2d>>,
+) -> Result<(), String> {
+    out.clear();
+    if followers.len() > super::MAX_NAVIGATION_AGENTS2D {
+        return Err("Navigation2D cache capacity exceeded".into());
     }
-    if grids.len() > engine_features::MAX_NAVIGATION_GRIDS2D
-        || ids.len() > super::MAX_NAVIGATION_AGENTS2D
-    {
+    if followers.is_empty() {
+        let needs_clear = {
+            let cache = world.resource::<Navigation2dCache>().unwrap();
+            !cache.sources.is_empty() || !cache.prepared.is_empty() || !cache.routes.is_empty()
+        };
+        if needs_clear {
+            let cache = world.resource_mut::<Navigation2dCache>().unwrap();
+            cache.sources.clear();
+            cache.prepared.clear();
+            cache.routes.clear();
+        }
+        return Ok(());
+    }
+    let mut grids: Vec<&str> = Vec::new();
+    let mut unique_keys: Vec<UniqueKeyEntry<'_>> = Vec::new();
+    let mut follower_key_indices = [0u8; super::MAX_NAVIGATION_AGENTS2D];
+    for (follower_idx, follower) in followers.iter().enumerate() {
+        let agent = world.get::<NavigationAgent2d>(&follower.id).unwrap();
+        let grid = agent.grid.as_str();
+        if !grids.contains(&grid) {
+            grids.push(grid);
+        }
+        let (r_bits, s_bits) = profile_bits(follower.profile);
+        let exclusions = super::dynamic::exclusions_cow(world, agent);
+        if let Some(pos) = unique_keys.iter().position(|entry| {
+            entry.grid == grid
+                && entry.radius_bits == r_bits
+                && entry.skin_bits == s_bits
+                && *entry.exclusions == *exclusions
+        }) {
+            follower_key_indices[follower_idx] = pos as u8;
+        } else {
+            let prep_key = key(agent, &follower.profile, &exclusions)?;
+            follower_key_indices[follower_idx] = unique_keys.len() as u8;
+            unique_keys.push(UniqueKeyEntry {
+                grid,
+                radius_bits: r_bits,
+                skin_bits: s_bits,
+                exclusions,
+                key: prep_key,
+                profile: follower.profile,
+            });
+        }
+    }
+    if grids.len() > engine_features::MAX_NAVIGATION_GRIDS2D {
         return Err("Navigation2D cache capacity exceeded".into());
     }
     let mut changed = Vec::new();
-    let mut total_cells = 0;
-    for grid in &grids {
-        let map = world
-            .get::<GridMap>(grid)
-            .ok_or("Navigation2D grid missing")?;
-        let frame = world
-            .get::<NavigationGrid2d>(grid)
-            .ok_or("Navigation2D frame missing")?;
-        total_cells += map.costs.len();
-        if world
-            .resource::<Navigation2dCache>()
-            .unwrap()
-            .sources
-            .get(grid)
-            .is_none_or(|old| old.map != *map || old.frame != *frame)
-        {
-            changed.push((
-                grid.clone(),
-                Source {
-                    map: map.clone(),
-                    frame: *frame,
-                    hash: navigation_grid2d_source_hash(map, frame)?,
-                },
-            ));
+    let mut total_cells = 0usize;
+    {
+        let cache = world.resource::<Navigation2dCache>().unwrap();
+        for &grid in &grids {
+            let map = world
+                .get::<GridMap>(grid)
+                .ok_or("Navigation2D grid missing")?;
+            let frame = world
+                .get::<NavigationGrid2d>(grid)
+                .ok_or("Navigation2D frame missing")?;
+            total_cells += map.costs.len();
+            if cache
+                .sources
+                .get(grid)
+                .is_none_or(|old| old.map != *map || old.frame != *frame)
+            {
+                changed.push((
+                    grid.to_owned(),
+                    Source {
+                        map: map.clone(),
+                        frame: *frame,
+                        hash: navigation_grid2d_source_hash(map, frame)?,
+                    },
+                ));
+            }
         }
     }
     if total_cells > engine_features::MAX_NAVIGATION_CELLS2D {
         return Err("Navigation2D source cell budget exceeded".into());
     }
+    // Fast path: if no grid source changed and cache membership already matches,
+    // borrow preparations directly without dirtying Navigation2dCache or pruning.
+    let cache_steady = if changed.is_empty() {
+        let cache = world.resource::<Navigation2dCache>().unwrap();
+        cache.sources.len() == grids.len()
+            && cache.prepared.len() == unique_keys.len()
+            && unique_keys.iter().all(|entry| {
+                cache
+                    .prepared
+                    .get(&entry.key)
+                    .is_some_and(|cached| cached.grid == entry.grid)
+            })
+            && cache.routes.keys().all(|id| {
+                followers
+                    .binary_search_by(|f| f.id.as_str().cmp(id.as_str()))
+                    .is_ok()
+            })
+    } else {
+        false
+    };
+    if cache_steady {
+        let cache = world.resource::<Navigation2dCache>().unwrap();
+        out.reserve(followers.len());
+        for &idx in &follower_key_indices[..followers.len()] {
+            let k = &unique_keys[usize::from(idx)].key;
+            out.push(Arc::clone(&cache.prepared[k].value));
+        }
+        return Ok(());
+    }
+    let owned_grids: Vec<String> = grids.into_iter().map(str::to_owned).collect();
+    let owned_keys: Vec<(
+        String,
+        BTreeSet<engine_features::GridCell>,
+        PreparationKey,
+        NavigationProfile2d,
+    )> = unique_keys
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.grid.to_owned(),
+                entry.exclusions.into_owned(),
+                entry.key,
+                entry.profile,
+            )
+        })
+        .collect();
     let cache = world.resource_mut::<Navigation2dCache>().unwrap();
-    cache.sources.retain(|id, _| grids.contains(id));
     cache
-        .prepared
-        .retain(|key, entry| keys.contains(key) && grids.contains(&entry.grid));
-    cache.routes.retain(|id, _| ids.binary_search(id).is_ok());
+        .sources
+        .retain(|id, _| owned_grids.iter().any(|g| g == id));
+    cache.prepared.retain(|k, entry| {
+        owned_keys.iter().any(|(_, _, uk, _)| uk == k)
+            && owned_grids.iter().any(|g| g == &entry.grid)
+    });
+    cache.routes.retain(|id, _| {
+        followers
+            .binary_search_by(|f| f.id.as_str().cmp(id.as_str()))
+            .is_ok()
+    });
     for (grid, source) in changed {
         cache.prepared.retain(|_, entry| entry.grid != grid);
         cache.sources.insert(grid, source);
     }
-    for (key, agent, profile, exclusions) in agents {
-        if !cache.prepared.contains_key(&key) {
-            let source = &cache.sources[&agent.grid];
-            let prepared =
-                prepare_navigation_grid2d(&source.map, &source.frame, &profile, &exclusions)?;
+    let mut unique_prepared = Vec::with_capacity(owned_keys.len());
+    for (grid, exclusions, k, profile) in owned_keys {
+        if let Some(entry) = cache.prepared.get(&k) {
+            unique_prepared.push(Arc::clone(&entry.value));
+        } else {
+            let source = &cache.sources[&grid];
+            let prepared = Arc::new(prepare_navigation_grid2d(
+                &source.map,
+                &source.frame,
+                &profile,
+                &exclusions,
+            )?);
             cache.prepared.insert(
-                key,
+                k,
                 Prepared {
-                    grid: agent.grid,
+                    grid,
                     source_hash: source.hash.clone(),
-                    value: Arc::new(prepared),
+                    value: Arc::clone(&prepared),
                 },
             );
+            unique_prepared.push(prepared);
         }
+    }
+    out.reserve(followers.len());
+    for &idx in &follower_key_indices[..followers.len()] {
+        out.push(Arc::clone(&unique_prepared[usize::from(idx)]));
     }
     Ok(())
 }

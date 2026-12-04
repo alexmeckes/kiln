@@ -56,8 +56,95 @@ pub fn release_navigation2d(world: &mut EngineWorld, id: &str) -> Result<(), Str
 }
 /// Called before follower and reconciliation physics. Startup reconstructs a fresh
 /// scene-scoped ledger; persistent components retain their continuous-clock state.
-fn synchronize(world: &mut EngineWorld, startup: bool) -> Result<(), String> {
-    let ids: BTreeSet<_> = world.query::<NavigationAgent2d>().into_iter().collect();
+pub(super) fn synchronize_into(
+    world: &mut EngineWorld,
+    startup: bool,
+    followers: &mut Vec<runtime::FollowerSnapshot>,
+) -> Result<usize, String> {
+    let membership_same = {
+        let owners = &world.resource::<Navigation2dOwnership>().unwrap().owners;
+        let mut count = 0usize;
+        let mut same = true;
+        let mut owners_iter = owners.iter();
+        for (id, _) in world.iter::<NavigationAgent2d>() {
+            count += 1;
+            if owners_iter.next().map(String::as_str) != Some(id) {
+                same = false;
+            }
+        }
+        if owners_iter.next().is_some() {
+            same = false;
+        }
+        if count > MAX_NAVIGATION_AGENTS2D {
+            return Err("Navigation2D follower capacity exceeded".into());
+        }
+        same
+    };
+    let mut push_follower = |count: &mut usize,
+                             id: &str,
+                             active: bool,
+                             start: [f32; 2],
+                             profile: NavigationProfile2d,
+                             controller: TopDownController2d| {
+        if *count < followers.len() {
+            let slot = &mut followers[*count];
+            slot.id.clear();
+            slot.id.push_str(id);
+            slot.active = active;
+            slot.start = start;
+            slot.profile = profile;
+            slot.controller = controller;
+        } else {
+            followers.push(runtime::FollowerSnapshot {
+                id: id.to_owned(),
+                active,
+                start,
+                profile,
+                controller,
+            });
+        }
+        *count += 1;
+    };
+    if membership_same {
+        let mut missing_states: Vec<String> = Vec::new();
+        let mut count = 0usize;
+        for (id, agent) in world.iter::<NavigationAgent2d>() {
+            let (start, profile, controller) = runtime::geometry_ref(world, id, agent)?;
+            if world.get::<NavigationAgentState2d>(id).is_none() {
+                if !startup
+                    && !budgeted::owner_replaced(world, id)
+                    && !shared::owner_replaced(world, id)
+                {
+                    return Err(
+                        "Navigation2D runtime state was removed without releasing ownership".into(),
+                    );
+                }
+                missing_states.push(id.to_owned());
+            }
+            push_follower(
+                &mut count,
+                id,
+                world.is_entity_active(id),
+                start,
+                profile,
+                controller.clone(),
+            );
+        }
+        for id in missing_states {
+            world.insert(
+                &id,
+                NavigationAgentState2d {
+                    admitted_tick: world.tick(),
+                    ..Default::default()
+                },
+            )?;
+        }
+        return Ok(count);
+    }
+    let ids: BTreeSet<_> = world
+        .iter::<NavigationAgent2d>()
+        .map(|(id, _)| id.to_owned())
+        .collect();
     if ids.len() > MAX_NAVIGATION_AGENTS2D {
         return Err("Navigation2D follower capacity exceeded".into());
     }
@@ -72,9 +159,13 @@ fn synchronize(world: &mut EngineWorld, startup: bool) -> Result<(), String> {
             world.remove_component::<NavigationAgentState2d>(id)?;
         }
     }
+    let mut count = 0usize;
     for id in &ids {
-        let agent = world.get::<NavigationAgent2d>(id).unwrap();
-        runtime::geometry(world, id, agent)?;
+        let (start, profile, controller) = {
+            let agent = world.get::<NavigationAgent2d>(id).unwrap();
+            let (start, profile, controller) = runtime::geometry_ref(world, id, agent)?;
+            (start, profile, controller.clone())
+        };
         if world.get::<NavigationAgentState2d>(id).is_none() {
             if old.contains(id)
                 && !startup
@@ -96,39 +187,57 @@ fn synchronize(world: &mut EngineWorld, startup: bool) -> Result<(), String> {
         if !old.contains(id) {
             stop(world, id)?;
         }
+        push_follower(
+            &mut count,
+            id,
+            world.is_entity_active(id),
+            start,
+            profile,
+            controller,
+        );
     }
     world
         .resource_mut::<Navigation2dOwnership>()
         .unwrap()
         .owners = ids;
-    Ok(())
+    Ok(count)
 }
-pub(super) fn before_follow(world: &mut EngineWorld) -> Result<(), String> {
-    synchronize(world, false)
+pub(super) fn before_follow_into(
+    world: &mut EngineWorld,
+    followers: &mut Vec<runtime::FollowerSnapshot>,
+) -> Result<usize, String> {
+    synchronize_into(world, false, followers)
 }
 pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    synchronize(world, true)?;
-    cache::refresh(world)?;
-    invalidate_changed_routes(world)?;
+    let mut followers = Vec::new();
+    let count = synchronize_into(world, true, &mut followers)?;
+    let mut prepared = Vec::new();
+    cache::refresh_with_followers_into(world, &followers[..count], &mut prepared)?;
+    invalidate_changed_routes_with_followers(world, &followers[..count], &prepared)?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)
 }
 pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    synchronize(world, false)?;
-    cache::refresh(world)?;
-    invalidate_changed_routes(world)?;
+    let mut followers = Vec::new();
+    let count = synchronize_into(world, false, &mut followers)?;
+    let mut prepared = Vec::new();
+    cache::refresh_with_followers_into(world, &followers[..count], &mut prepared)?;
+    invalidate_changed_routes_with_followers(world, &followers[..count], &prepared)?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)
 }
-pub(super) fn invalidate_changed_routes(world: &mut EngineWorld) -> Result<(), String> {
-    for id in world.query::<NavigationAgent2d>() {
-        let agent = world.get::<NavigationAgent2d>(&id).unwrap();
-        let (position, profile, _) = runtime::geometry(world, &id, agent)?;
-        let prepared = cache::observed_preparation(world, agent, profile)?;
-        let state = world.get::<NavigationAgentState2d>(&id).unwrap();
+pub(super) fn invalidate_changed_routes_with_followers(
+    world: &mut EngineWorld,
+    followers: &[runtime::FollowerSnapshot],
+    prepared_list: &[std::sync::Arc<engine_features::PreparedNavigation2d>],
+) -> Result<(), String> {
+    let mut to_invalidate: Vec<usize> = Vec::new();
+    for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
+        let agent = world.get::<NavigationAgent2d>(&follower.id).unwrap();
+        let state = world.get::<NavigationAgentState2d>(&follower.id).unwrap();
         let moved_after_arrival = state.status == NavigationStatus2d::Arrived
             && agent.destination.is_some_and(|goal| {
-                (glam::Vec2::from_array(goal) - glam::Vec2::from_array(position)).length()
+                (glam::Vec2::from_array(goal) - glam::Vec2::from_array(follower.start)).length()
                     > agent.arrival_radius
             });
         if moved_after_arrival
@@ -137,21 +246,27 @@ pub(super) fn invalidate_changed_routes(world: &mut EngineWorld) -> Result<(), S
                     || route.preparation_hash != prepared.preparation_hash()
             })
         {
-            let mut state = state.clone();
+            to_invalidate.push(idx);
+        }
+    }
+    for idx in to_invalidate {
+        let id = &followers[idx].id;
+        {
+            let state = world.get_mut::<NavigationAgentState2d>(id).unwrap();
             state.route = None;
             state.waypoint = 0;
             state.status = NavigationStatus2d::Idle;
             state.reason = NavigationReason2d::SourceChanged;
             // The previous completed sample remains historical. Invalidation does
             // not sample a request, move time forward, or certify a new outcome.
-            world.insert(&id, state)?;
-            stop(world, &id)?;
-            world
-                .resource_mut::<cache::Navigation2dCache>()
-                .unwrap()
-                .routes
-                .remove(&id);
+            validation::state(state)?;
         }
+        stop(world, id)?;
+        world
+            .resource_mut::<cache::Navigation2dCache>()
+            .unwrap()
+            .routes
+            .remove(id);
     }
     Ok(())
 }

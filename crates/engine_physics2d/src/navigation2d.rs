@@ -366,7 +366,7 @@ pub fn inspect_navigation2d_request(
     let state = world
         .get::<NavigationAgentState2d>(id)
         .ok_or("Navigation2D state missing")?;
-    let (_, profile, controller) = runtime::geometry(world, id, agent)?;
+    let (_, profile, controller) = runtime::geometry_ref(world, id, agent)?;
     let prepared = cache::observed_preparation(world, agent, profile)?;
     let pending = state.status == NavigationStatus2d::Pending
         || state.reason == NavigationReason2d::SourceChanged
@@ -375,7 +375,7 @@ pub fn inspect_navigation2d_request(
             sample.crowd.as_ref().map(|s| &s.policy) != world.get::<NavigationCrowd2d>(id)
                 || sample.settings != *agent
                 || sample.profile != profile
-                || sample.controller != controller
+                || sample.controller != *controller
                 || sample.source_hash != prepared.source_hash()
                 || sample.preparation_hash != prepared.preparation_hash()
                 || state

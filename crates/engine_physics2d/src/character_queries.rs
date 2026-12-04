@@ -224,6 +224,9 @@ impl QueryScene {
 
     /// Include scratch tile-run handles, which differ from the persistent map collider.
     pub fn exception_handles(&self, physics: &PhysicsState, id: &str) -> BTreeSet<(u32, u32)> {
+        if physics.collision_exceptions.is_empty() {
+            return BTreeSet::new();
+        }
         self.surfaces
             .iter()
             .filter(|s| crate::collision_exceptions::excludes(physics, id, &s.entity))
@@ -238,11 +241,16 @@ impl QueryScene {
         config: &CharacterController2d,
         motor: &CharacterMotor2d,
     ) -> BTreeSet<(u32, u32)> {
-        let bottom = shape.compute_aabb(start).mins.y;
+        let mut bottom: Option<f32> = None;
         self.surfaces
             .iter()
             .filter_map(|surface| {
-                let top = self.colliders[surface.handle].compute_aabb().maxs.y;
+                if motor.blocked_platform.as_ref() == Some(&surface.entity) {
+                    return Some(surface.handle.into_raw_parts());
+                }
+                if !surface.one_way {
+                    return None;
+                }
                 let ignored = match surface.cell {
                     Some(cell) => motor
                         .ignored_tile
@@ -250,12 +258,12 @@ impl QueryScene {
                         .is_some_and(|tile| tile.entity == surface.entity && tile.cell == cell),
                     None => motor.ignored_platform.as_ref() == Some(&surface.entity),
                 };
-                (motor.blocked_platform.as_ref() == Some(&surface.entity)
-                    || (surface.one_way
-                        && (ignored
-                            || motor.vertical_velocity > 0.
-                            || bottom < top - config.skin_width * 0.25)))
-                    .then(|| surface.handle.into_raw_parts())
+                if ignored || motor.vertical_velocity > 0. {
+                    return Some(surface.handle.into_raw_parts());
+                }
+                let bottom = *bottom.get_or_insert_with(|| shape.compute_aabb(start).mins.y);
+                let top = self.colliders[surface.handle].compute_aabb().maxs.y;
+                (bottom < top - config.skin_width * 0.25).then(|| surface.handle.into_raw_parts())
             })
             .collect()
     }

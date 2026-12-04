@@ -422,10 +422,7 @@ impl RuntimeJob for NavigationDestinationFieldJob2d {
     type Progress = NavigationDestinationFieldJobProgress2d;
     type Output = NavigationDestinationField2d;
     fn reserved_bytes(input: &Self::Input) -> Result<usize, String> {
-        let input_bytes =
-            serde_json::to_vec(&serde_json::to_value(input).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
-                .len();
+        let input_bytes = crate::json_byte_len(input)?;
         let packed = |bytes: usize| bytes.div_ceil(3) * 4;
         // Active: distances + heap + positions. Terminal: distances in both
         // progress and output. Allow metadata without enlarging the 512KiB cap.

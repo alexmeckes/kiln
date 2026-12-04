@@ -73,7 +73,7 @@ fn scene_matrix(scene: &engine_model::Scene, id: &str) -> Result<glam::Mat4, Str
         }
         let entity = scene.entities.get(id).ok_or("Missing obstacle ancestor")?;
         if let Some(t) = entity.components.get("engine.transform3d@1") {
-            let t: Transform = serde_json::from_value(t.clone()).map_err(|e| e.to_string())?;
+            let t = Transform::deserialize(t).map_err(|e| e.to_string())?;
             chain.push(glam::Mat4::from_scale_rotation_translation(
                 glam::Vec3::from_array(t.scale),
                 glam::Quat::from_array(t.rotation),
@@ -153,8 +153,7 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
                 if let Some(v) = e.components.get(NAVIGATION_OBSTACLE2D) {
                     count += 1;
                     let result: Result<(), String> = (|| {
-                        let s: NavigationObstacle2d =
-                            serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                        let s = NavigationObstacle2d::deserialize(v).map_err(|e| e.to_string())?;
                         source(&s)?;
                         bounds(scene_matrix(scene, id)?, s.half_extents)?;
                         let grid = scene.entities.get(&s.grid).ok_or("Missing obstacle grid")?;
@@ -211,61 +210,87 @@ pub(super) fn install(b: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn sample(w: &mut EngineWorld, tick: u64) -> Result<(), String> {
-    let ids = w.query::<NavigationObstacle2d>();
-    if ids.len() > 128 {
-        return Err("Too many navigation obstacles".into());
+    if tick > MAX_TICK {
+        return Err("Navigation carving sample capacity/clock invalid".into());
+    }
+    if w.iter::<NavigationObstacle2d>().next().is_none() {
+        let carving = w
+            .resource_mut::<NavigationCarving2d>()
+            .ok_or("Missing carving resource")?;
+        carving.tick = Some(tick);
+        if !carving.grids.is_empty() {
+            carving.grids.clear();
+        }
+        return Ok(());
     }
     let mut s = NavigationCarving2d {
         tick: Some(tick),
         ..Default::default()
     };
-    for id in ids {
-        let policy = w.get::<NavigationObstacle2d>(&id).unwrap();
+    let mut count = 0usize;
+    for (id, policy) in w.iter::<NavigationObstacle2d>() {
+        count += 1;
+        if count > 128 {
+            return Err("Too many navigation obstacles".into());
+        }
         source(policy)?;
         if !policy.enabled {
             continue;
         }
-        let map = w
-            .get::<GridMap>(&policy.grid)
-            .ok_or("Obstacle grid missing")?;
-        let frame = w
-            .get::<NavigationGrid2d>(&policy.grid)
-            .ok_or("Obstacle frame missing")?;
-        let g = s
-            .grids
-            .entry(policy.grid.clone())
-            .or_insert(NavigationCarvedGrid2d {
-                map: map.clone(),
-                frame: *frame,
-                source_hash: navigation_grid2d_source_hash(map, frame)?,
-                obstacles: vec![],
-                excluded_cells: BTreeSet::new(),
-            });
+        if !s.grids.contains_key(&policy.grid) {
+            if s.grids.len() >= 16 {
+                return Err("Navigation carving sample capacity/clock invalid".into());
+            }
+            let map = w
+                .get::<GridMap>(&policy.grid)
+                .ok_or("Obstacle grid missing")?;
+            let frame = w
+                .get::<NavigationGrid2d>(&policy.grid)
+                .ok_or("Obstacle frame missing")?;
+            s.grids.insert(
+                policy.grid.clone(),
+                NavigationCarvedGrid2d {
+                    map: map.clone(),
+                    frame: *frame,
+                    source_hash: navigation_grid2d_source_hash(map, frame)?,
+                    obstacles: Vec::new(),
+                    excluded_cells: BTreeSet::new(),
+                },
+            );
+        }
+        let g = s.grids.get_mut(&policy.grid).unwrap();
         g.obstacles.push(NavigationObstacleSample2d {
-            entity: id.clone(),
-            bounds: bounds(w.world_matrix(&id)?, policy.half_extents)?,
+            entity: id.to_owned(),
+            bounds: bounds(w.world_matrix(id)?, policy.half_extents)?,
         });
+    }
+    if s.grids.values().map(|g| g.map.costs.len()).sum::<usize>() > 16384 {
+        return Err("Navigation carving sample capacity/clock invalid".into());
     }
     for g in s.grids.values_mut() {
         g.excluded_cells = cells(g)?;
     }
-    validate(&s)?;
     *w.resource_mut::<NavigationCarving2d>()
         .ok_or("Missing carving resource")? = s;
     Ok(())
 }
-pub(super) fn exclusions(
-    w: &EngineWorld,
-    a: &NavigationAgent2d,
-) -> Result<BTreeSet<GridCell>, String> {
-    let mut excluded = a.excluded_cells.clone();
+pub(super) fn exclusions_cow<'a>(
+    w: &'a EngineWorld,
+    a: &'a NavigationAgent2d,
+) -> std::borrow::Cow<'a, BTreeSet<GridCell>> {
     if let Some(g) = w
         .resource::<NavigationCarving2d>()
         .and_then(|s| s.grids.get(&a.grid))
+        && !g.excluded_cells.is_empty()
         && w.get::<GridMap>(&a.grid) == Some(&g.map)
         && w.get::<NavigationGrid2d>(&a.grid) == Some(&g.frame)
     {
+        if a.excluded_cells.is_empty() {
+            return std::borrow::Cow::Borrowed(&g.excluded_cells);
+        }
+        let mut excluded = a.excluded_cells.clone();
         excluded.extend(&g.excluded_cells);
+        return std::borrow::Cow::Owned(excluded);
     }
-    Ok(excluded)
+    std::borrow::Cow::Borrowed(&a.excluded_cells)
 }

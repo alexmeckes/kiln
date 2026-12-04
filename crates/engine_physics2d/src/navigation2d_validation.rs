@@ -5,21 +5,33 @@ use crate::{TopDownIntentMode2d, TopDownMotor2d};
 use engine_features::{GridMap, NavigationGrid2d, NavigationRouteStatus2d};
 use engine_model::{Diagnostic, Scene};
 
-pub(super) fn canonical_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b == b'-'
-            } else {
-                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-            }
-        })
+#[inline]
+fn is_lower_hex(b: u8) -> bool {
+    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
 }
+
+#[inline]
+pub(super) fn canonical_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
+    {
+        return false;
+    }
+    bytes[..8].iter().all(|&b| is_lower_hex(b))
+        && bytes[9..13].iter().all(|&b| is_lower_hex(b))
+        && bytes[14..18].iter().all(|&b| is_lower_hex(b))
+        && bytes[19..23].iter().all(|&b| is_lower_hex(b))
+        && bytes[24..].iter().all(|&b| is_lower_hex(b))
+}
+
+#[inline]
 fn hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    let bytes = value.as_bytes();
+    bytes.len() == 64 && bytes.iter().all(|&b| is_lower_hex(b))
 }
 fn point(value: [f32; 2]) -> bool {
     value.iter().all(|v| v.is_finite() && v.abs() <= 100000.)
@@ -169,10 +181,7 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
         }
     }
     if let Some(receipt) = &value.last_motion {
-        crate::top_down::validate_motor(&TopDownMotor2d {
-            receipt: Some(receipt.clone()),
-            ..Default::default()
-        })?;
+        crate::top_down::validate_receipt(receipt)?;
     }
     Ok(())
 }
@@ -193,10 +202,13 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             continue;
         };
         let grid = scene.entities.get(&agent.grid);
-        let map = maps.entry(agent.grid.clone()).or_insert_with(|| {
-            grid.and_then(|e| e.components.get(engine_features::GRID_MAP))
-                .and_then(|v| GridMap::deserialize(v).ok())
-        });
+        if !maps.contains_key(&agent.grid) {
+            let decoded = grid
+                .and_then(|e| e.components.get(engine_features::GRID_MAP))
+                .and_then(|v| GridMap::deserialize(v).ok());
+            maps.insert(agent.grid.clone(), decoded);
+        }
+        let map = &maps[&agent.grid];
         if grid.is_none_or(|e| {
             !e.components
                 .contains_key(engine_features::NAVIGATION_GRID2D)
@@ -235,21 +247,27 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     shared::restored(world)?;
-    let ids = world.query::<NavigationAgent2d>();
     let ownership = world
         .resource::<ownership::Navigation2dOwnership>()
         .ok_or("Navigation2D ownership missing")?;
     ownership::validate(ownership)?;
-    if ids.iter().cloned().collect::<BTreeSet<_>>() != ownership.owners
-        || world.query::<NavigationAgentState2d>() != ids
-    {
+    let agents_match_owners = world
+        .iter::<NavigationAgent2d>()
+        .map(|(id, _)| id)
+        .eq(ownership.owners.iter().map(String::as_str));
+    let states_match_agents = world
+        .iter::<NavigationAgentState2d>()
+        .map(|(id, _)| id)
+        .eq(world.iter::<NavigationAgent2d>().map(|(id, _)| id));
+    if !agents_match_owners || !states_match_agents {
         return Err("Navigation2D follower/state/ownership membership mismatch; remove through release before physics".into());
     }
-    for id in ids {
-        let agent = world.get::<NavigationAgent2d>(&id).unwrap();
-        let (_, profile, _) = runtime::geometry(world, &id, agent)?;
-        let prepared = cache::observed_preparation(world, agent, profile)?;
-        let current = world.get::<NavigationAgentState2d>(&id).unwrap();
+    let cache = world.resource::<cache::Navigation2dCache>();
+    let mut memo = cache::ObservedPreparationMemo::new();
+    for (id, agent) in world.iter::<NavigationAgent2d>() {
+        let (_, profile, _) = runtime::geometry_ref(world, id, agent)?;
+        let prepared = memo.get(world, agent, profile)?;
+        let current = world.get::<NavigationAgentState2d>(id).unwrap();
         state(current)?;
         if current.admitted_tick > world.tick()
             || current.planned_tick.is_some_and(|t| t >= world.tick())
@@ -268,18 +286,17 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Navigation2D request clock disagrees with sampled revision".into());
         }
         if let Some(route) = &current.route {
-            let cache = world.resource::<cache::Navigation2dCache>();
             if route.source_hash != prepared.source_hash()
                 || route.preparation_hash != prepared.preparation_hash()
                 || route.query.profile != profile
-                || route.query.excluded_cells != dynamic::exclusions(world, agent)?
+                || route.query.excluded_cells != *dynamic::exclusions_cow(world, agent)
             {
                 return Err(
                     "Navigation2D route uses a stale source or physical clearance profile".into(),
                 );
             }
-            if cache.and_then(|c| c.routes.get(&id)) != Some(route)
-                && !match shared::validate_route(world, &id, route)? {
+            if cache.and_then(|c| c.routes.get(id)) != Some(route)
+                && !match shared::validate_route(world, id, route)? {
                     Some(valid) => valid,
                     None => {
                         prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
@@ -316,7 +333,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             || receipt.start_position != sample.start
             || receipt.requested_translation != sample.requested_translation
             || world
-                .get::<TopDownMotor2d>(&id)
+                .get::<TopDownMotor2d>(id)
                 .and_then(|m| m.receipt.as_ref())
                 != Some(receipt)
         {
@@ -357,12 +374,12 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     }
     budgeted::restored(world)?;
     // Ensure even unused authored grids retain the same bounded source validation.
-    for id in world.query::<NavigationGrid2d>() {
+    for (id, frame) in world.iter::<NavigationGrid2d>() {
         engine_features::validate_navigation_source2d(
             world
-                .get::<GridMap>(&id)
+                .get::<GridMap>(id)
                 .ok_or("Navigation2D grid map missing")?,
-            world.get::<NavigationGrid2d>(&id).unwrap(),
+            frame,
         )?;
     }
     Ok(())

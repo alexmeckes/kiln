@@ -193,11 +193,10 @@ fn field_key(f: &Field) -> Result<String, String> {
 pub(super) fn enabled(world: &EngineWorld) -> bool {
     world.resource::<Planning>().is_some()
 }
-pub(super) fn order_followers(world: &EngineWorld, ids: &mut [String]) {
-    if let Some(cursor) = world.resource::<Planning>().and_then(|p| p.cursor.as_ref()) {
-        let next = ids.partition_point(|id| id <= cursor);
-        ids.rotate_left(next);
-    }
+pub(super) fn admission_cursor(world: &EngineWorld) -> Option<&str> {
+    world
+        .resource::<Planning>()
+        .and_then(|p| p.cursor.as_deref())
 }
 pub(super) fn owner_replaced(world: &EngineWorld, id: &str) -> bool {
     world
@@ -361,8 +360,16 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     let Some(p) = world.resource::<Planning>() else {
         return Ok(());
     };
-    let members = p.members.clone();
-    let routes = p.routes.clone();
+    let members = if p.members.is_empty() {
+        BTreeMap::new()
+    } else {
+        p.members.clone()
+    };
+    let routes = if p.routes.is_empty() {
+        BTreeMap::new()
+    } else {
+        p.routes.clone()
+    };
     for (id, m) in members {
         if !matching(world, &id, &m)? {
             world
@@ -397,22 +404,24 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
         }
     }
     prune(world, false)?;
-    for id in world.query::<NavigationAgentState2d>() {
-        let s = world.get::<NavigationAgentState2d>(&id).unwrap();
-        if s.status == NavigationStatus2d::Pending
-            && s.reason == NavigationReason2d::Planning
-            && !world
-                .resource::<Planning>()
-                .unwrap()
-                .members
-                .contains_key(&id)
-        {
-            let mut s = s.clone();
-            s.status = NavigationStatus2d::Idle;
-            s.reason = NavigationReason2d::SourceChanged;
-            s.planned_tick = None;
-            world.insert(&id, s)?;
-        }
+    let orphaned: Vec<String> = {
+        let members = &world.resource::<Planning>().unwrap().members;
+        world
+            .iter::<NavigationAgentState2d>()
+            .filter(|&(id, s)| {
+                s.status == NavigationStatus2d::Pending
+                    && s.reason == NavigationReason2d::Planning
+                    && !members.contains_key(id)
+            })
+            .map(|(id, _)| id.to_owned())
+            .collect()
+    };
+    for id in orphaned {
+        let mut s = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
+        s.status = NavigationStatus2d::Idle;
+        s.reason = NavigationReason2d::SourceChanged;
+        s.planned_tick = None;
+        world.insert(&id, s)?;
     }
     for f in world.resource::<Planning>().unwrap().fields.values() {
         certify_input(world, f)?;
@@ -425,6 +434,9 @@ pub(super) fn publish(world: &mut EngineWorld) -> Result<(), String> {
     let Some(p) = world.resource::<Planning>() else {
         return Ok(());
     };
+    if p.fields.values().all(|f| f.handle.is_none()) {
+        return Ok(());
+    }
     let keys: Vec<_> = p.fields.keys().cloned().collect();
     for key in keys {
         let Some(h) = world.resource::<Planning>().unwrap().fields[&key]
@@ -738,11 +750,10 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Shared route differs from its certified reverse field".into());
         }
     }
-    for id in world.query::<NavigationAgentState2d>() {
-        let s = world.get::<NavigationAgentState2d>(&id).unwrap();
+    for (id, s) in world.iter::<NavigationAgentState2d>() {
         if s.status == NavigationStatus2d::Pending
             && s.reason == NavigationReason2d::Planning
-            && !p.members.contains_key(&id)
+            && !p.members.contains_key(id)
         {
             return Err("Shared Navigation2D pending subscriber has no field binding".into());
         }

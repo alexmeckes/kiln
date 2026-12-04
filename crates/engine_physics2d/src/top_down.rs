@@ -106,13 +106,49 @@ fn set_intent(
     if world.get::<TopDownController2d>(id).is_none() {
         return Err("Top-down velocity requires TopDownController2d".into());
     }
-    let mut motor = world
-        .get::<TopDownMotor2d>(id)
-        .ok_or("Top-down velocity requires TopDownMotor2d")?
-        .clone();
+    if !velocity.iter().all(|v| bounded(*v, -1000., 1000.)) {
+        let mut motor = world
+            .get::<TopDownMotor2d>(id)
+            .ok_or("Top-down velocity requires TopDownMotor2d")?
+            .clone();
+        motor.desired_velocity = velocity;
+        motor.intent_mode = mode;
+        return world.insert(id, motor);
+    }
+    {
+        let motor = world
+            .get::<TopDownMotor2d>(id)
+            .ok_or("Top-down velocity requires TopDownMotor2d")?;
+        if let Some(receipt) = &motor.receipt {
+            validate_receipt(receipt)?;
+        }
+        if motor.desired_velocity[0].to_bits() == velocity[0].to_bits()
+            && motor.desired_velocity[1].to_bits() == velocity[1].to_bits()
+            && motor.intent_mode == mode
+        {
+            return Ok(());
+        }
+    }
+    let motor = world.get_mut::<TopDownMotor2d>(id).unwrap();
     motor.desired_velocity = velocity;
     motor.intent_mode = mode;
-    world.insert(id, motor)
+    Ok(())
+}
+
+pub(crate) fn copy_receipt_into(dst: &mut TopDownReceipt2d, src: &TopDownReceipt2d) {
+    dst.tick = src.tick;
+    dst.intent_mode = src.intent_mode;
+    dst.start_position = src.start_position;
+    dst.end_position = src.end_position;
+    dst.requested_translation = src.requested_translation;
+    dst.applied_translation = src.applied_translation;
+    dst.blocked = src.blocked;
+    dst.started_overlapping = src.started_overlapping;
+    dst.iteration_limit_reached = src.iteration_limit_reached;
+    if dst.hits != src.hits {
+        dst.hits.clone_from(&src.hits);
+    }
+    dst.hits_truncated = src.hits_truncated;
 }
 
 pub(crate) fn requested_translation(
@@ -143,27 +179,26 @@ pub(crate) fn is_blocked(receipt: &TopDownReceipt2d) -> bool {
                 > 1e-8)
 }
 
-pub(crate) fn validate_motor(motor: &TopDownMotor2d) -> Result<(), String> {
-    if !motor
-        .desired_velocity
-        .iter()
-        .all(|v| bounded(*v, -1000., 1000.))
+#[inline]
+fn is_canonical_id(id: &String) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
     {
-        return Err("Top-down intent requires finite XY velocity within +/-1000 m/s".into());
+        return false;
     }
-    let Some(receipt) = &motor.receipt else {
-        return Ok(());
-    };
-    let valid_id = |id: &String| {
-        id.len() == 36
-            && id.bytes().enumerate().all(|(index, byte)| {
-                if [8, 13, 18, 23].contains(&index) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                }
-            })
-    };
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    bytes[..8].iter().all(|&b| hex(b))
+        && bytes[9..13].iter().all(|&b| hex(b))
+        && bytes[14..18].iter().all(|&b| hex(b))
+        && bytes[19..23].iter().all(|&b| hex(b))
+        && bytes[24..].iter().all(|&b| hex(b))
+}
+
+pub(crate) fn validate_receipt(receipt: &TopDownReceipt2d) -> Result<(), String> {
     if receipt.tick >= engine_core::MAX_TICK
         || !receipt
             .start_position
@@ -181,7 +216,7 @@ pub(crate) fn validate_motor(motor: &TopDownMotor2d) -> Result<(), String> {
             .to_array()
         || receipt.blocked != is_blocked(receipt)
         || receipt.hits.len() > MAX_TOP_DOWN_SLIDES2D
-        || !receipt.hits.iter().all(valid_id)
+        || !receipt.hits.iter().all(is_canonical_id)
         || !receipt.hits.windows(2).all(|pair| pair[0] < pair[1])
         || (receipt.hits_truncated
             && (!receipt.started_overlapping || receipt.hits.len() != MAX_TOP_DOWN_SLIDES2D))
@@ -191,6 +226,20 @@ pub(crate) fn validate_motor(motor: &TopDownMotor2d) -> Result<(), String> {
         || (receipt.iteration_limit_reached && receipt.hits.is_empty())
     {
         return Err("Top-down receipt requires bounded tick/positions/motion, matching applied displacement and blocked status, and sorted canonical hit UUIDs".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_motor(motor: &TopDownMotor2d) -> Result<(), String> {
+    if !motor
+        .desired_velocity
+        .iter()
+        .all(|v| bounded(*v, -1000., 1000.))
+    {
+        return Err("Top-down intent requires finite XY velocity within +/-1000 m/s".into());
+    }
+    if let Some(receipt) = &motor.receipt {
+        validate_receipt(receipt)?;
     }
     Ok(())
 }

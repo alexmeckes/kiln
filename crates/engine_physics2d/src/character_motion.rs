@@ -80,6 +80,7 @@ fn swept_push(
     let character = NonlinearRigidMotion::new(*position, Vector::ZERO, velocity, 0.);
     let character_groups = physics.world.colliders[physics.links[id].collider].collision_groups();
     let mut nearest: Option<(f32, String, Vector)> = None;
+    let mut character_bounds: Option<(Aabb, Aabb)> = None;
     for (platform_id, link) in &physics.links {
         let Some(policy) = &link.platform else {
             continue;
@@ -102,8 +103,12 @@ fn swept_push(
             * 0.5;
         let min = body.position().translation.min(end_position) - Vector::splat(radius);
         let max = body.position().translation.max(end_position) + Vector::splat(radius);
-        let start_bounds = shape.compute_aabb(position);
-        let end_bounds = shape.compute_aabb(&(Pose::from_translation(velocity * dt) * *position));
+        let (start_bounds, end_bounds) = *character_bounds.get_or_insert_with(|| {
+            (
+                shape.compute_aabb(position),
+                shape.compute_aabb(&(Pose::from_translation(velocity * dt) * *position)),
+            )
+        });
         if start_bounds.mins.min(end_bounds.mins).cmpgt(max).any()
             || start_bounds.maxs.max(end_bounds.maxs).cmplt(min).any()
         {
@@ -370,20 +375,33 @@ fn move_character(
     })
 }
 
+fn same_character_motor_bits(a: &CharacterMotor2d, b: &CharacterMotor2d) -> bool {
+    a == b
+        && a.desired_velocity.to_bits() == b.desired_velocity.to_bits()
+        && a.vertical_velocity.to_bits() == b.vertical_velocity.to_bits()
+        && a.ground_normal[0].to_bits() == b.ground_normal[0].to_bits()
+        && a.ground_normal[1].to_bits() == b.ground_normal[1].to_bits()
+        && a.applied_velocity[0].to_bits() == b.applied_velocity[0].to_bits()
+        && a.applied_velocity[1].to_bits() == b.applied_velocity[1].to_bits()
+        && a.requested_carry[0].to_bits() == b.requested_carry[0].to_bits()
+        && a.requested_carry[1].to_bits() == b.requested_carry[1].to_bits()
+        && a.applied_carry[0].to_bits() == b.applied_carry[0].to_bits()
+        && a.applied_carry[1].to_bits() == b.applied_carry[1].to_bits()
+}
+
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let inputs: Vec<_> = world
-        .query_active::<CharacterController2d>()
-        .into_iter()
-        .map(|id| {
-            let config = world.get::<CharacterController2d>(&id).unwrap().clone();
-            let motor = world.get::<CharacterMotor2d>(&id).unwrap().clone();
-            (id, config, motor)
-        })
-        .collect();
+    let mut inputs = Vec::new();
+    for (id, config) in world.iter::<CharacterController2d>() {
+        if !world.is_entity_active(id) {
+            continue;
+        }
+        let motor = world.get::<CharacterMotor2d>(id).unwrap().clone();
+        inputs.push((id.to_owned(), config.clone(), motor));
+    }
     if inputs.is_empty() {
         return Ok(());
     }
-    let mut updates = Vec::new();
+    let mut updates = Vec::with_capacity(inputs.len());
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics
@@ -418,7 +436,13 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         }
     }
     for (id, motor, jumped, dropped, landed) in updates {
-        world.insert(&id, motor)?;
+        super::validate_motor(&motor)?;
+        let unchanged = world
+            .get::<CharacterMotor2d>(&id)
+            .is_some_and(|existing| same_character_motor_bits(existing, &motor));
+        if !unchanged {
+            *world.get_mut::<CharacterMotor2d>(&id).unwrap() = motor;
+        }
         for (occurred, kind, message) in [
             (
                 jumped,

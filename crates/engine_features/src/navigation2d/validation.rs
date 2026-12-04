@@ -83,14 +83,24 @@ pub fn validate_navigation_source2d(map: &GridMap, frame: &NavigationGrid2d) -> 
     Ok(())
 }
 
+static NAVIGATION_GRID2D_SOURCE_HASH_CACHE: crate::SourceHashCache<(GridMap, NavigationGrid2d)> =
+    crate::SourceHashCache::new();
+
 /// Canonical source identity excludes query policy, but includes all cell weights
 /// and the explicit frame. Entity transforms and unrelated components are absent.
 pub fn navigation_grid2d_source_hash(
     map: &GridMap,
     frame: &NavigationGrid2d,
 ) -> Result<String, String> {
-    validate_navigation_source2d(map, frame)?;
-    engine_core::canonical_hash(&(map, frame))
+    NAVIGATION_GRID2D_SOURCE_HASH_CACHE.get_or_compute(
+        &(map, frame),
+        |cached, (m, f)| cached.0 == **m && cached.1 == **f,
+        |(m, f)| ((*m).clone(), **f),
+        |(m, f)| {
+            validate_navigation_source2d(m, f)?;
+            engine_core::canonical_hash(&(m, f))
+        },
+    )
 }
 
 pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
@@ -103,14 +113,12 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         };
         count += 1;
         let result = (|| {
-            let frame: NavigationGrid2d =
-                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            let map: GridMap = serde_json::from_value(
+            let frame = NavigationGrid2d::deserialize(value).map_err(|e| e.to_string())?;
+            let map = GridMap::deserialize(
                 entity
                     .components
                     .get(crate::GRID_MAP)
-                    .ok_or("Navigation2D frame requires GridMap on the same entity")?
-                    .clone(),
+                    .ok_or("Navigation2D frame requires GridMap on the same entity")?,
             )
             .map_err(|e| e.to_string())?;
             cells += map.costs.len();
