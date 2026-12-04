@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 // Each component Value has a distinct, stable address while this immutable
@@ -24,10 +24,17 @@ type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RuntimeValidationValues<'world> {
-    values: BTreeMap<(&'world str, &'world str), &'world dyn Any>,
+    values: Vec<(&'world str, &'world str, &'world dyn Any)>,
 }
 
 impl<'world> RuntimeValidationValues<'world> {
+    #[doc(hidden)]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            values: Vec::with_capacity(capacity),
+        }
+    }
+
     #[doc(hidden)]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
@@ -35,11 +42,42 @@ impl<'world> RuntimeValidationValues<'world> {
 
     #[doc(hidden)]
     pub fn insert(&mut self, entity: &'world str, component: &'world str, value: &'world dyn Any) {
-        self.values.insert((entity, component), value);
+        if self
+            .values
+            .last()
+            .is_none_or(|&(e, c, _)| (e, c) < (entity, component))
+        {
+            self.values.push((entity, component, value));
+            return;
+        }
+        match self
+            .values
+            .binary_search_by(|&(e, c, _)| (e, c).cmp(&(entity, component)))
+        {
+            Ok(idx) => self.values[idx].2 = value,
+            Err(idx) => self.values.insert(idx, (entity, component, value)),
+        }
     }
 
-    pub(crate) fn get(&self, entity: &str, component: &str) -> Option<&dyn Any> {
-        self.values.get(&(entity, component)).copied()
+    pub(crate) fn get_from(
+        &self,
+        cursor: &mut usize,
+        entity: &str,
+        component: &str,
+    ) -> Option<&dyn Any> {
+        let target = (entity, component);
+        while *cursor < self.values.len() {
+            let entry = self.values[*cursor];
+            match (entry.0, entry.1).cmp(&target) {
+                std::cmp::Ordering::Less => *cursor += 1,
+                std::cmp::Ordering::Equal => {
+                    *cursor += 1;
+                    return Some(entry.2);
+                }
+                std::cmp::Ordering::Greater => return None,
+            }
+        }
+        None
     }
 }
 
@@ -52,40 +90,65 @@ impl<'world> RuntimeValidationValues<'world> {
 pub struct ValidationContext<'scene> {
     scene: &'scene Scene,
     decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
-    component_names: BTreeSet<&'scene str>,
+    component_names: Vec<&'scene str>,
     shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
 }
 
 impl<'scene> ValidationContext<'scene> {
+    #[cfg(test)]
     pub(crate) fn new(scene: &'scene Scene, registry: &'scene ComponentRegistry) -> Self {
+        let mut context = Self::new_without_names(scene, registry);
+        let mut names: Vec<&'scene str> = Vec::new();
+        for entity in scene.entities.values() {
+            for kind in entity.components.keys() {
+                if let Err(pos) = names.binary_search(&kind.as_str()) {
+                    names.insert(pos, kind.as_str());
+                }
+            }
+        }
+        context.component_names = names;
+        context
+    }
+
+    pub(crate) fn new_without_names(
+        scene: &'scene Scene,
+        registry: &'scene ComponentRegistry,
+    ) -> Self {
+        let shared = if registry.has_shared_decode {
+            registry
+                .components
+                .iter()
+                .filter(|(_, spec)| spec.share_identical_decode)
+                .map(|(name, spec)| {
+                    (
+                        (
+                            name.as_str(),
+                            spec.typed
+                                .as_ref()
+                                .expect("Only typed components can opt in")
+                                .type_id,
+                        ),
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         Self {
             scene,
             decoded: RefCell::new(BTreeMap::new()),
-            shared: RefCell::new(
-                registry
-                    .components
-                    .iter()
-                    .filter(|(_, spec)| spec.share_identical_decode)
-                    .map(|(name, spec)| {
-                        (
-                            (
-                                name.as_str(),
-                                spec.typed
-                                    .as_ref()
-                                    .expect("Only typed components can opt in")
-                                    .type_id,
-                            ),
-                            None,
-                        )
-                    })
-                    .collect(),
-            ),
-            component_names: scene
-                .entities
-                .values()
-                .flat_map(|entity| entity.components.keys().map(String::as_str))
-                .collect(),
+            shared: RefCell::new(shared),
+            component_names: Vec::new(),
         }
+    }
+
+    pub(crate) fn set_component_names(&mut self, names: Vec<&'scene str>) {
+        self.component_names = names;
+    }
+
+    pub(crate) fn has_component(&self, component: &str) -> bool {
+        self.component_names.binary_search(&component).is_ok()
     }
 
     pub fn scene(&self) -> &'scene Scene {
@@ -103,7 +166,7 @@ impl<'scene> ValidationContext<'scene> {
     ) -> Result<Option<Rc<T>>, String> {
         // The immutable source owns both this presence index and cache keys.
         // Absent component types need no per-entity lookup; validators still run.
-        if !self.component_names.contains(component) {
+        if !self.has_component(component) {
             return Ok(None);
         }
         let Some(definition) = self.scene.entities.get(entity) else {

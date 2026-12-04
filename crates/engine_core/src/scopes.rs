@@ -72,9 +72,7 @@ impl Plugin for OwnershipScopesPlugin {
 }
 
 fn valid_id(id: &ScopeId) -> bool {
-    id.serial > 0
-        && id.serial <= MAX_TICK
-        && uuid::Uuid::parse_str(&id.scene_id).is_ok_and(|u| u.to_string() == id.scene_id)
+    id.serial > 0 && id.serial <= MAX_TICK && engine_model::is_canonical_uuid(&id.scene_id)
 }
 
 fn validate(scopes: &Scopes) -> Result<(), String> {
@@ -86,8 +84,7 @@ fn validate(scopes: &Scopes) -> Result<(), String> {
             || *serial != scope.id.serial
             || *serial > scopes.serial
             || scope.owner.generation > MAX_TICK
-            || !uuid::Uuid::parse_str(&scope.owner.entity_id)
-                .is_ok_and(|u| u.to_string() == scope.owner.entity_id)
+            || !engine_model::is_canonical_uuid(&scope.owner.entity_id)
         {
             return Err("Invalid ownership scope identity or owner".into());
         }

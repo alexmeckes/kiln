@@ -115,7 +115,7 @@ impl Plugin for ReservationsPlugin {
     }
 }
 fn valid_uuid(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+    engine_model::is_canonical_uuid(id)
 }
 fn valid_owner(owner: &EntityLifetime) -> bool {
     valid_uuid(&owner.entity_id) && owner.generation <= MAX_TICK
@@ -181,7 +181,7 @@ fn validate(ledger: &Ledger) -> Result<(), String> {
     }
     // Fixed cardinality bounds already bound traversal; wire admission is shared
     // by initial registration, runtime creation and checkpoint decoding.
-    if serde_json::to_vec(ledger).map_err(|e| e.to_string())?.len() > MAX_RESERVATION_BYTES {
+    if crate::canonical_hash::json_byte_len(ledger)? > MAX_RESERVATION_BYTES {
         return Err("Reservation ledger exceeds byte capacity".into());
     }
     Ok(())

@@ -24,6 +24,8 @@ pub struct Delivery<T> {
     pub sequence: u64,
     pub payload: T,
     boundary: u64,
+    #[serde(skip)]
+    validated: std::sync::OnceLock<()>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,10 +60,10 @@ fn payload<T: Message>(value: &T) -> Result<T, String> {
     value.validate()?;
     let wire = serde_json::to_value(value).map_err(|e| e.to_string())?;
     validate_wire_numbers(&wire)?;
-    if serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() > MAX_PAYLOAD_BYTES {
+    if crate::canonical_hash::json_byte_len(&wire)? > MAX_PAYLOAD_BYTES {
         return Err("Message payload exceeds 4 KiB".into());
     }
-    let normalized = serde_json::from_value::<T>(wire).map_err(|e| e.to_string())?;
+    let normalized = T::deserialize(&wire).map_err(|e| e.to_string())?;
     normalized.validate()?;
     Ok(normalized)
 }
@@ -99,6 +101,7 @@ fn prepare_publication<T: Message>(
             sequence,
             payload: payload(value)?,
             boundary: due,
+            validated: std::sync::OnceLock::from(()),
         });
         sequences.push(sequence);
     }
@@ -136,7 +139,7 @@ fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
         || c.subscription_serial > MAX_TICK
         || c.messages.len() > MAX_MESSAGES
         || c.subscriptions.len() > MAX_SUBSCRIPTIONS
-        || serde_json::to_vec(c).map_err(|e| e.to_string())?.len() > MAX_CHANNEL_BYTES
+        || crate::canonical_hash::json_byte_len(c)? > MAX_CHANNEL_BYTES
     {
         return Err("Message channel exceeds bounds".into());
     }
@@ -153,7 +156,10 @@ fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
         {
             return Err("Invalid message sequence or delivery boundary".into());
         }
-        payload(&m.payload)?;
+        if m.validated.get().is_none() {
+            payload(&m.payload)?;
+            let _ = m.validated.set(());
+        }
         previous = m.sequence;
         previous_boundary = m.boundary;
     }
@@ -163,9 +169,7 @@ fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
             || s.cursor > c.serial
             || (s.scope.is_some() && s.owner.is_none())
             || s.owner.as_ref().is_some_and(|o| {
-                o.generation > MAX_TICK
-                    || !uuid::Uuid::parse_str(&o.entity_id)
-                        .is_ok_and(|u| u.to_string() == o.entity_id)
+                o.generation > MAX_TICK || !engine_model::is_canonical_uuid(&o.entity_id)
             })
         {
             return Err("Invalid message subscription".into());

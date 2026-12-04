@@ -85,7 +85,7 @@ impl Plugin for DeferredCommandsPlugin {
 }
 
 fn valid_entity_id(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
+    engine_model::is_canonical_uuid(value)
 }
 
 fn valid_lifetime(lifetime: &EntityLifetime) -> bool {
@@ -104,10 +104,7 @@ fn validate_queue(queue: &DeferredCommands) -> Result<(), String> {
             .pending
             .keys()
             .any(|id| queue.receipts.contains_key(id))
-        || serde_json::to_vec(&queue.pending)
-            .map_err(|e| e.to_string())?
-            .len()
-            > MAX_DEFERRED_BYTES
+        || crate::canonical_hash::json_byte_len(&queue.pending)? > MAX_DEFERRED_BYTES
     {
         return Err("Invalid deferred command capacity or ticket identity".into());
     }

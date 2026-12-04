@@ -133,10 +133,7 @@ impl Plugin for SpatialOverlapPlugin {
 }
 
 fn validate_lifetime(owner: &EntityLifetime) -> Result<(), String> {
-    if owner.generation > MAX_TICK
-        || !uuid::Uuid::parse_str(&owner.entity_id)
-            .is_ok_and(|id| id.to_string() == owner.entity_id)
-    {
+    if owner.generation > MAX_TICK || !engine_model::is_canonical_uuid(&owner.entity_id) {
         return Err("Invalid spatial overlap entity lifetime".into());
     }
     Ok(())

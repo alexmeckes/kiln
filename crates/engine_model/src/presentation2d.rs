@@ -248,6 +248,135 @@ impl Tilemap {
     }
 }
 
+fn parse_f32_array<const N: usize>(value: &serde_json::Value) -> Option<[f32; N]> {
+    let items = value.as_array()?;
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [0.0f32; N];
+    for (slot, item) in out.iter_mut().zip(items) {
+        let f = item.as_f64()?;
+        let v = f as f32;
+        if !v.is_finite() {
+            return None;
+        }
+        *slot = v;
+    }
+    Some(out)
+}
+
+fn validate_sprite_borrowed(value: &serde_json::Value, path: &str) -> Vec<crate::Diagnostic> {
+    let fallback = || match Sprite::deserialize(value) {
+        Ok(sprite) => sprite
+            .validate()
+            .err()
+            .map(|error| vec![crate::Diagnostic::new("invalid_component", path, error)])
+            .unwrap_or_default(),
+        Err(error) => vec![crate::Diagnostic::new(
+            "invalid_component",
+            path,
+            error.to_string(),
+        )],
+    };
+    let Some(fields) = value.as_object() else {
+        return fallback();
+    };
+    let mut texture: Option<&str> = None;
+    let mut size = unit_size();
+    let mut anchor = center_anchor();
+    let mut uv_rect = full_uv();
+    let mut tint = white();
+    let mut layer = 0i32;
+    let mut filter = "nearest";
+    let mut pixel_scale = false;
+    for (key, val) in fields {
+        match key.as_str() {
+            "texture" => {
+                let Some(s) = val.as_str() else {
+                    return fallback();
+                };
+                texture = Some(s);
+            }
+            "size" => {
+                let Some(v) = parse_f32_array::<2>(val) else {
+                    return fallback();
+                };
+                size = v;
+            }
+            "anchor" => {
+                let Some(v) = parse_f32_array::<2>(val) else {
+                    return fallback();
+                };
+                anchor = v;
+            }
+            "uv_rect" => {
+                let Some(v) = parse_f32_array::<4>(val) else {
+                    return fallback();
+                };
+                uv_rect = v;
+            }
+            "flip_x" | "flip_y" | "outline_ids" => {
+                if val.as_bool().is_none() {
+                    return fallback();
+                }
+            }
+            "tint" => {
+                let Some(v) = parse_f32_array::<4>(val) else {
+                    return fallback();
+                };
+                tint = v;
+            }
+            "layer" => {
+                let Some(v) = val.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                    return fallback();
+                };
+                layer = v;
+            }
+            "filter" => {
+                let Some(s) = val.as_str() else {
+                    return fallback();
+                };
+                filter = s;
+            }
+            "orientation" => {
+                if !matches!(val.as_str(), Some("xy" | "camera_plane")) {
+                    return fallback();
+                }
+            }
+            "pixel_scale" => {
+                let Some(b) = val.as_bool() else {
+                    return fallback();
+                };
+                pixel_scale = b;
+            }
+            "depth" => {
+                if !matches!(val.as_str(), Some("quad" | "pivot")) {
+                    return fallback();
+                }
+            }
+            "alpha" => {
+                if !matches!(val.as_str(), Some("blend" | "cutout")) {
+                    return fallback();
+                }
+            }
+            _ => return fallback(),
+        }
+    }
+    let Some(texture) = texture else {
+        return fallback();
+    };
+    let result = validate_common(texture, &tint, layer, filter).and_then(|()| {
+        if pixel_scale && filter == "linear" {
+            return Err("pixel sprites need nearest filtering".into());
+        }
+        validate_sprite_geometry(&size, &anchor, &uv_rect)
+    });
+    result
+        .err()
+        .map(|error| vec![crate::Diagnostic::new("invalid_component", path, error)])
+        .unwrap_or_default()
+}
+
 pub(super) fn register(registry: &mut crate::ComponentRegistry) {
     use serde_json::json;
     registry.register::<Camera2d>("engine.camera2d@1",json!({
@@ -283,6 +412,7 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
     registry.register::<Sprite>("engine.sprite@1", json!({
         "requires":[crate::TRANSFORM], "description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.", "fields":sprite
     }), Sprite::validate).expect("unique sprite registration");
+    registry.set_borrowed_validator("engine.sprite@1", validate_sprite_borrowed);
     let mut tilemap = common;
     tilemap["tile_size"] = json!({"type":"number_array","length":2,"minimum":0.001,"maximum":1000});
     for field in ["atlas_columns", "atlas_rows", "columns"] {

@@ -264,11 +264,15 @@ impl Scene {
             ));
             return diagnostics;
         }
-        let context = ValidationContext::new(self, registry);
+        let mut context = ValidationContext::new_without_names(self, registry);
+        let mut present_components: Vec<&str> = Vec::new();
+        let mut live_cursor = 0usize;
         // Callbacks borrow the path only for this invocation; diagnostics own
         // their strings. Reuse capacity without retaining any validation result.
-        let mut path = String::from("/entities/");
-        let mut component_path = String::new();
+        let mut path = String::with_capacity(64);
+        path.push_str("/entities/");
+        let mut component_path = String::with_capacity(96);
+        let mut asset_path = String::new();
         for (id, entity) in &self.entities {
             path.truncate("/entities/".len());
             path.push_str(&pointer_segment(id));
@@ -297,6 +301,11 @@ impl Scene {
                 path.truncate(entity_path_len);
             }
             if entity.components.len() > MAX_COMPONENTS_PER_ENTITY {
+                for kind in entity.components.keys() {
+                    if let Err(pos) = present_components.binary_search(&kind.as_str()) {
+                        present_components.insert(pos, kind.as_str());
+                    }
+                }
                 diagnostics.push(Diagnostic::new(
                     "component_limit",
                     format!("{path}/components"),
@@ -304,16 +313,30 @@ impl Scene {
                 ));
                 continue;
             }
+            let mut all_known = true;
+            let mut has_asset_refs = false;
             for (kind, value) in &entity.components {
+                if let Err(pos) = present_components.binary_search(&kind.as_str()) {
+                    present_components.insert(pos, kind.as_str());
+                }
                 component_path.clear();
                 component_path.push_str(&path);
                 component_path.push_str("/components/");
                 component_path.push_str(&pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
-                        if let Some(value) = live.and_then(|live| live.get(id, kind)) {
-                            let Some(typed) = spec.typed.as_ref().filter(|typed| {
-                                spec.runtime_live && typed.type_id == value.type_id()
+                        if spec
+                            .asset_references
+                            .as_ref()
+                            .is_some_and(|r| !r.is_empty())
+                        {
+                            has_asset_refs = true;
+                        }
+                        if let Some(value) =
+                            live.and_then(|live| live.get_from(&mut live_cursor, id, kind))
+                        {
+                            let Some(live_spec) = spec.live.as_ref().filter(|live_spec| {
+                                spec.runtime_live && live_spec.type_id == value.type_id()
                             }) else {
                                 diagnostics.push(Diagnostic::new(
                                     "invalid_runtime_projection",
@@ -322,7 +345,16 @@ impl Scene {
                                 ));
                                 continue;
                             };
-                            diagnostics.extend((typed.live_validate)(value, &component_path));
+                            if let Some(live_diags) = (live_spec.validate)(value, &component_path) {
+                                diagnostics.extend(live_diags);
+                            } else {
+                                diagnostics.push(Diagnostic::new(
+                                    "invalid_runtime_projection",
+                                    &component_path,
+                                    "Live value failed typed runtime eligibility",
+                                ));
+                                continue;
+                            }
                         } else if spec.cache_decode {
                             let typed = spec
                                 .typed
@@ -337,25 +369,26 @@ impl Scene {
                         } else {
                             diagnostics.extend((spec.validate)(value, &component_path));
                         }
-                        if let Some(requires) =
-                            spec.descriptor.get("requires").and_then(Value::as_array)
-                        {
-                            for required in requires.iter().filter_map(Value::as_str) {
-                                require_component(entity, required, &path, &mut diagnostics);
-                            }
+                        for required in &spec.requires {
+                            require_component(entity, required, &path, &mut diagnostics);
                         }
                     }
-                    None => diagnostics.push(Diagnostic::new(
-                        "unknown_component",
-                        &component_path,
-                        format!("Component {kind} is not registered."),
-                    )),
+                    None => {
+                        all_known = false;
+                        diagnostics.push(Diagnostic::new(
+                            "unknown_component",
+                            &component_path,
+                            format!("Component {kind} is not registered."),
+                        ));
+                    }
                 }
             }
             // One shared budget covers all component selectors on this entity.
             // Unknown components already have precise diagnostics above.
-            if entity.components.keys().all(|name| registry.contains(name))
-                && let Err(errors) = registry.validate_entity_asset_references(entity)
+            if all_known
+                && has_asset_refs
+                && let Err(errors) =
+                    registry.validate_entity_asset_references_with_buf(entity, &mut asset_path)
             {
                 diagnostics.extend(errors.into_iter().map(|mut error| {
                     error.path = format!("{path}{}", error.path);
@@ -363,8 +396,17 @@ impl Scene {
                 }));
             }
         }
+        context.set_component_names(present_components);
         self.validate_hierarchy(&mut diagnostics);
         for validator in registry.scene_validators.values() {
+            if let Some(triggers) = validator
+                .runtime_reads
+                .as_ref()
+                .and_then(|reads| reads.active_when_present.as_ref())
+                && !triggers.iter().any(|name| context.has_component(name))
+            {
+                continue;
+            }
             diagnostics.extend(match &validator.callback {
                 SceneValidatorCallback::Raw(validate) => validate(self),
                 SceneValidatorCallback::Context(validate) => validate(&context),
@@ -393,19 +435,34 @@ impl Scene {
 
     fn validate_hierarchy(&self, diagnostics: &mut Vec<Diagnostic>) {
         // Iterative traversal avoids stack overflow even for a malformed deep scene.
-        let mut finished = BTreeSet::<&str>::new();
+        let mut finished = std::collections::HashSet::<&str>::new();
+        let mut chain_vec = Vec::<&str>::new();
+        let mut chain_set = std::collections::HashSet::<&str>::new();
         for (start, entity) in &self.entities {
             if entity.parent.is_none() {
-                finished.insert(start);
                 continue;
             }
-            let mut chain = BTreeSet::<&str>::new();
+            chain_vec.clear();
+            chain_set.clear();
+            let mut use_set = false;
             let mut current = Some(start.as_str());
             while let Some(id) = current {
                 if finished.contains(id) {
                     break;
                 }
-                if !chain.insert(id) {
+                let duplicate = if use_set {
+                    !chain_set.insert(id)
+                } else if chain_vec.contains(&id) {
+                    true
+                } else {
+                    chain_vec.push(id);
+                    if chain_vec.len() == 16 {
+                        use_set = true;
+                        chain_set.extend(chain_vec.iter().copied());
+                    }
+                    false
+                };
+                if duplicate {
                     diagnostics.push(Diagnostic::new(
                         "hierarchy_cycle",
                         format!("/entities/{}/parent", pointer_segment(id)),
@@ -418,9 +475,38 @@ impl Scene {
                     .get(id)
                     .and_then(|entity| entity.parent.as_deref());
             }
-            finished.extend(chain);
+            if use_set {
+                finished.extend(chain_set.drain());
+            } else {
+                finished.extend(chain_vec.iter().copied());
+            }
         }
     }
+}
+
+/// Returns true iff `value` is a canonical lowercase hyphenated UUID string
+/// (`8-4-4-4-12` lowercase hex), matching `Uuid::parse_str(v)` + `encode_lower`.
+#[inline]
+pub fn is_canonical_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
+#[doc(hidden)]
+pub fn pointer_segment_escaped(segment: &str) -> std::borrow::Cow<'_, str> {
+    pointer_segment(segment)
 }
 
 fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
@@ -431,12 +517,9 @@ fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
-    let valid = uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
-        let mut canonical = [0; 36];
-        uuid.hyphenated().encode_lower(&mut canonical) == id
-    });
-    if !valid {
+#[doc(hidden)]
+pub fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+    if !is_canonical_uuid(id) {
         diagnostics.push(Diagnostic::new(
             "invalid_id",
             path,
@@ -445,11 +528,28 @@ fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn validate_label(label: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
-    if label.trim().is_empty()
-        || label.chars().count() > MAX_LABEL_CHARS
-        || label.chars().any(char::is_control)
-    {
+#[inline]
+fn label_is_valid(label: &str) -> bool {
+    let mut count = 0usize;
+    let mut has_non_ws = false;
+    for ch in label.chars() {
+        if ch.is_control() {
+            return false;
+        }
+        count += 1;
+        if count > MAX_LABEL_CHARS {
+            return false;
+        }
+        if !ch.is_whitespace() {
+            has_non_ws = true;
+        }
+    }
+    has_non_ws
+}
+
+#[doc(hidden)]
+pub fn validate_label(label: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+    if !label_is_valid(label) {
         diagnostics.push(Diagnostic::new("invalid_label", path, format!("Labels must contain 1–{MAX_LABEL_CHARS} characters, non-whitespace content, and no control characters.")));
     }
 }
@@ -610,10 +710,15 @@ type ContextComponentValidator = std::sync::Arc<
 struct TypedComponentValidation {
     type_id: std::any::TypeId,
     validate: ContextComponentValidator,
-    live_validate: LiveComponentValidator,
+}
+
+#[derive(Clone)]
+struct LiveComponentValidation {
+    type_id: std::any::TypeId,
+    validate: LiveComponentValidator,
 }
 type LiveComponentValidator =
-    std::sync::Arc<dyn Fn(&dyn std::any::Any, &str) -> Vec<Diagnostic> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&dyn std::any::Any, &str) -> Option<Vec<Diagnostic>> + Send + Sync>;
 
 #[derive(Clone)]
 enum SceneValidatorCallback {
@@ -632,6 +737,8 @@ struct RegisteredSceneValidator {
 struct RuntimeSceneReads {
     components: BTreeSet<String>,
     blocked_present: BTreeSet<String>,
+    conditional_reads: Vec<(Vec<String>, Vec<String>)>,
+    active_when_present: Option<Vec<String>>,
 }
 
 /// Opaque identities captured before a trusted registration batch. Cloning a
@@ -648,8 +755,10 @@ pub struct RuntimeComponentRegistration(std::sync::Arc<()>);
 struct ComponentSpec {
     identity: std::sync::Arc<()>,
     descriptor: Value,
+    requires: Vec<String>,
     validate: ComponentValidator,
     typed: Option<TypedComponentValidation>,
+    live: Option<LiveComponentValidation>,
     cache_decode: bool,
     share_identical_decode: bool,
     runtime_live: bool,
@@ -662,6 +771,7 @@ struct ComponentSpec {
 pub struct ComponentRegistry {
     components: BTreeMap<String, ComponentSpec>,
     scene_validators: BTreeMap<String, RegisteredSceneValidator>,
+    has_shared_decode: bool,
 }
 impl ComponentRegistry {
     pub fn new() -> Self {
@@ -688,13 +798,26 @@ impl ComponentRegistry {
         if descriptor.get("asset_references").is_some() {
             return Err("asset_references is reserved registry metadata; use register_component_asset_references.".into());
         }
+        let requires = descriptor
+            .get("requires")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         self.components.insert(
             name.into(),
             ComponentSpec {
                 identity: std::sync::Arc::new(()),
                 descriptor,
+                requires,
                 validate: std::sync::Arc::new(validate),
                 typed: None,
+                live: None,
                 cache_decode: false,
                 share_identical_decode: false,
                 runtime_live: false,
@@ -723,17 +846,9 @@ impl ComponentRegistry {
                 )],
             }
         })?;
-        self.components.get_mut(name).unwrap().typed = Some(TypedComponentValidation {
+        let spec = self.components.get_mut(name).unwrap();
+        spec.typed = Some(TypedComponentValidation {
             type_id: std::any::TypeId::of::<T>(),
-            live_validate: std::sync::Arc::new(move |value, path| {
-                let component = value
-                    .downcast_ref::<T>()
-                    .expect("Live component type checked");
-                validate(component)
-                    .err()
-                    .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
-                    .unwrap_or_default()
-            }),
             validate: std::sync::Arc::new(move |context, name, value, path| {
                 match context.decode_value::<T>(name, value) {
                     Ok(component) => validate(&component)
@@ -744,10 +859,52 @@ impl ComponentRegistry {
                 }
             }),
         });
-        self.components
+        spec.live = Some(LiveComponentValidation {
+            type_id: std::any::TypeId::of::<T>(),
+            validate: std::sync::Arc::new(move |value, path| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                Some(
+                    validate(component)
+                        .err()
+                        .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
+                        .unwrap_or_default(),
+                )
+            }),
+        });
+        spec.original_typed_semantics = true;
+        Ok(())
+    }
+
+    /// Attach a trusted live typed validator for a built-in raw registration
+    /// (`Transform`, `Shape`, `Body`) without altering its JSON/catalog contract.
+    /// Returning `None` signals fallback to the original JSON validator.
+    #[doc(hidden)]
+    pub fn attach_live_component_validator<T: 'static>(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&T, &str) -> Option<Vec<Diagnostic>> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let spec = self
+            .components
             .get_mut(name)
-            .unwrap()
-            .original_typed_semantics = true;
+            .ok_or_else(|| format!("Component {name} is not registered."))?;
+        if spec.typed.is_some() || spec.live.is_some() {
+            return Err(format!(
+                "Component {name} already has a typed or live registration."
+            ));
+        }
+        spec.live = Some(LiveComponentValidation {
+            type_id: std::any::TypeId::of::<T>(),
+            validate: std::sync::Arc::new(move |value, path| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                validate(component, path)
+            }),
+        });
+        spec.original_typed_semantics = true;
         Ok(())
     }
 
@@ -756,7 +913,8 @@ impl ComponentRegistry {
     /// Its serde codecs must be deterministic and have no observable effects;
     /// opting in explicitly permits skipping those codecs during validation.
     /// The original semantic validator still runs at its normal ordered slot.
-    /// Raw registrations cannot opt in; removal/re-registration drops this flag.
+    /// Raw registrations cannot opt in unless paired with a live validator;
+    /// removal/re-registration drops this flag.
     #[doc(hidden)]
     pub fn enable_runtime_component_validation<T: 'static>(
         &mut self,
@@ -767,9 +925,9 @@ impl ComponentRegistry {
             .get_mut(name)
             .ok_or_else(|| format!("Component {name} is not registered."))?;
         if !spec
-            .typed
+            .live
             .as_ref()
-            .is_some_and(|typed| typed.type_id == std::any::TypeId::of::<T>())
+            .is_some_and(|live| live.type_id == std::any::TypeId::of::<T>())
         {
             return Err(format!(
                 "Component {name} is not registered with the requested Rust type."
@@ -820,8 +978,48 @@ impl ComponentRegistry {
             validator.runtime_reads = Some(RuntimeSceneReads {
                 components: components.clone(),
                 blocked_present: blocked_present.clone(),
+                conditional_reads: Vec::new(),
+                active_when_present: None,
             });
         }
+        Ok(())
+    }
+
+    /// Fine-grained payload-read and trigger declaration for built-in pure engine
+    /// scene validators. `conditional_reads` pairs `(triggers, reads)`: when any
+    /// trigger is present in the scene, `reads` are treated as inspected payloads.
+    /// `active_when_present`: when `Some(triggers)` and none are present, the
+    /// validator is guaranteed to emit no diagnostics and have no side effects.
+    #[doc(hidden)]
+    pub fn declare_builtin_scene_validator_reads(
+        &mut self,
+        name: &str,
+        unconditional_reads: &[&str],
+        conditional_reads: &[(&[&str], &[&str])],
+        active_when_present: Option<&[&str]>,
+    ) -> Result<(), String> {
+        let validator = self
+            .scene_validators
+            .get_mut(name)
+            .ok_or_else(|| format!("Scene validator {name} is not registered."))?;
+        validator.runtime_reads = Some(RuntimeSceneReads {
+            components: unconditional_reads
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            blocked_present: BTreeSet::new(),
+            conditional_reads: conditional_reads
+                .iter()
+                .map(|(triggers, reads)| {
+                    (
+                        triggers.iter().map(|s| (*s).to_owned()).collect(),
+                        reads.iter().map(|s| (*s).to_owned()).collect(),
+                    )
+                })
+                .collect(),
+            active_when_present: active_when_present
+                .map(|triggers| triggers.iter().map(|s| (*s).to_owned()).collect()),
+        });
         Ok(())
     }
 
@@ -855,6 +1053,11 @@ impl ComponentRegistry {
                 return BTreeSet::new();
             }
             candidates.retain(|name| !reads.components.contains(name));
+            for (triggers, read_list) in &reads.conditional_reads {
+                if triggers.iter().any(|t| present.contains(t.as_str())) {
+                    candidates.retain(|name| !read_list.iter().any(|r| r == name));
+                }
+            }
             if candidates.is_empty() {
                 break;
             }
@@ -862,15 +1065,28 @@ impl ComponentRegistry {
         candidates
     }
 
+    /// Whether any registered scene validator needs to execute for the given
+    /// set of present component names. Returns `true` for any opaque validator
+    /// or any validator without an `active_when_present` trigger guard.
+    #[doc(hidden)]
+    pub fn has_active_scene_validators(&self, present: &BTreeSet<&str>) -> bool {
+        self.scene_validators.values().any(|validator| {
+            let Some(triggers) = validator
+                .runtime_reads
+                .as_ref()
+                .and_then(|reads| reads.active_when_present.as_ref())
+            else {
+                return true;
+            };
+            triggers.iter().any(|name| present.contains(name.as_str()))
+        })
+    }
+
     #[doc(hidden)]
     pub fn runtime_validation_type(&self, name: &str) -> Option<std::any::TypeId> {
         let spec = self.components.get(name)?;
-        spec.runtime_live.then(|| {
-            spec.typed
-                .as_ref()
-                .expect("Typed runtime component")
-                .type_id
-        })
+        spec.runtime_live
+            .then(|| spec.live.as_ref().expect("Live runtime component").type_id)
     }
 
     #[doc(hidden)]
@@ -930,6 +1146,7 @@ impl ComponentRegistry {
         spec.runtime_live = false;
         spec.identity = std::sync::Arc::new(());
         spec.original_typed_semantics = false;
+        spec.live = None;
         assert!(
             spec.typed.is_some(),
             "borrowed path retains a typed registration"
@@ -952,6 +1169,7 @@ impl ComponentRegistry {
             .get_mut(name)
             .unwrap()
             .share_identical_decode = true;
+        self.has_shared_decode = true;
         Ok(())
     }
 
@@ -1008,6 +1226,28 @@ impl ComponentRegistry {
         }
         diagnostics
     }
+    /// Validate a live `&dyn Any` value at `path` using an enabled runtime live validator.
+    #[doc(hidden)]
+    pub fn validate_live_component_at(
+        &self,
+        name: &str,
+        value: &dyn std::any::Any,
+        path: &str,
+    ) -> Option<Vec<Diagnostic>> {
+        let spec = self.components.get(name)?;
+        let live = spec.live.as_ref()?;
+        if !spec.runtime_live || live.type_id != value.type_id() {
+            return None;
+        }
+        (live.validate)(value, path)
+    }
+    /// Required sibling component names pre-extracted from the component descriptor.
+    #[doc(hidden)]
+    pub fn component_requires(&self, name: &str) -> &[String] {
+        self.components
+            .get(name)
+            .map_or(&[], |spec| spec.requires.as_slice())
+    }
     /// Whether `name` can validate a live `&T` directly without a JSON DOM roundtrip.
     #[doc(hidden)]
     pub fn can_validate_typed_component<T: 'static>(&self, name: &str) -> bool {
@@ -1015,12 +1255,13 @@ impl ComponentRegistry {
             spec.original_typed_semantics
                 && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
                 && spec
-                    .typed
+                    .live
                     .as_ref()
-                    .is_some_and(|typed| typed.type_id == std::any::TypeId::of::<T>())
+                    .is_some_and(|live| live.type_id == std::any::TypeId::of::<T>())
         })
     }
     /// Validate a live `&T` directly when `can_validate_typed_component::<T>(name)` holds.
+    /// Returns `None` if fallback to JSON validation is required.
     #[doc(hidden)]
     pub fn validate_typed_component<T: 'static>(
         &self,
@@ -1036,11 +1277,11 @@ impl ComponentRegistry {
         {
             return None;
         }
-        let typed = spec.typed.as_ref()?;
-        if typed.type_id != std::any::TypeId::of::<T>() {
+        let live = spec.live.as_ref()?;
+        if live.type_id != std::any::TypeId::of::<T>() {
             return None;
         }
-        Some((typed.live_validate)(value, ""))
+        (live.validate)(value, "")
     }
     pub fn catalog(&self) -> Value {
         let components: BTreeMap<_, _> = self
@@ -1061,6 +1302,68 @@ impl ComponentRegistry {
     }
 }
 
+#[doc(hidden)]
+pub fn validate_transform_fields(
+    translation: [f64; 3],
+    rotation: [f64; 4],
+    scale: [f64; 3],
+    path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for (index, v) in translation.iter().enumerate() {
+        check_number(
+            *v,
+            -100_000.0,
+            100_000.0,
+            format_args!("{path}/translation/{index}"),
+            diagnostics,
+        );
+    }
+    for (index, v) in scale.iter().enumerate() {
+        check_number(
+            *v,
+            0.001,
+            1000.0,
+            format_args!("{path}/scale/{index}"),
+            diagnostics,
+        );
+    }
+    let norm_squared: f64 = rotation.iter().map(|v| v.powi(2)).sum();
+    if rotation.iter().any(|v| !v.is_finite()) || (norm_squared - 1.0).abs() > 0.001 {
+        diagnostics.push(Diagnostic::new(
+            "invalid_rotation",
+            format!("{path}/rotation"),
+            "Rotation must be a finite, normalized XYZW quaternion (squared norm within 0.001 of 1).",
+        ));
+    }
+}
+
+#[doc(hidden)]
+pub fn validate_shape_color(color: [f64; 3], path: &str, diagnostics: &mut Vec<Diagnostic>) {
+    for (index, v) in color.iter().enumerate() {
+        check_number(
+            *v,
+            0.0,
+            1.0,
+            format_args!("{path}/color/{index}"),
+            diagnostics,
+        );
+    }
+}
+
+#[inline]
+fn parse_f64_array<const N: usize>(value: &Value) -> Option<[f64; N]> {
+    let items = value.as_array()?;
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [0.0f64; N];
+    for (slot, item) in out.iter_mut().zip(items) {
+        *slot = item.as_f64()?;
+    }
+    Some(out)
+}
+
 fn validate_legacy_component(
     kind: &str,
     value: &Value,
@@ -1069,47 +1372,51 @@ fn validate_legacy_component(
 ) {
     match kind {
         TRANSFORM => {
+            if let Some(obj) = value.as_object()
+                && obj.len() == 3
+                && let Some(translation) = obj.get("translation").and_then(parse_f64_array::<3>)
+                && let Some(rotation) = obj.get("rotation").and_then(parse_f64_array::<4>)
+                && let Some(scale) = obj.get("scale").and_then(parse_f64_array::<3>)
+            {
+                validate_transform_fields(translation, rotation, scale, path, diagnostics);
+                return;
+            }
             if let Some(component) = parse_component::<Transform>(value, path, diagnostics) {
-                for (index, v) in component.translation.iter().enumerate() {
-                    check_number(
-                        *v,
-                        -100_000.0,
-                        100_000.0,
-                        format_args!("{path}/translation/{index}"),
-                        diagnostics,
-                    );
-                }
-                for (index, v) in component.scale.iter().enumerate() {
-                    check_number(
-                        *v,
-                        0.001,
-                        1000.0,
-                        format_args!("{path}/scale/{index}"),
-                        diagnostics,
-                    );
-                }
-                let norm_squared: f64 = component.rotation.iter().map(|v| v.powi(2)).sum();
-                if component.rotation.iter().any(|v| !v.is_finite())
-                    || (norm_squared - 1.0).abs() > 0.001
-                {
-                    diagnostics.push(Diagnostic::new("invalid_rotation", format!("{path}/rotation"), "Rotation must be a finite, normalized XYZW quaternion (squared norm within 0.001 of 1)."));
-                }
+                validate_transform_fields(
+                    component.translation,
+                    component.rotation,
+                    component.scale,
+                    path,
+                    diagnostics,
+                );
             }
         }
         SHAPE => {
+            if let Some(obj) = value.as_object()
+                && obj.len() == 2
+                && obj.get("kind").and_then(Value::as_str).is_some_and(|k| {
+                    matches!(k, "box" | "sphere" | "capsule" | "cylinder" | "ring")
+                })
+                && let Some(color) = obj.get("color").and_then(parse_f64_array::<3>)
+            {
+                validate_shape_color(color, path, diagnostics);
+                return;
+            }
             if let Some(component) = parse_component::<Shape>(value, path, diagnostics) {
-                for (index, v) in component.color.iter().enumerate() {
-                    check_number(
-                        *v,
-                        0.0,
-                        1.0,
-                        format_args!("{path}/color/{index}"),
-                        diagnostics,
-                    );
-                }
+                validate_shape_color(component.color, path, diagnostics);
             }
         }
         BODY => {
+            if let Some(obj) = value.as_object()
+                && obj.len() == 2
+                && obj
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| matches!(k, "static" | "dynamic"))
+                && obj.get("solid").and_then(Value::as_bool).is_some()
+            {
+                return;
+            }
             let _ = parse_component::<Body>(value, path, diagnostics);
         }
         _ => diagnostics.push(Diagnostic::new(
@@ -1123,7 +1430,6 @@ fn validate_legacy_component(
 /// Engine-only authoring types. There is no required player or game rule here.
 pub fn builtin_registry() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
-    let runtime_callbacks = registry.capture_scene_validator_registrations();
     let catalog = legacy_catalog();
     for kind in [TRANSFORM, SHAPE, BODY] {
         registry
@@ -1150,7 +1456,7 @@ pub fn builtin_registry() -> ComponentRegistry {
                     #[serde(default)]
                     node_index: Option<u32>,
                 }
-                match serde_json::from_value::<Mesh>(value.clone()) {
+                match Mesh::deserialize(value) {
                     Ok(mesh)
                         if mesh.node_index.is_none_or(|index| index < 2048)
                             && mesh.asset.len() == 64
@@ -1236,19 +1542,168 @@ pub fn builtin_registry() -> ComponentRegistry {
             .collect(),
         )
         .expect("builtin material assets");
-    let mut reads: BTreeSet<String> = registry.catalog()["components"]
-        .as_object()
-        .expect("Component catalog")
-        .keys()
-        .cloned()
-        .collect();
-    // Core installs this type after the model registry. Several model callbacks
-    // already read its active flag, so registration-time catalog keys alone are
-    // not their complete payload-read vocabulary.
-    reads.insert("engine.presentation@1".into());
+    // Declare exact per-validator payload reads and presence triggers for every
+    // built-in model scene validator. `engine.presentation@1` stays in the
+    // unconditional reads of `engine.environment.ownership@1` because core
+    // installs it later and multiple model validators inspect its active flag.
     registry
-        .declare_runtime_scene_reads_since(&runtime_callbacks, &reads, &BTreeSet::new())
-        .expect("Builtin scene read contract");
+        .declare_builtin_scene_validator_reads(
+            "engine.debug_draw.capacity@1",
+            &[],
+            &[(&[DEBUG_DRAW], &[DEBUG_DRAW])],
+            Some(&[DEBUG_DRAW]),
+        )
+        .expect("debug draw reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.decals.receivers@1",
+            &[],
+            &[(&[DECAL], &[DECAL])],
+            Some(&[DECAL]),
+        )
+        .expect("decals reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.environment.ownership@1",
+            &["engine.presentation@1"],
+            &[(
+                &[ENVIRONMENT_LIGHTING, REFLECTION_PROBE, LIGHTMAP],
+                &[ENVIRONMENT_LIGHTING, REFLECTION_PROBE, LIGHTMAP],
+            )],
+            Some(&[ENVIRONMENT_LIGHTING, REFLECTION_PROBE, LIGHTMAP]),
+        )
+        .expect("environment reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.instances.scene_limits@1",
+            &[],
+            &[(
+                &[instances::INSTANCE_SET, instances::INSTANCE_BURST],
+                &[instances::INSTANCE_SET, instances::INSTANCE_BURST],
+            )],
+            Some(&[instances::INSTANCE_SET, instances::INSTANCE_BURST]),
+        )
+        .expect("instances reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.lighting2d@1",
+            &[],
+            &[
+                (
+                    &[LIGHT2D, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER],
+                    &[
+                        TRANSFORM,
+                        LIGHT2D,
+                        LIGHT2D_OCCLUDER,
+                        "engine.presentation@1",
+                    ],
+                ),
+                (&[LIGHT2D_ENVIRONMENT], &["engine.presentation@1"]),
+            ],
+            Some(&[
+                LIGHT2D,
+                LIGHT2D_OCCLUDER,
+                LIGHT2D_RECEIVER,
+                LIGHT2D_ENVIRONMENT,
+            ]),
+        )
+        .expect("lighting2d reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.light.capacity@1",
+            &[],
+            &[(
+                &["engine.light@1"],
+                &["engine.light@1", "engine.presentation@1"],
+            )],
+            Some(&["engine.light@1"]),
+        )
+        .expect("light capacity reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.presentation2d@1",
+            &[],
+            &[(
+                &["engine.camera2d@1", "engine.sprite@1", "engine.tilemap@1"],
+                &[
+                    "engine.presentation@1",
+                    "engine.sprite@1",
+                    "engine.tilemap@1",
+                ],
+            )],
+            Some(&["engine.camera2d@1", "engine.sprite@1", "engine.tilemap@1"]),
+        )
+        .expect("presentation2d reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.lod.geometry@1",
+            &[],
+            &[],
+            Some(&["engine.lod@1"]),
+        )
+        .expect("lod geometry reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.mesh_lod.owner@1",
+            &[],
+            &[(
+                &["engine.mesh_lod@1"],
+                &["engine.mesh_lod@1", "engine.mesh@1"],
+            )],
+            Some(&["engine.mesh_lod@1"]),
+        )
+        .expect("mesh lod reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.render_extensions.owners@1",
+            &[],
+            &[
+                (&["engine.render_pipeline@1"], &["engine.presentation@1"]),
+                (&["engine.surface@1"], &["engine.particle_emitter@1"]),
+            ],
+            Some(&["engine.render_pipeline@1", "engine.surface@1"]),
+        )
+        .expect("render extensions reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.dither_fade.mesh_lod@1",
+            &[],
+            &[],
+            Some(&[DITHER_FADE]),
+        )
+        .expect("dither fade reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.terrain.ownership@1",
+            &[],
+            &[(&[TERRAIN], &[TERRAIN, "engine.material@1"])],
+            Some(&[TERRAIN]),
+        )
+        .expect("terrain reads");
+    registry
+        .declare_builtin_scene_validator_reads(
+            "engine.view_texture.sources@1",
+            &[],
+            &[(
+                &[VIEW_TEXTURE],
+                &[
+                    VIEW_TEXTURE,
+                    "engine.presentation@1",
+                    "engine.render_pipeline@1",
+                    SHAPE,
+                    "engine.material@1",
+                ],
+            )],
+            Some(&[VIEW_TEXTURE]),
+        )
+        .expect("view texture reads");
+    debug_assert!(
+        registry
+            .scene_validators
+            .values()
+            .all(|v| v.runtime_reads.is_some()),
+        "Every builtin model scene validator must declare runtime reads"
+    );
     registry
 }
 

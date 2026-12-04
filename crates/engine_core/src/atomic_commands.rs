@@ -492,7 +492,7 @@ pub(crate) fn validate_component_guards(
 }
 fn value_bytes(value: &Value) -> Result<(), String> {
     validate_wire_numbers(value)?;
-    if serde_json::to_vec(value).map_err(|e| e.to_string())?.len() > MAX_ATOMIC_RESOURCE_BYTES {
+    if crate::canonical_hash::json_byte_len(value)? > MAX_ATOMIC_RESOURCE_BYTES {
         return Err("Atomic resource value exceeds 64 KiB".into());
     }
     Ok(())
@@ -507,7 +507,7 @@ fn decode_resource(
     }
     value_bytes(&value)?;
     let binding = &reg.resources[name];
-    let decoded = (binding.decode)(value)?;
+    let decoded = (binding.decode)(&value)?;
     (binding.validate)(decoded.as_ref())?;
     let canonical = (binding.encode)(decoded.as_ref())?;
     value_bytes(&canonical)?;

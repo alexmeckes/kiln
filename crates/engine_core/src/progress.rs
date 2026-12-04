@@ -942,8 +942,7 @@ fn valid_section_name(name: &str) -> bool {
 /// A seed must be bounded, decode as its resource's registered type and pass its validator.
 fn check_resource_seed(binding: &ResourceBinding, value: &Value) -> ProgressResult<()> {
     bounded_value(value)?;
-    let decoded =
-        (binding.decode)(value.clone()).map_err(|e| failure("progress_resource_invalid", e))?;
+    let decoded = (binding.decode)(value).map_err(|e| failure("progress_resource_invalid", e))?;
     (binding.validate)(decoded.as_ref()).map_err(|e| failure("progress_resource_invalid", e))
 }
 

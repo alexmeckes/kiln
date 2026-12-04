@@ -785,8 +785,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .unwrap()
         .serial;
     for record in queue.entries.values() {
-        let valid_id = uuid::Uuid::parse_str(&record.owner.entity_id)
-            .is_ok_and(|id| id.to_string() == record.owner.entity_id);
+        let valid_id = engine_model::is_canonical_uuid(&record.owner.entity_id);
         if !valid_id
             || record.owner.generation > generation
             || record.input_revision > MAX_TICK

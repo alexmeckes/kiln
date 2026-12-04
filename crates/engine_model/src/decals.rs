@@ -64,7 +64,7 @@ pub(crate) fn register(r: &mut ComponentRegistry) {
                 continue;
             };
             count += 1;
-            if let Ok(d) = serde_json::from_value::<DecalDefinition>(value.clone()) {
+            if let Ok(d) = DecalDefinition::deserialize(value) {
                 let valid = scene.entities.get(&d.receiver).is_some_and(|receiver| {
                     ["engine.mesh@1", "engine.shape@1", crate::TERRAIN]
                         .iter()

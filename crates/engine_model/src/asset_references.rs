@@ -174,10 +174,12 @@ impl ComponentRegistry {
         })?;
         let mut budget = ResolutionBudget::default();
         let mut references = collect.then(Vec::new);
+        let mut path = String::new();
         resolve(
             component,
             spec.asset_references.as_deref().unwrap_or_default(),
             value,
+            &mut path,
             &mut budget,
             &mut references,
         )
@@ -194,14 +196,24 @@ impl ComponentRegistry {
         &self,
         entity: &EntityDef,
     ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
-        self.resolve_entity_asset_references(entity, true)
+        self.resolve_entity_asset_references(entity, true, &mut String::new())
     }
 
+    #[cfg(test)]
     pub(crate) fn validate_entity_asset_references(
         &self,
         entity: &EntityDef,
     ) -> Result<(), Vec<Diagnostic>> {
-        self.resolve_entity_asset_references(entity, false)
+        self.resolve_entity_asset_references(entity, false, &mut String::new())
+            .map(|_| ())
+    }
+
+    pub(crate) fn validate_entity_asset_references_with_buf(
+        &self,
+        entity: &EntityDef,
+        path_buf: &mut String,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.resolve_entity_asset_references(entity, false, path_buf)
             .map(|_| ())
     }
 
@@ -209,6 +221,7 @@ impl ComponentRegistry {
         &self,
         entity: &EntityDef,
         collect: bool,
+        path_buf: &mut String,
     ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
         let mut budget = ResolutionBudget::default();
         let mut references = collect.then(Vec::new);
@@ -220,10 +233,16 @@ impl ComponentRegistry {
                     format!("Component {component} is not registered."),
                 )]
             })?;
+            let declarations = spec.asset_references.as_deref().unwrap_or_default();
+            if declarations.is_empty() {
+                continue;
+            }
+            path_buf.clear();
             resolve(
                 component,
-                spec.asset_references.as_deref().unwrap_or_default(),
+                declarations,
                 value,
+                path_buf,
                 &mut budget,
                 &mut references,
             )
@@ -317,16 +336,18 @@ fn resolve(
     component: &str,
     declarations: &[AssetReferenceDeclaration],
     value: &Value,
+    path: &mut String,
     budget: &mut ResolutionBudget,
     references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
     for declaration in declarations {
+        path.clear();
         walk(
             component,
             declaration.kind,
             &declaration.path,
             value,
-            "",
+            path,
             budget,
             references,
         )?;
@@ -334,25 +355,28 @@ fn resolve(
     Ok(())
 }
 
-fn child_pointer(parent: &str, key: &str) -> Result<String, Diagnostic> {
+fn push_child_pointer(path: &mut String, key: &str) -> Result<usize, Diagnostic> {
+    let saved = path.len();
     // Check the raw key before allocating its escaped form. An untrusted map
     // key may itself be much larger than the complete allowed result pointer.
-    if parent.len() + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    if saved + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            parent,
+            path.as_str(),
             "Concrete asset reference pointer exceeds 1024 bytes.",
         ));
     }
-    let pointer = format!("{parent}/{}", pointer_segment(key));
-    if pointer.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    let escaped = pointer_segment(key);
+    if saved + 1 + escaped.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            parent,
+            path.as_str(),
             "Escaped asset reference pointer exceeds 1024 bytes.",
         ));
     }
-    Ok(pointer)
+    path.push('/');
+    path.push_str(&escaped);
+    Ok(saved)
 }
 
 fn shape(path: &str, expected: &str) -> Diagnostic {
@@ -368,7 +392,7 @@ fn walk(
     kind: AssetKind,
     segments: &[AssetPathSegment],
     value: &Value,
-    path: &str,
+    path: &mut String,
     budget: &mut ResolutionBudget,
     references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
@@ -376,7 +400,7 @@ fn walk(
     if budget.visits > MAX_ASSET_REFERENCE_VISITS {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            path,
+            path.as_str(),
             "Asset resolution exceeds 65536 visited values per entity.",
         ));
     }
@@ -392,7 +416,7 @@ fn walk(
             .ok_or_else(|| {
                 Diagnostic::new(
                     "invalid_asset_id",
-                    path,
+                    path.as_str(),
                     "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
                 )
             })?;
@@ -400,7 +424,7 @@ fn walk(
         if budget.references > MAX_RESOLVED_ASSET_REFERENCES {
             return Err(Diagnostic::new(
                 "asset_reference_limit",
-                path,
+                path.as_str(),
                 "Asset resolution exceeds 4096 references per entity.",
             ));
         }
@@ -409,7 +433,7 @@ fn walk(
         if let Some(references) = references {
             references.push(ResolvedAssetReference {
                 component: component.into(),
-                field: path.into(),
+                field: path.clone(),
                 asset_id: asset_id.into(),
                 kind,
             });
@@ -418,47 +442,61 @@ fn walk(
     };
     match segment {
         AssetPathSegment::Field { name, optional } => {
-            let fields = value.as_object().ok_or_else(|| shape(path, "an object"))?;
-            let pointer = child_pointer(path, name)?;
-            match fields.get(name) {
-                None | Some(Value::Null) if *optional => (),
-                None => {
-                    return Err(Diagnostic::new(
-                        "asset_reference_missing",
-                        pointer,
-                        "Required declared asset reference field is missing.",
-                    ));
-                }
-                Some(value) => walk(component, kind, rest, value, &pointer, budget, references)?,
-            }
+            let fields = value
+                .as_object()
+                .ok_or_else(|| shape(path.as_str(), "an object"))?;
+            let saved = push_child_pointer(path, name)?;
+            let result = match fields.get(name) {
+                None | Some(Value::Null) if *optional => Ok(()),
+                None => Err(Diagnostic::new(
+                    "asset_reference_missing",
+                    path.as_str(),
+                    "Required declared asset reference field is missing.",
+                )),
+                Some(value) => walk(component, kind, rest, value, path, budget, references),
+            };
+            path.truncate(saved);
+            result?;
         }
         AssetPathSegment::ArrayItems { max_items } => {
-            let values = value.as_array().ok_or_else(|| shape(path, "an array"))?;
+            let values = value
+                .as_array()
+                .ok_or_else(|| shape(path.as_str(), "an array"))?;
             if values.len() > *max_items as usize {
                 return Err(Diagnostic::new(
                     "asset_reference_limit",
-                    path,
+                    path.as_str(),
                     format!("Declared asset array exceeds its {max_items}-item bound."),
                 ));
             }
             for (index, value) in values.iter().enumerate() {
-                walk(
-                    component,
-                    kind,
-                    rest,
-                    value,
-                    &child_pointer(path, &index.to_string())?,
-                    budget,
-                    references,
-                )?;
+                let saved = path.len();
+                let mut digits = [0u8; 20];
+                let mut n = index;
+                let mut pos = digits.len();
+                loop {
+                    pos -= 1;
+                    digits[pos] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let index_str = std::str::from_utf8(&digits[pos..]).expect("ASCII decimal digits");
+                push_child_pointer(path, index_str)?;
+                let result = walk(component, kind, rest, value, path, budget, references);
+                path.truncate(saved);
+                result?;
             }
         }
         AssetPathSegment::ObjectValues { max_entries } => {
-            let values = value.as_object().ok_or_else(|| shape(path, "an object"))?;
+            let values = value
+                .as_object()
+                .ok_or_else(|| shape(path.as_str(), "an object"))?;
             if values.len() > *max_entries as usize {
                 return Err(Diagnostic::new(
                     "asset_reference_limit",
-                    path,
+                    path.as_str(),
                     format!("Declared asset map exceeds its {max_entries}-entry bound."),
                 ));
             }
@@ -467,15 +505,10 @@ fn walk(
             let mut entries: Vec<_> = values.iter().collect();
             entries.sort_by_key(|(key, _)| *key);
             for (key, value) in entries {
-                walk(
-                    component,
-                    kind,
-                    rest,
-                    value,
-                    &child_pointer(path, key)?,
-                    budget,
-                    references,
-                )?;
+                let saved = push_child_pointer(path, key)?;
+                let result = walk(component, kind, rest, value, path, budget, references);
+                path.truncate(saved);
+                result?;
             }
         }
     }

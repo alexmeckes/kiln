@@ -363,17 +363,14 @@ impl InputState {
             if message.channel.is_empty()
                 || message.channel.len() > 96
                 || message.channel.chars().any(char::is_control)
-                || uuid::Uuid::parse_str(&message.entity)
-                    .map_or(true, |id| id.to_string() != message.entity)
+                || !engine_model::is_canonical_uuid(&message.entity)
             {
                 return Err(
                     "Input messages need bounded channels and canonical entity UUIDs".into(),
                 );
             }
             validate_wire_numbers(&message.payload)?;
-            bytes += serde_json::to_vec(&message.payload)
-                .map_err(|error| error.to_string())?
-                .len();
+            bytes += canonical_hash::json_byte_len(&message.payload)?;
             if bytes > 64 * 1024 {
                 return Err("Input message payloads exceed 64 KiB".into());
             }
@@ -385,11 +382,7 @@ impl InputState {
                 .any(|(k, v)| k.is_empty() || k.len() > 96 || !v.is_finite() || v.abs() > 1.)
         {
             Err("Input actions must be finite in [-1,1]; at most128 named actions.".into())
-        } else if serde_json::to_vec(self)
-            .map_err(|error| error.to_string())?
-            .len()
-            > 64 * 1024
-        {
+        } else if canonical_hash::json_byte_len(self)? > 64 * 1024 {
             Err("Input envelope exceeds 64 KiB".into())
         } else {
             Ok(())
@@ -470,6 +463,8 @@ struct ComponentBinding {
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+    encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
+    check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
     runtime_eligible: Option<RuntimeComponentBinding>,
 }
@@ -497,7 +492,7 @@ struct ResourceBinding {
     scope: ResourceScope,
     descriptor: Value,
     initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
-    decode: fn(Value) -> Result<Box<dyn Any + Send + Sync>, String>,
+    decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     encode: fn(&dyn Any) -> Result<Value, String>,
     validate: ResourceValidator,
 }
@@ -591,7 +586,6 @@ impl EngineBuilder {
             restore_validators: vec![],
             validation_watermarks: vec![],
         };
-        let runtime_callbacks = out.registry.model.capture_scene_validator_registrations();
         out.register_resource(
             ENTITY_LIFECYCLE,
             entity_lifecycle::EntityLifecycle::default(),
@@ -603,6 +597,53 @@ impl EngineBuilder {
         out.bind_component::<Shape>("engine.shape@1").unwrap();
         out.bind_component::<Body>("engine.body@1").unwrap();
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
+        out.registry
+            .components
+            .get_mut(engine_model::TRANSFORM)
+            .unwrap()
+            .encode_checked = encode_transform_checked;
+        out.registry
+            .components
+            .get_mut(engine_model::SHAPE)
+            .unwrap()
+            .encode_checked = encode_shape_checked;
+        out.registry
+            .components
+            .get_mut(engine_model::BODY)
+            .unwrap()
+            .encode_checked = encode_body_checked;
+        out.registry
+            .components
+            .get_mut("engine.mesh@1")
+            .unwrap()
+            .encode_checked = encode_mesh_checked;
+        out.registry
+            .model
+            .attach_live_component_validator::<Transform>(
+                engine_model::TRANSFORM,
+                validate_live_transform,
+            )
+            .expect("builtin live transform validator");
+        out.registry
+            .model
+            .attach_live_component_validator::<Shape>(engine_model::SHAPE, validate_live_shape)
+            .expect("builtin live shape validator");
+        out.registry
+            .model
+            .attach_live_component_validator::<Body>(engine_model::BODY, validate_live_body)
+            .expect("builtin live body validator");
+        out.enable_runtime_component_validation::<Transform>(
+            engine_model::TRANSFORM,
+            transform_runtime_eligible,
+        )
+        .expect("builtin runtime transform");
+        out.enable_runtime_component_validation::<Shape>(
+            engine_model::SHAPE,
+            shape_runtime_eligible,
+        )
+        .expect("builtin runtime shape");
+        out.enable_runtime_component_validation::<Body>(engine_model::BODY, body_runtime_eligible)
+            .expect("builtin runtime body");
         out.bind_component::<Decal>(engine_model::DECAL)
             .expect("builtin decal codec");
         out.bind_component::<Terrain>(engine_model::TERRAIN)
@@ -645,19 +686,68 @@ impl EngineBuilder {
         out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)
             .unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
+        out.registry
+            .components
+            .get_mut("engine.sprite@1")
+            .unwrap()
+            .encode_checked = encode_sprite_checked;
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
-        let reads = out.registry.model.catalog()["components"]
-            .as_object()
-            .expect("Component catalog")
-            .keys()
-            .cloned()
-            .collect();
+        out.registry
+            .components
+            .get_mut("engine.presentation@1")
+            .unwrap()
+            .encode_checked = encode_presentation_checked;
         out.registry
             .model
-            .declare_runtime_scene_reads_since(&runtime_callbacks, &reads, &BTreeSet::new())
-            .expect("Builtin core scene read contract");
+            .declare_builtin_scene_validator_reads(
+                morph::MORPH_WEIGHTS,
+                &[],
+                &[(&[morph::MORPH_WEIGHTS], &["engine.mesh@1"])],
+                Some(&[morph::MORPH_WEIGHTS]),
+            )
+            .expect("morph scene reads");
+        out.registry
+            .model
+            .declare_builtin_scene_validator_reads(
+                procedural_geometry::PROCEDURAL_MESH,
+                &[],
+                &[(
+                    &[procedural_geometry::PROCEDURAL_MESH],
+                    &[procedural_geometry::PROCEDURAL_MESH],
+                )],
+                Some(&[procedural_geometry::PROCEDURAL_MESH]),
+            )
+            .expect("procedural mesh scene reads");
+        out.registry
+            .model
+            .declare_builtin_scene_validator_reads(
+                skin::SKIN,
+                &[],
+                &[(&[skin::SKIN], &[skin::SKIN, "engine.mesh@1"])],
+                Some(&[skin::SKIN]),
+            )
+            .expect("skin scene reads");
+        out.registry
+            .model
+            .declare_builtin_scene_validator_reads(
+                sprite_skin2d::SPRITE_SKIN2D,
+                &[],
+                &[
+                    (&["engine.tilemap@1"], &["engine.tilemap@1"]),
+                    (
+                        &[sprite_skin2d::SPRITE_SKIN2D],
+                        &[sprite_skin2d::SPRITE_SKIN2D, engine_model::TRANSFORM],
+                    ),
+                ],
+                Some(&[
+                    "engine.tilemap@1",
+                    sprite_skin2d::SPRITE_SKIN2D,
+                    "engine.sprite@1",
+                ]),
+            )
+            .expect("sprite skin scene reads");
         out
     }
     fn bind_component<T: Component<Mutability = Mutable> + Clone + Serialize + DeserializeOwned>(
@@ -699,6 +789,21 @@ impl EngineBuilder {
                         .map(serde_json::to_value)
                         .transpose()
                         .map_err(|e| e.to_string())
+                },
+                encode_checked: |world, entity, name| {
+                    let Some(value) = world.get::<T>(entity) else {
+                        return Ok(None);
+                    };
+                    let encoded = serde_json::to_value(value).map_err(|e| e.to_string())?;
+                    validate_wire_numbers(&encoded)
+                        .map_err(|e| format!("Component {name}: {e}"))?;
+                    Ok(Some(encoded))
+                },
+                check_wire: |world, entity, name| {
+                    if let Some(value) = world.get::<T>(entity) {
+                        canonical_hash::check_projection_wire(value, name)?;
+                    }
+                    Ok(())
                 },
             },
         );
@@ -828,7 +933,7 @@ impl EngineBuilder {
         let initial_wire = serde_json::to_value(&initial).map_err(|e| e.to_string())?;
         validate_wire_numbers(&initial_wire)?;
         // A checkpoint must be readable before this resource can enter a world.
-        let _: T = serde_json::from_value(initial_wire.clone()).map_err(|e| e.to_string())?;
+        let _: T = T::deserialize(&initial_wire).map_err(|e| e.to_string())?;
         if self.registry.resources.contains_key(name)
             || self
                 .registry
@@ -846,11 +951,7 @@ impl EngineBuilder {
                 scope,
                 descriptor,
                 initial: Arc::new(move || Box::new(initial.clone())),
-                decode: |v| {
-                    Ok(Box::new(
-                        serde_json::from_value::<T>(v).map_err(|e| e.to_string())?,
-                    ))
-                },
+                decode: |v| Ok(Box::new(T::deserialize(v).map_err(|e| e.to_string())?)),
                 encode: |v| {
                     serde_json::to_value(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                         .map_err(|e| e.to_string())
@@ -1125,7 +1226,7 @@ impl EngineBuilder {
                 .ok_or_else(|| format!("Unknown initial resource {name}"))?;
             validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
             let resource =
-                (binding.decode)(value).map_err(|error| format!("Resource {name}: {error}"))?;
+                (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
             (binding.validate)(resource.as_ref())
                 .map_err(|error| format!("Resource {name}: {error}"))?;
             engine.world.resources.insert(name, resource);
@@ -1599,7 +1700,7 @@ impl EngineWorld {
                 let value = (binding.encode)(resource)?;
                 validate_wire_numbers(&value)
                     .map_err(|error| format!("Resource {name}: {error}"))?;
-                (binding.decode)(value.clone())?;
+                (binding.decode)(&value)?;
                 Ok((name.clone(), value))
             })
             .collect()
@@ -1645,11 +1746,15 @@ impl EngineWorld {
             .ok_or("Unregistered component Rust type")?;
         let errors = if self.registry.model.can_validate_typed_component::<T>(name) {
             match canonical_hash::check_insert_wire(&value)? {
-                canonical_hash::InsertWireStatus::Clean => self
-                    .registry
-                    .model
-                    .validate_typed_component(name, &value)
-                    .expect("Typed component eligibility checked"),
+                canonical_hash::InsertWireStatus::Clean => {
+                    if let Some(errors) = self.registry.model.validate_typed_component(name, &value)
+                    {
+                        errors
+                    } else {
+                        let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                        self.registry.model.validate_component(name, &encoded)
+                    }
+                }
                 canonical_hash::InsertWireStatus::NeedsJsonFallback => {
                     let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
                     self.registry.model.validate_component(name, &encoded)
@@ -1861,41 +1966,61 @@ impl EngineWorld {
             entity_lifecycle::staging_bench::Phase::SceneEncoding,
         );
         let mut entities = BTreeMap::new();
-        let mut live = engine_model::RuntimeValidationValues::default();
-        // Resolve codecs against actual ECS membership once per archetype, for
-        // this immutable call only. Keeping registry order preserves error order.
-        // Never retain this across inserts/removals, restoration or world swaps.
-        let mut archetype_codecs = BTreeMap::new();
-        let codec_ids: Vec<_> = self
-            .registry
-            .components
-            .iter()
-            .filter_map(|(name, binding)| {
-                self.ecs
-                    .components()
-                    .get_id(binding.ty)
-                    .map(|id| (id, name, binding))
-            })
-            .collect();
+        let mut live = if MATERIALIZE && live_components.is_some() {
+            engine_model::RuntimeValidationValues::with_capacity(
+                self.entities.len().saturating_mul(2),
+            )
+        } else {
+            engine_model::RuntimeValidationValues::default()
+        };
+        // Resolve codecs and live-validation eligibility once per registered
+        // component type, then cache archetype membership in a flat Vec indexed
+        // by ArchetypeId for this immutable call only. Keeping registry order
+        // preserves error order. Never retain across mutations or world swaps.
+        let mut codec_ids = Vec::with_capacity(
+            self.registry
+                .components
+                .len()
+                .min(self.ecs.components().len()),
+        );
+        for (name, binding) in &self.registry.components {
+            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            let live_adapter =
+                if !MATERIALIZE || live_components.is_some_and(|names| names.contains(name)) {
+                    binding.runtime_eligible.as_ref().filter(|adapter| {
+                        self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                            && self
+                                .registry
+                                .model
+                                .runtime_component_registration_matches(name, &adapter.registration)
+                    })
+                } else {
+                    None
+                };
+            codec_ids.push((comp_id, name, binding, live_adapter));
+        }
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut arch_codecs: Vec<usize> = Vec::with_capacity(codec_ids.len().saturating_mul(2));
         for (id, meta) in &self.entities {
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
-            let codecs = archetype_codecs.entry(archetype.id()).or_insert_with(|| {
-                codec_ids
-                    .iter()
-                    .filter(|(id, _, _)| archetype.contains(*id))
-                    .map(|(_, name, binding)| (*name, *binding))
-                    .collect::<Vec<_>>()
+            let arch_idx = archetype.id().index();
+            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+                let s = arch_codecs.len();
+                for (codec_idx, &(comp_id, _, _, _)) in codec_ids.iter().enumerate() {
+                    if archetype.contains(comp_id) {
+                        arch_codecs.push(codec_idx);
+                    }
+                }
+                (s, arch_codecs.len())
             });
             let mut components = BTreeMap::new();
-            for &(name, binding) in codecs.iter() {
-                if (!MATERIALIZE || live_components.is_some_and(|names| names.contains(name)))
-                    && let Some(adapter) = &binding.runtime_eligible
-                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
-                    && self
-                        .registry
-                        .model
-                        .runtime_component_registration_matches(name, &adapter.registration)
+            for &codec_idx in &arch_codecs[start..end] {
+                let &(_, name, binding, live_adapter) = &codec_ids[codec_idx];
+                if let Some(adapter) = live_adapter
                     && let Some(value) = (binding.read)(&self.ecs, meta.entity)
                     && (adapter.eligible)(value)
                 {
@@ -1907,11 +2032,12 @@ impl EngineWorld {
                     }
                     continue;
                 }
-                if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
-                    validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
-                    if MATERIALIZE {
+                if MATERIALIZE {
+                    if let Some(value) = (binding.encode_checked)(&self.ecs, meta.entity, name)? {
                         components.insert(name.clone(), value);
                     }
+                } else {
+                    (binding.check_wire)(&self.ecs, meta.entity, name)?;
                 }
             }
             if MATERIALIZE {
@@ -1935,6 +2061,243 @@ impl EngineWorld {
             live,
         ))
     }
+    fn validate_world_hierarchy(&self, diagnostics: &mut Vec<engine_model::Diagnostic>) {
+        let mut finished = std::collections::HashSet::<&str>::new();
+        let mut chain_vec = Vec::<&str>::new();
+        let mut chain_set = std::collections::HashSet::<&str>::new();
+        for (start, meta) in &self.entities {
+            if meta.parent.is_none() {
+                continue;
+            }
+            chain_vec.clear();
+            chain_set.clear();
+            let mut use_set = false;
+            let mut current = Some(start.as_str());
+            while let Some(id) = current {
+                if finished.contains(id) {
+                    break;
+                }
+                let duplicate = if use_set {
+                    !chain_set.insert(id)
+                } else if chain_vec.contains(&id) {
+                    true
+                } else {
+                    chain_vec.push(id);
+                    if chain_vec.len() == 16 {
+                        use_set = true;
+                        chain_set.extend(chain_vec.iter().copied());
+                    }
+                    false
+                };
+                if duplicate {
+                    diagnostics.push(engine_model::Diagnostic::new(
+                        "hierarchy_cycle",
+                        format!(
+                            "/entities/{}/parent",
+                            engine_model::pointer_segment_escaped(id)
+                        ),
+                        "Entity parenting forms a cycle.",
+                    ));
+                    break;
+                }
+                current = self
+                    .entities
+                    .get(id)
+                    .and_then(|entity| entity.parent.as_deref());
+            }
+            if use_set {
+                finished.extend(chain_set.drain());
+            } else {
+                finished.extend(chain_vec.iter().copied());
+            }
+        }
+    }
+    /// Zero-Scene direct validation fast path when no scene validator is active
+    /// and every present component type has an enabled, matching live validator.
+    /// Returns `Ok(None)` if any value is ineligible so the caller falls back to
+    /// `scene_projection` with bit-identical projection-first error ordering.
+    fn validate_direct_live(
+        &self,
+        codecs: &[(
+            bevy_ecs::component::ComponentId,
+            &String,
+            &ComponentBinding,
+            &RuntimeComponentBinding,
+        )],
+    ) -> Result<Option<()>, String> {
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut arch_codecs: Vec<usize> = Vec::with_capacity(codecs.len().saturating_mul(2));
+        let mut arch_missing_requires: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut missing_req_buf: Vec<&str> = Vec::new();
+        let codec_requires: Vec<Vec<(&str, Option<bevy_ecs::component::ComponentId>)>> = codecs
+            .iter()
+            .map(|(_, name, _, _)| {
+                self.registry
+                    .model
+                    .component_requires(name)
+                    .iter()
+                    .map(|req| {
+                        let req_id = self
+                            .registry
+                            .components
+                            .get(req)
+                            .and_then(|b| self.ecs.components().get_id(b.ty));
+                        (req.as_str(), req_id)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        for meta in self.entities.values() {
+            let entity = self.ecs.entity(meta.entity);
+            let archetype = entity.archetype();
+            let arch_idx = archetype.id().index();
+            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+                let s = arch_codecs.len();
+                let ms = missing_req_buf.len();
+                for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
+                    if archetype.contains(comp_id) {
+                        arch_codecs.push(codec_idx);
+                        for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
+                            if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
+                                missing_req_buf.push(req_name);
+                            }
+                        }
+                    }
+                }
+                arch_missing_requires[arch_idx] = Some((ms, missing_req_buf.len()));
+                (s, arch_codecs.len())
+            });
+            for &codec_idx in &arch_codecs[start..end] {
+                let (_, _, binding, adapter) = codecs[codec_idx];
+                let Some(value) = (binding.read)(&self.ecs, meta.entity) else {
+                    return Ok(None);
+                };
+                if !(adapter.eligible)(value) {
+                    return Ok(None);
+                }
+            }
+        }
+
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::ModelValidation,
+        );
+        let mut diagnostics = Vec::new();
+        engine_model::validate_id(&self.scene_id, "/id", &mut diagnostics);
+        engine_model::validate_label(&self.scene_label, "/label", &mut diagnostics);
+        if self.entities.len() > engine_model::MAX_ENTITIES {
+            diagnostics.push(engine_model::Diagnostic::new(
+                "entity_limit",
+                "/entities",
+                format!(
+                    "A scene may contain at most {} entities.",
+                    engine_model::MAX_ENTITIES
+                ),
+            ));
+            return Err(serde_json::to_string(&diagnostics).unwrap());
+        }
+        let mut path = String::with_capacity(64);
+        path.push_str("/entities/");
+        let mut component_path = String::with_capacity(96);
+        for (id, meta) in &self.entities {
+            path.truncate("/entities/".len());
+            path.push_str(&engine_model::pointer_segment_escaped(id));
+            let entity_path_len = path.len();
+            engine_model::validate_id(id, &path, &mut diagnostics);
+            if id == &self.scene_id {
+                diagnostics.push(engine_model::Diagnostic::new(
+                    "duplicate_id",
+                    &path,
+                    "The scene and an entity cannot share an ID.",
+                ));
+            }
+            path.push_str("/label");
+            engine_model::validate_label(&meta.label, &path, &mut diagnostics);
+            path.truncate(entity_path_len);
+            if let Some(parent) = &meta.parent {
+                path.push_str("/parent");
+                engine_model::validate_id(parent, &path, &mut diagnostics);
+                if !self.entities.contains_key(parent) {
+                    diagnostics.push(engine_model::Diagnostic::new(
+                        "missing_parent",
+                        &path,
+                        format!("Parent entity {parent} does not exist."),
+                    ));
+                }
+                path.truncate(entity_path_len);
+            }
+            let entity = self.ecs.entity(meta.entity);
+            let arch_idx = entity.archetype().id().index();
+            let (start, end) = arch_ranges[arch_idx].expect("Visited archetype in pass 1");
+            let members = &arch_codecs[start..end];
+            if members.len() > engine_model::MAX_COMPONENTS_PER_ENTITY {
+                diagnostics.push(engine_model::Diagnostic::new(
+                    "component_limit",
+                    format!("{path}/components"),
+                    format!(
+                        "At most {} components are allowed.",
+                        engine_model::MAX_COMPONENTS_PER_ENTITY
+                    ),
+                ));
+                continue;
+            }
+            let (ms, me) = arch_missing_requires[arch_idx].expect("Visited archetype in pass 1");
+            if ms == me {
+                for &codec_idx in members {
+                    let (_, name, binding, _) = codecs[codec_idx];
+                    component_path.clear();
+                    component_path.push_str(&path);
+                    component_path.push_str("/components/");
+                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
+                    let value =
+                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                    let Some(live_diags) = self.registry.model.validate_live_component_at(
+                        name,
+                        value,
+                        &component_path,
+                    ) else {
+                        return Ok(None);
+                    };
+                    diagnostics.extend(live_diags);
+                }
+            } else {
+                let archetype = entity.archetype();
+                for &codec_idx in members {
+                    let (_, name, binding, _) = codecs[codec_idx];
+                    component_path.clear();
+                    component_path.push_str(&path);
+                    component_path.push_str("/components/");
+                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
+                    let value =
+                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                    let Some(live_diags) = self.registry.model.validate_live_component_at(
+                        name,
+                        value,
+                        &component_path,
+                    ) else {
+                        return Ok(None);
+                    };
+                    diagnostics.extend(live_diags);
+                    for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
+                        if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
+                            diagnostics.push(engine_model::Diagnostic::new(
+                                "missing_component",
+                                format!("{path}/components"),
+                                format!("This entity requires component {req_name}."),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        self.validate_world_hierarchy(&mut diagnostics);
+        if !diagnostics.is_empty() {
+            return Err(serde_json::to_string(&diagnostics).unwrap());
+        }
+        Ok(Some(()))
+    }
     fn resource_values(&self) -> Result<BTreeMap<String, Value>, String> {
         self.registry
             .resources
@@ -1943,7 +2306,7 @@ impl EngineWorld {
                 let value = (binding.encode)(self.resources[name].as_ref())?;
                 validate_wire_numbers(&value).map_err(|e| format!("Resource {name}: {e}"))?;
                 // Reject non-roundtrippable serde output (for example unguarded NaN -> null).
-                (binding.decode)(value.clone())?;
+                (binding.decode)(&value)?;
                 Ok((name.clone(), value))
             })
             .collect()
@@ -1955,45 +2318,65 @@ impl EngineWorld {
         swept_triggers::validate_world(self)?;
         self.validate_relationships()?;
         self.validate_change_tracking()?;
-        let live_components = if self
-            .registry
-            .components
-            .values()
-            .any(|binding| binding.runtime_eligible.is_some())
-        {
-            let present = self
-                .registry
-                .components
+        let mut present_codecs = Vec::new();
+        let mut present = BTreeSet::new();
+        for (name, binding) in &self.registry.components {
+            let Some(id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            if self
+                .ecs
+                .archetypes()
                 .iter()
-                .filter_map(|(name, binding)| {
-                    let id = self.ecs.components().get_id(binding.ty)?;
-                    self.ecs
-                        .archetypes()
-                        .iter()
-                        .any(|archetype| !archetype.is_empty() && archetype.contains(id))
-                        .then_some(name.as_str())
-                })
-                .collect();
-            let names = self.registry.model.runtime_validation_components(&present);
-            (!names.is_empty()).then_some(names)
-        } else {
-            None
-        };
-        let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
-        let scene = scene.expect("Materialized validation projection");
-        let errors = {
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            let _staging_phase = entity_lifecycle::staging_bench::enter(
-                entity_lifecycle::staging_bench::Phase::ModelValidation,
-            );
-            if live.is_empty() {
-                scene.validate_with_registry(&self.registry.model)
-            } else {
-                scene.validate_runtime_projection(&self.registry.model, &live)
+                .any(|archetype| !archetype.is_empty() && archetype.contains(id))
+            {
+                present.insert(name.as_str());
+                present_codecs.push((id, name, binding));
             }
-        };
-        if !errors.is_empty() {
-            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        let live_names = self.registry.model.runtime_validation_components(&present);
+        let mut validated_direct = false;
+        if !self.registry.model.has_active_scene_validators(&present)
+            && live_names.len() == present.len()
+        {
+            let mut direct_codecs = Vec::with_capacity(present_codecs.len());
+            let mut all_live = true;
+            for &(id, name, binding) in &present_codecs {
+                if let Some(adapter) = &binding.runtime_eligible
+                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                    && self
+                        .registry
+                        .model
+                        .runtime_component_registration_matches(name, &adapter.registration)
+                {
+                    direct_codecs.push((id, name, binding, adapter));
+                } else {
+                    all_live = false;
+                    break;
+                }
+            }
+            if all_live && self.validate_direct_live(&direct_codecs)?.is_some() {
+                validated_direct = true;
+            }
+        }
+        if !validated_direct {
+            let live_components = (!live_names.is_empty()).then_some(live_names);
+            let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+            let scene = scene.expect("Materialized validation projection");
+            let errors = {
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                let _staging_phase = entity_lifecycle::staging_bench::enter(
+                    entity_lifecycle::staging_bench::Phase::ModelValidation,
+                );
+                if live.is_empty() {
+                    scene.validate_with_registry(&self.registry.model)
+                } else {
+                    scene.validate_runtime_projection(&self.registry.model, &live)
+                }
+            };
+            if !errors.is_empty() {
+                return Err(serde_json::to_string(&errors).unwrap());
+            }
         }
         for (name, b) in &self.registry.resources {
             (b.validate)(self.resources[name].as_ref())
@@ -2268,7 +2651,7 @@ impl Engine {
                 .get(&name)
                 .ok_or_else(|| format!("Unknown replacement resource {name}"))?;
             validate_wire_numbers(&value)?;
-            let resource = (binding.decode)(value)?;
+            let resource = (binding.decode)(&value)?;
             (binding.validate)(resource.as_ref())?;
             candidate.world.resources.insert(name.clone(), resource);
             candidate.world.record_resource_change(&name);
@@ -2318,7 +2701,7 @@ impl Engine {
                 .ok_or_else(|| format!("Unknown replacement resource {name}"))?;
             validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
             let resource =
-                (binding.decode)(value).map_err(|error| format!("Resource {name}: {error}"))?;
+                (binding.decode)(&value).map_err(|error| format!("Resource {name}: {error}"))?;
             (binding.validate)(resource.as_ref())
                 .map_err(|error| format!("Resource {name}: {error}"))?;
             decoded.insert(name, resource);
@@ -2719,7 +3102,7 @@ impl Engine {
         candidate.events = cp.events;
         for (name, value) in cp.resources {
             let b = &self.registry.resources[&name];
-            let resource = (b.decode)(value)?;
+            let resource = (b.decode)(&value)?;
             (b.validate)(resource.as_ref())?;
             candidate.resources.insert(name, resource);
         }
@@ -2828,6 +3211,260 @@ fn validate_wire_numbers(value: &Value) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+fn transform_runtime_eligible(t: &Transform) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    t.translation
+        .iter()
+        .chain(&t.rotation)
+        .chain(&t.scale)
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn validate_live_transform(t: &Transform, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !transform_runtime_eligible(t) {
+        return None;
+    }
+    let mut diagnostics = Vec::new();
+    engine_model::validate_transform_fields(
+        [
+            f64::from(t.translation[0]),
+            f64::from(t.translation[1]),
+            f64::from(t.translation[2]),
+        ],
+        [
+            f64::from(t.rotation[0]),
+            f64::from(t.rotation[1]),
+            f64::from(t.rotation[2]),
+            f64::from(t.rotation[3]),
+        ],
+        [
+            f64::from(t.scale[0]),
+            f64::from(t.scale[1]),
+            f64::from(t.scale[2]),
+        ],
+        path,
+        &mut diagnostics,
+    );
+    Some(diagnostics)
+}
+
+fn shape_runtime_eligible(s: &Shape) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    matches!(
+        s.kind.as_str(),
+        "box" | "sphere" | "capsule" | "cylinder" | "ring"
+    ) && s
+        .color
+        .iter()
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn validate_live_shape(s: &Shape, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !shape_runtime_eligible(s) {
+        return None;
+    }
+    let mut diagnostics = Vec::new();
+    engine_model::validate_shape_color(
+        [
+            f64::from(s.color[0]),
+            f64::from(s.color[1]),
+            f64::from(s.color[2]),
+        ],
+        path,
+        &mut diagnostics,
+    );
+    Some(diagnostics)
+}
+
+fn body_runtime_eligible(b: &Body) -> bool {
+    matches!(b.kind.as_str(), "static" | "dynamic")
+}
+
+fn validate_live_body(b: &Body, _path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    body_runtime_eligible(b).then(Vec::new)
+}
+
+#[inline]
+fn f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
+    let f = f64::from(v);
+    if let Some(n) = serde_json::Number::from_f64(f) {
+        if f.abs() > 9_007_199_254_740_991.0 {
+            return Err(format!(
+                "Component {name}: Integer exceeds JavaScript safe range; use a decimal-string serde adapter"
+            ));
+        }
+        Ok(Value::Number(n))
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+fn encode_transform_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(t) = world.get::<Transform>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "translation".into(),
+        Value::Array(vec![
+            f32_to_json_checked(t.translation[0], name)?,
+            f32_to_json_checked(t.translation[1], name)?,
+            f32_to_json_checked(t.translation[2], name)?,
+        ]),
+    );
+    map.insert(
+        "rotation".into(),
+        Value::Array(vec![
+            f32_to_json_checked(t.rotation[0], name)?,
+            f32_to_json_checked(t.rotation[1], name)?,
+            f32_to_json_checked(t.rotation[2], name)?,
+            f32_to_json_checked(t.rotation[3], name)?,
+        ]),
+    );
+    map.insert(
+        "scale".into(),
+        Value::Array(vec![
+            f32_to_json_checked(t.scale[0], name)?,
+            f32_to_json_checked(t.scale[1], name)?,
+            f32_to_json_checked(t.scale[2], name)?,
+        ]),
+    );
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_shape_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(s) = world.get::<Shape>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("kind".into(), Value::String(s.kind.clone()));
+    map.insert(
+        "color".into(),
+        Value::Array(vec![
+            f32_to_json_checked(s.color[0], name)?,
+            f32_to_json_checked(s.color[1], name)?,
+            f32_to_json_checked(s.color[2], name)?,
+        ]),
+    );
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_body_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    _name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(b) = world.get::<Body>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("kind".into(), Value::String(b.kind.clone()));
+    map.insert("solid".into(), Value::Bool(b.solid));
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_presentation_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    _name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(p) = world.get::<Presentation>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("active".into(), Value::Bool(p.active));
+    map.insert("role".into(), Value::String(p.role.clone()));
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_mesh_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    _name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(m) = world.get::<Mesh>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("asset".into(), Value::String(m.asset.clone()));
+    if let Some(node_index) = m.node_index {
+        map.insert("node_index".into(), Value::Number(node_index.into()));
+    }
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_sprite_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(s) = world.get::<Sprite>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("texture".into(), Value::String(s.texture.clone()));
+    map.insert(
+        "size".into(),
+        Value::Array(vec![
+            f32_to_json_checked(s.size[0], name)?,
+            f32_to_json_checked(s.size[1], name)?,
+        ]),
+    );
+    map.insert(
+        "anchor".into(),
+        Value::Array(vec![
+            f32_to_json_checked(s.anchor[0], name)?,
+            f32_to_json_checked(s.anchor[1], name)?,
+        ]),
+    );
+    map.insert(
+        "uv_rect".into(),
+        Value::Array(vec![
+            f32_to_json_checked(s.uv_rect[0], name)?,
+            f32_to_json_checked(s.uv_rect[1], name)?,
+            f32_to_json_checked(s.uv_rect[2], name)?,
+            f32_to_json_checked(s.uv_rect[3], name)?,
+        ]),
+    );
+    map.insert("flip_x".into(), Value::Bool(s.flip_x));
+    map.insert("flip_y".into(), Value::Bool(s.flip_y));
+    map.insert(
+        "tint".into(),
+        Value::Array(vec![
+            f32_to_json_checked(s.tint[0], name)?,
+            f32_to_json_checked(s.tint[1], name)?,
+            f32_to_json_checked(s.tint[2], name)?,
+            f32_to_json_checked(s.tint[3], name)?,
+        ]),
+    );
+    map.insert("layer".into(), Value::Number(s.layer.into()));
+    map.insert("filter".into(), Value::String(s.filter.clone()));
+    if !s.orientation.is_default() {
+        map.insert("orientation".into(), Value::String("camera_plane".into()));
+    }
+    if s.pixel_scale {
+        map.insert("pixel_scale".into(), Value::Bool(true));
+    }
+    if !s.depth.is_default() {
+        map.insert("depth".into(), Value::String("pivot".into()));
+    }
+    if !s.alpha.is_default() {
+        map.insert("alpha".into(), Value::String("cutout".into()));
+    }
+    if !s.outline_ids {
+        map.insert("outline_ids".into(), Value::Bool(false));
+    }
+    Ok(Some(Value::Object(map)))
 }
 
 #[cfg(test)]

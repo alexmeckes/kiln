@@ -45,7 +45,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             let mesh = e
                 .components
                 .get("engine.mesh@1")
-                .and_then(|v| serde_json::from_value::<Mesh>(v.clone()).ok());
+                .and_then(|v| Mesh::deserialize(v).ok());
             (!mesh.is_some_and(|m| m.node_index.is_some())).then(|| {
                 Diagnostic::new(
                     "morph_mesh_node",

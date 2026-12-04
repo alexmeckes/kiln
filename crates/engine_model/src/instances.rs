@@ -445,8 +445,8 @@ pub(crate) fn register(registry: &mut crate::ComponentRegistry) {
         let mut instances = 0u64;
         let mut bursts = Vec::new();
         for entity in scene.entities.values() {
-            if let Some(v) = entity.components.get(INSTANCE_SET).and_then(|v| serde_json::from_value::<InstanceSet>(v.clone()).ok()) { sets += 1; instances += u64::from(v.visible[1]); }
-            if let Some(v) = entity.components.get(INSTANCE_BURST).and_then(|v| serde_json::from_value::<InstanceBurst>(v.clone()).ok()).filter(|v| v.validate().is_ok()) { bursts.push(v); }
+            if let Some(v) = entity.components.get(INSTANCE_SET).and_then(|v| InstanceSet::deserialize(v).ok()) { sets += 1; instances += u64::from(v.visible[1]); }
+            if let Some(v) = entity.components.get(INSTANCE_BURST).and_then(|v| InstanceBurst::deserialize(v).ok()).filter(|v| v.validate().is_ok()) { bursts.push(v); }
         }
         if sets > 32 || instances > MAX_INSTANCES as u64 || peak_burst_instances(bursts.iter()) > 1024 {
             vec![Diagnostic::new("instance_scene_limit", "/entities", "Scene exceeds 32 sets, 65536 visible table instances or 1024 simultaneously live analytic instances")]

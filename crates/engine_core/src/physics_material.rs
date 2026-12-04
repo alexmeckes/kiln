@@ -59,6 +59,12 @@ pub struct PhysicsMaterialSample {
     pub restitution_combine: MaterialCombineRule,
 }
 
+fn runtime_eligible<const D: u8>(v: &PhysicsMaterial<D>) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let ok = |x: f32| x.is_finite() && f64::from(x).abs() <= SAFE;
+    v.friction.is_none_or(ok) && v.restitution.is_none_or(ok)
+}
+
 #[doc(hidden)]
 pub fn register<const D: u8>(
     builder: &mut EngineBuilder,
@@ -66,9 +72,6 @@ pub fn register<const D: u8>(
     body: &'static str,
     collider: &'static str,
 ) -> Result<(), String> {
-    let runtime_callbacks = builder
-        .model_registry_mut()
-        .capture_scene_validator_registrations();
     builder.register_component::<PhysicsMaterial<D>>(
         name,
         json!({
@@ -86,6 +89,8 @@ pub fn register<const D: u8>(
         }),
         PhysicsMaterial::<D>::validate,
     )?;
+    builder
+        .enable_runtime_component_validation::<PhysicsMaterial<D>>(name, runtime_eligible::<D>)?;
     builder
         .model_registry_mut()
         .register_scene_validator(name, move |scene| {
@@ -107,15 +112,7 @@ pub fn register<const D: u8>(
                 })
                 .collect()
         })?;
-    let reads = [name, body, collider]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
     builder
         .model_registry_mut()
-        .declare_runtime_scene_reads_since(
-            &runtime_callbacks,
-            &reads,
-            &std::collections::BTreeSet::new(),
-        )
+        .declare_builtin_scene_validator_reads(name, &[], &[], Some(&[name]))
 }

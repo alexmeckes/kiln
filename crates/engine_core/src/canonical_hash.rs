@@ -820,6 +820,25 @@ impl Serializer for MapKeySerializer<'_> {
     }
 }
 
+/// Zero-allocation JSON byte-length counter matching `serde_json::to_vec(value)?.len()`.
+pub(crate) fn json_byte_len(value: &impl Serialize) -> Result<usize, String> {
+    struct CountingWriter(usize);
+    impl std::io::Write for CountingWriter {
+        #[inline]
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        #[inline]
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = CountingWriter(0);
+    serde_json::to_writer(&mut writer, value).map_err(|error| error.to_string())?;
+    Ok(writer.0)
+}
+
 /// Zero-DOM streaming wire check for typed `EngineWorld::insert<T>()`.
 /// Verifies serialization succeeds, map keys are valid JSON keys, and all numbers
 /// are finite and within JS-safe wire bounds without allocating a `serde_json::Value`.
@@ -832,18 +851,38 @@ pub(crate) enum InsertWireStatus {
 
 pub(crate) fn check_insert_wire(value: &impl Serialize) -> Result<InsertWireStatus, String> {
     let mut checker = WireChecker {
-        needs_fallback: false,
+        wire_error: false,
+        non_finite: false,
     };
     value.serialize(&mut checker).map_err(|error| error.0)?;
-    Ok(if checker.needs_fallback {
+    Ok(if checker.wire_error || checker.non_finite {
         InsertWireStatus::NeedsJsonFallback
     } else {
         InsertWireStatus::Clean
     })
 }
 
+/// Zero-DOM streaming projection check matching `serde_json::to_value` followed by
+/// `validate_wire_numbers`. Custom `Serialize` errors take precedence over wire-number
+/// errors; non-finite floats map to JSON `null` just as `serde_json::to_value` does.
+pub(crate) fn check_projection_wire(
+    value: &impl Serialize,
+    component_name: &str,
+) -> Result<(), String> {
+    let mut checker = WireChecker {
+        wire_error: false,
+        non_finite: false,
+    };
+    value.serialize(&mut checker).map_err(|error| error.0)?;
+    if checker.wire_error {
+        return Err(format!("Component {component_name}: {WIRE_ERROR}"));
+    }
+    Ok(())
+}
+
 struct WireChecker {
-    needs_fallback: bool,
+    wire_error: bool,
+    non_finite: bool,
 }
 
 impl Serializer for &mut WireChecker {
@@ -871,7 +910,7 @@ impl Serializer for &mut WireChecker {
     }
     fn serialize_i64(self, v: i64) -> Result<(), CanonicalError> {
         if !(-SAFE_INT_I64..=SAFE_INT_I64).contains(&v) {
-            self.needs_fallback = true;
+            self.wire_error = true;
         }
         Ok(())
     }
@@ -886,19 +925,23 @@ impl Serializer for &mut WireChecker {
     }
     fn serialize_u64(self, v: u64) -> Result<(), CanonicalError> {
         if v > SAFE_INT {
-            self.needs_fallback = true;
+            self.wire_error = true;
         }
         Ok(())
     }
     fn serialize_f32(self, v: f32) -> Result<(), CanonicalError> {
-        if !v.is_finite() || f64::from(v).abs() > SAFE_INT_F64 {
-            self.needs_fallback = true;
+        if !v.is_finite() {
+            self.non_finite = true;
+        } else if f64::from(v).abs() > SAFE_INT_F64 {
+            self.wire_error = true;
         }
         Ok(())
     }
     fn serialize_f64(self, v: f64) -> Result<(), CanonicalError> {
-        if !v.is_finite() || v.abs() > SAFE_INT_F64 {
-            self.needs_fallback = true;
+        if !v.is_finite() {
+            self.non_finite = true;
+        } else if v.abs() > SAFE_INT_F64 {
+            self.wire_error = true;
         }
         Ok(())
     }

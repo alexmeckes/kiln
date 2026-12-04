@@ -29,9 +29,10 @@ fn validate(skin: &Skin) -> Result<(), String> {
         || skin.joints.is_empty()
         || skin.joints.len() > 64
         || unique.len() != skin.joints.len()
-        || skin.joints.iter().any(|id| {
-            !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == *id)
-        })
+        || skin
+            .joints
+            .iter()
+            .any(|id| !engine_model::is_canonical_uuid(id))
     {
         return Err(
             "A skin needs 1..64 unique canonical joint UUIDs and a skin index below 32".into(),
@@ -61,7 +62,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         let Some(skin) = entity
             .components
             .get(SKIN)
-            .and_then(|v| serde_json::from_value::<Skin>(v.clone()).ok())
+            .and_then(|v| Skin::deserialize(v).ok())
         else {
             continue;
         };
@@ -69,7 +70,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         if !entity
             .components
             .get("engine.mesh@1")
-            .and_then(|v| serde_json::from_value::<Mesh>(v.clone()).ok())
+            .and_then(|v| Mesh::deserialize(v).ok())
             .is_some_and(|mesh| mesh.node_index.is_some())
         {
             errors.push(Diagnostic::new(

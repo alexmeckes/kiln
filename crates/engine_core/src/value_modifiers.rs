@@ -287,8 +287,7 @@ fn modifier_is_canonical(modifier: ScalarModifier) -> bool {
     })
 }
 fn valid_owner(owner: &EntityLifetime) -> bool {
-    owner.generation <= MAX_TICK
-        && uuid::Uuid::parse_str(&owner.entity_id).is_ok_and(|id| id.to_string() == owner.entity_id)
+    owner.generation <= MAX_TICK && engine_model::is_canonical_uuid(&owner.entity_id)
 }
 fn validate(values: &Values) -> Result<(), String> {
     if values.value_serial > MAX_TICK
@@ -450,6 +449,9 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .resource::<Values>()
         .ok_or("Missing scalar value ledger")?;
     validate(values)?;
+    if values.values.is_empty() && values.modifiers.is_empty() {
+        return Ok(());
+    }
     let generation = world
         .resource::<entity_lifecycle::EntityLifecycle>()
         .unwrap()

@@ -2,6 +2,15 @@
 //! Repeated world validation may warm caches, but never publishes live entities.
 use super::*;
 
+fn decimal_digits(mut n: u64) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
 pub(super) fn validate_ledger(pools: &Pools) -> Result<(), String> {
     if pools.serial > MAX_TICK || pools.pools.len() > MAX_ENTITY_POOLS {
         return Err("Entity pool count/serial exceeds bounds".into());
@@ -18,9 +27,7 @@ pub(super) fn validate_ledger(pools: &Pools) -> Result<(), String> {
                 return Err("Invalid entity pool slot or lease generation".into());
             }
             for id in slot.reset.keys() {
-                if !uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id)
-                    || !member_ids.insert(id)
-                {
+                if !engine_model::is_canonical_uuid(id) || !member_ids.insert(id) {
                     return Err("Entity pool slots require unique canonical UUIDs".into());
                 }
             }
@@ -28,19 +35,16 @@ pub(super) fn validate_ledger(pools: &Pools) -> Result<(), String> {
     }
     // Reserve enough wire space for every idle slot's largest future generation.
     // Acquisition then cannot fail its byte budget after publishing live entities.
-    let generation_width = MAX_TICK.to_string().len();
+    let generation_width = decimal_digits(MAX_TICK);
     let lease_headroom: usize = pools
         .pools
         .values()
         .flatten()
-        .map(|slot| {
-            generation_width.saturating_sub(slot.generation.map_or(4, |g| g.to_string().len()))
-        })
+        .map(|slot| generation_width.saturating_sub(slot.generation.map_or(4, decimal_digits)))
         .sum();
     if slot_count > MAX_ENTITY_POOL_SLOTS
         || member_ids.len() > MAX_ENTITY_POOL_MEMBERS
-        || serde_json::to_vec(pools).map_err(|e| e.to_string())?.len() + lease_headroom
-            > MAX_ENTITY_POOL_BYTES
+        || crate::canonical_hash::json_byte_len(pools)? + lease_headroom > MAX_ENTITY_POOL_BYTES
     {
         return Err("Entity pool slot/member/byte capacity exceeded".into());
     }

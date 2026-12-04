@@ -155,7 +155,7 @@ fn validate_state(s: &ContextState) -> Result<(), String> {
         || s.slots.values().map(BTreeMap::len).sum::<usize>() > MAX_BINDINGS
         || s.raw.len() > MAX_BINDINGS
         || s.routes.len() > MAX_BINDINGS
-        || serde_json::to_vec(s).map_err(|e| e.to_string())?.len() > 256 * 1024
+        || crate::canonical_hash::json_byte_len(s)? > 256 * 1024
     {
         return Err("Input context state exceeds bounds".into());
     }
@@ -167,9 +167,7 @@ fn validate_state(s: &ContextState) -> Result<(), String> {
             || !names.insert(&c.name)
             || !s.slots.contains_key(&c.name)
             || c.owner.as_ref().is_some_and(|o| {
-                o.generation > MAX_TICK
-                    || !uuid::Uuid::parse_str(&o.entity_id)
-                        .is_ok_and(|u| u.to_string() == o.entity_id)
+                o.generation > MAX_TICK || !engine_model::is_canonical_uuid(&o.entity_id)
             })
         {
             return Err("Invalid input context stack or owner".into());

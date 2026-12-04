@@ -54,6 +54,12 @@ impl<const D: u8> BodyMotionSettings<D> {
         Ok(())
     }
 }
+fn runtime_eligible<const D: u8>(v: &BodyMotionSettings<D>) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    [v.linear_damping, v.angular_damping]
+        .into_iter()
+        .all(|x| x.is_finite() && f64::from(x).abs() <= SAFE)
+}
 #[doc(hidden)]
 pub fn register<const D: u8>(
     b: &mut EngineBuilder,
@@ -61,15 +67,13 @@ pub fn register<const D: u8>(
     body: &'static str,
     excluded: &'static [&'static str],
 ) -> Result<(), String> {
-    let runtime_callbacks = b
-        .model_registry_mut()
-        .capture_scene_validator_registrations();
     b.register_component::<BodyMotionSettings<D>>(name, json!({
         "requires":[body],"description":"Optional ordinary dynamic-body damping, world-axis locks, sleep policy and CCD. Omission preserves defaults. Settings reconcile in place before physics; exact saves preserve solver history.",
         "fields":{"linear_damping":{"type":"number","minimum":0,"maximum":1000,"default":0},"angular_damping":{"type":"number","minimum":0,"maximum":1000,"default":0},
         "lock_translation":"[bool;3], world XYZ; XY requires Z=false","lock_rotation":"[bool;3], world XYZ; XY permits only Z; unions legacy lock_rotation",
         "can_sleep":{"type":"boolean","default":true},"ccd_enabled":{"type":"boolean","default":true}},"dimension":D
     }),BodyMotionSettings::<D>::validate)?;
+    b.enable_runtime_component_validation::<BodyMotionSettings<D>>(name, runtime_eligible::<D>)?;
     b.model_registry_mut()
         .register_scene_validator(name, move |scene| {
             scene
@@ -96,10 +100,6 @@ pub fn register<const D: u8>(
                 })
                 .collect()
         })?;
-    let reads = [name, body].into_iter().map(str::to_owned).collect();
-    b.model_registry_mut().declare_runtime_scene_reads_since(
-        &runtime_callbacks,
-        &reads,
-        &std::collections::BTreeSet::new(),
-    )
+    b.model_registry_mut()
+        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))
 }

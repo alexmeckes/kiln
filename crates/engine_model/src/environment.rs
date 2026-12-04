@@ -106,8 +106,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         let mut errors=vec![];let mut envs=0;let mut probes=0;
         for (id,e) in &scene.entities {
             let active=e.components.get("engine.presentation@1").and_then(|v|v.get("active")).and_then(|v|v.as_bool()).unwrap_or(true);
-            if active {envs+=usize::from(e.components.get(ENVIRONMENT_LIGHTING).and_then(|v|serde_json::from_value::<EnvironmentLighting>(v.clone()).ok()).is_some_and(|v|v.enabled));probes+=usize::from(e.components.get(REFLECTION_PROBE).and_then(|v|serde_json::from_value::<ReflectionProbe>(v.clone()).ok()).is_some_and(|v|v.enabled));}
-            if let Some(lightmap)=e.components.get(LIGHTMAP).and_then(|v|serde_json::from_value::<Lightmap>(v.clone()).ok()) {
+            if active {envs+=usize::from(e.components.get(ENVIRONMENT_LIGHTING).and_then(|v|EnvironmentLighting::deserialize(v).ok()).is_some_and(|v|v.enabled));probes+=usize::from(e.components.get(REFLECTION_PROBE).and_then(|v|ReflectionProbe::deserialize(v).ok()).is_some_and(|v|v.enabled));}
+            if let Some(lightmap)=e.components.get(LIGHTMAP).and_then(|v|Lightmap::deserialize(v).ok()) {
                 if !["engine.mesh@1","engine.shape@1",crate::TERRAIN].iter().any(|k|e.components.contains_key(*k)) {errors.push(Diagnostic::new("lightmap_owner",format!("/entities/{id}/components/{LIGHTMAP}"),"Lightmap needs a mesh, primitive or terrain on the same owner"));}
                 if lightmap.transform.tex_coord==1 && !e.components.contains_key("engine.mesh@1") {errors.push(Diagnostic::new("lightmap_uv",format!("/entities/{id}/components/{LIGHTMAP}"),"Generated geometry has UV0 only"));}
             }

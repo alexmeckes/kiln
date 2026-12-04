@@ -41,7 +41,7 @@ pub struct RenderSpriteSkin2d {
     pub bone_world: Vec<[[f32; 3]; 3]>,
 }
 fn uuid(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+    engine_model::is_canonical_uuid(id)
 }
 fn affine(m: Mat3) -> bool {
     m.is_finite()
@@ -184,7 +184,7 @@ fn source_matrix(s: &Scene, id: &str, cache: &mut BTreeMap<String, Mat4>) -> Res
         let t: Transform = e
             .components
             .get("engine.transform3d@1")
-            .map(|v| serde_json::from_value(v.clone()))
+            .map(Transform::deserialize)
             .transpose()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
@@ -285,8 +285,7 @@ fn validate_scene(s: &Scene) -> Vec<Diagnostic> {
                 continue;
             };
             count += 1;
-            let skin: SpriteSkin2d =
-                serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            let skin = SpriteSkin2d::deserialize(v).map_err(|e| e.to_string())?;
             validate(&skin)?;
             vertices += skin.vertices.len();
             if count > 128 || vertices > 32768 {
@@ -371,30 +370,27 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     b.model_registry_mut()
         .register_scene_validator(SPRITE_SKIN2D, validate_scene)?;
     b.add_restore_validator(|w| {
-        let ids = w.query::<SpriteSkin2d>();
-        if ids.len() > 128
-            || ids
-                .iter()
-                .map(|id| w.get::<SpriteSkin2d>(id).unwrap().vertices.len())
-                .sum::<usize>()
-                > 32768
-        {
+        let mut skin_count = 0usize;
+        let mut skin_vertices = 0usize;
+        for (_, skin) in w.iter::<SpriteSkin2d>() {
+            skin_count += 1;
+            skin_vertices += skin.vertices.len();
+        }
+        if skin_count > 128 || skin_vertices > 32768 {
             return Err("Sprite skin scene budget exceeded".into());
         }
         let primitives = w
-            .query::<crate::Tilemap>()
-            .iter()
-            .map(|id| w.get::<crate::Tilemap>(id).unwrap().tiles.len())
+            .iter::<crate::Tilemap>()
+            .map(|(_, tilemap)| tilemap.tiles.len())
             .sum::<usize>()
-            + w.query::<crate::Sprite>()
-                .iter()
-                .map(|id| w.get::<SpriteSkin2d>(id).map_or(1, |s| s.triangles.len()))
+            + w.iter::<crate::Sprite>()
+                .map(|(id, _)| w.get::<SpriteSkin2d>(id).map_or(1, |s| s.triangles.len()))
                 .sum::<usize>();
         if primitives > engine_model::MAX_2D_QUADS {
             return Err("World exceeds65536 sprite/tile/skin primitives".into());
         }
-        for id in ids {
-            presentation(w, &id)?;
+        for (id, _) in w.iter::<SpriteSkin2d>() {
+            presentation(w, id)?;
         }
         Ok(())
     });

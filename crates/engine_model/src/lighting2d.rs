@@ -290,7 +290,7 @@ fn world_matrix(
             .get(current)
             .ok_or("Missing lighting ancestor")?;
         let local = if let Some(value) = entity.components.get(TRANSFORM) {
-            let t: Transform = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let t = Transform::deserialize(value).map_err(|e| e.to_string())?;
             let rotation = Quat::from_array(t.rotation);
             // Match the shared authored quaternion tolerance; casting its f64
             // JSON channels to f32 may add a few ULPs before composition.
@@ -373,14 +373,13 @@ pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut cache = BTreeMap::new();
     for (id, entity) in &scene.entities {
         let c = &entity.components;
-        let path = format!("/entities/{id}/components");
         if c.contains_key(LIGHT2D_RECEIVER)
             && !c.contains_key("engine.sprite@1")
             && !c.contains_key("engine.tilemap@1")
         {
             diagnostics.push(Diagnostic::new(
                 "lighting2d_receiver_geometry",
-                &path,
+                format!("/entities/{id}/components"),
                 "A 2D lighting receiver requires a sprite or tilemap on the same entity",
             ));
         }
@@ -392,14 +391,18 @@ pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
                 validate_lighting2d_matrix(m.to_cols_array_2d())?;
                 if let Some(occluder) = c
                     .get(LIGHT2D_OCCLUDER)
-                    .and_then(|v| serde_json::from_value::<Light2dOccluder>(v.clone()).ok())
+                    .and_then(|v| Light2dOccluder::deserialize(v).ok())
                 {
                     lighting2d_occluder_vertices(&occluder, m.to_cols_array_2d())?;
                 }
                 Ok(())
             });
             if let Err(message) = result {
-                diagnostics.push(Diagnostic::new("lighting2d_transform", &path, message));
+                diagnostics.push(Diagnostic::new(
+                    "lighting2d_transform",
+                    format!("/entities/{id}/components"),
+                    message,
+                ));
             }
         }
         if c.get("engine.presentation@1")
@@ -411,13 +414,13 @@ pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
         environments += usize::from(c.contains_key(LIGHT2D_ENVIRONMENT));
         if let Some(light) = c
             .get(LIGHT2D)
-            .and_then(|v| serde_json::from_value::<Light2dDefinition>(v.clone()).ok())
+            .and_then(|v| Light2dDefinition::deserialize(v).ok())
         {
             lights += usize::from(light.enabled);
         }
         if let Some(occluder) = c
             .get(LIGHT2D_OCCLUDER)
-            .and_then(|v| serde_json::from_value::<Light2dOccluder>(v.clone()).ok())
+            .and_then(|v| Light2dOccluder::deserialize(v).ok())
             && occluder.enabled
         {
             occluders += 1;

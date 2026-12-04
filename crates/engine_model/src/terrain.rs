@@ -277,7 +277,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             for (id, entity) in &scene.entities {
                 if let Some(value) = entity.components.get(TERRAIN) {
                     count += 1;
-                    if let Ok(source) = serde_json::from_value::<TerrainDefinition>(value.clone()) {
+                    if let Ok(source) = TerrainDefinition::deserialize(value) {
                         samples += source.heights.len();
                         if source.layers.iter().any(|l|l.texture.is_some()) && entity.components.contains_key("engine.surface@1") {
                             errors.push(Diagnostic::new("terrain_surface",format!("/entities/{id}/components/{TERRAIN}"),"Textured terrain owns its fragment texture slots and cannot share a custom surface program"));

@@ -97,6 +97,15 @@ pub struct BodyMassPropertiesSample {
     pub inertia: BodyInertia,
 }
 
+fn runtime_eligible<const D: u8>(v: &BodyMassProperties<D>) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let ok = |x: f32| x.is_finite() && f64::from(x).abs() <= SAFE;
+    v.center_of_mass.is_none_or(|c| c.into_iter().all(ok))
+        && v.inertia
+            .as_ref()
+            .is_none_or(|i| i.principal.into_iter().all(ok) && i.rotation.into_iter().all(ok))
+}
+
 #[doc(hidden)]
 pub fn register<const D: u8>(
     builder: &mut EngineBuilder,
@@ -104,9 +113,6 @@ pub fn register<const D: u8>(
     body: &'static str,
     excluded: &'static [&'static str],
 ) -> Result<(), String> {
-    let runtime_callbacks = builder
-        .model_registry_mut()
-        .capture_scene_validator_registrations();
     builder.register_component::<BodyMassProperties<D>>(
         name,
         json!({
@@ -127,6 +133,10 @@ pub fn register<const D: u8>(
             "automatic": "independent center and inertia fallback; center override does not translate the collider or apply a parallel-axis adjustment"
         }),
         BodyMassProperties::<D>::validate,
+    )?;
+    builder.enable_runtime_component_validation::<BodyMassProperties<D>>(
+        name,
+        runtime_eligible::<D>,
     )?;
     builder
         .model_registry_mut()
@@ -154,12 +164,7 @@ pub fn register<const D: u8>(
                 })
                 .collect()
         })?;
-    let reads = [name, body].into_iter().map(str::to_owned).collect();
     builder
         .model_registry_mut()
-        .declare_runtime_scene_reads_since(
-            &runtime_callbacks,
-            &reads,
-            &std::collections::BTreeSet::new(),
-        )
+        .declare_builtin_scene_validator_reads(name, &[], &[(&[name], &[body])], Some(&[name]))
 }

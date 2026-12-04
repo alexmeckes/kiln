@@ -461,3 +461,150 @@ fn runtime_projection_ineligible_values_keep_original_error_and_codec_order_with
     engine.world.get_mut::<Later>(ENTITY).unwrap().fail = false;
     engine.world.validate().unwrap();
 }
+
+#[test]
+fn builtin_transform_shape_body_live_validation_and_fast_encode_match_legacy_exactly() {
+    let scene = Scene {
+        schema_version: 1,
+        id: "bc200000-0000-4000-8000-000000000010".into(),
+        label: "Builtin live parity".into(),
+        entities: BTreeMap::from([(
+            ENTITY.into(),
+            EntityDef {
+                label: "Actor".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!({"translation":[1.0,2.0,3.0],"rotation":[0.0,0.0,0.0,1.0],"scale":[1.0,2.0,0.5]}),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind":"box","color":[0.25,0.5,0.75]}),
+                    ),
+                    (
+                        engine_model::BODY.into(),
+                        json!({"kind":"dynamic","solid":true}),
+                    ),
+                ]),
+            },
+        )]),
+    };
+    let mut engine = EngineBuilder::new().build(scene, 7).unwrap();
+    let encoded = engine.world.scene().unwrap();
+    assert_eq!(
+        encoded.entities[ENTITY].components[engine_model::TRANSFORM],
+        serde_json::to_value(engine.world.get::<Transform>(ENTITY).unwrap()).unwrap()
+    );
+    assert_eq!(
+        encoded.entities[ENTITY].components[engine_model::SHAPE],
+        serde_json::to_value(engine.world.get::<Shape>(ENTITY).unwrap()).unwrap()
+    );
+    assert_eq!(
+        encoded.entities[ENTITY].components[engine_model::BODY],
+        serde_json::to_value(engine.world.get::<Body>(ENTITY).unwrap()).unwrap()
+    );
+    assert_eq!(engine.world.validate(), legacy(&engine.world));
+
+    let bad_transforms = [
+        Transform {
+            translation: [100_001.0, -100_001.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        },
+        Transform {
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 2.0],
+            scale: [0.0, 1001.0, 1.0],
+        },
+        Transform {
+            translation: [f32::NAN, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        },
+        Transform {
+            translation: [f32::INFINITY, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        },
+        Transform {
+            translation: [f32::MAX, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        },
+    ];
+    for bad in bad_transforms {
+        let insert_err = engine.world.insert(ENTITY, bad.clone()).unwrap_err();
+        let expected_insert =
+            serde_json::to_string(&engine.world.registry.model.validate_component(
+                engine_model::TRANSFORM,
+                &serde_json::to_value(&bad).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(insert_err, expected_insert);
+        *engine.world.get_mut::<Transform>(ENTITY).unwrap() = bad;
+        assert_eq!(engine.world.validate(), legacy(&engine.world));
+    }
+    *engine.world.get_mut::<Transform>(ENTITY).unwrap() = Transform::default();
+
+    let bad_shapes = [
+        Shape {
+            kind: "invalid".into(),
+            color: [0.5, 0.5, 0.5],
+        },
+        Shape {
+            kind: "sphere".into(),
+            color: [-0.1, 1.5, 0.5],
+        },
+        Shape {
+            kind: "box".into(),
+            color: [f32::NAN, 0.5, 0.5],
+        },
+        Shape {
+            kind: "box".into(),
+            color: [f32::MAX, 0.5, 0.5],
+        },
+    ];
+    for bad in bad_shapes {
+        let insert_err = engine.world.insert(ENTITY, bad.clone()).unwrap_err();
+        let expected_insert = serde_json::to_string(
+            &engine
+                .world
+                .registry
+                .model
+                .validate_component(engine_model::SHAPE, &serde_json::to_value(&bad).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(insert_err, expected_insert);
+        *engine.world.get_mut::<Shape>(ENTITY).unwrap() = bad;
+        assert_eq!(engine.world.validate(), legacy(&engine.world));
+    }
+    *engine.world.get_mut::<Shape>(ENTITY).unwrap() = Shape {
+        kind: "box".into(),
+        color: [0.5, 0.5, 0.5],
+    };
+
+    let bad_body = Body {
+        kind: "kinematic".into(),
+        solid: true,
+    };
+    let insert_err = engine.world.insert(ENTITY, bad_body.clone()).unwrap_err();
+    let expected_insert = serde_json::to_string(&engine.world.registry.model.validate_component(
+        engine_model::BODY,
+        &serde_json::to_value(&bad_body).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(insert_err, expected_insert);
+    *engine.world.get_mut::<Body>(ENTITY).unwrap() = bad_body;
+    assert_eq!(engine.world.validate(), legacy(&engine.world));
+    *engine.world.get_mut::<Body>(ENTITY).unwrap() = Body {
+        kind: "static".into(),
+        solid: false,
+    };
+
+    // Removing a required sibling must produce identical missing_component diagnostics.
+    engine.world.remove_component::<Transform>(ENTITY).unwrap();
+    assert_eq!(engine.world.validate(), legacy(&engine.world));
+    engine.world.insert(ENTITY, Transform::default()).unwrap();
+    engine.world.validate().unwrap();
+}

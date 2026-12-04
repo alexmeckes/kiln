@@ -163,9 +163,7 @@ impl Plugin for SweptTriggerPlugin {
     }
 }
 fn lifetime(v: &EntityLifetime) -> Result<(), String> {
-    if v.generation > MAX_TICK
-        || !uuid::Uuid::parse_str(&v.entity_id).is_ok_and(|id| id.to_string() == v.entity_id)
-    {
+    if v.generation > MAX_TICK || !engine_model::is_canonical_uuid(&v.entity_id) {
         Err("Invalid swept trigger lifetime".into())
     } else {
         Ok(())
@@ -264,7 +262,7 @@ fn validate_shape(s: &SweptTriggers) -> Result<(), String> {
             }
         }
     }
-    if serde_json::to_vec(s).map_err(|e| e.to_string())?.len() > MAX_SWEPT_TRIGGER_STATE_BYTES {
+    if crate::canonical_hash::json_byte_len(s)? > MAX_SWEPT_TRIGGER_STATE_BYTES {
         return Err("Swept trigger saved byte bound exceeded".into());
     }
     Ok(())

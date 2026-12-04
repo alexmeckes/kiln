@@ -145,8 +145,7 @@ impl Table {
             }
             for endpoint in [&edge.source, &edge.target] {
                 if endpoint.generation > MAX_TICK
-                    || !uuid::Uuid::parse_str(&endpoint.entity_id)
-                        .is_ok_and(|u| u.to_string() == endpoint.entity_id)
+                    || !engine_model::is_canonical_uuid(&endpoint.entity_id)
                 {
                     return Err("Invalid relationship endpoint lifetime".into());
                 }
@@ -166,7 +165,7 @@ impl Relationships {
         if self.kinds.len() > MAX_RELATIONSHIP_KINDS
             || self.kinds.values().map(|t| t.edges.len()).sum::<usize>()
                 > MAX_TOTAL_RELATIONSHIP_EDGES
-            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > MAX_RELATIONSHIP_BYTES
+            || crate::canonical_hash::json_byte_len(self)? > MAX_RELATIONSHIP_BYTES
         {
             return Err("Relationship store exceeds bounded storage".into());
         }

@@ -23,8 +23,11 @@ use bevy_ecs::{change_detection::Tick, component::ComponentId};
 
 struct CachedCodec {
     component_id: ComponentId,
+    ty: TypeId,
     name: String,
-    encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+    encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
+    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
+    runtime_eligible: Option<RuntimeComponentBinding>,
 }
 
 #[derive(Default)]
@@ -137,10 +140,24 @@ impl EngineWorld {
             cache.codecs.clear();
             for (name, binding) in &self.registry.components {
                 if let Some(component_id) = self.ecs.components().get_id(binding.ty) {
+                    let runtime_eligible = binding
+                        .runtime_eligible
+                        .as_ref()
+                        .filter(|adapter| {
+                            self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                                && self.registry.model.runtime_component_registration_matches(
+                                    name,
+                                    &adapter.registration,
+                                )
+                        })
+                        .cloned();
                     cache.codecs.push(CachedCodec {
                         component_id,
+                        ty: binding.ty,
                         name: name.clone(),
-                        encode: binding.encode,
+                        encode_checked: binding.encode_checked,
+                        read: binding.read,
+                        runtime_eligible,
                     });
                 }
             }
@@ -313,27 +330,42 @@ impl EngineWorld {
         report.resources.clear();
         for entry in &self.tick_dirty.dirty_scratch {
             let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
-            if let Some(encoded) = (codec.encode)(&self.ecs, entry.entity)? {
-                validate_wire_numbers(&encoded)
-                    .map_err(|e| format!("Component {}: {e}", codec.name))?;
-                let errors = self
+            let errors = if let Some(adapter) = &codec.runtime_eligible
+                && self.registry.model.runtime_validation_type(&codec.name) == Some(codec.ty)
+                && self
                     .registry
                     .model
-                    .validate_component(&codec.name, &encoded);
-                if !errors.is_empty() {
-                    let id = self
-                        .ecs
-                        .get::<typed_queries::RuntimeEntityId>(entry.entity)
-                        .expect("Live entity has RuntimeEntityId")
-                        .0
-                        .as_ref();
-                    return Err(format!(
-                        "Entity {} component {}: {}",
-                        id,
-                        codec.name,
-                        serde_json::to_string(&errors).unwrap()
-                    ));
-                }
+                    .runtime_component_registration_matches(&codec.name, &adapter.registration)
+                && let Some(value) = (codec.read)(&self.ecs, entry.entity)
+                && (adapter.eligible)(value)
+                && let Some(errors) =
+                    self.registry
+                        .model
+                        .validate_live_component_at(&codec.name, value, "")
+            {
+                errors
+            } else if let Some(encoded) =
+                (codec.encode_checked)(&self.ecs, entry.entity, &codec.name)?
+            {
+                self.registry
+                    .model
+                    .validate_component(&codec.name, &encoded)
+            } else {
+                continue;
+            };
+            if !errors.is_empty() {
+                let id = self
+                    .ecs
+                    .get::<typed_queries::RuntimeEntityId>(entry.entity)
+                    .expect("Live entity has RuntimeEntityId")
+                    .0
+                    .as_ref();
+                return Err(format!(
+                    "Entity {} component {}: {}",
+                    id,
+                    codec.name,
+                    serde_json::to_string(&errors).unwrap()
+                ));
             }
         }
         for name in self.touched_resources() {

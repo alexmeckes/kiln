@@ -147,7 +147,7 @@ pub(crate) fn register_mesh_lod(registry: &mut ComponentRegistry) {
         .unwrap();
     registry.register_scene_validator("engine.mesh_lod.owner@1",|scene|{
         scene.entities.iter().filter_map(|(id,e)| {
-            let lod:MeshLodDefinition=serde_json::from_value(e.components.get("engine.mesh_lod@1")?.clone()).ok()?;
+            let lod = MeshLodDefinition::deserialize(e.components.get("engine.mesh_lod@1")?).ok()?;
             let last=lod.levels.last()?;
             let mesh=e.components.get("engine.mesh@1");
             let conflict=["engine.skin@1","engine.morph_weights@1","engine.terrain@1","engine.shape@1","engine.lod@1"].iter().any(|c|e.components.contains_key(*c));

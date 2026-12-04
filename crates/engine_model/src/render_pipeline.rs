@@ -188,8 +188,12 @@ impl RenderPipeline {
     /// Validate authored numeric bounds before narrowing JSON numbers to f32.
     /// Renderer configuration and scene admission share this decoder.
     pub fn parse_value(value: Value) -> Result<Self, String> {
-        validate_authored_numbers(&value)?;
-        let config: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        Self::parse_value_ref(&value)
+    }
+
+    pub(crate) fn parse_value_ref(value: &Value) -> Result<Self, String> {
+        validate_authored_numbers(value)?;
+        let config = Self::deserialize(value).map_err(|error| error.to_string())?;
         config.validate()?;
         Ok(config)
     }

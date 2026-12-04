@@ -111,7 +111,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         let Some(value) = e.components.get(PROCEDURAL_MESH) else {
             continue;
         };
-        if let Ok(mesh) = serde_json::from_value::<ProceduralMesh>(value.clone()) {
+        if let Ok(mesh) = ProceduralMesh::deserialize(value) {
             counts.0 += 1;
             counts.1 += mesh.vertices.len();
             counts.2 += mesh.indices.len();

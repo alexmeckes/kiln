@@ -103,10 +103,7 @@ fn identities(first: &EntityLifetime, second: &EntityLifetime) -> Result<(), Str
         return Err("Contact endpoints must have distinct sorted UUIDs".into());
     }
     for owner in [first, second] {
-        if owner.generation > MAX_TICK
-            || !uuid::Uuid::parse_str(&owner.entity_id)
-                .is_ok_and(|id| id.to_string() == owner.entity_id)
-        {
+        if owner.generation > MAX_TICK || !engine_model::is_canonical_uuid(&owner.entity_id) {
             return Err("Invalid contact incarnation".into());
         }
     }

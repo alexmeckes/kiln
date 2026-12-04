@@ -56,6 +56,13 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     }), ViewTexture::validate).expect("unique view texture");
     registry
         .register_scene_validator("engine.view_texture.sources@1", |scene| {
+            if !scene
+                .entities
+                .values()
+                .any(|e| e.components.contains_key(VIEW_TEXTURE))
+            {
+                return Vec::new();
+            }
             let views: std::collections::BTreeSet<_> = scene
                 .entities
                 .values()
@@ -67,7 +74,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                         .unwrap_or(true)
                 })
                 .filter_map(|e| e.components.get("engine.render_pipeline@1"))
-                .filter_map(|v| RenderPipeline::parse_value(v.clone()).ok())
+                .filter_map(|v| RenderPipeline::parse_value_ref(v).ok())
                 .flat_map(|p| p.views.into_iter().map(|v| v.id))
                 .collect();
             let mut diagnostics = Vec::new();
@@ -75,7 +82,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                 let Some(value) = entity.components.get(VIEW_TEXTURE) else {
                     continue;
                 };
-                let Ok(binding) = serde_json::from_value::<ViewTexture>(value.clone()) else {
+                let Ok(binding) = ViewTexture::deserialize(value) else {
                     continue;
                 };
                 let path = format!("/entities/{id}/components/{VIEW_TEXTURE}");

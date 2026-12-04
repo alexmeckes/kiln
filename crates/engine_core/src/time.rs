@@ -171,9 +171,7 @@ fn validate_state(state: &TimeState) -> Result<(), String> {
                     || timer.deadline_subticks > clock.elapsed_subticks))
             || (timer.scope.is_some() && timer.owner.is_none())
             || timer.owner.as_ref().is_some_and(|owner| {
-                owner.generation > MAX_TICK
-                    || !uuid::Uuid::parse_str(&owner.entity_id)
-                        .is_ok_and(|id| id.to_string() == owner.entity_id)
+                owner.generation > MAX_TICK || !engine_model::is_canonical_uuid(&owner.entity_id)
             })
         {
             return Err("Invalid timer identity, deadline or outcome".into());
