@@ -132,9 +132,13 @@ pub fn inspect_behavior(world: &EngineWorld, id: &str) -> Result<BehaviorState, 
     Ok(state.clone())
 }
 pub fn pause_behavior(world: &mut EngineWorld, id: &str, paused: bool) -> Result<(), String> {
-    let mut state = inspect_behavior(world, id)?;
-    state.paused = paused;
-    world.insert(id, state)
+    let source = world.get::<Behavior>(id).ok_or("Entity has no behavior")?;
+    let state = world
+        .get::<BehaviorState>(id)
+        .ok_or("Behavior state missing")?;
+    validation::validate_pair(source, state)?;
+    world.get_mut::<BehaviorState>(id).unwrap().paused = paused;
+    Ok(())
 }
 /// Scalar parameters retain their declared types and are revalidated against
 /// every capability before publication. A rejected update leaves state intact.
@@ -159,7 +163,9 @@ pub fn set_behavior_parameter(
     }
     state.parameters.insert(name.into(), value);
     registry(world)?.validate_source(&world.scene()?, id, &source, &state.parameters)?;
-    world.insert(id, state)
+    validation::validate_behavior_state(&state)?;
+    *world.get_mut::<BehaviorState>(id).unwrap() = state;
+    Ok(())
 }
 pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     // Snapshot deliveries once for every owner. Broadcasts are not drained by
@@ -197,7 +203,12 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             None,
             false,
         )?;
-        world.insert(&id, state)?;
+        validation::validate_behavior_state(&state)?;
+        if let Some(current) = world.get_mut::<BehaviorState>(&id) {
+            *current = state;
+        } else {
+            world.insert(&id, state)?;
+        }
     }
     regions::update(world, context, &delivered)?;
     tree::update(world, context, &ordinary)
@@ -249,15 +260,17 @@ pub(super) fn step_one(
     state.evaluated_state = node.name.clone();
     let mut selected = None;
     for (owner, index, transition) in order {
-        let mut observed = state.clone();
-        if let Some(frame) = state.hierarchy.iter().find(|f| f.state == owner.name) {
-            observed.elapsed_ticks = frame.elapsed_ticks;
-        }
+        let elapsed_ticks = state
+            .hierarchy
+            .iter()
+            .find(|f| f.state == owner.name)
+            .map_or(state.elapsed_ticks, |f| f.elapsed_ticks);
         let (mut eligible, mut reason) = trigger(
             world,
             id,
             source,
-            &observed,
+            &state,
+            elapsed_ticks,
             &previous_input,
             &transition.trigger,
             delivered,
@@ -403,6 +416,7 @@ pub(super) fn trigger(
     owner: &str,
     source: &Behavior,
     state: &BehaviorState,
+    elapsed_ticks: u64,
     previous_input: &BTreeMap<String, f32>,
     trigger: &BehaviorTrigger,
     signals: &[BehaviorSignal],
@@ -415,8 +429,8 @@ pub(super) fn trigger(
                 return Err("Behavior timer type changed".into());
             };
             (
-                state.elapsed_ticks >= ticks as u64,
-                format!("timer {}/{} ticks", state.elapsed_ticks, ticks),
+                elapsed_ticks >= ticks as u64,
+                format!("timer {elapsed_ticks}/{ticks} ticks"),
             )
         }
         BehaviorTrigger::Signal {
@@ -487,26 +501,18 @@ pub(super) fn trigger(
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     tree::validate_world(world)?;
     let registry = registry(world)?;
-    let ids = world.query::<Behavior>();
+    let count = world.iter::<Behavior>().count();
     // A scene is needed only for owner bindings. Queue validation below still
     // runs with no owners, including pending deliveries restored from a save.
-    let scene = (!ids.is_empty()).then(|| world.scene()).transpose()?;
-    if ids.len() > MAX_BEHAVIORS {
+    let scene = (count > 0).then(|| world.scene()).transpose()?;
+    if count > MAX_BEHAVIORS {
         return Err("Behavior owner capacity exceeded".into());
     }
-    for id in ids {
-        let source = world.get::<Behavior>(&id).unwrap();
+    for (id, source) in world.iter::<Behavior>() {
         let state = world
-            .get::<BehaviorState>(&id)
+            .get::<BehaviorState>(id)
             .ok_or("Behavior state missing")?;
-        validate_instance(
-            world,
-            &registry,
-            scene.as_ref().unwrap(),
-            &id,
-            source,
-            state,
-        )?;
+        validate_instance(world, &registry, scene.as_ref().unwrap(), id, source, state)?;
     }
     regions::validate_world(world)?;
     let queue = world

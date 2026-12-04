@@ -36,36 +36,54 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+fn empty_trail_state() -> TrailState {
+    TrailState {
+        source_hash: String::new(),
+        generation: 0,
+        admitted_tick: 0,
+        playing: false,
+        emitting: false,
+        break_pending: true,
+        elapsed_ticks: 0,
+        emission_ticks: 0,
+        sample_attempts: 0,
+        skipped: 0,
+        recorded: 0,
+        expired: 0,
+        trimmed: 0,
+        next_serial: 0,
+        points: Vec::new(),
+    }
+}
 /// Resume retained clocks. Unobserved movement during a pause/stop starts a strip.
 pub fn play_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<TrailState>(id).unwrap().clone();
+    let state = world.get_mut::<TrailState>(id).unwrap();
     state.break_pending |= !state.playing || !state.emitting;
     state.playing = true;
     state.emitting = true;
-    world.insert(id, state)
+    Ok(())
 }
 pub fn pause_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<TrailState>(id).unwrap().clone();
+    let state = world.get_mut::<TrailState>(id).unwrap();
     state.playing = false;
     state.break_pending = true;
-    world.insert(id, state)
+    Ok(())
 }
 /// Drain existing points without advancing the emission phase.
 pub fn stop_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<TrailState>(id).unwrap().clone();
+    let state = world.get_mut::<TrailState>(id).unwrap();
     state.playing = true;
     state.emitting = false;
     state.break_pending = true;
-    world.insert(id, state)
+    Ok(())
 }
 pub fn break_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<TrailState>(id).unwrap().clone();
-    state.break_pending = true;
-    world.insert(id, state)
+    world.get_mut::<TrailState>(id).unwrap().break_pending = true;
+    Ok(())
 }
 /// The sole live source-change boundary: validate first, then discard old history.
 pub fn restart_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -103,37 +121,51 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     // A per-emitter whole-world check after insertion would see a clock one ahead.
     validate_world(world)?;
     for id in world.query::<TrailEmitter>() {
-        ensure_state(world, &id)?;
-        let source = world.get::<TrailEmitter>(&id).unwrap().clone();
-        let mut state = world.get::<TrailState>(&id).unwrap().clone();
-        if !world.is_entity_active(&id) {
-            state.break_pending = true;
+        if world.get::<TrailState>(&id).is_none() {
+            let source = world.get::<TrailEmitter>(&id).unwrap();
+            let state = initial_state(source, 0, world.tick())?;
             world.insert(&id, state)?;
-            continue;
         }
-        if !state.playing {
-            continue;
-        }
-        state.elapsed_ticks = advance_clock(state.elapsed_ticks)?;
-        let expired = state
-            .points
-            .iter()
-            .take_while(|point| {
-                state.elapsed_ticks - point.born_elapsed_tick >= u64::from(source.lifetime_ticks)
-            })
-            .count();
-        state.points.drain(..expired);
-        state.expired += expired as u64;
-        if state.emitting {
-            let birth_emission_tick = state.emission_ticks;
-            let due = birth_emission_tick.is_multiple_of(u64::from(source.sample_interval_ticks));
-            state.emission_ticks = advance_clock(state.emission_ticks)?;
-            if due {
-                state.sample_attempts = advance_clock(state.sample_attempts)?;
-                sample(world, &id, &source, &mut state, birth_emission_tick)?;
+        if !world.is_entity_active(&id) {
+            if !world.get::<TrailState>(&id).unwrap().break_pending {
+                world.get_mut::<TrailState>(&id).unwrap().break_pending = true;
             }
+            continue;
         }
-        world.insert(&id, state)?;
+        if !world.get::<TrailState>(&id).unwrap().playing {
+            continue;
+        }
+        let mut state = std::mem::replace(
+            world.get_mut::<TrailState>(&id).unwrap(),
+            empty_trail_state(),
+        );
+        let result = (|| -> Result<(), String> {
+            let source = world.get::<TrailEmitter>(&id).unwrap();
+            state.elapsed_ticks = advance_clock(state.elapsed_ticks)?;
+            let expired = state
+                .points
+                .iter()
+                .take_while(|point| {
+                    state.elapsed_ticks - point.born_elapsed_tick
+                        >= u64::from(source.lifetime_ticks)
+                })
+                .count();
+            state.points.drain(..expired);
+            state.expired += expired as u64;
+            if state.emitting {
+                let birth_emission_tick = state.emission_ticks;
+                let due =
+                    birth_emission_tick.is_multiple_of(u64::from(source.sample_interval_ticks));
+                state.emission_ticks = advance_clock(state.emission_ticks)?;
+                if due {
+                    state.sample_attempts = advance_clock(state.sample_attempts)?;
+                    sample(world, &id, source, &mut state, birth_emission_tick)?;
+                }
+            }
+            validate_trail_state(&state)
+        })();
+        *world.get_mut::<TrailState>(&id).unwrap() = state;
+        result?;
     }
     Ok(())
 }

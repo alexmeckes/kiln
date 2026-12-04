@@ -131,17 +131,13 @@ fn shape_line(
     }
     Ok(out)
 }
-/// Exact shaping and outline observation; does not mutate a font or runtime.
-/// Wrapping retains shaped clusters; explicit rich span boundaries break shaping.
-pub fn measure_shaped_text(
-    text: &UiText,
+fn validate_shaping_inputs<'a>(
+    text: &'a UiText,
     plain: &str,
     font_size: f32,
     color: [f32; 4],
     width: f32,
-    font_bytes: &[u8],
-    font_hash: &str,
-) -> Result<UiTextReport, String> {
+) -> Result<&'a UiShaping, String> {
     validate_ui_text(text)?;
     let shaping = text.shaping.as_ref().ok_or("Shaping options absent")?;
     if plain.len() > 8192
@@ -155,6 +151,20 @@ pub fn measure_shaped_text(
     {
         return Err("Invalid shaped measurement input".into());
     }
+    Ok(shaping)
+}
+/// Exact shaping and outline observation; does not mutate a font or runtime.
+/// Wrapping retains shaped clusters; explicit rich span boundaries break shaping.
+pub fn measure_shaped_text(
+    text: &UiText,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+    font_bytes: &[u8],
+    font_hash: &str,
+) -> Result<UiTextReport, String> {
+    let shaping = validate_shaping_inputs(text, plain, font_size, color, width)?;
     use sha2::{Digest, Sha256};
     if font_bytes.len() > 2 * 1024 * 1024
         || format!("{:x}", Sha256::digest(font_bytes)) != font_hash
@@ -162,6 +172,37 @@ pub fn measure_shaped_text(
         return Err("Shaping font bytes/hash mismatch".into());
     }
     let face = rustybuzz::Face::from_slice(font_bytes, 0).ok_or("Invalid shaping font")?;
+    measure_shaped_with_face_validated(
+        text, shaping, plain, font_size, color, width, &face, font_hash,
+    )
+}
+/// Internal fast path for callers that already verified `font_bytes` against
+/// `font_hash` via `decode_font` and parsed a `rustybuzz::Face`.
+pub(crate) fn measure_shaped_with_face(
+    text: &UiText,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+    face: &rustybuzz::Face<'_>,
+    font_hash: &str,
+) -> Result<UiTextReport, String> {
+    let shaping = validate_shaping_inputs(text, plain, font_size, color, width)?;
+    measure_shaped_with_face_validated(
+        text, shaping, plain, font_size, color, width, face, font_hash,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn measure_shaped_with_face_validated(
+    text: &UiText,
+    shaping: &UiShaping,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+    face: &rustybuzz::Face<'_>,
+    font_hash: &str,
+) -> Result<UiTextReport, String> {
     let fallback = [UiTextSpan {
         text: plain.into(),
         ..Default::default()
@@ -210,8 +251,16 @@ pub fn measure_shaped_text(
         } else {
             para.range.end
         };
-        let initial = shape_line(&face, &logical, &bidi, para, start..end, &styles)?;
+        let initial = shape_line(face, &logical, &bidi, para, start..end, &styles)?;
         unwrapped = unwrapped.max(initial.iter().map(|g| g.advance).sum());
+        if text.wrap == UiTextWrap::None {
+            if lines.len() == text.max_lines {
+                truncated = true;
+                break;
+            }
+            lines.push((initial, para.level.is_rtl()));
+            continue;
+        }
         // HarfBuzz clusters protect ligatures and combining sequences; Unicode
         // grapheme boundaries additionally protect zero-glyph controls/marks.
         let graphemes: std::collections::BTreeSet<_> = logical[start..end]
@@ -226,42 +275,67 @@ pub fn measure_shaped_text(
             .chain([start, end])
             .collect();
         let boundaries: Vec<_> = boundaries.into_iter().collect();
+        // Accumulate glyph advances into boundary buckets in a single forward pass
+        // so each bucket sums glyphs in the exact original left-to-right order.
+        let mut bucket_advances = vec![0.0_f32; boundaries.len().saturating_sub(1)];
+        if !bucket_advances.is_empty() {
+            let mut cur = 0usize;
+            for g in &initial {
+                if !(boundaries[cur] <= g.cluster && g.cluster < boundaries[cur + 1]) {
+                    if cur + 1 < bucket_advances.len()
+                        && boundaries[cur + 1] <= g.cluster
+                        && g.cluster < boundaries[cur + 2]
+                    {
+                        cur += 1;
+                    } else {
+                        let idx = boundaries.partition_point(|&b| b <= g.cluster);
+                        if idx == 0 || idx >= boundaries.len() {
+                            continue;
+                        }
+                        cur = idx - 1;
+                    }
+                }
+                bucket_advances[cur] += g.advance;
+            }
+        }
+        let mut initial = Some(initial);
         let mut at = start;
+        let mut at_idx = 0usize;
         loop {
             if lines.len() == text.max_lines {
                 truncated = true;
                 break;
             }
             let mut finish = end;
-            if text.wrap != UiTextWrap::None {
-                let mut used = 0.;
-                let mut word = None;
-                for pair in boundaries.windows(2).filter(|p| p[0] >= at) {
-                    let advance: f32 = initial
-                        .iter()
-                        .filter(|g| g.cluster >= pair[0] && g.cluster < pair[1])
-                        .map(|g| g.advance)
-                        .sum();
-                    if pair[0] > at && used + advance > width {
-                        finish = if text.wrap == UiTextWrap::Word {
-                            word.unwrap_or(pair[0])
-                        } else {
-                            pair[0]
-                        };
-                        break;
-                    }
-                    used += advance;
-                    if logical[pair[0]..pair[1]].chars().all(char::is_whitespace) {
-                        word = Some(pair[1]);
-                    }
+            while at_idx < boundaries.len() && boundaries[at_idx] < at {
+                at_idx += 1;
+            }
+            let mut used = 0.;
+            let mut word = None;
+            for (bi, &advance) in bucket_advances.iter().enumerate().skip(at_idx) {
+                let b0 = boundaries[bi];
+                let b1 = boundaries[bi + 1];
+                if b0 > at && used + advance > width {
+                    finish = if text.wrap == UiTextWrap::Word {
+                        word.unwrap_or(b0)
+                    } else {
+                        b0
+                    };
+                    break;
+                }
+                used += advance;
+                if logical[b0..b1].chars().all(char::is_whitespace) {
+                    word = Some(b1);
                 }
             }
-            let mut glyphs = shape_line(&face, &logical, &bidi, para, at..finish, &styles)?;
+            let mut glyphs = if at == start && finish == end {
+                initial.take().unwrap()
+            } else {
+                shape_line(face, &logical, &bidi, para, at..finish, &styles)?
+            };
             // Context changes at a line edge can change advances. Shrink only at
             // safe original cluster boundaries, then shape the final line again.
-            while text.wrap != UiTextWrap::None
-                && glyphs.iter().map(|g| g.advance).sum::<f32>() > width
-            {
+            while glyphs.iter().map(|g| g.advance).sum::<f32>() > width {
                 let Some(previous) = boundaries
                     .iter()
                     .rev()
@@ -271,7 +345,7 @@ pub fn measure_shaped_text(
                     break;
                 };
                 finish = previous;
-                glyphs = shape_line(&face, &logical, &bidi, para, at..finish, &styles)?;
+                glyphs = shape_line(face, &logical, &bidi, para, at..finish, &styles)?;
             }
             lines.push((glyphs, para.level.is_rtl()));
             if finish == end {

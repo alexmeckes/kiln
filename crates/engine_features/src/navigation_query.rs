@@ -43,11 +43,11 @@ fn validate_query(
     }
     Ok(())
 }
-fn eligible(
-    bake: &NavigationBake,
+fn eligible<'a>(
+    bake: &'a NavigationBake,
     profile: &NavigationQueryProfile,
     excluded: &BTreeSet<String>,
-) -> BTreeSet<String> {
+) -> BTreeSet<&'a str> {
     bake.regions
         .iter()
         .filter(|(id, r)| {
@@ -56,7 +56,7 @@ fn eligible(
                 && profile.height <= r.clearance.height
                 && r.slope_degrees <= profile.max_slope_degrees
         })
-        .map(|(id, _)| id.clone())
+        .map(|(id, _)| id.as_str())
         .collect()
 }
 fn closest(region: &NavigationBakedRegion, p: Vec3) -> Vec3 {
@@ -81,26 +81,18 @@ fn closest(region: &NavigationBakedRegion, p: Vec3) -> Vec3 {
 }
 fn project(
     bake: &NavigationBake,
-    allowed: &BTreeSet<String>,
+    allowed: &BTreeSet<&str>,
     p: Vec3,
     max_distance: f32,
 ) -> NavigationProjectionReport {
     let nearest = allowed
         .iter()
-        .map(|id| {
+        .map(|&id| {
             let projected = closest(&bake.regions[id], p);
-            NavigationProjection {
-                region: id.clone(),
-                point: projected.to_array(),
-                distance: projected.distance(p),
-            }
+            (id, projected.to_array(), projected.distance(p))
         })
-        .min_by(|a, b| {
-            a.distance
-                .total_cmp(&b.distance)
-                .then_with(|| a.region.cmp(&b.region))
-        });
-    let distance = nearest.as_ref().map(|p| p.distance);
+        .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(b.0)));
+    let distance = nearest.map(|(_, _, distance)| distance);
     let status = match distance {
         None => NavigationProjectionStatus::NoEligibleRegion,
         Some(distance) if distance > max_distance => {
@@ -111,7 +103,11 @@ fn project(
     NavigationProjectionReport {
         status,
         projection: if status == NavigationProjectionStatus::Projected {
-            nearest
+            nearest.map(|(id, point, distance)| NavigationProjection {
+                region: id.to_owned(),
+                point,
+                distance,
+            })
         } else {
             None
         },
@@ -384,10 +380,10 @@ pub fn route_navigation(
     route_prepared(bake, &RouteGraph::new(bake), request)
 }
 
-fn initialize_route(
-    bake: &NavigationBake,
+fn initialize_route<'a>(
+    bake: &'a NavigationBake,
     request: &NavigationRouteRequest,
-) -> Result<(BTreeSet<String>, NavigationRoute), NavigationError> {
+) -> Result<(BTreeSet<&'a str>, NavigationRoute), NavigationError> {
     validate_query(
         bake,
         &request.profile,
@@ -489,7 +485,7 @@ pub(super) fn route_prepared(
         }
         let exits = &graph.exits[&current.region];
         for (id, target) in &exits.portals {
-            if !allowed.contains(&graph.states[*target].region) || search.settled[*target] {
+            if !allowed.contains(graph.states[*target].region.as_str()) || search.settled[*target] {
                 continue;
             }
             let candidate = cost + current_point.distance(midpoint(&bake.portals[id]));
@@ -500,7 +496,7 @@ pub(super) fn route_prepared(
                 let link = &bake.links[id];
                 if !link.enabled
                     || request.excluded_links.contains(id)
-                    || !allowed.contains(&link.to)
+                    || !allowed.contains(link.to.as_str())
                     || request.profile.radius > link.clearance.radius
                     || request.profile.height > link.clearance.height
                     || crate::navigation_link_flight(link, capabilities).is_none()

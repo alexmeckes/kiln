@@ -107,7 +107,7 @@ impl PreparedNavigation {
         let (mut graph, _) = self.capture_route_job(&query)?;
         let allowed = eligible(&self.bake, &query.profile, &query.excluded_regions);
         for (i, id) in graph.regions.iter().enumerate() {
-            if !allowed.contains(id) {
+            if !allowed.contains(id.as_str()) {
                 graph.exits[i].clear();
             }
         }

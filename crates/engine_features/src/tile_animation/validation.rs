@@ -85,9 +85,35 @@ pub(super) fn validate_source(map: &LevelMap) -> Result<(), String> {
     validate_definitions(map).map_err(|error| error.to_string())
 }
 
-/// Cell placement and collision do not define a shared map clock. Repainting a
-/// valid map retains phase; changing its atlas/timing requires explicit restart.
-pub fn tile_animation_source_hash(map: &LevelMap) -> Result<String, String> {
+#[derive(Clone, PartialEq, Eq)]
+struct TileAnimationHashKey {
+    texture: String,
+    atlas_columns: u32,
+    atlas_rows: u32,
+    frame_animations: Vec<TileFrameAnimation>,
+    animation_autoplay: bool,
+}
+
+static TILE_ANIMATION_HASH_CACHE: crate::SourceHashCache<TileAnimationHashKey> =
+    crate::SourceHashCache::new();
+
+fn tile_hash_matches(cached: &TileAnimationHashKey, map: &LevelMap) -> bool {
+    cached.atlas_columns == map.tileset.atlas_columns
+        && cached.atlas_rows == map.tileset.atlas_rows
+        && cached.animation_autoplay == map.animation_autoplay
+        && cached.texture == map.tileset.texture
+        && cached.frame_animations == map.tileset.frame_animations
+}
+fn tile_hash_key(map: &LevelMap) -> TileAnimationHashKey {
+    TileAnimationHashKey {
+        texture: map.tileset.texture.clone(),
+        atlas_columns: map.tileset.atlas_columns,
+        atlas_rows: map.tileset.atlas_rows,
+        frame_animations: map.tileset.frame_animations.clone(),
+        animation_autoplay: map.animation_autoplay,
+    }
+}
+fn compute_tile_animation_source_hash(map: &LevelMap) -> Result<String, String> {
     engine_core::canonical_hash(&(
         &map.tileset.texture,
         map.tileset.atlas_columns,
@@ -95,6 +121,29 @@ pub fn tile_animation_source_hash(map: &LevelMap) -> Result<String, String> {
         &map.tileset.frame_animations,
         map.animation_autoplay,
     ))
+}
+
+/// Cell placement and collision do not define a shared map clock. Repainting a
+/// valid map retains phase; changing its atlas/timing requires explicit restart.
+pub fn tile_animation_source_hash(map: &LevelMap) -> Result<String, String> {
+    TILE_ANIMATION_HASH_CACHE.get_or_compute(
+        map,
+        tile_hash_matches,
+        tile_hash_key,
+        compute_tile_animation_source_hash,
+    )
+}
+pub(super) fn tile_animation_source_hash_matches(
+    map: &LevelMap,
+    expected: &str,
+) -> Result<bool, String> {
+    TILE_ANIMATION_HASH_CACHE.matches_hash(
+        map,
+        expected,
+        tile_hash_matches,
+        tile_hash_key,
+        compute_tile_animation_source_hash,
+    )
 }
 
 pub fn validate_tile_animation_state(state: &TileAnimationState) -> Result<(), String> {
@@ -109,7 +158,7 @@ pub fn validate_tile_animation_state(state: &TileAnimationState) -> Result<(), S
 pub(super) fn validate_pair(map: &LevelMap, state: &TileAnimationState) -> Result<(), String> {
     validate_source(map)?;
     validate_tile_animation_state(state)?;
-    if state.source_hash != tile_animation_source_hash(map)? {
+    if !tile_animation_source_hash_matches(map, &state.source_hash)? {
         return Err(
             "Tile animation source changed; restart explicitly before advancing or restoring"
                 .into(),
@@ -180,14 +229,13 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<LevelMap>() {
-        let map = world.get::<LevelMap>(&id).unwrap();
-        if let Some(state) = world.get::<TileAnimationState>(&id) {
+    for (id, map) in world.iter::<LevelMap>() {
+        if let Some(state) = world.get::<TileAnimationState>(id) {
             validate_pair(map, state)?;
         }
     }
-    for id in world.query::<TileAnimationState>() {
-        if world.get::<LevelMap>(&id).is_none() {
+    for (id, _) in world.iter::<TileAnimationState>() {
+        if world.get::<LevelMap>(id).is_none() {
             return Err("Tile animation state has no level map".into());
         }
     }

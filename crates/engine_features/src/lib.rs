@@ -160,6 +160,116 @@ pub(crate) fn asset_id(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+struct ByteCounter(usize);
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+pub(crate) fn json_byte_len<T: serde::Serialize>(value: &T) -> Result<usize, String> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|e| e.to_string())?;
+    Ok(counter.0)
+}
+/// Bounded process-local LRU cache for pure canonical source hashes.
+/// Never checkpointed or registered as a world resource; exact typed source
+/// equality guards every reuse.
+type SourceHashEntry<K> = (Box<K>, String);
+
+pub(crate) struct SourceHashCache<K> {
+    entries: std::sync::OnceLock<std::sync::Mutex<Vec<SourceHashEntry<K>>>>,
+}
+impl<K> SourceHashCache<K> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: std::sync::OnceLock::new(),
+        }
+    }
+    pub(crate) fn get_or_compute<Q: ?Sized>(
+        &self,
+        key: &Q,
+        matches: impl Fn(&K, &Q) -> bool,
+        to_owned: impl FnOnce(&Q) -> K,
+        compute: impl FnOnce(&Q) -> Result<String, String>,
+    ) -> Result<String, String> {
+        const CAPACITY: usize = 64;
+        let cache = self
+            .entries
+            .get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        {
+            let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = entries.iter().position(|(k, _)| matches(k.as_ref(), key)) {
+                let last = entries.len() - 1;
+                if pos != last {
+                    let entry = entries.remove(pos);
+                    entries.push(entry);
+                }
+                return Ok(entries[last].1.clone());
+            }
+        }
+        let hash = compute(key)?;
+        let owned = Box::new(to_owned(key));
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = entries.iter().position(|(k, _)| matches(k.as_ref(), key)) {
+            let last = entries.len() - 1;
+            if pos != last {
+                let entry = entries.remove(pos);
+                entries.push(entry);
+            }
+            return Ok(entries[last].1.clone());
+        }
+        if entries.len() == CAPACITY {
+            entries.remove(0);
+        }
+        entries.push((owned, hash.clone()));
+        Ok(hash)
+    }
+    pub(crate) fn matches_hash<Q: ?Sized>(
+        &self,
+        key: &Q,
+        expected: &str,
+        matches: impl Fn(&K, &Q) -> bool,
+        to_owned: impl FnOnce(&Q) -> K,
+        compute: impl FnOnce(&Q) -> Result<String, String>,
+    ) -> Result<bool, String> {
+        const CAPACITY: usize = 64;
+        let cache = self
+            .entries
+            .get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        {
+            let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = entries.iter().position(|(k, _)| matches(k.as_ref(), key)) {
+                let last = entries.len() - 1;
+                if pos != last {
+                    let entry = entries.remove(pos);
+                    entries.push(entry);
+                }
+                return Ok(entries[last].1 == expected);
+            }
+        }
+        let hash = compute(key)?;
+        let eq = hash == expected;
+        let owned = Box::new(to_owned(key));
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = entries.iter().position(|(k, _)| matches(k.as_ref(), key)) {
+            let last = entries.len() - 1;
+            if pos != last {
+                let entry = entries.remove(pos);
+                entries.push(entry);
+            }
+            return Ok(entries[last].1 == expected);
+        }
+        if entries.len() == CAPACITY {
+            entries.remove(0);
+        }
+        entries.push((owned, hash));
+        Ok(eq)
+    }
+}
 /// Default schema/validator bundle. It registers domain types without installing
 /// their ticking systems. Assembly lives in `composition/types.rs`.
 pub struct FeaturesTypesPlugin;

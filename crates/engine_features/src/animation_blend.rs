@@ -330,6 +330,8 @@ fn validate_state(state: &AnimationBlendState) -> Result<(), String> {
 }
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
+    let mut joints_by_rig: Option<BTreeMap<String, BTreeSet<String>>> = None;
+    let empty_names = BTreeSet::new();
     for (id, entity) in &context.scene().entities {
         let Some(graph) = context
             .decode::<AnimationBlendGraph>(id, ANIMATION_BLEND_GRAPH)
@@ -358,14 +360,21 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             let values = context
                 .decode::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?
                 .ok_or("Blend graph requires AnimationParameters")?;
-            let mut names = BTreeSet::new();
-            for joint_id in context.scene().entities.keys() {
-                if let Some(joint) = context.decode::<Joint>(joint_id, crate::JOINT)?
-                    && joint.rig == *id
-                {
-                    names.insert(joint.name.clone());
-                }
-            }
+            let names = joints_by_rig
+                .get_or_insert_with(|| {
+                    let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                    for joint_id in context.scene().entities.keys() {
+                        if let Ok(Some(joint)) = context.decode::<Joint>(joint_id, crate::JOINT) {
+                            grouped
+                                .entry(joint.rig.clone())
+                                .or_default()
+                                .insert(joint.name.clone());
+                        }
+                    }
+                    grouped
+                })
+                .get(id)
+                .unwrap_or(&empty_names);
             validate_mapping(
                 &graph,
                 &rig,
@@ -563,11 +572,35 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+fn ensure_state_with_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    joints: &crate::rig::RigJoints,
+) -> Result<(), String> {
+    if crate::animation_controller::owns(world, id) {
+        return Err("Use controller helpers for controller-owned playback".into());
+    }
+    if world.get::<AnimationBlendState>(id).is_none() {
+        let state = initial_state(world, id)?;
+        commit_sample_with_joints(world, id, state, None, joints)?;
+    }
+    Ok(())
+}
 fn commit_sample(
+    world: &mut EngineWorld,
+    id: &str,
+    state: AnimationBlendState,
+    previous: Option<&AnimationBlendState>,
+) -> Result<(), String> {
+    let joints = crate::rig::joints(world, id);
+    commit_sample_with_joints(world, id, state, previous, &joints)
+}
+fn commit_sample_with_joints(
     world: &mut EngineWorld,
     id: &str,
     mut state: AnimationBlendState,
     previous: Option<&AnimationBlendState>,
+    joints: &crate::rig::RigJoints,
 ) -> Result<(), String> {
     let graph = world
         .get::<AnimationBlendGraph>(id)
@@ -582,7 +615,6 @@ fn commit_sample(
     let values = world
         .get::<AnimationParameters>(id)
         .ok_or("Blend graph requires AnimationParameters")?;
-    let joints = crate::rig::joints(world, id);
     for (_, rest) in joints.values() {
         crate::rig::validate_pose(rest)?;
     }
@@ -610,7 +642,11 @@ fn commit_sample(
         }
     }
     modifiers.commit(world)?;
-    world.insert(id, state)?;
+    if let Some(current) = world.get_mut::<AnimationBlendState>(id) {
+        *current = state;
+    } else {
+        world.insert(id, state)?;
+    }
     if let Some(output) = root_motion {
         world.insert(id, output)?;
     }
@@ -692,8 +728,15 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     crate::animation_controller::update(world, context)?;
-    for id in world.query::<AnimationBlendGraph>() {
-        ensure_state(world, &id)?;
+    let graph_ids = world.query::<AnimationBlendGraph>();
+    if graph_ids.is_empty() {
+        return Ok(());
+    }
+    let by_rig = crate::rig::joints_by_rig(world);
+    let empty_joints = crate::rig::RigJoints::new();
+    for id in graph_ids {
+        let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
+        ensure_state_with_joints(world, &id, rig_joints)?;
         let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
         if !state.playing || !world.is_entity_active(&id) {
             crate::root_motion::clear_output(world, &id)?;
@@ -716,31 +759,31 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 clock.position_ticks = next.min(clip.duration_ticks);
             }
         }
-        commit_sample(world, &id, state, Some(&previous))?;
+        commit_sample_with_joints(world, &id, state, Some(&previous), rig_joints)?;
     }
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<AnimationBlendState>() {
-        if world.get::<AnimationBlendGraph>(&id).is_none()
-            && !crate::animation_controller::owns(world, &id)
+    for (id, _) in world.iter::<AnimationBlendState>() {
+        if world.get::<AnimationBlendGraph>(id).is_none()
+            && !crate::animation_controller::owns(world, id)
         {
             return Err("Blend state has no graph/controller authority".into());
         }
     }
-    for id in world.query::<AnimationBlendGraph>() {
-        if world.get::<RigState>(&id).is_some()
-            || world.get::<crate::AnimationMachine>(&id).is_some()
+    let mut by_rig: Option<BTreeMap<String, crate::rig::RigJoints>> = None;
+    let empty_joints = crate::rig::RigJoints::new();
+    for (id, graph) in world.iter::<AnimationBlendGraph>() {
+        if world.get::<RigState>(id).is_some() || world.get::<crate::AnimationMachine>(id).is_some()
         {
             return Err("Blend graph has conflicting playback authority".into());
         }
         // A graph spawned after this system is a valid pending initialization.
-        let Some(state) = world.get::<AnimationBlendState>(&id) else {
+        let Some(state) = world.get::<AnimationBlendState>(id) else {
             continue;
         };
         validate_state(state)?;
-        let graph = world.get::<AnimationBlendGraph>(&id).unwrap();
-        let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
+        let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
         validate_clocks(graph, rig, state)?;
         if state.sampled_tick > world.tick()
             || parameter_names(graph)
@@ -752,14 +795,17 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Blend observation has invalid sample tick or parameter keys".into());
         }
-        let joints = crate::rig::joints(world, &id);
+        let joints = by_rig
+            .get_or_insert_with(|| crate::rig::joints_by_rig(world))
+            .get(id)
+            .unwrap_or(&empty_joints);
         let rest = joints
             .iter()
             .map(|(name, (_, rest))| (name.clone(), rest.clone()))
             .collect();
         let mut evaluated = eval::evaluate(graph, rig, &rest, state)?;
-        crate::root_motion::strip_pose(world, &id, &mut evaluated.poses)?;
-        crate::ik::validate_sample(world, &id, &mut evaluated.poses)?;
+        crate::root_motion::strip_pose(world, id, &mut evaluated.poses)?;
+        crate::ik::validate_sample(world, id, &mut evaluated.poses)?;
         if evaluated.weights != state.weights {
             return Err("Blend reported weights disagree with sampled parameters".into());
         }

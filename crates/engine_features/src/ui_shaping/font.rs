@@ -3,8 +3,18 @@ use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 pub const UI_FONT: &str = "engine.ui_font@1";
+const FONT_DECODE_CACHE_CAPACITY: usize = 4;
+
+struct CachedFont {
+    sha256: String,
+    data_base64: String,
+    bytes: Arc<Vec<u8>>,
+}
+
+static FONT_DECODE_CACHE: OnceLock<Mutex<Vec<CachedFont>>> = OnceLock::new();
+
 /// A portable immutable font packet, shared by explicit entity references.
 /// Scene transactions/exports carry the bytes and attribution together.
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -32,6 +42,21 @@ pub fn decode_font(font: &UiFont) -> Result<Arc<Vec<u8>>, String> {
             "Font requires <=2MiB bytes and a nonempty <=32KiB license/provenance notice".into(),
         );
     }
+    let cache = FONT_DECODE_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = entries
+            .iter()
+            .position(|entry| entry.sha256 == font.sha256 && entry.data_base64 == font.data_base64)
+        {
+            let last = entries.len() - 1;
+            if pos != last {
+                let entry = entries.remove(pos);
+                entries.push(entry);
+            }
+            return Ok(Arc::clone(&entries[last].bytes));
+        }
+    }
     let bytes = STANDARD
         .decode(&font.data_base64)
         .map_err(|_| "Invalid font base64")?;
@@ -50,7 +75,28 @@ pub fn decode_font(font: &UiFont) -> Result<Arc<Vec<u8>>, String> {
     if face.units_per_em() == 0 {
         return Err("Font units per em missing".into());
     }
-    Ok(Arc::new(bytes))
+    let bytes = Arc::new(bytes);
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = entries
+        .iter()
+        .position(|entry| entry.sha256 == font.sha256 && entry.data_base64 == font.data_base64)
+    {
+        let last = entries.len() - 1;
+        if pos != last {
+            let entry = entries.remove(pos);
+            entries.push(entry);
+        }
+        return Ok(Arc::clone(&entries[last].bytes));
+    }
+    if entries.len() == FONT_DECODE_CACHE_CAPACITY {
+        entries.remove(0);
+    }
+    entries.push(CachedFont {
+        sha256: font.sha256.clone(),
+        data_base64: font.data_base64.clone(),
+        bytes: Arc::clone(&bytes),
+    });
+    Ok(bytes)
 }
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiFont>(UI_FONT,json!({"description":"Shared immutable embedded OpenType font packet. Prepare from bytes and attribution, then guarded apply; exported with scene. No runtime network/system font fallback.","fields":{"sha256":"SHA256 of decoded bytes","data_base64":"canonical base64, <=2MiB decoded TTF/OTF with outlines, index0","license":"required attribution/provenance <=32KiB"}}),|font|decode_font(font).map(|_|()))?;

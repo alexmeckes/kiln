@@ -5,6 +5,7 @@ mod shape;
 pub use font::{UI_FONT, UiFont, decode_font, prepare_ui_font};
 use serde::{Deserialize, Serialize};
 pub use shape::measure_shaped_text;
+pub(crate) use shape::measure_shaped_with_face;
 use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

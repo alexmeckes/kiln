@@ -214,6 +214,7 @@ pub(super) fn publish_state(
     region: Option<&str>,
     state: BehaviorState,
 ) -> Result<(), String> {
+    validation::validate_behavior_state(&state)?;
     if let Some(name) = region {
         // Preserve changes to other regions made by earlier callbacks.
         let mut group = inspect_behavior_regions(w, id)?;
@@ -223,7 +224,16 @@ pub(super) fn publish_state(
             .find(|r| r.name == name)
             .ok_or("Unknown behavior region")?
             .state = state;
-        w.insert(id, group)
+        validate_state(&group)?;
+        if let Some(current) = w.get_mut::<BehaviorRegionsState>(id) {
+            *current = group;
+            Ok(())
+        } else {
+            w.insert(id, group)
+        }
+    } else if let Some(current) = w.get_mut::<BehaviorState>(id) {
+        *current = state;
+        Ok(())
     } else {
         w.insert(id, state)
     }

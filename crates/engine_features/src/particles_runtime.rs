@@ -123,28 +123,50 @@ pub fn try_emit_particles(
     });
     Ok(true)
 }
+fn empty_particle_state() -> ParticleState {
+    ParticleState {
+        source_hash: String::new(),
+        playing: false,
+        emitting: false,
+        generation: 0,
+        elapsed_ticks: 0,
+        emission_ticks: 0,
+        rate_remainder: 0,
+        next_serial: 0,
+        emitted: 0,
+        dropped: 0,
+        expired: 0,
+        sub_emitted: 0,
+        sub_dropped: 0,
+        particles: Vec::new(),
+        pending: Vec::new(),
+        trails: None,
+    }
+}
 pub fn play_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    validation::validate_particle_state(world.get::<ParticleState>(id).unwrap())?;
+    let state = world.get_mut::<ParticleState>(id).unwrap();
     state.playing = true;
     state.emitting = true;
-    world.insert(id, state)
+    Ok(())
 }
 pub fn pause_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<ParticleState>(id).unwrap().clone();
-    state.playing = false;
-    world.insert(id, state)
+    validation::validate_particle_state(world.get::<ParticleState>(id).unwrap())?;
+    world.get_mut::<ParticleState>(id).unwrap().playing = false;
+    Ok(())
 }
 /// Stop scheduled/continuous production and discard queued commands. Existing
 /// particles drain; a later play resumes the retained emission schedule clock.
 pub fn stop_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    validation::validate_particle_state(world.get::<ParticleState>(id).unwrap())?;
+    let state = world.get_mut::<ParticleState>(id).unwrap();
     state.playing = true;
     state.emitting = false;
     state.pending.clear();
-    world.insert(id, state)
+    Ok(())
 }
 /// Reset private sampling and all live births, then start the authored rate/burst.
 /// This is also the explicit boundary for changing an emitter's authored parameters.
@@ -182,99 +204,109 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     let mut deliveries = Vec::new();
     for id in world.query::<ParticleEmitter>() {
         ensure_state(world, &id)?;
-        let source = world.get::<ParticleEmitter>(&id).unwrap().clone();
-        let mut state = world.get::<ParticleState>(&id).unwrap().clone();
-        if state.source_hash != particle_source_hash(&source)? {
-            return Err("Particle source changed without restart_particles".into());
+        {
+            let source = world.get::<ParticleEmitter>(&id).unwrap();
+            let state = world.get::<ParticleState>(&id).unwrap();
+            if !validation::particle_source_hash_matches(source, &state.source_hash)? {
+                return Err("Particle source changed without restart_particles".into());
+            }
+            if !state.playing || !world.is_entity_active(&id) {
+                continue;
+            }
         }
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
-        }
-        state.elapsed_ticks = state
-            .elapsed_ticks
-            .checked_add(1)
-            .filter(|n| *n <= engine_core::MAX_TICK)
-            .ok_or("Particle clock exhausted")?;
-        let local_frame = if source.space == ParticleSpace::Local {
-            world.world_matrix(&id)?
-        } else {
-            Mat4::IDENTITY
-        };
-        attached_trails::expire(&source, &mut state);
-        for particle in &mut state.particles {
-            particle.age_ticks += 1;
-            let collision = dynamics::advance(world, &id, &source, particle)?;
-            let dead = particle.age_ticks >= particle.lifetime_ticks;
-            if collision || dead {
-                let position =
-                    presentation::particle_position(&source, particle, local_frame)?.to_array();
-                for child in &source.sub_emitters {
-                    if (child.trigger == ParticleTrigger::Collision && collision)
-                        || (child.trigger == ParticleTrigger::Death && dead)
-                    {
-                        deliveries.push((id.clone(), child.clone(), position));
+        let mut state = std::mem::replace(
+            world.get_mut::<ParticleState>(&id).unwrap(),
+            empty_particle_state(),
+        );
+        let result = (|| -> Result<(), String> {
+            let source = world.get::<ParticleEmitter>(&id).unwrap();
+            state.elapsed_ticks = state
+                .elapsed_ticks
+                .checked_add(1)
+                .filter(|n| *n <= engine_core::MAX_TICK)
+                .ok_or("Particle clock exhausted")?;
+            let local_frame = if source.space == ParticleSpace::Local {
+                world.world_matrix(&id)?
+            } else {
+                Mat4::IDENTITY
+            };
+            attached_trails::expire(source, &mut state);
+            for particle in &mut state.particles {
+                particle.age_ticks += 1;
+                let collision = dynamics::advance(world, &id, source, particle)?;
+                let dead = particle.age_ticks >= particle.lifetime_ticks;
+                if collision || dead {
+                    let position =
+                        presentation::particle_position(source, particle, local_frame)?.to_array();
+                    for child in &source.sub_emitters {
+                        if (child.trigger == ParticleTrigger::Collision && collision)
+                            || (child.trigger == ParticleTrigger::Death && dead)
+                        {
+                            deliveries.push((id.clone(), child.clone(), position));
+                        }
                     }
                 }
             }
-        }
-        attached_trails::sample_existing(&source, &mut state)?;
-        let before = state.particles.len();
-        state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
-        state.expired += (before - state.particles.len()) as u64;
-        let pending = std::mem::take(&mut state.pending);
-        for burst in pending {
-            spawn(&source, &mut state, burst, context.tick + 1)?;
-        }
-        if state.emitting {
-            // Explicit commands retain their captured frames and admit first.
-            // Authored timeline births capture the frame on their scheduled tick,
-            // followed by continuous emission. Dropped births consume serials too.
-            let schedule_tick = source
-                .burst_period_ticks
-                .map_or(state.emission_ticks, |period| {
-                    state.emission_ticks % u64::from(period)
-                });
-            if let Some(burst) = source
-                .timed_bursts
-                .iter()
-                .find(|burst| u64::from(burst.tick) == schedule_tick)
-            {
-                spawn(
-                    &source,
-                    &mut state,
-                    ParticleBurst {
-                        count: burst.count,
-                        birth_frame: birth_frame(world, &id, &source, None)?,
-                    },
-                    context.tick + 1,
-                )?;
+            attached_trails::sample_existing(source, &mut state)?;
+            let before = state.particles.len();
+            state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
+            state.expired += (before - state.particles.len()) as u64;
+            let pending = std::mem::take(&mut state.pending);
+            for burst in pending {
+                spawn(source, &mut state, burst, context.tick + 1)?;
             }
-            state.emission_ticks = state
-                .emission_ticks
-                .checked_add(1)
-                .filter(|tick| *tick <= engine_core::MAX_TICK)
-                .ok_or("Particle emission clock exhausted")?;
-            state.rate_remainder += source.rate_per_second;
-            let count = state.rate_remainder / 60;
-            state.rate_remainder %= 60;
-            if count > 0 {
-                spawn(
-                    &source,
-                    &mut state,
-                    ParticleBurst {
-                        count,
-                        birth_frame: birth_frame(world, &id, &source, None)?,
-                    },
-                    context.tick + 1,
-                )?;
+            if state.emitting {
+                // Explicit commands retain their captured frames and admit first.
+                // Authored timeline births capture the frame on their scheduled tick,
+                // followed by continuous emission. Dropped births consume serials too.
+                let schedule_tick = source
+                    .burst_period_ticks
+                    .map_or(state.emission_ticks, |period| {
+                        state.emission_ticks % u64::from(period)
+                    });
+                if let Some(burst) = source
+                    .timed_bursts
+                    .iter()
+                    .find(|burst| u64::from(burst.tick) == schedule_tick)
+                {
+                    spawn(
+                        source,
+                        &mut state,
+                        ParticleBurst {
+                            count: burst.count,
+                            birth_frame: birth_frame(world, &id, source, None)?,
+                        },
+                        context.tick + 1,
+                    )?;
+                }
+                state.emission_ticks = state
+                    .emission_ticks
+                    .checked_add(1)
+                    .filter(|tick| *tick <= engine_core::MAX_TICK)
+                    .ok_or("Particle emission clock exhausted")?;
+                state.rate_remainder += source.rate_per_second;
+                let count = state.rate_remainder / 60;
+                state.rate_remainder %= 60;
+                if count > 0 {
+                    spawn(
+                        source,
+                        &mut state,
+                        ParticleBurst {
+                            count,
+                            birth_frame: birth_frame(world, &id, source, None)?,
+                        },
+                        context.tick + 1,
+                    )?;
+                }
             }
-        }
-        // State is already typed. Preserve its full component validator without
-        // encoding and decoding every pooled birth merely to replace a value.
-        // Engine tick-end validation still checks the complete wire scene and
-        // cross-component restoration invariants before publishing the tick.
-        validate_particle_state(&state)?;
+            // State is already typed. Preserve its full component validator without
+            // encoding and decoding every pooled birth merely to replace a value.
+            // Engine tick-end validation still checks the complete wire scene and
+            // cross-component restoration invariants before publishing the tick.
+            validate_particle_state(&state)
+        })();
         *world.get_mut::<ParticleState>(&id).unwrap() = state;
+        result?;
     }
     // Delivery after every emitter has updated makes the latency independent of UUID order.
     // Queue saturation is expected VFX loss, never a trusted-system failure.

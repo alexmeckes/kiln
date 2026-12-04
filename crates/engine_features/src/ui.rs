@@ -304,20 +304,56 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .map(|name| world.resource_json(name))
             .transpose()?;
         for id in ids {
-            let element = world.get::<UiElement>(&id).unwrap();
-            let visible = element.visible;
-            let text = crate::ui_locale::world_localization(world, &id)?.map_or_else(
-                || resolve_ui_text(element, resource.as_ref()),
-                |report| Ok(report.text),
-            )?;
-            world.insert(&id, UiState { text, visible })?;
+            let next = {
+                let element = world.get::<UiElement>(&id).unwrap();
+                let visible = element.visible;
+                let localized = crate::ui_locale::world_localization(world, &id)?;
+                let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
+                    std::borrow::Cow::Owned(report.text)
+                } else if element.binding.is_some() {
+                    std::borrow::Cow::Owned(resolve_ui_text(element, resource.as_ref())?)
+                } else {
+                    std::borrow::Cow::Borrowed(element.text.as_str())
+                };
+                if text.len() > 8192 {
+                    return Err("Resolved UI text exceeds8192 bytes".into());
+                }
+                if let Some(existing) = world.get::<UiState>(&id) {
+                    if existing.visible == visible && existing.text == text.as_ref() {
+                        continue;
+                    }
+                    Some((
+                        true,
+                        UiState {
+                            text: text.into_owned(),
+                            visible,
+                        },
+                    ))
+                } else {
+                    Some((
+                        false,
+                        UiState {
+                            text: text.into_owned(),
+                            visible,
+                        },
+                    ))
+                }
+            };
+            if let Some((exists, state)) = next {
+                if exists {
+                    validate_ui_state(&state)?;
+                    *world.get_mut::<UiState>(&id).unwrap() = state;
+                } else {
+                    world.insert(&id, state)?;
+                }
+            }
         }
     }
     Ok(())
 }
 pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<UiElement>() {
-        if let Some(action) = &world.get::<UiElement>(&id).unwrap().action
+    for (id, element) in world.iter::<UiElement>() {
+        if let Some(action) = &element.action
             && !world.has_action(action)
         {
             return Err(format!(

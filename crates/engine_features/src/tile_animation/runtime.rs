@@ -160,19 +160,28 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     initialize(world, context)?;
     for id in world.query::<TileAnimationState>() {
-        let (source, mut state) = current(world, &id)?;
-        if !state.playing {
-            continue;
-        }
-        state.position_ticks = state
-            .position_ticks
-            .checked_add(1)
-            .filter(|tick| *tick <= engine_core::MAX_TICK)
-            .ok_or("Tile animation clock bound reached")?;
-        if terminal(source, state.position_ticks) {
+        let (next_position, stop) = {
+            let source = world
+                .get::<LevelMap>(&id)
+                .ok_or("Entity has no level map")?;
+            let state = world.get::<TileAnimationState>(&id).unwrap();
+            validation::validate_pair(source, state)?;
+            if !state.playing {
+                continue;
+            }
+            let next_position = state
+                .position_ticks
+                .checked_add(1)
+                .filter(|tick| *tick <= engine_core::MAX_TICK)
+                .ok_or("Tile animation clock bound reached")?;
+            (next_position, terminal(source, next_position))
+        };
+        let state = world.get_mut::<TileAnimationState>(&id).unwrap();
+        state.position_ticks = next_position;
+        if stop {
             state.playing = false;
         }
-        world.insert(&id, state)?;
+        validation::validate_tile_animation_state(state)?;
     }
     Ok(())
 }

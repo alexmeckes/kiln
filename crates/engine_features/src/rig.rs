@@ -318,17 +318,42 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     }
     errors
 }
-pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (String, Transform)> {
+pub(crate) type RigJoints = BTreeMap<String, (String, Transform)>;
+
+pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> RigJoints {
     world
-        .query::<Joint>()
-        .into_iter()
-        .filter_map(|id| {
-            let joint = world.get::<Joint>(&id).unwrap();
-            (joint.rig == rig_id).then(|| (joint.name.clone(), (id, joint.rest.clone())))
-        })
+        .iter::<Joint>()
+        .filter(|&(_, joint)| joint.rig == rig_id)
+        .map(|(id, joint)| (joint.name.clone(), (id.to_owned(), joint.rest.clone())))
         .collect()
 }
+pub(crate) fn joints_by_rig(world: &EngineWorld) -> BTreeMap<String, RigJoints> {
+    let mut by_rig: BTreeMap<String, RigJoints> = BTreeMap::new();
+    for (id, joint) in world.iter::<Joint>() {
+        by_rig
+            .entry(joint.rig.clone())
+            .or_default()
+            .insert(joint.name.clone(), (id.to_owned(), joint.rest.clone()));
+    }
+    by_rig
+}
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    if world.get::<RigState>(id).is_none() {
+        let joints = joints(world, id);
+        ensure_state_with_joints(world, id, &joints)?;
+    }
+    Ok(())
+}
+fn ensure_state_with_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    joints: &RigJoints,
+) -> Result<(), String> {
     if world.get::<crate::AnimationBlendGraph>(id).is_some()
         || crate::animation_controller::owns(world, id)
     {
@@ -341,7 +366,7 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
             playing: rig.autoplay.is_some(),
             ..Default::default()
         };
-        sample_rig_state(world, id, state)?;
+        sample_rig_state_with_joints(world, id, state, joints, false)?;
     }
     Ok(())
 }
@@ -369,12 +394,11 @@ pub(crate) fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Trans
 }
 /// Shared clip sampler for legacy playback and blend graphs. Missing tracks use
 /// the same authored rest pose; no controller writes or clock advances happen here.
-pub(crate) fn sample_clip_poses(
-    rest: &BTreeMap<String, Transform>,
+pub(crate) fn sample_clip_poses_into(
+    poses: &mut BTreeMap<String, Transform>,
     clip: &RigClip,
     tick: u32,
-) -> Result<BTreeMap<String, Transform>, String> {
-    let mut poses = rest.clone();
+) -> Result<(), String> {
     for track in &clip.tracks {
         let pose = poses
             .get_mut(&track.joint)
@@ -387,6 +411,15 @@ pub(crate) fn sample_clip_poses(
             _ => return Err("Rig clips only animate transforms".into()),
         }
     }
+    Ok(())
+}
+pub(crate) fn sample_clip_poses(
+    rest: &BTreeMap<String, Transform>,
+    clip: &RigClip,
+    tick: u32,
+) -> Result<BTreeMap<String, Transform>, String> {
+    let mut poses = rest.clone();
+    sample_clip_poses_into(&mut poses, clip, tick)?;
     Ok(poses)
 }
 /// Reconstruct the unmodified animation pose, including an interrupted crossfade.
@@ -398,17 +431,21 @@ pub(crate) fn base_poses(
     let state = world
         .get::<RigState>(id)
         .ok_or("Rig state has not been initialized")?;
-    base_poses_for_state(world, id, state)
+    let joints = joints(world, id);
+    base_poses_for_state(world, id, state, &joints, false)
 }
 fn base_poses_for_state(
     world: &EngineWorld,
     id: &str,
     state: &RigState,
+    joints: &RigJoints,
+    rig_validated: bool,
 ) -> Result<BTreeMap<String, Transform>, String> {
     let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
-    validate_rig(rig)?;
+    if !rig_validated {
+        validate_rig(rig)?;
+    }
     validate_rig_state(state)?;
-    let joints = joints(world, id);
     let mut poses: BTreeMap<_, _> = joints
         .iter()
         .map(|(name, (_, rest))| (name.clone(), rest.clone()))
@@ -424,7 +461,7 @@ fn base_poses_for_state(
         if state.position_ticks > clip.duration_ticks {
             return Err("Rig state exceeds clip duration".into());
         }
-        poses = sample_clip_poses(&poses, clip, state.position_ticks)?;
+        sample_clip_poses_into(&mut poses, clip, state.position_ticks)?;
     }
     if let Some(blend) = &state.blend {
         if poses.keys().ne(blend.from_pose.keys()) {
@@ -451,20 +488,33 @@ pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
 /// Prepare candidate playback and modifier outputs before changing any of them.
 /// This also makes failed play/restart/seek requests leave the prior sample intact.
 fn sample_rig_state(world: &mut EngineWorld, id: &str, state: RigState) -> Result<(), String> {
+    let joints = joints(world, id);
+    sample_rig_state_with_joints(world, id, state, &joints, false)
+}
+fn sample_rig_state_with_joints(
+    world: &mut EngineWorld,
+    id: &str,
+    state: RigState,
+    joints: &RigJoints,
+    rig_validated: bool,
+) -> Result<(), String> {
     if world.get::<crate::AnimationBlendGraph>(id).is_some()
         || crate::animation_controller::owns(world, id)
     {
         return Err("Rig playback is owned by its animation blend graph".into());
     }
-    let joints = joints(world, id);
-    let mut poses = base_poses_for_state(world, id, &state)?;
+    let mut poses = base_poses_for_state(world, id, &state, joints, rig_validated)?;
     let modifiers = crate::ik::prepare_sample(world, id, &mut poses)?;
     for name in poses.keys() {
         if world.get::<Transform>(&joints[name].0).is_none() {
             return Err("Joint transform is missing".into());
         }
     }
-    world.insert(id, state)?;
+    if let Some(current) = world.get_mut::<RigState>(id) {
+        *current = state;
+    } else {
+        world.insert(id, state)?;
+    }
     modifiers.commit(world)?;
     for (name, pose) in poses {
         *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
@@ -601,13 +651,20 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for id in world.query::<Rig>() {
+    let rig_ids = world.query::<Rig>();
+    if rig_ids.is_empty() {
+        return Ok(());
+    }
+    let by_rig = joints_by_rig(world);
+    let empty_joints = RigJoints::new();
+    for id in rig_ids {
         if world.get::<crate::AnimationBlendGraph>(&id).is_some()
             || crate::animation_controller::owns(world, &id)
         {
             continue;
         }
-        ensure_state(world, &id)?;
+        let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
+        ensure_state_with_joints(world, &id, rig_joints)?;
         behavior_animation::begin_frame(world, &id, AnimationProducer::Rig)?;
         let mut state = world.get::<RigState>(&id).unwrap().clone();
         // Mutable game-system edits must fail before bounded clock arithmetic,
@@ -659,14 +716,16 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             })
             .map(|marker| marker.name.clone())
             .collect();
-        sample_rig_state(world, &id, state.clone())?;
+        let clip_name = state.clip.clone();
+        let finished = !state.playing;
+        sample_rig_state_with_joints(world, &id, state, rig_joints, true)?;
         for marker in markers {
             behavior_animation::record(
                 world,
                 &id,
                 AnimationProducer::Rig,
                 AnimationOccurrence {
-                    clip: state.clip.clone().unwrap(),
+                    clip: clip_name.clone().unwrap(),
                     kind: AnimationOccurrenceKind::Marker,
                     marker: Some(marker.clone()),
                 },
@@ -679,35 +738,36 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                 &id,
                 AnimationProducer::Rig,
                 AnimationOccurrence {
-                    clip: state.clip.clone().unwrap(),
+                    clip: clip_name.clone().unwrap(),
                     kind: AnimationOccurrenceKind::Looped,
                     marker: None,
                 },
             )?;
-            world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());
+            world.emit("rig.looped", &id, None, clip_name.as_deref().unwrap());
         }
-        if !state.playing || !world.is_entity_active(&id) {
+        if finished || !world.is_entity_active(&id) {
             behavior_animation::record(
                 world,
                 &id,
                 AnimationProducer::Rig,
                 AnimationOccurrence {
-                    clip: state.clip.clone().unwrap(),
+                    clip: clip_name.clone().unwrap(),
                     kind: AnimationOccurrenceKind::Finished,
                     marker: None,
                 },
             )?;
-            world.emit("rig.finished", &id, None, state.clip.as_deref().unwrap());
+            world.emit("rig.finished", &id, None, clip_name.as_deref().unwrap());
         }
     }
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<Rig>() {
-        let Some(state) = world.get::<RigState>(&id) else {
+    let mut by_rig: Option<BTreeMap<String, RigJoints>> = None;
+    let empty_joints = RigJoints::new();
+    for (id, rig) in world.iter::<Rig>() {
+        let Some(state) = world.get::<RigState>(id) else {
             continue;
         };
-        let rig = world.get::<Rig>(&id).unwrap();
         if let Some(name) = &state.clip {
             let clip = rig
                 .clips
@@ -717,23 +777,28 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 return Err("Restored rig position exceeds clip duration".into());
             }
         }
-        if let Some(blend) = &state.blend {
-            let names: BTreeSet<_> = joints(world, &id).into_keys().collect();
-            if names != blend.from_pose.keys().cloned().collect() {
+        let needs_ik = crate::ik::owns_rig(world, id);
+        if state.blend.is_some() || needs_ik {
+            let rig_joints = by_rig
+                .get_or_insert_with(|| joints_by_rig(world))
+                .get(id)
+                .unwrap_or(&empty_joints);
+            if let Some(blend) = &state.blend
+                && rig_joints.keys().ne(blend.from_pose.keys())
+            {
                 return Err(
                     "Restored crossfade must include exactly this rig's joint names".into(),
                 );
             }
-        }
-        if crate::ik::owns_rig(world, &id) {
-            let mut poses = base_poses(world, &id)?;
-            crate::ik::validate_sample(world, &id, &mut poses)?;
-            let joints = joints(world, &id);
-            for (name, pose) in poses {
-                if world.get::<Transform>(&joints[&name].0) != Some(&pose) {
-                    return Err(
-                        "Rig joint pose disagrees with base animation plus sampled IK".into(),
-                    );
+            if needs_ik {
+                let mut poses = base_poses_for_state(world, id, state, rig_joints, false)?;
+                crate::ik::validate_sample(world, id, &mut poses)?;
+                for (name, pose) in poses {
+                    if world.get::<Transform>(&rig_joints[&name].0) != Some(&pose) {
+                        return Err(
+                            "Rig joint pose disagrees with base animation plus sampled IK".into(),
+                        );
+                    }
                 }
             }
         }

@@ -114,7 +114,9 @@ impl PreparedNavigation {
                 exits
                     .portals
                     .iter()
-                    .filter(|(_, target)| allowed.contains(&self.routes.states[*target].region))
+                    .filter(|(_, target)| {
+                        allowed.contains(self.routes.states[*target].region.as_str())
+                    })
                     .map(|(_, target)| *target)
                     .chain(
                         exits
@@ -122,7 +124,7 @@ impl PreparedNavigation {
                             .iter()
                             .filter(|(id, target)| {
                                 let link = &self.bake.links[id];
-                                allowed.contains(&self.routes.states[*target].region)
+                                allowed.contains(self.routes.states[*target].region.as_str())
                                     && link.enabled
                                     && !request.excluded_links.contains(id)
                                     && request.profile.radius <= link.clearance.radius

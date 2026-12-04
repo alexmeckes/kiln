@@ -3,22 +3,54 @@ use engine_core::{EngineWorld, MAX_TICK, Transform};
 use engine_model::{Diagnostic, Scene};
 use glam::{Mat4, Vec3};
 
-pub fn trail_source_hash(source: &TrailEmitter) -> Result<String, String> {
+static TRAIL_SOURCE_HASH_CACHE: crate::SourceHashCache<TrailEmitter> =
+    crate::SourceHashCache::new();
+
+fn compute_trail_source_hash(source: &TrailEmitter) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-trails-v1", source))
+}
+pub fn trail_source_hash(source: &TrailEmitter) -> Result<String, String> {
+    TRAIL_SOURCE_HASH_CACHE.get_or_compute(
+        source,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_trail_source_hash,
+    )
+}
+pub(super) fn trail_source_hash_matches(
+    source: &TrailEmitter,
+    expected: &str,
+) -> Result<bool, String> {
+    TRAIL_SOURCE_HASH_CACHE.matches_hash(
+        source,
+        expected,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_trail_source_hash,
+    )
 }
 pub(super) fn bounded(values: &[f32], limit: f32) -> bool {
     values
         .iter()
         .all(|value| value.is_finite() && value.abs() <= limit)
 }
-fn curve_times(times: impl Iterator<Item = f32>) -> bool {
-    let times: Vec<_> = times.collect();
-    (2..=16).contains(&times.len())
-        && times[0] == 0.
-        && times[times.len() - 1] == 1.
-        && times
-            .windows(2)
-            .all(|pair| pair[0].is_finite() && pair[0] < pair[1])
+fn curve_times(mut times: impl Iterator<Item = f32>) -> bool {
+    let Some(first) = times.next() else {
+        return false;
+    };
+    if first != 0. {
+        return false;
+    }
+    let mut prev = first;
+    let mut count = 1usize;
+    for next in times {
+        count += 1;
+        if count > 16 || !prev.is_finite() || !next.is_finite() || prev >= next {
+            return false;
+        }
+        prev = next;
+    }
+    count >= 2 && prev == 1.
 }
 pub fn validate_trail_emitter(source: &TrailEmitter) -> Result<(), String> {
     if !source.soft_distance.is_finite()
@@ -163,13 +195,13 @@ pub(super) fn frames(
     Ok((owner, target))
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
-    let ids = world.query::<TrailEmitter>();
-    let capacity: u64 = crate::particles::attached_trails::world_capacity(world)
-        + ids
-            .iter()
-            .map(|id| u64::from(world.get::<TrailEmitter>(id).unwrap().capacity))
-            .sum::<u64>();
-    if ids.len() > MAX_TRAIL_EMITTERS || capacity > u64::from(MAX_WORLD_TRAIL_POINTS) {
+    let mut count = 0usize;
+    let mut capacity = crate::particles::attached_trails::world_capacity(world);
+    for (_, emitter) in world.iter::<TrailEmitter>() {
+        count += 1;
+        capacity += u64::from(emitter.capacity);
+    }
+    if count > MAX_TRAIL_EMITTERS || capacity > u64::from(MAX_WORLD_TRAIL_POINTS) {
         return Err(
             "Trail world exceeds 32 standalone emitters or 4096 combined reserved trail points"
                 .into(),
@@ -264,7 +296,7 @@ fn validate_source_state(
 ) -> Result<(u64, u64, u64), String> {
     validate_trail_emitter(source)?;
     validate_trail_state(state)?;
-    if state.source_hash != trail_source_hash(source)?
+    if !trail_source_hash_matches(source, &state.source_hash)?
         || state.points.len() > source.capacity as usize
     {
         return Err("Trail source drift requires restart; history must fit source capacity".into());
@@ -333,22 +365,20 @@ pub(super) fn validate_history(
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_population(world)?;
-    for id in world.query::<TrailState>() {
+    for (id, state) in world.iter::<TrailState>() {
         let source = world
-            .get::<TrailEmitter>(&id)
+            .get::<TrailEmitter>(id)
             .ok_or("Trail state has no emitter")?;
-        let state = world.get::<TrailState>(&id).unwrap();
         validate_history(source, state, world.tick())?;
-        let (owner, _) = frames(world, &id, source)?;
+        let (owner, _) = frames(world, id, source)?;
         for point in &state.points {
             presentation::position(source, point, owner)?;
         }
     }
     // Newly authored/spawned sources also need frame admission before first sampling.
-    for id in world.query::<TrailEmitter>() {
-        let source = world.get::<TrailEmitter>(&id).unwrap();
+    for (id, source) in world.iter::<TrailEmitter>() {
         validate_trail_emitter(source)?;
-        frames(world, &id, source)?;
+        frames(world, id, source)?;
     }
     Ok(())
 }

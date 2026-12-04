@@ -170,9 +170,7 @@ impl UiCollectionPresentation {
                 return Err("Invalid collection button ID or geometry".into());
             }
         }
-        let mut bytes = serde_json::to_vec(&self.buttons)
-            .map_err(|e| e.to_string())?
-            .len();
+        let mut bytes = crate::json_byte_len(&self.buttons)?;
         for (id, item) in &self.items {
             if !ids.contains(id)
                 || item.secondary.len() > 256
@@ -201,7 +199,7 @@ impl UiCollectionPresentation {
                 if let Some(image) = &value.image {
                     validate_ui_image(image)?;
                 }
-                bytes += button.len() + serde_json::to_vec(value).map_err(|e| e.to_string())?.len();
+                bytes += button.len() + crate::json_byte_len(value)?;
             }
             if let Some(image) = &item.image {
                 validate_ui_image(image)?;
@@ -298,6 +296,13 @@ pub(crate) fn present(
     } else {
         None
     };
+    let font_face = font
+        .as_ref()
+        .map(|(hash, bytes)| {
+            let face = rustybuzz::Face::from_slice(bytes, 0).ok_or("Invalid shaping font")?;
+            Ok::<_, String>((hash.as_str(), face))
+        })
+        .transpose()?;
     let bitmap_font = options
         .bitmap
         .as_ref()
@@ -402,14 +407,14 @@ pub(crate) fn present(
             }
             let report = if let Some(bitmap) = &bitmap_font {
                 bitmap.measure(&options, label, paint.color.unwrap(), rect[2])?
-            } else if let Some((hash, bytes)) = &font {
-                measure_shaped_text(
+            } else if let Some((hash, face)) = &font_face {
+                crate::ui_shaping::measure_shaped_with_face(
                     &options,
                     label,
                     font_size,
                     paint.color.unwrap(),
                     rect[2],
-                    bytes,
+                    face,
                     hash,
                 )?
             } else {

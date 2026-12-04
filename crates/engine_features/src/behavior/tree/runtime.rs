@@ -305,13 +305,13 @@ impl Evaluation<'_> {
                 }
             }
             Node::Wait { trigger } => {
-                let mut c = self.control(s)?;
-                c.elapsed_ticks = old.elapsed_ticks;
+                let c = self.control(s)?;
                 let (eligible, _) = super::super::runtime::trigger(
                     self.world,
                     self.owner,
                     &self.adapter,
                     &c,
+                    old.elapsed_ticks,
                     &self.previous,
                     trigger,
                     self.signals,

@@ -177,7 +177,7 @@ fn targets(world: &EngineWorld) -> Result<SequenceTargetRegistry, String> {
 fn validate(state: &Tweens) -> Result<(), String> {
     if state.serial > MAX_SERIAL
         || state.entries.len() > MAX_RUNTIME_TWEENS
-        || serde_json::to_vec(state).map_err(|e| e.to_string())?.len() > MAX_RUNTIME_TWEEN_BYTES
+        || crate::json_byte_len(state)? > MAX_RUNTIME_TWEEN_BYTES
     {
         return Err("Tween capacity or serial exceeded".into());
     }

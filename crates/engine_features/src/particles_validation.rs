@@ -3,8 +3,31 @@ use engine_core::EngineWorld;
 use engine_model::{Diagnostic, Scene};
 use glam::Mat4;
 
-pub fn particle_source_hash(source: &ParticleEmitter) -> Result<String, String> {
+static PARTICLE_SOURCE_HASH_CACHE: crate::SourceHashCache<ParticleEmitter> =
+    crate::SourceHashCache::new();
+
+fn compute_particle_source_hash(source: &ParticleEmitter) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-particles-v1", source))
+}
+pub fn particle_source_hash(source: &ParticleEmitter) -> Result<String, String> {
+    PARTICLE_SOURCE_HASH_CACHE.get_or_compute(
+        source,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_particle_source_hash,
+    )
+}
+pub(super) fn particle_source_hash_matches(
+    source: &ParticleEmitter,
+    expected: &str,
+) -> Result<bool, String> {
+    PARTICLE_SOURCE_HASH_CACHE.matches_hash(
+        source,
+        expected,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_particle_source_hash,
+    )
 }
 fn vector_bounded(value: &[f32], bound: f32) -> bool {
     value.iter().all(|v| v.is_finite() && v.abs() <= bound)
@@ -14,12 +37,23 @@ fn range(min: &[f32], max: &[f32], bound: f32) -> bool {
         && vector_bounded(max, bound)
         && min.iter().zip(max).all(|(a, b)| a <= b)
 }
-fn curve_times(times: impl Iterator<Item = f32>) -> bool {
-    let values: Vec<_> = times.collect();
-    (2..=16).contains(&values.len())
-        && values[0] == 0.
-        && values[values.len() - 1] == 1.
-        && values.windows(2).all(|p| p[0].is_finite() && p[0] < p[1])
+fn curve_times(mut times: impl Iterator<Item = f32>) -> bool {
+    let Some(first) = times.next() else {
+        return false;
+    };
+    if first != 0. {
+        return false;
+    }
+    let mut prev = first;
+    let mut count = 1usize;
+    for next in times {
+        count += 1;
+        if count > 16 || !prev.is_finite() || !next.is_finite() || prev >= next {
+            return false;
+        }
+        prev = next;
+    }
+    count >= 2 && prev == 1.
 }
 pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String> {
     if source.capacity == 0
@@ -139,18 +173,21 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
 }
 
 fn validate_shapes(source: &ParticleEmitter) -> Result<(), String> {
-    let defaults = ParticleEmitter::default();
+    const DEFAULT_POSITION_MIN: [f32; 3] = [0.; 3];
+    const DEFAULT_POSITION_MAX: [f32; 3] = [0.; 3];
+    const DEFAULT_VELOCITY_MIN: [f32; 3] = [-1., 0., -1.];
+    const DEFAULT_VELOCITY_MAX: [f32; 3] = [1., 2., 1.];
     source.shape.validate()?;
     source.velocity_shape.validate()?;
     if !source.shape.is_box()
-        && (source.position_min != defaults.position_min
-            || source.position_max != defaults.position_max)
+        && (source.position_min != DEFAULT_POSITION_MIN
+            || source.position_max != DEFAULT_POSITION_MAX)
     {
         return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
     }
     if !source.velocity_shape.is_box()
-        && (source.velocity_min != defaults.velocity_min
-            || source.velocity_max != defaults.velocity_max)
+        && (source.velocity_min != DEFAULT_VELOCITY_MIN
+            || source.velocity_max != DEFAULT_VELOCITY_MAX)
     {
         return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
     }
@@ -323,6 +360,10 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             ));
         }
     }
+    let sources: std::collections::BTreeMap<&str, &ParticleEmitter> = sources
+        .iter()
+        .map(|(id, source)| (id.as_str(), source))
+        .collect();
     if let Err(error) = validate_graph(&sources) {
         errors.push(Diagnostic::new("particle_links", "/entities", error));
     }
@@ -336,33 +377,28 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     errors
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
-    let ids = world.query::<ParticleEmitter>();
-    let capacity: u64 = ids
-        .iter()
-        .map(|id| u64::from(world.get::<ParticleEmitter>(id).unwrap().capacity))
-        .sum();
-    if ids.len() > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
+    let mut count = 0usize;
+    let mut capacity = 0u64;
+    let mut sources: std::collections::BTreeMap<&str, &ParticleEmitter> =
+        std::collections::BTreeMap::new();
+    for (id, source) in world.iter::<ParticleEmitter>() {
+        count += 1;
+        capacity += u64::from(source.capacity);
+        sources.insert(id, source);
+    }
+    if count > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
         return Err("Particle world exceeds 64 emitters or 8192 reserved slots".into());
     }
-    let sources = ids
-        .iter()
-        .map(|id| {
-            (
-                id.clone(),
-                world.get::<ParticleEmitter>(id).unwrap().clone(),
-            )
-        })
-        .collect();
     validate_graph(&sources)?;
-    for id in ids {
-        if let Some(c) = &world.get::<ParticleEmitter>(&id).unwrap().collision {
+    for source in sources.values() {
+        if let Some(c) = &source.collision {
             dynamics::adapter(world, c)?;
         }
     }
     Ok(())
 }
 fn validate_graph(
-    sources: &std::collections::BTreeMap<String, ParticleEmitter>,
+    sources: &std::collections::BTreeMap<&str, &ParticleEmitter>,
 ) -> Result<(), String> {
     if sources
         .values()
@@ -382,12 +418,12 @@ fn validate_graph(
     {
         return Err("At most 512 reserved colliding particle slots per world".into());
     }
-    fn visit(
-        id: &str,
-        sources: &std::collections::BTreeMap<String, ParticleEmitter>,
-        path: &mut Vec<String>,
+    fn visit<'a>(
+        id: &'a str,
+        sources: &std::collections::BTreeMap<&'a str, &'a ParticleEmitter>,
+        path: &mut Vec<&'a str>,
     ) -> Result<(), String> {
-        if path.iter().any(|n| n == id) {
+        if path.contains(&id) {
             return Err("Sub-emitter graph contains a cycle".into());
         }
         if path.len() >= 8 {
@@ -396,15 +432,16 @@ fn validate_graph(
         let source = sources
             .get(id)
             .ok_or("Sub-emitter target must be an emitter in the same world")?;
-        path.push(id.into());
+        path.push(id);
         for child in &source.sub_emitters {
             visit(&child.target, sources, path)?;
         }
         path.pop();
         Ok(())
     }
-    for id in sources.keys() {
-        visit(id, sources, &mut Vec::new())?;
+    let mut path = Vec::new();
+    for &id in sources.keys() {
+        visit(id, sources, &mut path)?;
     }
     Ok(())
 }
@@ -462,14 +499,13 @@ fn validate_emission_accounting(
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_population(world)?;
-    for id in world.query::<ParticleState>() {
+    for (id, state) in world.iter::<ParticleState>() {
         let source = world
-            .get::<ParticleEmitter>(&id)
+            .get::<ParticleEmitter>(id)
             .ok_or("Particle state has no emitter")?;
-        let state = world.get::<ParticleState>(&id).unwrap();
         validate_particle_emitter(source)?;
         validate_particle_state(state)?;
-        if state.source_hash != particle_source_hash(source)?
+        if !particle_source_hash_matches(source, &state.source_hash)?
             || state.particles.len() > source.capacity as usize
             || state.elapsed_ticks > world.tick()
         {
@@ -478,7 +514,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         validate_emission_accounting(source, state)?;
         attached_trails::validate_source_state(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
-            world.world_matrix(&id)?
+            world.world_matrix(id)?
         } else {
             Mat4::IDENTITY
         };

@@ -2,11 +2,33 @@ use super::*;
 use engine_core::MAX_TICK;
 use std::collections::BTreeSet;
 
+static BEHAVIOR_SOURCE_HASH_CACHE: crate::SourceHashCache<Behavior> = crate::SourceHashCache::new();
+
 pub(super) fn name(value: &str) -> bool {
     !value.is_empty() && value.len() <= 96 && !value.chars().any(char::is_control)
 }
-pub fn behavior_source_hash(source: &Behavior) -> Result<String, String> {
+fn compute_behavior_source_hash(source: &Behavior) -> Result<String, String> {
     engine_core::canonical_hash(&serde_json::to_value(source).map_err(|error| error.to_string())?)
+}
+pub fn behavior_source_hash(source: &Behavior) -> Result<String, String> {
+    BEHAVIOR_SOURCE_HASH_CACHE.get_or_compute(
+        source,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_behavior_source_hash,
+    )
+}
+pub(super) fn behavior_source_hash_matches(
+    source: &Behavior,
+    expected: &str,
+) -> Result<bool, String> {
+    BEHAVIOR_SOURCE_HASH_CACHE.matches_hash(
+        source,
+        expected,
+        |cached, s| cached == s,
+        Clone::clone,
+        compute_behavior_source_hash,
+    )
 }
 pub(super) fn parameters(values: &BTreeMap<String, BehaviorValue>) -> Result<(), String> {
     if values.len() > MAX_BEHAVIOR_PARAMETERS || values.keys().any(|key| !name(key)) {
@@ -182,7 +204,7 @@ pub fn validate_behavior_state(state: &BehaviorState) -> Result<(), String> {
 pub(super) fn validate_pair(source: &Behavior, state: &BehaviorState) -> Result<(), String> {
     validate_behavior_state(state)?;
     hierarchy::validate_pair(source, state)?;
-    if state.source_hash != behavior_source_hash(source)?
+    if !behavior_source_hash_matches(source, &state.source_hash)?
         || !source.states.iter().any(|node| node.name == state.state)
         || state
             .previous

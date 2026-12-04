@@ -271,11 +271,10 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone)]
 struct Node<'a> {
+    memo_index: usize,
     motion: [f32; 2],
     bitmap_font: Option<Rc<PreparedBitmapFont<'a>>>,
-    id: String,
     progress: Option<crate::UiProgress>,
     world_anchor: Option<crate::UiWorldAnchor>,
     popup: Option<crate::UiPopup>,
@@ -299,7 +298,7 @@ struct Node<'a> {
 struct Tree<'a> {
     nodes: BTreeMap<String, Node<'a>>,
     roots: Vec<String>,
-    heights: RefCell<BTreeMap<(String, u32), f32>>,
+    heights: RefCell<BTreeMap<(usize, u32), f32>>,
 }
 impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
@@ -578,9 +577,11 @@ impl<'a> Tree<'a> {
                     Ok(state)
                 })
                 .transpose()?;
+            let memo_index = nodes.len();
             nodes.insert(
                 id.to_string(),
                 Node {
+                    memo_index,
                     bitmap_font,
                     motion: source
                         .component::<crate::UiMotion>(&id, crate::UI_MOTION)?
@@ -590,7 +591,6 @@ impl<'a> Tree<'a> {
                         })
                         .transpose()?
                         .unwrap_or([0.; 2]),
-                    id: id.to_string(),
                     world_anchor,
                     popup,
                     progress,
@@ -891,7 +891,8 @@ fn measure_text(
     if let Some(bitmap) = bitmap_font {
         bitmap.measure_size(text, plain, color, width)
     } else if let Some((hash, bytes)) = font {
-        crate::measure_shaped_text(text, plain, size, color, width, bytes, hash)
+        let face = rustybuzz::Face::from_slice(bytes, 0).ok_or("Invalid shaping font")?;
+        crate::ui_shaping::measure_shaped_with_face(text, plain, size, color, width, &face, hash)
     } else {
         measure_ui_text(text, plain, size, color, width)
     }
@@ -933,7 +934,7 @@ fn height_at_width(
     {
         // Auto height is independent of the offered height. Memoization bounds
         // repeated flow basis/allocation queries across deep nested containers.
-        let key = (node.id.clone(), width.to_bits());
+        let key = (node.memo_index, width.to_bits());
         if let Some(height) = tree.heights.borrow().get(&key) {
             return Ok(*height);
         }
@@ -970,18 +971,18 @@ fn height_at_width(
             }
             height
         } else {
-            let mut measured = Node {
-                layout: Cow::Owned(node.layout.as_ref().clone()),
-                ..node.clone()
-            };
-            if node.layout.direction == UiDirection::Row {
-                measured.layout.to_mut().align = UiAlign::Start;
-            }
-            measured.layout.to_mut().justify = UiJustify::Start;
-            child_rects(tree, &measured, [0., 0., inner_width, 0.])?
-                .into_iter()
-                .map(|(_, rect)| rect[1] + rect[3])
-                .fold(0., f32::max)
+            let align_override =
+                (node.layout.direction == UiDirection::Row).then_some(UiAlign::Start);
+            child_rects(
+                tree,
+                node,
+                [0., 0., inner_width, 0.],
+                align_override,
+                Some(UiJustify::Start),
+            )?
+            .into_iter()
+            .map(|(_, rect)| rect[1] + rect[3])
+            .fold(0., f32::max)
         };
         let height =
             (text_height.max(child_height) + node.layout.padding[0] + node.layout.padding[2])
@@ -997,6 +998,8 @@ fn child_rects<'node>(
     tree: &Tree,
     node: &'node Node,
     inner: [f32; 4],
+    align_override: Option<UiAlign>,
+    justify_override: Option<UiJustify>,
 ) -> Result<Vec<(&'node str, [f32; 4])>, String> {
     if node.layout.direction == UiDirection::Overlay {
         return node
@@ -1016,7 +1019,7 @@ fn child_rects<'node>(
     if node.layout.direction == UiDirection::Grid {
         return grid_rects(tree, node, inner);
     }
-    flow_rects(tree, node, inner)
+    flow_rects(tree, node, inner, align_override, justify_override)
 }
 
 fn grid_rects<'node>(
@@ -1085,10 +1088,14 @@ fn flow_rects<'node>(
     tree: &Tree,
     node: &'node Node,
     inner: [f32; 4],
+    align_override: Option<UiAlign>,
+    justify_override: Option<UiJustify>,
 ) -> Result<Vec<(&'node str, [f32; 4])>, String> {
+    let align = align_override.unwrap_or(node.layout.align);
+    let justify = justify_override.unwrap_or(node.layout.justify);
     let axis = usize::from(node.layout.direction == UiDirection::Column);
     let cross = 1 - axis;
-    let stretch_cross = !node.layout.wrap && node.layout.align == UiAlign::Stretch;
+    let stretch_cross = !node.layout.wrap && align == UiAlign::Stretch;
     // Wrapping partitions the already ordered child list into contiguous slices.
     // Both line grouping and rectangle placement can borrow IDs for this call.
     let mut lines = Vec::with_capacity(1);
@@ -1167,13 +1174,13 @@ fn flow_rects<'node>(
         let used =
             sizes.iter().sum::<f32>() + node.layout.gap * sizes.len().saturating_sub(1) as f32;
         let spare = (inner[axis + 2] - used).max(0.);
-        let mut cursor = match node.layout.justify {
+        let mut cursor = match justify {
             UiJustify::Center => spare / 2.,
             UiJustify::End => spare,
             _ => 0.,
         };
         let gap = node.layout.gap
-            + if node.layout.justify == UiJustify::SpaceBetween && sizes.len() > 1 {
+            + if justify == UiJustify::SpaceBetween && sizes.len() > 1 {
                 spare / (sizes.len() - 1) as f32
             } else {
                 0.
@@ -1181,7 +1188,7 @@ fn flow_rects<'node>(
         for (index, id) in line.iter().enumerate() {
             let child = &tree.nodes[id];
             let cross_size = cross_sizes[index];
-            let offset = match node.layout.align {
+            let offset = match align {
                 UiAlign::Center => (line_cross - cross_size) / 2.,
                 UiAlign::End => line_cross - cross_size,
                 _ => 0.,
@@ -1240,7 +1247,7 @@ fn geometry(
     let mut extent = text.as_ref().map_or(inner, |text| {
         union(inner, [inner[0], inner[1], text.size[0], text.size[1]])
     });
-    for (child, rect) in child_rects(tree, node, inner)? {
+    for (child, rect) in child_rects(tree, node, inner, None, None)? {
         extent = union(extent, geometry(tree, child, rect, output)?);
     }
     let content_size = [
