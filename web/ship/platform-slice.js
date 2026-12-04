@@ -825,6 +825,12 @@ export async function createShipPlatform({
   env,
 }) {
   if (!HostClass || !fetchImpl) return null;
+  if (
+    Array.isArray(manifest?.payloads) &&
+    !manifest.payloads.some((entry) => entry?.path === 'platform.json')
+  ) {
+    return null;
+  }
   let response;
   try {
     response = await fetchImpl('./platform.json', { cache: 'no-store' });
