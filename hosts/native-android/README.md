@@ -88,9 +88,10 @@ throwaway key in the proofs and never uploaded.
 ## Predictive back and 16 KB (MH-04b)
 
 The manifest sets `android:enableOnBackInvokedCallback="true"`. The `OnBackPressedCallback` is enabled
-exactly while `EH_STATE_WANTS_BACK` is set: it consumes the press and logs one
-`engine back consumed=<bool>` line (`scripts/check-android-back.py` reads it); while it is disabled
-Android 15+ runs the system back-to-home animation. `scripts/check-16kb.py` checks the libraries of
+exactly while `EH_STATE_WANTS_BACK` is set: it logs one `engine back consumed=<bool>` line
+(`scripts/check-android-back.py` reads it). Any other Back, and one the engine did not consume, sends the
+task to the back with `moveTaskToBack(true)` and logs `engine back home moved=<bool>`; the activity is
+never finished and the system back-to-home animation does not play. `scripts/check-16kb.py` checks the libraries of
 an APK, an AAB or one `.so`, and `engine verify-package` runs it. `engine export --package project`
 writes this template rendered for both variants (`lab` and `internal`) and stops before Gradle; the
 manifest's `engineDevDiagnostics` placeholder gives `lab` the diagnostics meta-data and `internal` none.

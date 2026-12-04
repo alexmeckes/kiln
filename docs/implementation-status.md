@@ -1279,3 +1279,7 @@ Rule F5 of [the mobile host contract](mobile-hosts.md#handle-states-and-faults):
 ## Scenario `platform` section and resolved tapes (PS-5, Nov 2026)
 
 `ScenarioRequest.platform` runs the mock `PlatformHost` around every frame in `engine_cli/src/scenario/platform.rs` and returns the resolved tape; assertions, continuation and `engine verify` parity run on it ([scenario inputs](scenario-inputs.md#platform-section)). `engine change` and profiling refuse such scenarios. The fixture's `tests/platform-session.scenario.json` is the Wasm half of I1 (consent, clock, lifecycle, analytics); Wasm grant parity moves to PS-9.
+
+## Android Back at the root keeps the activity (EN-38, Dec 2026)
+
+`EngineActivity` now registers an always-enabled lower-priority callback that calls `moveTaskToBack(true)`, and the engine's callback (still enabled exactly while `EH_STATE_WANTS_BACK`) does the same when the engine does not consume the press, so Back at the root sends the task to the back and keeps the activity, as the winit route does (EI-925). `scripts/check-android-back.py` now fails when Back finishes the activity: it reads `dumpsys activity activities` before and after, rejects a CLOSE transition, and has an opt-in `--relaunch` (EI-926). MH-04b's "Android 15+ runs the system back-to-home animation" no longer holds for the Kotlin shell.

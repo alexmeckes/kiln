@@ -34,8 +34,8 @@ import java.util.Locale
 /**
  * The Android shell over the Engine Embedding ABI (`docs/mobile-hosts.md`): a `SurfaceView`
  * whose `surfaceDestroyed` hands the window back synchronously (J6), `Choreographer` frames while
- * the engine asks for them (C4), edge-to-edge insets (U1), the back callback toggled by
- * `EH_STATE_WANTS_BACK` (U4), audio focus, memory trims, a splash held until the first presented
+ * the engine asks for them (C4), edge-to-edge insets (U1), the engine's back callback toggled by
+ * `EH_STATE_WANTS_BACK` with any other Back sending the task to the back (U4), audio focus, memory trims, a splash held until the first presented
  * frame (C3) and the fault screen (F2). The activity is never recreated (`configChanges`).
  */
 class EngineActivity : ComponentActivity() {
@@ -46,11 +46,26 @@ class EngineActivity : ComponentActivity() {
     private lateinit var environment: EnvironmentObserver
     private lateinit var clock: ClockObserver
     private lateinit var audio: AudioObserver
+    // U4: the engine's callback, enabled exactly while EH_STATE_WANTS_BACK. It is added after
+    // homeCallback, so it runs first whenever it is enabled.
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            // MH-04b: the line scripts/check-android-back.py reads; the callback is enabled only while WANTS_BACK.
-            Log.i(TAG, "engine back consumed=${host.back()}")
+            // MH-04b: the line scripts/check-android-back.py reads.
+            val consumed = host.back()
+            Log.i(TAG, "engine back consumed=$consumed")
+            if (!consumed) sendTaskBack()
         }
+    }
+
+    // U4 (EN-38, EI-925): every other Back. It is always enabled, so the platform default never runs:
+    // that default can finish the root activity (it did on API 36).
+    private val homeCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() = sendTaskBack()
+    }
+
+    /** Back that nothing consumed sends the task home and keeps the activity, as the winit adapter does. */
+    private fun sendTaskBack() {
+        Log.i(TAG, "engine back home moved=${moveTaskToBack(true)}")
     }
 
     @Volatile private var presented = false
@@ -106,7 +121,8 @@ class EngineActivity : ComponentActivity() {
         }
         surfaceView.holder.addCallback(surfaceCallback)
         surfaceView.setOnTouchListener { _, event -> touch(event) }
-        onBackPressedDispatcher.addCallback(this, backCallback)
+        onBackPressedDispatcher.addCallback(homeCallback)        // no owner: added now, lowest priority
+        onBackPressedDispatcher.addCallback(this, backCallback)  // added at each ON_START, after homeCallback
 
         // R4: modules exist before prepare, so a notifications module can set its delegate early.
         registry.onCreate(this, savedInstanceState)

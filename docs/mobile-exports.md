@@ -236,12 +236,15 @@ version 2 Android package.
 
 ### Predictive back, 16 KB checks and the project route (MH-04b)
 
-The template manifest opts into predictive back. The shell's `OnBackPressedCallback` is enabled only while
-the engine wants back (`EH_STATE_WANTS_BACK`, for example an active modal): it consumes the press and logs
-`engine back consumed=<bool>`; otherwise Android 15+ plays the system back-to-home animation.
-`python3 scripts/check-android-back.py --output NEW_DIR --adb ABS_ADB --serial SERIAL --app com.engine.mobilefixture [--expect-consumed]`
+The template manifest opts into predictive back. The shell's engine `OnBackPressedCallback` is enabled only
+while the engine wants back (`EH_STATE_WANTS_BACK`, for example an active modal): it logs
+`engine back consumed=<bool>`. Any other Back, and one the engine did not consume, sends the task to the back
+(`moveTaskToBack(true)`, logged `engine back home moved=<bool>`) and keeps the activity; the system
+back-to-home preview does not play.
+`python3 scripts/check-android-back.py --output NEW_DIR --adb ABS_ADB --serial SERIAL --app com.engine.mobilefixture [--expect-consumed | --relaunch]`
 presses Back on the installed fixture and checks the result (`--expect-consumed` with the `--modal` fixture
-of `prepare-mobile-fixture.py`; without it the app must reach BACKGROUND).
+of `prepare-mobile-fixture.py`; without it the app must reach BACKGROUND with the same activity record kept
+(not finishing) and no CLOSE transition, and `--relaunch` checks that the same activity resumes in the same process).
 
 `python3 scripts/check-16kb.py --apk FILE | --aab FILE | --so FILE [--json]` checks that every native
 library has `PT_LOAD` `p_align` of at least 16,384 and, in an APK, is stored and starts at a multiple of
