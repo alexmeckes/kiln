@@ -501,7 +501,16 @@ function corrupt(database, name, json = garbage) {
   world.frame(1, 30);
   const flushing = world.flush('hidden');
   await until(() => committed.length === 1, 'the progress write to commit');
-  assert.deepEqual(committed[0], { slot: `progress:${GAME}:0`, generation: 4, tick: 120 });
+  assert.deepEqual(
+    {
+      slot: committed[0].slot,
+      slotIndex: committed[0].slotIndex,
+      generation: committed[0].generation,
+      tick: committed[0].tick,
+    },
+    { slot: `progress:${GAME}:0`, slotIndex: 0, generation: 4, tick: 120 },
+  );
+  assert.equal(typeof committed[0].json, 'string');
 
   // Process death: only completed transactions survive.
   const survivorOf = () => {
@@ -1403,6 +1412,56 @@ function makeChrome() {
     assert.equal(other.platform.reloads, 1);
   }
   checks.push('chrome: Restart reloads once after a Wasm trap, and no flush throws');
+}
+{
+  // PS-8 / EI-438: ShipPersistence emits restorableSlots after restore/startNew,
+  // progressCommitted with slotIndex + json after durable progress writes (never exact),
+  // and slotRetired only after moving a ring slot to quarantine or archive.
+  const database = new FakeDatabase();
+  const first = openPage(database);
+  const committed = [];
+  const restorable = [];
+  first.persistence.on('progressCommitted', (detail) => committed.push(detail));
+  first.persistence.on('restorableSlots', (detail) => restorable.push(detail.slots));
+  await first.persistence.restore();
+  assert.deepEqual(restorable, [[]], 'fresh restore reports empty restorable ring');
+  first.frame(EXACT_INTERVAL_MS, 5);
+  await first.persistence.queue;
+  assert.equal(committed.length, 0, 'exact-only autosave never fires progressCommitted');
+  await first.flush('platform');
+  assert.equal(committed.length, 1);
+  assert.equal(committed[0].slotIndex, 0);
+  assert.equal(typeof committed[0].json, 'string');
+
+  const second = openPage(database);
+  const secondRestorable = [];
+  const retired = [];
+  second.persistence.on('restorableSlots', (detail) => secondRestorable.push(detail.slots));
+  second.persistence.on('slotRetired', (detail) => retired.push(detail.slotIndex));
+  await second.persistence.restore();
+  assert.equal(secondRestorable.length, 1);
+  assert.equal(secondRestorable[0].length, 1);
+  assert.equal(secondRestorable[0][0].slot, 0);
+  assert.equal(secondRestorable[0][0].json, committed[0].json);
+
+  // Live overwrite of an unreadable ring slot emits slotRetired after moving it aside.
+  corrupt(database, `progress:${GAME}:1`, 'corrupt-live');
+  second.frame(1, 5);
+  await second.flush('platform');
+  assert.deepEqual(retired, [1], 'live unreadable ring slot emits slotRetired');
+
+  // Start new replaces the restorable set atomically via arm() (no premature per-slot retire).
+  retired.length = 0;
+  await second.persistence.startNew();
+  assert.deepEqual(
+    retired,
+    [],
+    'startNew reports empty restorableSlots instead of per-slot retire',
+  );
+  assert.deepEqual(secondRestorable.at(-1), []);
+  checks.push(
+    'PS-8: persistence emits restorableSlots, progressCommitted(slotIndex,json) and slotRetired',
+  );
 }
 
 console.log(JSON.stringify({ ok: true, checks }, null, 2));

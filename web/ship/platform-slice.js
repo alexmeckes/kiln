@@ -320,6 +320,7 @@ export class PlatformSlice {
     installId,
     journal,
     consent,
+    persistence = null,
     env = {},
     log = () => {},
     uploaderOptions = {},
@@ -355,7 +356,19 @@ export class PlatformSlice {
     this.eventIds = [];
     this.effectBaseline = 0;
     this.cost = { before_ms: 0, after_ms: 0, steps: 0 };
-    this.counts = { clock_samples: 0, resumes: 0, environment: 0, sheets: 0, effects: 0 };
+    this.counts = {
+      clock_samples: 0,
+      resumes: 0,
+      environment: 0,
+      sheets: 0,
+      effects: 0,
+      flushes: 0,
+      commits: 0,
+      restorable_reports: 0,
+      retirements: 0,
+    };
+    this.persistence = null;
+    this.persistenceUnsubs = [];
 
     const nav = this.env.navigator ?? {};
     const hostJson = {
@@ -387,6 +400,7 @@ export class PlatformSlice {
       ...uploaderOptions,
     });
     this.listen();
+    if (persistence) this.bindPersistence(persistence);
     this.env.navigator?.getBattery?.().then(
       (battery) => (this.battery = battery),
       () => {},
@@ -585,6 +599,101 @@ export class PlatformSlice {
     this.guard(() => this.host.step_failed());
   }
 
+  neutralStepDue(hostMs = this.now()) {
+    return this.guard(() => Boolean(this.host.neutral_step_due?.(hostMs)), false);
+  }
+
+  // PS-8 / EI-438: connect ShipPersistence to the driver's commit barrier and flush requests.
+  bindPersistence(persistence) {
+    for (const unsub of this.persistenceUnsubs) unsub();
+    this.persistenceUnsubs = [];
+    this.persistence = persistence;
+    if (!persistence?.on) return;
+    this.persistenceUnsubs.push(
+      persistence.on('restorableSlots', ({ slots }) => this.restorableSlots(slots)),
+      persistence.on('progressCommitted', ({ slotIndex, json }) => {
+        if (typeof slotIndex === 'number' && typeof json === 'string') {
+          this.committed(slotIndex, json);
+        }
+      }),
+      persistence.on('slotRetired', ({ slotIndex }) => {
+        if (typeof slotIndex === 'number') this.slotRetired(slotIndex);
+      }),
+    );
+  }
+
+  restorableSlots(slots) {
+    this.guard(() => {
+      if (!this.host.restorable_slots) return;
+      this.host.restorable_slots(JSON.stringify(slots ?? []));
+      this.counts.restorable_reports++;
+      this.persist();
+    });
+  }
+
+  committed(slotIndex, json) {
+    this.guard(() => {
+      if (!this.host.committed) return;
+      this.host.committed(JSON.stringify([{ slot: slotIndex, json }]));
+      this.counts.commits++;
+      this.persist();
+    });
+  }
+
+  slotRetired(slotIndex) {
+    this.guard(() => {
+      if (!this.host.slot_retired) return;
+      this.host.slot_retired(slotIndex);
+      this.counts.retirements++;
+      this.persist();
+    });
+  }
+
+  handleFlush({ id, reason }) {
+    this.counts.flushes++;
+    const attachGen = this.attaches;
+    const settleLater = (committed, tick, failReason) => {
+      queueMicrotask(() => {
+        if (this.attaches !== attachGen) return;
+        this.settleFlush(id, committed, tick, failReason);
+      });
+    };
+    const persistence = this.persistence;
+    if (!persistence || !persistence.status?.().enabled) {
+      settleLater(false, 0, 'io');
+      return;
+    }
+    if (typeof persistence.canSave === 'function' && !persistence.canSave()) {
+      settleLater(false, 0, 'busy');
+      return;
+    }
+    Promise.resolve(persistence.flush(reason || 'platform')).then(
+      (result) => {
+        if (this.attaches !== attachGen) return;
+        if (result?.progress?.ok) {
+          this.settleFlush(id, true, result.progress.tick, null);
+        } else if (!persistence.gameId && result?.exact?.ok) {
+          this.settleFlush(id, true, result.exact.tick, null);
+        } else {
+          this.settleFlush(id, false, 0, 'io');
+        }
+      },
+      () => {
+        if (this.attaches !== attachGen) return;
+        this.settleFlush(id, false, 0, 'io');
+      },
+    );
+  }
+
+  settleFlush(id, committed, tick, failReason) {
+    this.guard(() => {
+      if (!this.host.persistence_flush_result) return;
+      this.host.persistence_flush_result(id, committed, tick, failReason ?? undefined);
+      if (this.simulation) this.route(this.host.pump(this.simulation, this.now()));
+      this.persist();
+    });
+  }
+
   // visibilitychange: hidden suspends the driver and flushes, visible resumes with facts.
   visibility(hidden) {
     this.guard(() => {
@@ -604,7 +713,7 @@ export class PlatformSlice {
     });
   }
 
-  // Outbound port messages: forwarded analytics effects and the consent sheet.
+  // Outbound port messages: forwarded analytics effects, consent sheet and persistence.flush.
   route(json) {
     for (const message of JSON.parse(json)) {
       if (message.type === 'effect') this.accept(message);
@@ -612,6 +721,7 @@ export class PlatformSlice {
         this.counts.sheets++;
         this.sheet.show(message);
       } else if (message.type === 'sheet_close') this.sheet.hide();
+      else if (message.type === 'persistence_flush') this.handleFlush(message);
     }
   }
 
@@ -660,6 +770,7 @@ export class PlatformSlice {
           this.log(`consent answer not stored: ${error?.message ?? error}`);
         });
       }
+      if (this.simulation) this.route(this.host.pump(this.simulation, this.now()));
       this.persist();
       this.uploader.consentChanged();
     });
@@ -708,6 +819,7 @@ export async function createShipPlatform({
   HostClass,
   manifest,
   appId,
+  persistence = null,
   fetchImpl = globalThis.fetch?.bind(globalThis),
   log = () => {},
   env,
@@ -729,7 +841,15 @@ export async function createShipPlatform({
   }
   // A file the driver rejects must not stop the game.
   try {
-    return await PlatformSlice.create({ HostClass, bindings, manifest, appId, log, env });
+    return await PlatformSlice.create({
+      HostClass,
+      bindings,
+      manifest,
+      appId,
+      persistence,
+      log,
+      env,
+    });
   } catch (error) {
     log(`platform services are off: ${error?.message ?? error}`);
     return null;

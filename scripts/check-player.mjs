@@ -579,6 +579,41 @@ assert.equal(context.window.enginePlayer.progress().clock.paused_domain_samples,
 assert(Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12);
 console.log('Player RAF pumps bounded neutral domain samples while gameplay stays paused');
 
+// PS-8: when kernel-paused and no independent time domain needs paused steps, a pending
+// platform batch still drives a single neutral paused step per frame without advancing ticks.
+vm.runInContext(
+  `
+  simulation.needs_paused_steps=()=>false;
+  simulation.neutralPlatformBatches=[];
+  simulation.action_step=(_ticks,input)=>{
+    simulation.neutralPlatformBatches.push(JSON.parse(input));
+  };
+  let due = true;
+  platform = {
+    neutralStepDue: () => due,
+    beforeStep: () => {
+      due = false;
+      return [{ channel: 'engine.platform@1', entity: '00000000-0000-0000-0000-000000000000', payload: { kind: 'clock.sample' } }];
+    },
+    afterStep: () => { platform.afterCount = (platform.afterCount || 0) + 1; },
+    stepFailed: () => { platform.failedCount = (platform.failedCount || 0) + 1; },
+    hook: () => null,
+  };
+  previous=1100;
+  draw(1116);
+  draw(1132);
+`,
+  context,
+);
+assert.equal(vm.runInContext('simulation.neutralPlatformBatches.length', context), 1);
+assert.equal(
+  vm.runInContext('simulation.neutralPlatformBatches[0].messages[0].channel', context),
+  'engine.platform@1',
+);
+assert.equal(vm.runInContext('platform.afterCount', context), 1);
+vm.runInContext('platform = null;', context);
+console.log('Player RAF pumps neutral platform steps while kernel-paused (PS-8)');
+
 // A lost renderer changes only device ownership. The live simulation, active
 // save storage and clock tick stay retained while the candidate is admitted.
 const recoveryOwner = vm.runInContext('simulation', context);

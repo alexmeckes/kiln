@@ -35,8 +35,9 @@
 //! derives `analytics` from these values: `gdpr` allows it only after an accept, `us_state`
 //! and `none` allow it whatever the answer.
 use crate::{WasmSimulation, error};
-use engine_core::{EngineWorld, InputState};
+use engine_core::{EngineWorld, InputState, progress::ProgressSave};
 use engine_platform::Uuid;
+use engine_platform::durable::DurableView;
 use engine_platform::wire::{
     AdsPolicy, AllowDeny, AttStatus, ClockSample, ConsentState, DeviceClass, FailReason,
     HostEnvironment, Outcome, PreviousExit, Service, UnsupportedReason,
@@ -44,12 +45,13 @@ use engine_platform::wire::{
 use engine_platform_host::bindings::{AnalyticsProvider, Bindings, Channel, Profile, SheetRegime};
 use engine_platform_host::consent::{self, ConsentInputs};
 use engine_platform_host::host::INTERNAL_REQUEST_BASE;
+use engine_platform_host::host::journal::MAX_SLOTS;
 use engine_platform_host::port::{
     self, ConsentFormDismissed, ConsentInfo, ConsentTrigger, Gpp, ProviderEvent, ResultEvent, Tcf,
 };
 use engine_platform_host::{
     AppInfo, Capabilities, HostConfig, HostFact, HostMode, LaunchInfo, Lifecycle, PlatformHost,
-    PlatformProvider,
+    PlatformProvider, durable_view_of_progress,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -263,6 +265,8 @@ struct Shared {
     out: Vec<Value>,
     /// The sheet that waits for an answer: its request id and kind.
     pending: Option<(u64, SheetMode)>,
+    /// The `persistence.flush` request currently waiting on IndexedDB.
+    pending_flush: Option<u64>,
     /// The stored answer changed and JavaScript has not persisted it.
     consent_write: Option<StoredAnswer>,
 }
@@ -425,10 +429,11 @@ impl PlatformProvider for SliceProvider {
     fn begin_session(&mut self, s: &port::BeginSession) {
         let mut shared = self.shared.borrow_mut();
         shared.session = Some(s.session);
-        // A sheet of the previous session answers a request the world no longer holds.
+        // A sheet or flush of the previous session answers a request the world no longer holds.
         if shared.pending.take().is_some() {
             shared.out.push(json!({"type": "sheet_close"}));
         }
+        shared.pending_flush = None;
         shared.events.clear();
     }
 
@@ -436,6 +441,20 @@ impl PlatformProvider for SliceProvider {
         match r.kind.as_str() {
             "consent.gather" => self.consent_request(r.id, SheetMode::Gather),
             "consent.privacy_options" => self.consent_request(r.id, SheetMode::PrivacyOptions),
+            "persistence.flush" => {
+                let reason = r
+                    .params
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("platform");
+                let mut shared = self.shared.borrow_mut();
+                shared.pending_flush = Some(r.id);
+                shared.out.push(json!({
+                    "type": "persistence_flush",
+                    "id": r.id,
+                    "reason": reason,
+                }));
+            }
             _ => self.complete(r.id, Outcome::unsupported(UnsupportedReason::Platform)),
         }
     }
@@ -672,6 +691,72 @@ impl Core {
         self.host.neutral_step_due(host_ms)
     }
 
+    /// Settles a dispatched `persistence.flush` request (PS-8): `Some(tick)` reports
+    /// `committed{tick}`; `None` reports `failed{busy}` or `failed{io}`. A late result for a
+    /// previous session's flush is ignored cleanly.
+    pub(crate) fn persistence_flush_result(
+        &mut self,
+        id: u64,
+        tick: Option<u64>,
+        fail_reason: Option<&str>,
+    ) -> Result<(), String> {
+        if id >= INTERNAL_REQUEST_BASE {
+            return Err("persistence flush id out of range".to_owned());
+        }
+        let mut shared = self.shared.borrow_mut();
+        if shared.pending_flush != Some(id) {
+            return Ok(());
+        }
+        shared.pending_flush = None;
+        let outcome = match tick {
+            Some(tick) => Outcome::Committed {
+                tick: Some(tick),
+                remote_revision: None,
+            },
+            None => Outcome::Failed {
+                reason: match fail_reason {
+                    Some("busy") => FailReason::Busy,
+                    _ => FailReason::Io,
+                },
+            },
+        };
+        shared
+            .events
+            .push(ProviderEvent::Result(ResultEvent { id, outcome }));
+        Ok(())
+    }
+
+    /// EI-438 / J5(a) (PS-8): report the complete set of restorable progress slots on disk
+    /// (`[{"slot": 0, "json": "..."}]`). Envelopes that do not decode or carry no
+    /// `engine.platform@1` durable view are omitted, per the platform contract.
+    pub(crate) fn restorable_slots(&mut self, slots_json: &str) -> Result<(), String> {
+        let views = decode_slot_views(slots_json)?;
+        let borrowed: Vec<(u8, &DurableView)> =
+            views.iter().map(|(slot, view)| (*slot, view)).collect();
+        self.host
+            .restorable_slots(&borrowed)
+            .map_err(|e| e.to_string())
+    }
+
+    /// EI-438 / J3, J5(c) (PS-8): report progress slot writes that completed with strict
+    /// durability (`[{"slot": 0, "json": "..."}]`). Never called for the exact resume slot.
+    pub(crate) fn committed(&mut self, writes_json: &str) -> Result<(), String> {
+        let views = decode_slot_views(writes_json)?;
+        if views.is_empty() {
+            return Ok(());
+        }
+        let borrowed: Vec<(u8, &DurableView)> =
+            views.iter().map(|(slot, view)| (*slot, view)).collect();
+        self.host.committed(&borrowed).map_err(|e| e.to_string())
+    }
+
+    /// EI-438 / J5 (PS-8): report that a progress ring slot was removed or moved out of the
+    /// live ring (quarantine, foreign, archive). Call only after the IndexedDB transaction
+    /// completed.
+    pub(crate) fn slot_retired(&mut self, slot: u8) {
+        self.host.slot_retired(slot);
+    }
+
     /// The user's choice on the sheet that waits: `accept`, `decline` or `keep` (the
     /// privacy-options sheet closed without a change).
     pub(crate) fn sheet_answer(&mut self, choice: &str) -> Result<(), String> {
@@ -783,6 +868,45 @@ impl Core {
     }
 }
 
+/// At most 4 progress envelopes (each <= 1 MiB) plus JSON wrapper overhead.
+const MAX_SLOT_ENVELOPES_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotEnvelope {
+    slot: u8,
+    json: String,
+}
+
+fn decode_slot_views(slots_json: &str) -> Result<Vec<(u8, DurableView)>, String> {
+    if slots_json.len() > MAX_SLOT_ENVELOPES_BYTES {
+        return Err("progress slot list exceeds 8 MiB".to_owned());
+    }
+    let entries: Vec<SlotEnvelope> =
+        serde_json::from_str(slots_json).map_err(|e| format!("slot envelopes: {e}"))?;
+    if entries.len() > usize::from(MAX_SLOTS) {
+        return Err(format!(
+            "at most {MAX_SLOTS} progress slots may be reported"
+        ));
+    }
+    let mut seen = [false; MAX_SLOTS as usize];
+    let mut views = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.slot >= MAX_SLOTS {
+            return Err(format!("progress slot {} out of range", entry.slot));
+        }
+        if std::mem::replace(&mut seen[usize::from(entry.slot)], true) {
+            return Err(format!("duplicate progress slot {}", entry.slot));
+        }
+        if let Ok(save) = ProgressSave::from_json(&entry.json)
+            && let Some(view) = durable_view_of_progress(&save)
+        {
+            views.push((entry.slot, view));
+        }
+    }
+    Ok(views)
+}
+
 /// The world's retained effect log (at most 128 entries) as `[{serial, tick, effect}]`:
 /// the independent record the telemetry check compares uploads against.
 fn effect_log(world: &EngineWorld) -> Result<String, String> {
@@ -876,6 +1000,39 @@ impl WasmPlatformHost {
 
     pub fn neutral_step_due(&self, host_ms: f64) -> bool {
         self.core.neutral_step_due(host_ms as u64)
+    }
+
+    pub fn persistence_flush_result(
+        &mut self,
+        id: f64,
+        committed: bool,
+        tick: f64,
+        fail_reason: Option<String>,
+    ) -> Result<(), JsValue> {
+        if !id.is_finite() || id < 0.0 || (committed && (!tick.is_finite() || tick < 0.0)) {
+            return Err(error(
+                "persistence flush result values must be non-negative finite numbers",
+            ));
+        }
+        self.core
+            .persistence_flush_result(
+                id as u64,
+                committed.then_some(tick as u64),
+                fail_reason.as_deref(),
+            )
+            .map_err(error)
+    }
+
+    pub fn restorable_slots(&mut self, slots_json: &str) -> Result<(), JsValue> {
+        self.core.restorable_slots(slots_json).map_err(error)
+    }
+
+    pub fn committed(&mut self, writes_json: &str) -> Result<(), JsValue> {
+        self.core.committed(writes_json).map_err(error)
+    }
+
+    pub fn slot_retired(&mut self, slot: u8) {
+        self.core.slot_retired(slot);
     }
 
     pub fn sheet_answer(&mut self, choice: &str) -> Result<(), JsValue> {

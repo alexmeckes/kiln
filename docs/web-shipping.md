@@ -165,7 +165,7 @@ steps of a frame with the milliseconds that frame admitted while visible and pla
 paused, hidden and loading frames pass 0. Every 10 s of active time the exact slot is
 written, every 60 s the next ring slot too (one pass, one generation, so a reload after a
 pass restores exactly); `flush(reason)` writes both now on `visibilitychange` to hidden and
-`pagehide`, before the fatal screen reloads, and later for PS-8. `pagehide` is best
+`pagehide`, before the fatal screen reloads, and for platform `persistence.flush` requests (PS-8). `pagehide` is best
 effort: the browser may end the page first, so hidden is the reliable trigger. A write in
 flight is never doubled (the timer stays due and the next frame retries), a `flush` queues
 behind it, and nothing is captured while a player operation replaces the simulation.
@@ -180,8 +180,9 @@ transaction, through the database handle it gives its callers (so `ProgressSlots
 covered; the handle is the opened `IDBDatabase` itself with only its `transaction`
 shadowed, so `close()` and the rest still work), and resolves a write only at the
 transaction's `oncomplete`. A browser that does not know the option ignores it.
-`persistence.on('progressCommitted', ({slot, generation, tick}))` fires only after a
-progress write completed; PS-8 connects it to `PlatformHost::committed`. The exact slot is
+`persistence.on('progressCommitted', ({slot, slotIndex, generation, tick, json}))` fires only after a
+progress write completed; PS-8 connects it to `PlatformHost::committed`, along with
+`restorableSlots` after restore/`startNew` and `slotRetired` on live ring eviction. The exact slot is
 never the commit basis.
 
 `window.enginePlayer.progress().persistence` (ship only) reports the state: `enabled`,
@@ -244,8 +245,10 @@ session with `launch.cold` false.
 (which calls `WasmPlatformHost.before_step`), and then fills the UI adapters into what is
 left: at most 23 messages and 40 KiB, and never past the 64 KiB envelope. The driver's own
 lane enforces at most 8 platform messages and 16 KiB and validates every append. Paused
-steps (`needs_paused_steps`) carry the batch too; a paused world that takes no step defers its
-facts until play resumes (neutral steps are PS-8).
+steps (`needs_paused_steps`) carry the batch too; when a kernel-paused world is not otherwise
+stepping and `WasmPlatformHost::neutral_step_due` is true, the frame loop runs one neutral
+paused step per host frame (K3) so queued platform facts, consent answers and flush completions
+reach the simulation without advancing gameplay ticks (PS-8).
 
 **The consent sheet (EI-031).** The driver dispatches `consent.gather` (the launch gather is
 an internal request with an id from `2^60`) and `consent.privacy_options`; the provider turns
@@ -425,6 +428,5 @@ runs establish them.
 The platform slice has run only against the local fixture endpoint in Chromium: a real
 endpoint (U-10, HK-22b), the wording of `consent.sheet_text`, sheet buttons in other
 languages, WebKit and physical phones are not established. A crash between an effect leaving
-the driver and its IndexedDB commit loses that event (effects are fire-and-forget), and a
-paused world that takes no step defers platform facts until play resumes (neutral steps are
-PS-8). Durability of the queue across a power loss has the same limit as the saves above.
+the driver and its IndexedDB commit loses that event (effects are fire-and-forget).
+Durability of the queue across a power loss has the same limit as the saves above.

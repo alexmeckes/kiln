@@ -532,6 +532,11 @@ class FakeHostClass {
     this.journalWrites = [];
     this.persisted = [];
     this.suspended = 0;
+    this.restorableReports = [];
+    this.committedWrites = [];
+    this.retiredSlots = [];
+    this.flushResults = [];
+    this.neutralDue = false;
   }
   host_fact(json) {
     this.facts.push(JSON.parse(json));
@@ -562,6 +567,21 @@ class FakeHostClass {
   }
   step_failed() {
     this.failed = (this.failed ?? 0) + 1;
+  }
+  neutral_step_due() {
+    return this.neutralDue;
+  }
+  restorable_slots(json) {
+    this.restorableReports.push(JSON.parse(json));
+  }
+  committed(json) {
+    this.committedWrites.push(JSON.parse(json));
+  }
+  slot_retired(slot) {
+    this.retiredSlots.push(slot);
+  }
+  persistence_flush_result(id, committed, tick, failReason) {
+    this.flushResults.push({ id, committed, tick, failReason: failReason ?? null });
   }
   sheet_answer(choice) {
     this.answers.push(choice);
@@ -648,7 +668,7 @@ function sliceEnv(clock) {
   };
 }
 
-async function sliceRig({ stored, bindings = {}, journal } = {}) {
+async function sliceRig({ stored, bindings = {}, journal, persistence = null } = {}) {
   const clock = new FakeClock();
   const store = new MemoryPlatformStore();
   if (stored) await store.put('consent', JSON.stringify(stored));
@@ -666,6 +686,7 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
     },
     manifest: { app_version: '1.2.3', build: 42 },
     appId: 'game',
+    persistence,
     store,
     env,
     makeSheet: (options) => new FakeSheet(options),
@@ -949,6 +970,104 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
   assert.match(slice.status().fault, /Wasm trap/);
   assert.doesNotThrow(() => slice.afterStep({}, 6));
   log('A fault stops the slice without reaching the frame loop');
+}
+
+{
+  // PS-8: EI-438 commit barrier (restorableSlots, progressCommitted, slotRetired),
+  // persistence.flush settlement and neutralStepDue.
+  const listeners = new Map();
+  let enabled = true;
+  let saveable = true;
+  let flushBehavior = async (reason) => {
+    for (const cb of listeners.get('progressCommitted') ?? [])
+      cb({ slot: 'progress:g:1', slotIndex: 1, generation: 2, tick: 77, json: '{"v":2}' });
+    return { reason, exact: { ok: true, tick: 77 }, progress: { ok: true, tick: 77 } };
+  };
+  const fakePersistence = {
+    gameId: 'games.test',
+    status: () => ({ enabled }),
+    canSave: () => saveable,
+    on(type, cb) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(cb);
+      return () => listeners.get(type).delete(cb);
+    },
+    flush: (reason) => flushBehavior(reason),
+  };
+  const { slice, host } = await sliceRig({ persistence: fakePersistence });
+  slice.attach({ id: 'sim-ps8' });
+
+  for (const cb of listeners.get('restorableSlots') ?? [])
+    cb({ slots: [{ slot: 0, json: '{"format":"engine-progress-save"}' }] });
+  assert.deepEqual(host.restorableReports, [
+    [{ slot: 0, json: '{"format":"engine-progress-save"}' }],
+  ]);
+
+  // persistence.flush -> commits progress first, then settles committed{tick}.
+  host.outbox = [{ type: 'persistence_flush', id: 11, reason: 'shop' }];
+  slice.afterStep({ id: 'sim-ps8' }, 100);
+  await turns();
+  assert.deepEqual(host.committedWrites, [[{ slot: 1, json: '{"v":2}' }]]);
+  assert.deepEqual(host.flushResults, [{ id: 11, committed: true, tick: 77, failReason: null }]);
+
+  // Busy persistence reports failed{busy}; disabled reports failed{io}.
+  saveable = false;
+  host.outbox = [{ type: 'persistence_flush', id: 12, reason: 'busy' }];
+  slice.afterStep({ id: 'sim-ps8' }, 120);
+  await turns();
+  assert.deepEqual(host.flushResults.at(-1), {
+    id: 12,
+    committed: false,
+    tick: 0,
+    failReason: 'busy',
+  });
+  saveable = true;
+  enabled = false;
+  host.outbox = [{ type: 'persistence_flush', id: 13, reason: 'disabled' }];
+  slice.afterStep({ id: 'sim-ps8' }, 140);
+  await turns();
+  assert.deepEqual(host.flushResults.at(-1), {
+    id: 13,
+    committed: false,
+    tick: 0,
+    failReason: 'io',
+  });
+
+  // A flush from session 1 settling after session 2 attaches must NOT settle session 2's id.
+  enabled = true;
+  saveable = true;
+  let releaseOldFlush;
+  flushBehavior = () =>
+    new Promise((resolve) => {
+      releaseOldFlush = () =>
+        resolve({ reason: 'old', exact: { ok: true, tick: 5 }, progress: { ok: true, tick: 5 } });
+    });
+  host.outbox = [{ type: 'persistence_flush', id: 1, reason: 'old' }];
+  slice.afterStep({ id: 'sim-ps8' }, 150);
+  slice.attach({ id: 'sim-ps8-next' });
+  const beforeStale = host.flushResults.length;
+  releaseOldFlush();
+  await turns();
+  assert.equal(
+    host.flushResults.length,
+    beforeStale,
+    'stale session flush never settles new session',
+  );
+
+  // Slot retirement forwards after transaction completion.
+  for (const cb of listeners.get('slotRetired') ?? []) cb({ slot: 'progress:g:0', slotIndex: 0 });
+  assert.deepEqual(host.retiredSlots, [0]);
+
+  // neutralStepDue reflects the Rust driver flag and fails closed if slice stops.
+  host.neutralDue = true;
+  assert.equal(slice.neutralStepDue(160), true);
+  host.neutralDue = false;
+  assert.equal(slice.neutralStepDue(160), false);
+  assert.equal(slice.status().restorable_reports, 1);
+  assert.equal(slice.status().commits, 1);
+  assert.equal(slice.status().retirements, 1);
+  assert.equal(slice.status().flushes, 4);
+  log('PS-8 commit barrier, persistence.flush and neutralStepDue passed');
 }
 
 console.log('Ship telemetry host checks passed');

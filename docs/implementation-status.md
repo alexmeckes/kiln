@@ -1221,8 +1221,11 @@ reach the simulation as recorded messages in the platform reservation of the inp
 the browser serves `consent.gather` and `consent.privacy_options` with a first-party
 sheet (EI-031), and `analytics.event` effects reach a consent-gated, batched,
 IndexedDB-queued HTTPS uploader. It is a minimal slice: ads, ATT, purchases and
-notifications are unsupported in the browser, the Studio mock panel and neutral steps
-while paused are planned, and only a local fixture endpoint has been exercised. See
+notifications are unsupported in the browser, the Studio mock panel remains planned, and only
+a local fixture endpoint has been exercised. PS-8 wires `ShipPersistence` to
+`WasmPlatformHost`'s EI-438 commit barrier (`restorable_slots`, `committed`, `slot_retired`),
+serves `persistence.flush`, and drives neutral paused steps (`neutral_step_due`) on
+kernel-paused worlds. See
 [web shipping](web-shipping.md#platform).
 
 Mobile device-scale UI (MH-06): the mobile hosts rasterize the UI at the device scale
@@ -1237,7 +1240,7 @@ BETA-E2 (November 9, 2026) adds the EI-004 lite save path to the mobile host. An
 
 ## Platform commit barrier: restorable slots (EI-438-C, Nov 9, 2026)
 
-The `engine_platform_host` driver, the `durable_view_of_progress` helper and the `DeviceLife` mock implement the EI-438 amendment (approved Nov 9, 2026 under the developer's delegation): `committed(&[(slot, &view)])` takes one save job and compacts once, `restorable_slots` replaces the retained set at each launch with views decoded from each slot's own envelope, `slot_retired` follows the slot's removal, and reward compaction is bounded by the running world's mark and waits for `restorable_slots` and `attach`. The mock lost its `unreported_commit` flag; the property gained the `J5` and `J5-live` oracles and three events (`PairSaveKilledBeforeCommit`, `RotatePairSave`, `RetireSlotWhileDown`), and crash windows cw18 and cw19 are in `crates/engine_platform_host/tests/crash_windows.rs`. MobileCore (MH-07 with MH-09a), the desktop player (PS-7) and the web host (PS-8) make the host calls later. Until then `engine_web` never calls `restorable_slots`, so it compacts no rewards, as today.
+The `engine_platform_host` driver, the `durable_view_of_progress` helper and the `DeviceLife` mock implement the EI-438 amendment (approved Nov 9, 2026 under the developer's delegation): `committed(&[(slot, &view)])` takes one save job and compacts once, `restorable_slots` replaces the retained set at each launch with views decoded from each slot's own envelope, `slot_retired` follows the slot's removal, and reward compaction is bounded by the running world's mark and waits for `restorable_slots` and `attach`. The mock lost its `unreported_commit` flag; the property gained the `J5` and `J5-live` oracles and three events (`PairSaveKilledBeforeCommit`, `RotatePairSave`, `RetireSlotWhileDown`), and crash windows cw18 and cw19 are in `crates/engine_platform_host/tests/crash_windows.rs`. MobileCore (MH-07 with MH-09a) and the web ship host (PS-8) call `restorable_slots`, `committed` and `slot_retired`; the native desktop player (PS-7) makes its host calls later.
 
 ## Android shell over the ABI (MH-04a, Nov 10, 2026)
 

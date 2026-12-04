@@ -196,6 +196,7 @@ export class ShipPersistence {
     this.ringNext = 0;
 
     this.enabled = false;
+    this.sessionGeneration = 0;
     this.recovery = null;
     this.outcome = null;
     this.busy = false;
@@ -207,7 +208,7 @@ export class ShipPersistence {
     this.stats = { exact: newStats(), progress: newStats() };
   }
 
-  /** Subscribe to 'progressCommitted', 'recovery' or 'saveFailed'. Returns an unsubscribe. */
+  /** Subscribe to 'restorableSlots', 'progressCommitted', 'slotRetired', 'recovery' or 'saveFailed'. Returns an unsubscribe. */
   on(type, handler) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type).add(handler);
@@ -278,6 +279,7 @@ export class ShipPersistence {
 
   async restoreInside() {
     this.enabled = false;
+    this.sessionGeneration++;
     // Revisions are SHA-256 digests: without crypto.subtle no record can be checked or written.
     let fault = globalThis.crypto?.subtle
       ? null
@@ -486,6 +488,7 @@ export class ShipPersistence {
       if (await this.records.get(target)) continue;
       const fields = parkedFields('quarantine', name, item, reason, detail, this.now());
       await this.records.move(name, target, fields);
+      this.notifySlotRetired(name);
       return target;
     }
     return null;
@@ -503,7 +506,24 @@ export class ShipPersistence {
         this.now(),
       );
       await this.records.move(entry.name, target, fields);
+      this.notifySlotRetired(entry.name);
     }
+  }
+
+  ringSlotIndex(name) {
+    if (!this.gameId) return null;
+    for (let index = 0; index < RING_SIZE; index++) {
+      if (name === ringName(this.gameId, index)) return index;
+    }
+    return null;
+  }
+
+  // EI-438: only emit live retirements while armed. Slots removed during restore() or
+  // startNew() are reported atomically when arm() emits the new restorableSlots set.
+  notifySlotRetired(name) {
+    if (!this.enabled) return;
+    const slotIndex = this.ringSlotIndex(name);
+    if (slotIndex !== null) this.emit('slotRetired', { slot: name, slotIndex });
   }
 
   /** One copy per build of an exact save that this build cannot read. */
@@ -540,6 +560,12 @@ export class ShipPersistence {
     this.progressMs = 0;
     await this.saveMeta();
     this.enabled = true;
+    // EI-438 / J5(a): report the complete restorable progress ring on disk after attach.
+    this.emit('restorableSlots', {
+      slots: ring
+        .filter((entry) => typeof entry.item?.json === 'string')
+        .map((entry) => ({ slot: entry.index, json: entry.item.json })),
+    });
   }
 
   currentTick() {
@@ -558,6 +584,8 @@ export class ShipPersistence {
     this.claim();
     try {
       await this.operate(async () => {
+        this.enabled = false;
+        this.sessionGeneration++;
         const archived = await this.archiveLive();
         this.meta.recovery_resolved = { at: this.now(), archived };
         this.install(await this.prepare(null, null));
@@ -587,6 +615,7 @@ export class ShipPersistence {
         target,
         parkedFields('archive', name, item, 'start_new', '', this.now()),
       );
+      this.notifySlotRetired(name);
       archived.push(target);
     }
     return archived;
@@ -699,6 +728,7 @@ export class ShipPersistence {
     const captured = {
       tick: this.currentTick(),
       generation: ++this.generation,
+      sessionGeneration: this.sessionGeneration,
       exact: null,
       progress: null,
     };
@@ -727,7 +757,7 @@ export class ShipPersistence {
     }
   }
 
-  async writeProgress({ progress, generation, tick }) {
+  async writeProgress({ progress, generation, sessionGeneration, tick }) {
     const started = this.now();
     const index = this.ringNext;
     const name = ringName(this.gameId, index);
@@ -739,7 +769,15 @@ export class ShipPersistence {
       this.ringNext = (index + 1) % RING_SIZE;
       const written = this.finish(started, { slot: name, generation, tick });
       // Only now is the progress durable: the platform commit barrier hangs off this event.
-      this.emit('progressCommitted', { slot: name, generation, tick });
+      if (sessionGeneration === this.sessionGeneration) {
+        this.emit('progressCommitted', {
+          slot: name,
+          slotIndex: index,
+          generation,
+          tick,
+          json: progress.json,
+        });
+      }
       return written;
     } catch (error) {
       return this.fail('progress', error);
@@ -770,6 +808,7 @@ export class ShipPersistence {
         this.now(),
       );
       await this.records.move(name, target, fields);
+      this.notifySlotRetired(name);
     }
     return null;
   }

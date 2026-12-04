@@ -461,3 +461,320 @@ fn before_step_never_exceeds_the_reservation() {
     }
     assert!(carried >= 40, "the queue drained across steps: {carried}");
 }
+
+// ----------------------------------------------------------------------- PS-8
+
+#[test]
+fn persistence_flush_dispatches_and_resolves_committed_and_failed() {
+    let mut builder = EngineBuilder::new();
+    for action in ["flush_ok", "flush_busy", "flush_io"] {
+        builder
+            .register_action(action, "Flush fixture action", 0., 1.)
+            .expect("action");
+    }
+    engine_platform::install(
+        &mut builder,
+        PlatformManifest {
+            consent: ConsentPolicy {
+                gather_on_launch: false,
+            },
+            ..PlatformManifest::default()
+        },
+    )
+    .expect("install");
+    builder
+        .add_system(SystemDescriptor::new("fixture.flush"), |world, tick| {
+            let reason = if tick.input.action("flush_ok") > 0. {
+                Some("autosave")
+            } else if tick.input.action("flush_busy") > 0. {
+                Some("busy_case")
+            } else if tick.input.action("flush_io") > 0. {
+                Some("io_case")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let _ = api::request(
+                    world,
+                    PlatformRequest::PersistenceFlush {
+                        reason: reason.into(),
+                    },
+                    None,
+                );
+            }
+            Ok(())
+        })
+        .expect("system");
+    let mut engine = builder
+        .build(
+            Scene {
+                schema_version: 1,
+                id: SCENE.into(),
+                label: "Flush fixture".into(),
+                entities: BTreeMap::from([(
+                    OWNER.into(),
+                    EntityDef {
+                        label: "Owner".into(),
+                        parent: None,
+                        components: BTreeMap::new(),
+                    },
+                )]),
+            },
+            1,
+        )
+        .expect("engine");
+    let mut core = Core::new(&bindings("none"), &host_json(None), None).expect("core");
+    core.host_fact(r#"{"kind":"clock","utc_ms":1790000000000,"utc_offset_min":0,"monotonic_ms":5000,"boot":"00000000-0000-4000-8000-00000000b007","trust":"device"}"#)
+        .expect("clock");
+    core.attach(engine.world(), r#"{"cold":true}"#)
+        .expect("attach");
+    let mut ms = 1_000u64;
+    let step = |engine: &mut Engine, core: &mut Core, ms: &mut u64, action: Option<&str>| {
+        *ms += 16;
+        let actions = action
+            .map(|a| json!({ a: 1.0 }))
+            .unwrap_or_else(|| json!({}));
+        let lead = json!({ "actions": actions }).to_string();
+        let framed = core
+            .before_step(engine.world(), &lead, *ms)
+            .expect("before");
+        let input: InputState = serde_json::from_str(&framed).expect("input");
+        engine.step(input).expect("step");
+        let out: Vec<Value> =
+            serde_json::from_str(&core.after_step(engine.world(), *ms).expect("after"))
+                .expect("json");
+        out
+    };
+
+    // Committed flush.
+    step(&mut engine, &mut core, &mut ms, None);
+    let out = step(&mut engine, &mut core, &mut ms, Some("flush_ok"));
+    let flush = out
+        .iter()
+        .find(|m| m["type"] == "persistence_flush")
+        .expect("flush message");
+    let id = flush["id"].as_u64().expect("id");
+    assert_eq!(flush["reason"], "autosave");
+    let committed_tick = engine.tick();
+    core.persistence_flush_result(id, Some(committed_tick), None)
+        .expect("result");
+    step(&mut engine, &mut core, &mut ms, None);
+    let state_of = |engine: &Engine, id: u64| {
+        api::request_state(engine.world(), engine_platform::state::RequestId(id))
+            .map(|r| r.state.clone())
+    };
+    assert_eq!(
+        state_of(&engine, id),
+        Some(engine_platform::state::RequestState::Done {
+            outcome: Outcome::Committed {
+                tick: Some(committed_tick),
+                remote_revision: None,
+            },
+        })
+    );
+
+    // Busy failure.
+    let out = step(&mut engine, &mut core, &mut ms, Some("flush_busy"));
+    let id_busy = out
+        .iter()
+        .find(|m| m["type"] == "persistence_flush")
+        .expect("busy flush")["id"]
+        .as_u64()
+        .expect("id");
+    core.persistence_flush_result(id_busy, None, Some("busy"))
+        .expect("busy result");
+    step(&mut engine, &mut core, &mut ms, None);
+    assert_eq!(
+        state_of(&engine, id_busy),
+        Some(engine_platform::state::RequestState::Done {
+            outcome: Outcome::Failed {
+                reason: FailReason::Busy,
+            },
+        })
+    );
+
+    // IO failure and stale-session result ignored cleanly.
+    let out = step(&mut engine, &mut core, &mut ms, Some("flush_io"));
+    let id_io = out
+        .iter()
+        .find(|m| m["type"] == "persistence_flush")
+        .expect("io flush")["id"]
+        .as_u64()
+        .expect("id");
+    core.persistence_flush_result(id_io, None, Some("io"))
+        .expect("io result");
+    step(&mut engine, &mut core, &mut ms, None);
+    assert_eq!(
+        state_of(&engine, id_io),
+        Some(engine_platform::state::RequestState::Done {
+            outcome: Outcome::Failed {
+                reason: FailReason::Io,
+            },
+        })
+    );
+    // A late settlement for an already-settled or previous-session id does not error.
+    core.persistence_flush_result(id_io, Some(99), None)
+        .expect("stale ignored");
+}
+
+#[test]
+fn ei438_restorable_slots_committed_and_slot_retired_decode_v2_progress() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_progress(
+            engine_core::progress::ProgressContract::new::<Value>(
+                "games.ps8.fixture",
+                1,
+                json!({"type": "object"}),
+                |data| {
+                    if data.is_object() {
+                        Ok(())
+                    } else {
+                        Err("object required".into())
+                    }
+                },
+                |_world| Ok(json!({"score": 1})),
+                |_data| Ok(engine_core::progress::ProgressResources::default()),
+            )
+            .expect("contract"),
+        )
+        .expect("progress");
+    engine_platform::install(&mut builder, PlatformManifest::default()).expect("install");
+    let engine = builder
+        .build(
+            Scene {
+                schema_version: 1,
+                id: SCENE.into(),
+                label: "Commit barrier fixture".into(),
+                entities: BTreeMap::new(),
+            },
+            1,
+        )
+        .expect("engine");
+    let save = engine.capture_progress("Autosave").expect("v2 progress");
+    let save_json = serde_json::to_string(&save).expect("json");
+    assert_eq!(save.version, 2);
+
+    let mut core = Core::new(&bindings("none"), &host_json(None), None).expect("core");
+    core.attach(engine.world(), r#"{"cold":true}"#)
+        .expect("attach");
+    // Corrupt/unreadable entries are skipped while valid v2 envelopes report their durable views.
+    let payload = json!([
+        {"slot": 0, "json": save_json},
+        {"slot": 1, "json": "not valid json"},
+    ])
+    .to_string();
+    core.restorable_slots(&payload).expect("restorable_slots");
+    core.committed(&json!([{"slot": 0, "json": save_json}]).to_string())
+        .expect("committed");
+    core.slot_retired(0);
+
+    // Bounds & duplicate rejection stay enforced by the driver.
+    assert!(
+        core.restorable_slots(
+            &json!([
+                {"slot": 0, "json": save_json},
+                {"slot": 0, "json": save_json},
+            ])
+            .to_string()
+        )
+        .is_err(),
+        "duplicate slot id rejected"
+    );
+    assert!(
+        core.restorable_slots(
+            &json!([
+                {"slot": 0, "json": save_json},
+                {"slot": 1, "json": save_json},
+                {"slot": 2, "json": save_json},
+                {"slot": 3, "json": save_json},
+                {"slot": 4, "json": save_json},
+            ])
+            .to_string()
+        )
+        .is_err(),
+        "more than MAX_SLOTS rejected"
+    );
+}
+
+#[test]
+fn neutral_step_due_delivers_platform_facts_while_paused_without_advancing_tick() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .enable_player_controls("pause")
+        .expect("player controls");
+    engine_platform::install(
+        &mut builder,
+        PlatformManifest {
+            consent: ConsentPolicy {
+                gather_on_launch: true,
+            },
+            ..PlatformManifest::default()
+        },
+    )
+    .expect("install");
+    let mut engine = builder
+        .build(
+            Scene {
+                schema_version: 1,
+                id: SCENE.into(),
+                label: "Paused neutral step".into(),
+                entities: BTreeMap::new(),
+            },
+            1,
+        )
+        .expect("engine");
+    engine.set_player_paused(true).expect("pause");
+    let mut core = Core::new(&bindings("gdpr"), &host_json(None), None).expect("core");
+    core.host_fact(r#"{"kind":"clock","utc_ms":1790000000000,"utc_offset_min":0,"monotonic_ms":5000,"boot":"00000000-0000-4000-8000-00000000b007","trust":"device"}"#)
+        .expect("clock");
+    core.attach(engine.world(), r#"{"cold":true}"#)
+        .expect("attach");
+    assert!(
+        core.neutral_step_due(1_016),
+        "launch facts request a neutral step"
+    );
+
+    // Step neutrally while paused until the launch consent sheet is dispatched.
+    let mut ms = 1_016u64;
+    let mut saw_sheet = false;
+    for _ in 0..4 {
+        if !core.neutral_step_due(ms) {
+            break;
+        }
+        let framed = core
+            .before_step(engine.world(), r#"{"actions":{},"messages":[]}"#, ms)
+            .expect("before");
+        let input: InputState = serde_json::from_str(&framed).expect("input");
+        engine.step(input).expect("paused step");
+        let out: Vec<Value> =
+            serde_json::from_str(&core.after_step(engine.world(), ms).expect("after"))
+                .expect("json");
+        if out.iter().any(|m| m["type"] == "sheet") {
+            saw_sheet = true;
+        }
+        ms += 16;
+    }
+    assert!(saw_sheet, "launch sheet dispatched while paused");
+    assert_eq!(
+        engine.tick(),
+        0,
+        "neutral paused steps never advance gameplay tick"
+    );
+
+    // Answering the sheet while still paused triggers another neutral step to admit consent.
+    core.sheet_answer("accept").expect("accept");
+    let _ = core.pump(engine.world(), ms).expect("pump");
+    assert!(
+        core.neutral_step_due(ms),
+        "consent answer while paused makes neutral_step_due true"
+    );
+    let framed = core
+        .before_step(engine.world(), r#"{"actions":{},"messages":[]}"#, ms)
+        .expect("before");
+    let input: InputState = serde_json::from_str(&framed).expect("input");
+    engine.step(input).expect("paused step");
+    let _ = core.after_step(engine.world(), ms).expect("after");
+    assert_eq!(engine.tick(), 0, "gameplay tick remains frozen");
+    assert!(core.analytics_allowed());
+}

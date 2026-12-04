@@ -646,6 +646,36 @@ function draw(now) {
       frame.simulation_ms = performance.now() - before;
     } else {
       clockAccounting.exclude(elapsed);
+      // PS-8: deliver queued platform facts/results to a kernel-paused world via a single
+      // neutral paused step per host frame (K3: gameplay stays frozen, tick does not advance).
+      const hostMs = Math.floor(performance.now());
+      if (
+        !document.hidden &&
+        !loadingAssets &&
+        !operationBusy &&
+        simulation &&
+        !simulation.needs_chunk_pages?.() &&
+        sessionStatus(simulation).phase === 'active' &&
+        playerControls()?.paused &&
+        platform?.neutralStepDue?.(hostMs)
+      ) {
+        const before = performance.now();
+        simulation.set_profiling?.(profiler.enabled);
+        const input = { actions: {}, messages: [] };
+        const batch = platform.beforeStep(simulation, input, hostMs);
+        if (batch.length) {
+          input.messages = batch;
+          try {
+            playtest.recorder.step(simulation, input);
+          } catch (error) {
+            platform.stepFailed();
+            throw error;
+          }
+          platform.afterStep(simulation, hostMs);
+          frame.steps++;
+        }
+        frame.simulation_ms = performance.now() - before;
+      }
     }
     // Between ticks: every step of this frame is done and none has begun. Autosave only
     // reads the simulation.
@@ -1036,6 +1066,7 @@ async function boot() {
       HostClass: imported.WasmPlatformHost,
       manifest,
       appId: shipAppId(),
+      persistence,
       log: (line) => console.info(`[platform] ${line}`),
     });
   }
