@@ -43,7 +43,7 @@ impl SceneRenderer {
         // The complete source set is admitted before allocating or replacing caches.
         let pending: Vec<_> = sources
             .iter()
-            .filter(|(key, _)| !self.procedural_meshes.contains_key(*key))
+            .filter(|(key, _)| !self.procedural_meshes.contains_key(key))
             .map(|(key, source)| {
                 let vertices = source
                     .vertices
@@ -73,7 +73,9 @@ impl SceneRenderer {
             .collect();
         self.procedural_meshes
             .retain(|key, _| sources.contains_key(key));
-        self.procedural_meshes.extend(pending);
+        for (key, mesh) in pending {
+            self.procedural_meshes.insert(key, mesh);
+        }
         Ok(())
     }
 }

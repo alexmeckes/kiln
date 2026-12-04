@@ -1581,8 +1581,8 @@ fn unlit_material_uniform_preserves_pbr_defaults_and_splits_batches() {
     }
     #[cfg(feature = "native")]
     {
-        let textures = std::array::from_fn(|_| super::TextureKey::White);
-        let pbr_key = super::MaterialKey::new(textures.clone(), default);
+        let textures = [super::TextureKey::White; 5];
+        let pbr_key = super::MaterialKey::new(textures, default);
         let unlit_key = super::MaterialKey::new(textures, parameters);
         assert!(
             pbr_key != unlit_key,

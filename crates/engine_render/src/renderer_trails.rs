@@ -320,12 +320,26 @@ fn triangulate(corners: [Vertex; 4], normal: DVec3) -> Option<[Vertex; 6]> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn frame<'a>(
     strips: &'a [TrailRenderStrip],
     camera: &Camera,
     aspect: f32,
     hidden_emitters: &BTreeSet<&str>,
     surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
+) -> Result<Frame<'a>, String> {
+    let hidden: Vec<&str> = hidden_emitters.iter().copied().collect();
+    let surface_list: Vec<(&str, &'a engine_model::SurfaceDefinition)> =
+        surfaces.iter().map(|(&k, &v)| (k, v)).collect();
+    frame_sorted(strips, camera, aspect, &hidden, &surface_list)
+}
+
+pub(super) fn frame_sorted<'a>(
+    strips: &'a [TrailRenderStrip],
+    camera: &Camera,
+    aspect: f32,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
 ) -> Result<Frame<'a>, String> {
     validate(strips)?;
     let eye = camera.eye();
@@ -342,10 +356,17 @@ pub(super) fn frame<'a>(
         },
     };
     for strip in strips {
-        if hidden_emitters.contains(strip.emitter.as_str()) {
+        if hidden_emitters
+            .binary_search(&strip.emitter.as_str())
+            .is_ok()
+        {
             result.statistics.hidden_strips += 1;
             continue;
         }
+        let strip_surface = surfaces
+            .binary_search_by_key(&strip.emitter.as_str(), |(id, _)| *id)
+            .ok()
+            .map(|index| surfaces[index].1);
         let normal = match strip.dimension {
             TrailDimension::Xy => DVec3::Z,
             TrailDimension::Billboard => -forward.as_dvec3(),
@@ -388,9 +409,7 @@ pub(super) fn frame<'a>(
                 result.statistics.degenerate_segments += 1;
                 continue;
             };
-            if (a.color[3] == 0.
-                && b.color[3] == 0.
-                && !surfaces.contains_key(strip.emitter.as_str()))
+            if (a.color[3] == 0. && b.color[3] == 0. && strip_surface.is_none())
                 || !visible(&vertices, view_projection)
             {
                 result.statistics.culled_segments += 1;
@@ -404,7 +423,7 @@ pub(super) fn frame<'a>(
             result.vertices.extend(vertices);
             let center = (Vec3::from_array(a.position) + Vec3::from_array(b.position)) * 0.5;
             result.chunks.push(Chunk {
-                surface: surfaces.get(strip.emitter.as_str()).copied(),
+                surface: strip_surface,
                 entity: &strip.emitter,
                 texture: strip.texture.as_deref(),
                 additive: strip.blend == ParticleBlend::Additive,

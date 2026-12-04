@@ -45,6 +45,12 @@ mod gpu_particles;
 mod gpu_particles_shader;
 #[path = "renderer_instance_sets.rs"]
 mod instance_sets;
+#[path = "renderer_interner.rs"]
+mod interner;
+use interner::{
+    AssetMap, CurvedKind, FastMap, FastSet, MeshId, ProceduralId, ProgramId, TerrainId, TextureId,
+    ViewTextureId,
+};
 #[path = "renderer_lighting.rs"]
 mod lighting;
 #[path = "renderer_lighting2d.rs"]
@@ -292,33 +298,33 @@ struct Asset {
     textures: BTreeMap<usize, GpuTexture>,
     texture_bytes: usize,
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Geometry {
     Cube,
     Sphere,
-    Curved(String),
-    Asset(String, usize),
-    Morphed(String, usize, String),
-    Terrain(String, usize),
-    Procedural(String),
+    Curved(CurvedKind),
+    Asset(MeshId, usize),
+    Morphed(MeshId, usize, u32),
+    Terrain(TerrainId, usize),
+    Procedural(ProceduralId),
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum TextureKey {
     White,
-    External(String),
-    Embedded(String, usize),
-    View(String),
+    External(TextureId),
+    Embedded(MeshId, usize),
+    View(ViewTextureId),
 }
 struct GpuTexture {
     srgb: wgpu::TextureView,
     linear: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct MaterialKey {
     textures: [TextureKey; 5],
     parameters: [u32; 52],
-    program: Option<String>,
+    program: Option<ProgramId>,
     program_parameters: [u32; 64],
     program_textures: [TextureKey; 4],
     program_data: [bool; 4],
@@ -328,6 +334,38 @@ struct MaterialKey {
     toon_parameters: [u32; toon::PARAMETER_COUNT],
     toon_palette: TextureKey,
 }
+impl std::hash::Hash for MaterialKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.textures.hash(state);
+        state.write(bytemuck::cast_slice(&self.parameters));
+        self.program.hash(state);
+        if self.program.is_some() || self.program_parameters[32] != 0 {
+            state.write(bytemuck::cast_slice(&self.program_parameters));
+        }
+        self.program_textures.hash(state);
+        self.program_data.hash(state);
+        self.environment_texture.hash(state);
+        self.lightmap_texture.hash(state);
+        if self.environment_texture != TextureKey::White
+            || self.lightmap_texture != TextureKey::White
+        {
+            state.write(bytemuck::cast_slice(&self.environment_parameters));
+        }
+        self.toon_palette.hash(state);
+        if self.parameters[toon::SHADING_LANE] == 2f32.to_bits()
+            || self.toon_palette != TextureKey::White
+        {
+            state.write(bytemuck::cast_slice(&self.toon_parameters));
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct ResolvedProgram {
+    id: ProgramId,
+    parameters: [u32; 64],
+    textures: [TextureKey; 4],
+    data: [bool; 4],
+}
 impl MaterialKey {
     fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
         Self {
@@ -335,7 +373,7 @@ impl MaterialKey {
             parameters,
             program: None,
             program_parameters: [0; 64],
-            program_textures: std::array::from_fn(|_| TextureKey::White),
+            program_textures: [TextureKey::White; 4],
             program_data: [false; 4],
             environment_texture: TextureKey::White,
             lightmap_texture: TextureKey::White,
@@ -354,14 +392,27 @@ struct TextureAsset {
     bytes: usize,
 }
 struct SkinBinding {
-    _buffer: wgpu::Buffer,
+    buffer: wgpu::Buffer,
     group: wgpu::BindGroup,
+}
+#[derive(serde::Serialize)]
+struct ViewReceipt {
+    id: String,
+    size: [u32; 2],
+    instances: usize,
+    mesh_batches: usize,
+    lod_culled: usize,
+    sprite_visibility: sprites::VisibilityStatistics,
+    gpu_particles: Vec<serde_json::Value>,
+    sprite_batches: u32,
+    post_passes: usize,
 }
 struct Batch {
     static_instances: Option<wgpu::Buffer>,
     casts_shadow: bool,
     skin: Option<usize>,
     material: MaterialKey,
+    material_slot: usize,
     blended: bool,
     geometry: Geometry,
     start: u32,
@@ -409,9 +460,140 @@ struct ScenePipelines {
 #[path = "renderer_ui_views.rs"]
 mod ui_views;
 
+type GroupKey = (Geometry, MaterialKey, Option<usize>);
+
+#[derive(Default)]
+struct ViewContainers {
+    group_map: FastMap<GroupKey, usize>,
+    group_keys: Vec<GroupKey>,
+    group_lists: Vec<Vec<Instance>>,
+    group_order: Vec<usize>,
+    batches: Vec<Batch>,
+    sprite_materials: Vec<MaterialKey>,
+    sprite_material_used: Vec<bool>,
+    sprite_material_slots: Vec<usize>,
+    sprite_material_cache: FastMap<(Option<usize>, Option<TextureId>), usize>,
+    xy_materials: Vec<usize>,
+    cutout_materials: Vec<usize>,
+    transparent_materials: Vec<Option<usize>>,
+    material_keys: FastSet<MaterialKey>,
+    post_materials: Vec<MaterialKey>,
+    post_material_slots: Vec<usize>,
+    lines: Vec<LineVertex>,
+    hidden_emitters: Vec<&'static str>,
+    effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
+    transparent_order: Vec<particles::TransparentEntry<'static>>,
+    transparent_draws: Vec<TransparentDraw<'static>>,
+}
+
+impl ViewContainers {
+    fn recycle(&mut self) {
+        self.group_map.clear();
+        self.group_keys.clear();
+        let mut retained_instances = 0usize;
+        for list in &mut self.group_lists {
+            list.clear();
+            let bytes = list.capacity() * std::mem::size_of::<Instance>();
+            if retained_instances + bytes > staging::PER_BUFFER_LIMIT {
+                *list = Vec::new();
+            } else {
+                retained_instances += bytes;
+            }
+        }
+        if self.group_lists.len() > 256 {
+            self.group_lists.truncate(256);
+        }
+        self.group_order.clear();
+        self.batches.clear();
+        self.sprite_materials.clear();
+        self.sprite_material_used.clear();
+        self.sprite_material_slots.clear();
+        self.sprite_material_cache.clear();
+        self.xy_materials.clear();
+        self.cutout_materials.clear();
+        self.transparent_materials.clear();
+        self.material_keys.clear();
+        self.post_materials.clear();
+        self.post_material_slots.clear();
+        self.lines.clear();
+        // Bound oversized retained capacities to the same per-lane limit as CPU staging.
+        if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
+            self.batches = Vec::new();
+        }
+        if self.group_keys.capacity()
+            * std::mem::size_of::<(Geometry, MaterialKey, Option<usize>)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.group_keys = Vec::new();
+            self.group_map = FastMap::default();
+        }
+        if self.material_keys.capacity() * std::mem::size_of::<MaterialKey>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.material_keys = FastSet::default();
+        }
+        if self.lines.capacity() * std::mem::size_of::<LineVertex>() > staging::PER_BUFFER_LIMIT {
+            self.lines = Vec::new();
+        }
+        if self.hidden_emitters.capacity() * std::mem::size_of::<&str>() > staging::PER_BUFFER_LIMIT
+        {
+            self.hidden_emitters = Vec::new();
+        }
+        if self.effect_surfaces.capacity()
+            * std::mem::size_of::<(&str, &engine_model::SurfaceDefinition)>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.effect_surfaces = Vec::new();
+        }
+        if self.transparent_order.capacity()
+            * std::mem::size_of::<particles::TransparentEntry<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_order = Vec::new();
+        }
+        if self.transparent_draws.capacity() * std::mem::size_of::<TransparentDraw<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_draws = Vec::new();
+        }
+    }
+}
+
+struct BorrowedVecLease<'pool, T: 'static, U> {
+    pool: &'pool mut Vec<T>,
+    active: Vec<U>,
+}
+impl<'pool, T: 'static, U> BorrowedVecLease<'pool, T, U> {
+    fn new(pool: &'pool mut Vec<T>) -> Self {
+        let taken = std::mem::take(pool);
+        Self {
+            pool,
+            active: empty_vec::clear_as(taken),
+        }
+    }
+}
+impl<T: 'static, U> std::ops::Deref for BorrowedVecLease<'_, T, U> {
+    type Target = Vec<U>;
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+impl<T: 'static, U> std::ops::DerefMut for BorrowedVecLease<'_, T, U> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.active
+    }
+}
+impl<T: 'static, U> Drop for BorrowedVecLease<'_, T, U> {
+    fn drop(&mut self) {
+        let active = std::mem::take(&mut self.active);
+        *self.pool = empty_vec::clear_as(active);
+    }
+}
+
 struct ViewScratch {
     uploads: staging::Buffers<Instance, sprites::Instance>,
     particles: particle_scratch::Pool,
+    containers: ViewContainers,
 }
 
 /// Everything needed to compile a [`ScenePipelines`] for one scene format. The sRGB set
@@ -653,7 +835,7 @@ pub struct SceneRenderer {
     /// Whether the last draw's primary camera was orthographic (the pixel receipt's
     /// `ortho_height` exists only then).
     pixel_ortho: bool,
-    view_receipts: Vec<serde_json::Value>,
+    view_receipts: Vec<ViewReceipt>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
@@ -682,6 +864,7 @@ pub struct SceneRenderer {
     mesh_lod_receipts: Vec<serde_json::Value>,
     skin_layout: wgpu::BindGroupLayout,
     identity_skin: SkinBinding,
+    skin_pool: Vec<SkinBinding>,
     skin_draws: usize,
     /// Toon materials this frame whose authored row + offset lay past the atlas.
     toon_row_clamped: std::cell::Cell<u32>,
@@ -695,15 +878,18 @@ pub struct SceneRenderer {
     material_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     programs: Rc<RefCell<program_gpu::Cache>>,
-    materials: BTreeMap<MaterialKey, material_gpu::Binding>,
+    materials: material_cache::MaterialTable,
+    retired_materials: material_cache::RetiredPool,
+    surface_cache: FastMap<usize, ResolvedProgram>,
     cpu_staging: staging::Pool<Instance, sprites::Instance>,
     particle_scratch: particle_scratch::Pool,
+    view_containers: ViewContainers,
     material_binding_creations: u64,
     material_binding_reuses: u64,
     material_uniform_upload_bytes: u64,
     copied_view_entities: u64,
-    textures: BTreeMap<String, TextureAsset>,
-    view_textures: BTreeMap<String, GpuTexture>,
+    textures: AssetMap<TextureId, TextureAsset>,
+    view_textures: Vec<(String, GpuTexture)>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     instance_tables: BTreeMap<String, engine_model::instances::InstanceTable>,
@@ -717,17 +903,18 @@ pub struct SceneRenderer {
     line_buffer: wgpu::Buffer,
     cube: Mesh,
     sphere: Mesh,
-    curved: BTreeMap<String, Mesh>,
-    assets: BTreeMap<String, Asset>,
-    terrain_meshes: BTreeMap<String, Vec<Mesh>>,
-    procedural_meshes: BTreeMap<String, Mesh>,
+    curved: [Mesh; 3],
+    assets: AssetMap<MeshId, Asset>,
+    terrain_meshes: AssetMap<TerrainId, Vec<Mesh>>,
+    procedural_meshes: AssetMap<ProceduralId, Mesh>,
     gpu_particles_supported: bool,
     gpu_particles: Rc<RefCell<gpu_particles::State>>,
     gpu_particle_receipts: Vec<serde_json::Value>,
     gpu_particles_population: String,
     terrain_active: BTreeSet<String>,
     terrain_receipts: Vec<serde_json::Value>,
-    morph_buffers: BTreeMap<Geometry, wgpu::Buffer>,
+    morph_pool: Vec<(usize, wgpu::Buffer)>,
+    morph_uploads: usize,
     morph_vertices: usize,
     camera: Camera,
     snapping_primary: bool,
@@ -1172,7 +1359,7 @@ impl SceneRenderer {
             active_config: default_pipeline,
             allocations: 1,
             allocation_bytes: prepared.bytes,
-            prepared: vec![prepared],
+            prepared: vec![Rc::new(prepared)],
             generation: 0,
             pending_bytes: 0,
         }));
@@ -1194,23 +1381,17 @@ impl SceneRenderer {
             0.65,
             0.0,
         );
-        let curved = ["capsule", "cylinder", "ring"]
-            .into_iter()
-            .map(|kind| {
-                let (v, i) = primitives::curved_geometry(kind);
-                (
-                    kind.to_string(),
-                    mesh(
-                        &device,
-                        v,
-                        i.into_iter().map(u32::from).collect(),
-                        [1.; 3],
-                        0.65,
-                        0.,
-                    ),
-                )
-            })
-            .collect();
+        let curved = ["capsule", "cylinder", "ring"].map(|kind| {
+            let (v, i) = primitives::curved_geometry(kind);
+            mesh(
+                &device,
+                v,
+                i.into_iter().map(u32::from).collect(),
+                [1.; 3],
+                0.65,
+                0.,
+            )
+        });
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity);
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1356,6 +1537,7 @@ impl SceneRenderer {
             mesh_lod_receipts: Vec::new(),
             skin_layout,
             identity_skin,
+            skin_pool: Vec::new(),
             skin_draws: 0,
             toon_row_clamped: std::cell::Cell::new(0),
             skin_vertices: 0,
@@ -1368,15 +1550,18 @@ impl SceneRenderer {
             material_layout,
             shadow_layout,
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
-            materials: BTreeMap::new(),
+            materials: material_cache::MaterialTable::default(),
+            retired_materials: material_cache::RetiredPool::default(),
+            surface_cache: FastMap::default(),
             cpu_staging: staging::Pool::default(),
             particle_scratch: particle_scratch::Pool::default(),
+            view_containers: ViewContainers::default(),
             material_binding_creations: 0,
             material_binding_reuses: 0,
             material_uniform_upload_bytes: 0,
             copied_view_entities: 0,
-            textures: BTreeMap::new(),
-            view_textures: BTreeMap::new(),
+            textures: AssetMap::new(),
+            view_textures: Vec::new(),
             instance_buffer,
             instance_capacity,
             instance_tables: BTreeMap::new(),
@@ -1391,16 +1576,17 @@ impl SceneRenderer {
             cube,
             sphere,
             curved,
-            assets: BTreeMap::new(),
-            terrain_meshes: BTreeMap::new(),
-            procedural_meshes: BTreeMap::new(),
+            assets: AssetMap::new(),
+            terrain_meshes: AssetMap::new(),
+            procedural_meshes: AssetMap::new(),
             gpu_particles_supported,
             gpu_particles: Rc::new(RefCell::new(gpu_particles::State::default())),
             gpu_particle_receipts: Vec::new(),
             gpu_particles_population: String::new(),
             terrain_active: BTreeSet::new(),
             terrain_receipts: Vec::new(),
-            morph_buffers: BTreeMap::new(),
+            morph_pool: Vec::new(),
+            morph_uploads: 0,
             morph_vertices: 0,
             camera: Camera::default(),
             snapping_primary: true,
@@ -1513,7 +1699,7 @@ impl SceneRenderer {
             "minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":skin::MAX_SKIN_BINDINGS,
             "max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"last_draws":self.skin_draws,
             "last_vertices":self.skin_vertices,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"});
-        value["morphs"] = serde_json::json!({"max_targets":32,"last_vertices":self.morph_vertices,"last_uploads":self.morph_buffers.len(),"last_upload_bytes":self.morph_vertices * std::mem::size_of::<Vertex>(),"max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"});
+        value["morphs"] = serde_json::json!({"max_targets":32,"last_vertices":self.morph_vertices,"last_uploads":self.morph_uploads,"last_upload_bytes":self.morph_vertices * std::mem::size_of::<Vertex>(),"max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"});
         value["cached_meshes"] = self.assets.len().into();
         value["cached_textures"] = self.textures.len().into();
         value["texture_resident_bytes"] = (self
@@ -1954,7 +2140,7 @@ impl SceneRenderer {
         {
             let mut cache = self.render_cache.borrow_mut();
             if cache.prepared.iter().any(|prepared| prepared.key == key) {
-                cache.presentation_config = config.clone();
+                cache.presentation_config = config.as_ref().clone();
                 self.active_view_size =
                     post::resolved(&config, [self.config.width, self.config.height]).internal;
             }
@@ -2522,7 +2708,7 @@ impl SceneRenderer {
                 .into_iter()
                 .flatten()
             })
-            .filter(|id| !self.textures.contains_key(*id))
+            .filter(|id| !self.textures.contains_key(id))
             .cloned()
             .collect();
         missing.extend(
@@ -2602,7 +2788,7 @@ impl SceneRenderer {
                     .chain(e.instance_set.iter().map(|s| &s.mesh))
                     .chain(e.instance_burst.iter().map(|s| &s.mesh))
             })
-            .filter(|id| !self.assets.contains_key(*id))
+            .filter(|id| !self.assets.contains_key(id))
             .cloned()
             .collect();
         serde_json::json!(missing).to_string()
@@ -2766,7 +2952,7 @@ impl SceneRenderer {
             }
             let mut prepared = Vec::new();
             for previous in &cache.prepared {
-                prepared.push(
+                prepared.push(Rc::new(
                     post::prepare(
                         &self.device,
                         &self.post_passes,
@@ -2774,7 +2960,7 @@ impl SceneRenderer {
                         self.max_dimension,
                     )
                     .map_err(error)?,
-                );
+                ));
             }
             for candidate in &prepared {
                 cache.note_allocation(candidate.bytes);
@@ -2967,8 +3153,8 @@ impl SceneRenderer {
                         })
                         .min_by(f32::total_cmp)
                 })
-            } else if ["capsule", "cylinder", "ring"].contains(&entity.kind.as_str()) {
-                let geometry = &self.curved[&entity.kind];
+            } else if let Some(kind) = CurvedKind::parse(&entity.kind) {
+                let geometry = &self.curved[kind as usize];
                 geometry
                     .triangles
                     .as_chunks::<3>()
@@ -3103,8 +3289,8 @@ impl SceneRenderer {
 impl SceneRenderer {
     fn quad_texture(&self, batch: &sprites::QuadBatch<'_>) -> &wgpu::BindGroup {
         match batch.texture {
-            Some(id) if batch.linear => &self.textures[id].sprite_linear,
-            Some(id) => &self.textures[id].sprite_nearest,
+            Some(id) if batch.linear => &self.textures.get(id).unwrap().sprite_linear,
+            Some(id) => &self.textures.get(id).unwrap().sprite_nearest,
             None => &self.white_sprite,
         }
     }
@@ -3113,7 +3299,6 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
-        skin_bindings: &[SkinBinding],
         soft: bool,
         weighted: Option<oit::Phase>,
     ) {
@@ -3126,9 +3311,9 @@ impl SceneRenderer {
         } else {
             &self.scene_pipelines().opaque
         });
-        if let Some(id) = &batch.material.program {
+        if let Some(id) = batch.material.program {
             let programs = self.programs.borrow();
-            let program = programs.programs[id].surface();
+            let program = programs.programs.by_id(id).surface();
             let pipelines = if self.active_hdr {
                 program.hdr.as_ref().unwrap_or(&program.ldr)
             } else {
@@ -3146,25 +3331,19 @@ impl SceneRenderer {
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_geometry_batch(pass, batch, skin_bindings, false);
+        self.draw_geometry_batch(pass, batch, false);
     }
 
-    fn draw_outline_batch(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        skins: &[SkinBinding],
-        normals: bool,
-    ) {
+    fn draw_outline_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, normals: bool) {
         let scene = self.scene_pipelines();
         pass.set_pipeline(if normals {
             &scene.outline_normals
         } else {
             &scene.outline_depth
         });
-        if let Some(id) = &batch.material.program {
+        if let Some(id) = batch.material.program {
             let programs = self.programs.borrow();
-            let surface = programs.programs[id].surface();
+            let surface = programs.programs.by_id(id).surface();
             pass.set_pipeline(if normals {
                 &surface.outline_normals
             } else {
@@ -3173,31 +3352,25 @@ impl SceneRenderer {
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_geometry_batch(pass, batch, skins, false);
+        self.draw_geometry_batch(pass, batch, false);
     }
 
     /// Color and all shadow passes bind the same immutable vertex sample,
     /// material and palette. A caller selects only its pipeline and camera.
-    fn draw_geometry_batch(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        batch: &Batch,
-        skin_bindings: &[SkinBinding],
-        shadow: bool,
-    ) {
+    fn draw_geometry_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, shadow: bool) {
         if shadow {
-            if let Some(id) = &batch.material.program {
-                pass.set_pipeline(&self.programs.borrow().programs[id].surface().shadow);
+            if let Some(id) = batch.material.program {
+                pass.set_pipeline(&self.programs.borrow().programs.by_id(id).surface().shadow);
             } else {
                 pass.set_pipeline(&self.shadow_pipeline);
             }
         }
-        pass.set_bind_group(2, &self.materials[&batch.material].group, &[]);
+        pass.set_bind_group(2, &self.materials.binding(batch.material_slot).group, &[]);
         pass.set_bind_group(
             3,
             &batch
                 .skin
-                .map(|i| &skin_bindings[i])
+                .map(|i| &self.skin_pool[i])
                 .unwrap_or(&self.identity_skin)
                 .group,
             &[],
@@ -3240,42 +3413,44 @@ impl SceneRenderer {
     }
     fn external_texture(&self, id: Option<&str>) -> Result<TextureKey, RenderError> {
         match id {
-            Some(id) if self.textures.contains_key(id) => Ok(TextureKey::External(id.into())),
-            Some(id) => Err(error(format!(
-                "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
-            ))),
+            Some(id) => match self.textures.get_id(id) {
+                Some(handle) => Ok(TextureKey::External(handle)),
+                None => Err(error(format!(
+                    "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
+                ))),
+            },
             None => Ok(TextureKey::White),
         }
     }
-    fn texture_maps(&self, key: &TextureKey) -> &GpuTexture {
+    fn texture_maps(&self, key: TextureKey) -> &GpuTexture {
         match key {
             TextureKey::White => &self.white_texture,
-            TextureKey::External(id) => &self.textures[id].maps,
-            TextureKey::Embedded(id, index) => &self.assets[id].textures[index],
-            TextureKey::View(id) => &self.view_textures[id],
+            TextureKey::External(id) => &self.textures.by_id(id).maps,
+            TextureKey::Embedded(id, index) => &self.assets.by_id(id).textures[&index],
+            TextureKey::View(id) => &self.view_textures[id.0 as usize].1,
         }
     }
-    fn admit_materials(&mut self, used: BTreeSet<MaterialKey>) -> Result<(), RenderError> {
+    fn admit_materials(&mut self, used: &FastSet<MaterialKey>) -> Result<(), RenderError> {
         if used.len() > 2048 {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
         }
         // Warm static views (including repeated secondary views) need neither a
-        // retirement scan nor a tree lookup for every already-admitted key.
-        if self.materials.len() == used.len() && self.materials.keys().eq(used.iter()) {
+        // retirement scan nor any pool work when every required key is already live.
+        if self.materials.len() == used.len()
+            && used.iter().all(|key| self.materials.contains_key(key))
+        {
             return Ok(());
         }
         // All views submit before the next view updates buffers. Only absent keys
         // can donate a slot: live materials must never alias mutable uniforms.
-        // The temporary pool drops leftovers rather than retaining historical keys.
-        let mut retired = material_cache::retire_unused(&mut self.materials, &used);
-        for key in used {
+        // Leftovers are dropped before returning so historical keys are never retained.
+        let mut retired = std::mem::take(&mut self.retired_materials);
+        retired.retire_unused(&mut self.materials, used);
+        for &key in used {
             if self.materials.contains_key(&key) {
                 continue;
             }
-            if let Some((old, binding)) = retired
-                .get_mut(&material_cache::Resources::from(&key))
-                .and_then(Vec::pop)
-            {
+            if let Some((old, binding)) = retired.pop(material_cache::Resources::from(&key)) {
                 let uploaded = binding.update(&self.queue, &old, &key);
                 self.material_binding_reuses = self.material_binding_reuses.saturating_add(1);
                 self.material_uniform_upload_bytes =
@@ -3284,7 +3459,7 @@ impl SceneRenderer {
                 continue;
             }
             let maps = std::array::from_fn(|index| {
-                let map = self.texture_maps(&key.textures[index]);
+                let map = self.texture_maps(key.textures[index]);
                 // Toon row_index reads the colour map's red byte as an integer, so it
                 // needs the undecoded view.
                 let row_index =
@@ -3300,7 +3475,7 @@ impl SceneRenderer {
             });
             let values = key.parameters.map(f32::from_bits);
             let program_maps = std::array::from_fn(|index| {
-                let map = self.texture_maps(&key.program_textures[index]);
+                let map = self.texture_maps(key.program_textures[index]);
                 (
                     if key.program_data[index] {
                         &map.linear
@@ -3310,8 +3485,8 @@ impl SceneRenderer {
                     &map.sampler,
                 )
             });
-            let environment_map = self.texture_maps(&key.environment_texture);
-            let lightmap = self.texture_maps(&key.lightmap_texture);
+            let environment_map = self.texture_maps(key.environment_texture);
+            let lightmap = self.texture_maps(key.lightmap_texture);
             let binding = material_gpu::bind(
                 &self.device,
                 &self.material_layout,
@@ -3331,7 +3506,7 @@ impl SceneRenderer {
                     })
                 }),
                 material_gpu::ToonBinding {
-                    palette: &self.texture_maps(&key.toon_palette).srgb,
+                    palette: &self.texture_maps(key.toon_palette).srgb,
                     parameters: key.toon_parameters.map(f32::from_bits),
                 },
                 material_gpu::EnvironmentBinding {
@@ -3348,17 +3523,33 @@ impl SceneRenderer {
                 .saturating_add(672 + (toon::PARAMETER_COUNT * 4) as u64);
             self.materials.insert(key, binding);
         }
+        retired.clear();
+        self.retired_materials = retired;
         Ok(())
     }
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
+        self.validate_environment_cached(entities, None)
+    }
+    fn validate_environment_cached(
+        &self,
+        entities: &[RenderEntity],
+        mut surface_cache: Option<&mut FastMap<usize, ResolvedProgram>>,
+    ) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
         outline::requirements(entities, false).map_err(error)?;
         for e in entities {
             if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
                 return Err(error("Compute particle surface programs are unsupported"));
             }
-            if e.surface.is_some() {
-                self.sprite_material(e.surface.as_ref(), None)?;
+            if let Some(surface) = e.surface.as_ref() {
+                let resolved =
+                    self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?;
+                if let Some(cache) = surface_cache.as_deref_mut() {
+                    cache.insert(
+                        surface as *const engine_model::SurfaceDefinition as usize,
+                        resolved,
+                    );
+                }
             }
             if e.material_features.as_ref().is_some_and(|f| {
                 f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
@@ -3448,15 +3639,17 @@ impl SceneRenderer {
         selected: Option<environment::Selection<'_>>,
     ) -> Result<MaterialKey, RenderError> {
         if let Some(binding) = &entity.view_texture {
-            if !self.view_textures.contains_key(&binding.view) {
-                return Err(error("View texture source is not prepared"));
-            }
-            key.textures[0] = TextureKey::View(binding.view.clone());
+            let slot = self
+                .view_textures
+                .iter()
+                .position(|(id, _)| id == &binding.view)
+                .ok_or_else(|| error("View texture source is not prepared"))?;
+            key.textures[0] = TextureKey::View(ViewTextureId(slot as u32));
         }
         let mut values = [0.; 52];
         if let Some(selected) = selected {
             key.environment_texture = self.external_texture(Some(selected.texture))?;
-            let image = &self.textures[selected.texture].environment;
+            let image = &self.textures.get(selected.texture).unwrap().environment;
             for i in 0..9 {
                 values[i * 4..i * 4 + 4].copy_from_slice(&image.coefficients[i]);
             }
@@ -3494,23 +3687,23 @@ impl SceneRenderer {
     ) -> Result<MaterialKey, RenderError> {
         self.attach_program(key, surface, engine_assets::ProgramDomain::Surface)
     }
-    fn attach_program(
+    fn resolve_program(
         &self,
-        mut key: MaterialKey,
-        surface: Option<&engine_model::SurfaceDefinition>,
+        surface: &engine_model::SurfaceDefinition,
         domain: engine_assets::ProgramDomain,
-    ) -> Result<MaterialKey, RenderError> {
-        let Some(surface) = surface else {
-            return Ok(key);
-        };
+    ) -> Result<ResolvedProgram, RenderError> {
         surface.validate().map_err(error)?;
         let programs = self.programs.borrow();
-        let program = programs.programs.get(&surface.program).ok_or_else(|| {
-            error(format!(
-                "Material program {} is not loaded",
-                surface.program
-            ))
-        })?;
+        let (program_id, program) =
+            programs
+                .programs
+                .get_with_id(&surface.program)
+                .ok_or_else(|| {
+                    error(format!(
+                        "Material program {} is not loaded",
+                        surface.program
+                    ))
+                })?;
         if program.source.domain != domain {
             return Err(error("Shader program domain does not match its binding"));
         }
@@ -3520,16 +3713,55 @@ impl SceneRenderer {
             .map_err(|diagnostics| {
                 error(serde_json::to_string(&diagnostics).unwrap_or_default())
             })?;
-        key.program = Some(surface.program.clone());
-        // A programmable UV mapping requires derivative-based normal-map tangents.
-        key.parameters[7] = 0f32.to_bits();
-        key.program_parameters =
-            std::array::from_fn(|index| values[index / 4][index % 4].to_bits());
+        let parameters = std::array::from_fn(|index| values[index / 4][index % 4].to_bits());
+        let mut textures = [TextureKey::White; 4];
+        let mut data = [false; 4];
         for texture in &program.compiled.texture_bindings {
             let slot = texture.slot as usize;
-            key.program_textures[slot] = self.external_texture(Some(&texture.asset))?;
-            key.program_data[slot] = texture.role == engine_assets::ProgramTextureRole::Data;
+            textures[slot] = self.external_texture(Some(&texture.asset))?;
+            data[slot] = texture.role == engine_assets::ProgramTextureRole::Data;
         }
+        Ok(ResolvedProgram {
+            id: program_id,
+            parameters,
+            textures,
+            data,
+        })
+    }
+    fn validate_program(
+        &self,
+        surface: &engine_model::SurfaceDefinition,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<(), RenderError> {
+        self.resolve_program(surface, domain).map(drop)
+    }
+    fn attach_program(
+        &self,
+        mut key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<MaterialKey, RenderError> {
+        let Some(surface) = surface else {
+            return Ok(key);
+        };
+        let resolved = if domain == engine_assets::ProgramDomain::Surface {
+            if let Some(&cached) = self
+                .surface_cache
+                .get(&(surface as *const engine_model::SurfaceDefinition as usize))
+            {
+                cached
+            } else {
+                self.resolve_program(surface, domain)?
+            }
+        } else {
+            self.resolve_program(surface, domain)?
+        };
+        key.program = Some(resolved.id);
+        // A programmable UV mapping requires derivative-based normal-map tangents.
+        key.parameters[7] = 0f32.to_bits();
+        key.program_parameters = resolved.parameters;
+        key.program_textures = resolved.textures;
+        key.program_data = resolved.data;
         Ok(key)
     }
     fn sprite_material(
@@ -3537,7 +3769,7 @@ impl SceneRenderer {
         surface: Option<&engine_model::SurfaceDefinition>,
         normal_texture: Option<&str>,
     ) -> Result<MaterialKey, RenderError> {
-        let mut textures = std::array::from_fn(|_| TextureKey::White);
+        let mut textures = [TextureKey::White; 5];
         textures[1] = self.external_texture(normal_texture)?;
         self.attach_surface(
             MaterialKey::new(textures, material::Values::default().parameters(false)),
@@ -4052,47 +4284,58 @@ impl SceneRenderer {
         self.presentation_time = seconds;
         Ok(())
     }
-    fn post_materials(
+    fn fill_post_materials(
         &self,
         settings: &engine_model::PostProcessSettings,
-    ) -> Result<Vec<MaterialKey>, RenderError> {
-        settings
-            .effects
-            .iter()
-            .map(|effect| {
-                self.attach_program(
-                    MaterialKey::new(
-                        std::array::from_fn(|_| TextureKey::White),
-                        material::Values::default().parameters(false),
-                    ),
-                    Some(effect),
-                    engine_assets::ProgramDomain::Post,
-                )
-            })
-            .collect()
+        out: &mut Vec<MaterialKey>,
+    ) -> Result<(), RenderError> {
+        out.clear();
+        for effect in &settings.effects {
+            out.push(self.attach_program(
+                MaterialKey::new(
+                    [TextureKey::White; 5],
+                    material::Values::default().parameters(false),
+                ),
+                Some(effect),
+                engine_assets::ProgramDomain::Post,
+            )?);
+        }
+        Ok(())
     }
-    fn selected_render_config(
+    fn validate_post_materials(
         &self,
-        entities: &[RenderEntity],
-    ) -> Result<engine_model::RenderPipeline, RenderError> {
+        settings: &engine_model::PostProcessSettings,
+    ) -> Result<(), RenderError> {
+        for effect in &settings.effects {
+            self.validate_program(effect, engine_assets::ProgramDomain::Post)?;
+        }
+        Ok(())
+    }
+    fn selected_render_config<'a>(
+        &self,
+        entities: &'a [RenderEntity],
+    ) -> Result<std::borrow::Cow<'a, engine_model::RenderPipeline>, RenderError> {
         let mut authored = entities
             .iter()
             .filter(|entity| entity.active)
             .filter_map(|entity| entity.render_pipeline.as_ref());
-        let selected = authored.next().cloned();
+        let selected = authored.next();
         if authored.next().is_some() {
             return Err(error("At most one active render pipeline is allowed"));
         }
-        let config = selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone());
+        let config = match selected {
+            Some(pipeline) => std::borrow::Cow::Borrowed(pipeline),
+            None => std::borrow::Cow::Owned(self.render_cache.borrow().manual.clone()),
+        };
         // Targets are shared by every configuration with the same allocation, so
         // the live fields of the selected one are validated here, every time.
         config.validate().map_err(error)?;
-        self.post_materials(&config.post)?;
+        self.validate_post_materials(&config.post)?;
         for entity in entities {
             // Dormant pipelines can become active without an asset-load boundary.
             if let Some(pipeline) = &entity.render_pipeline {
                 pipeline.validate().map_err(error)?;
-                self.post_materials(&pipeline.post)?;
+                self.validate_post_materials(&pipeline.post)?;
             }
             if let Some(binding) = &entity.view_texture {
                 binding.validate().map_err(error)?;
@@ -4156,11 +4399,9 @@ impl SceneRenderer {
     fn validate_accumulation(
         &self,
         entities: &[RenderEntity],
-        config: &engine_model::RenderPipeline,
+        accumulation: post::Accumulation,
     ) -> Result<(), RenderError> {
-        if self.allocation_key(config).map_err(error)?.accumulation
-            != post::Accumulation::Rgba8UnormSrgb
-        {
+        if accumulation != post::Accumulation::Rgba8UnormSrgb {
             return Ok(());
         }
         let unsupported = |name: &str| {
@@ -4215,7 +4456,7 @@ impl SceneRenderer {
         Ok(key)
     }
     fn allocation_ready(&self, config: &engine_model::RenderPipeline) -> bool {
-        if self.post_materials(&config.post).is_err() {
+        if self.validate_post_materials(&config.post).is_err() {
             return false;
         }
         self.allocation_key(config).is_ok_and(|key| {
@@ -4236,7 +4477,7 @@ impl SceneRenderer {
             return false;
         }
         self.selected_render_config(entities).is_ok_and(|config| {
-            if self.post_materials(&config.post).is_err() {
+            if self.validate_post_materials(&config.post).is_err() {
                 return false;
             }
             self.scene_allocation_key(&config, entities)
@@ -4263,7 +4504,8 @@ impl SceneRenderer {
         terrain::sources(entities).map_err(error)?;
         self.validate_environment(entities)?;
         let config = self.selected_render_config(entities)?;
-        self.validate_accumulation(entities, &config)?;
+        let accumulation = self.allocation_key(&config).map_err(error)?.accumulation;
+        self.validate_accumulation(entities, accumulation)?;
         self.validate_grade(&config)?;
         let outlines = outline::requirements(
             entities,
@@ -4273,7 +4515,7 @@ impl SceneRenderer {
                 .is_some_and(|pixel| pixel.outlines.enabled),
         )
         .map_err(error)?;
-        let targets = self.stage_render_pipeline_targets(config, false, outlines)?;
+        let targets = self.stage_render_pipeline_targets(config.into_owned(), false, outlines)?;
         self.stage_gpu_particles(entities, targets)
     }
     pub fn configure_render_pipeline(&mut self, json: &str) -> Result<Admission, RenderError> {
@@ -4337,7 +4579,7 @@ impl SceneRenderer {
     ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
         let mut key = self.allocation_key(&config).map_err(error)?;
-        self.post_materials(&config.post)?;
+        self.validate_post_materials(&config.post)?;
         key.outline_targets = outlines.targets;
         key.outline_normals = outlines.normals;
         let mut cache = self.render_cache.borrow_mut();
@@ -4419,39 +4661,70 @@ impl SceneRenderer {
         if let Some(message) = self.lost_message() {
             return Err(error(message));
         }
-        self.validate_environment(entities)?;
+        let mut surface_cache = std::mem::take(&mut self.surface_cache);
+        surface_cache.clear();
+        if let Err(err) = self.validate_environment_cached(entities, Some(&mut surface_cache)) {
+            surface_cache.clear();
+            self.surface_cache = surface_cache;
+            return Err(err);
+        }
+        self.surface_cache = surface_cache;
+        let result = self.draw_entities_with_trails_inner(entities, particles, trails);
+        self.surface_cache.clear();
+        result
+    }
+    fn draw_entities_with_trails_inner(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), RenderError> {
         if (!particles.is_empty() || !trails.is_empty())
             && entities.iter().any(|e| e.surface.is_some())
         {
-            let effect_owners: BTreeSet<_> = particles
-                .iter()
-                .map(|p| p.emitter.as_str())
-                .chain(trails.iter().map(|t| t.emitter.as_str()))
-                .collect();
             let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
-            let mesh_owners: BTreeSet<_> = if has_mesh_particles {
-                particles
-                    .iter()
-                    .filter(|p| p.mesh.is_some())
-                    .map(|p| p.emitter.as_str())
-                    .collect()
-            } else {
-                BTreeSet::new()
+            let has_vertex_program = {
+                let programs = self.programs.borrow();
+                entities.iter().any(|e| {
+                    e.surface.as_ref().is_some_and(|surface| {
+                        programs
+                            .programs
+                            .get(&surface.program)
+                            .is_some_and(|p| p.source.vertex.is_some())
+                    })
+                })
             };
-            for entity in entities
-                .iter()
-                .filter(|e| effect_owners.contains(e.id.as_str()))
-            {
-                if let Some(surface) = &entity.surface
-                    && (self.programs.borrow().programs[&surface.program]
-                        .source
-                        .vertex
-                        .is_some()
-                        || mesh_owners.contains(entity.id.as_str()))
+            if has_mesh_particles || has_vertex_program {
+                let effect_owners: BTreeSet<_> = particles
+                    .iter()
+                    .map(|p| p.emitter.as_str())
+                    .chain(trails.iter().map(|t| t.emitter.as_str()))
+                    .collect();
+                let mesh_owners: BTreeSet<_> = if has_mesh_particles {
+                    particles
+                        .iter()
+                        .filter(|p| p.mesh.is_some())
+                        .map(|p| p.emitter.as_str())
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                let programs = self.programs.borrow();
+                for entity in entities
+                    .iter()
+                    .filter(|e| effect_owners.contains(e.id.as_str()))
                 {
-                    return Err(error(
-                        "Effect surface programs require CPU quads/trails and fragment-only programs",
-                    ));
+                    if let Some(surface) = &entity.surface
+                        && (programs
+                            .programs
+                            .get(&surface.program)
+                            .is_some_and(|p| p.source.vertex.is_some())
+                            || mesh_owners.contains(entity.id.as_str()))
+                    {
+                        return Err(error(
+                            "Effect surface programs require CPU quads/trails and fragment-only programs",
+                        ));
+                    }
                 }
             }
         }
@@ -4465,25 +4738,60 @@ impl SceneRenderer {
         self.prepare_procedural(entities)?;
         self.prepare_terrain(entities)?;
         let config = self.selected_render_config(entities)?;
-        let mut key = self.allocation_key(&config).map_err(error)?;
+        let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
+        let shadow_map_size = self.directional_shadow_size(
+            config
+                .environment
+                .as_ref()
+                .and_then(|environment| environment.shadow.as_ref()),
+        );
+        let accumulation = if hdr {
+            post::Accumulation::Rgba16Float
+        } else if config.pixel.is_some()
+            && config.post.tone_mapping == engine_model::ToneMapping::None
+        {
+            post::Accumulation::Rgba8UnormSrgb
+        } else {
+            post::Accumulation::Rgba8Unorm
+        };
+        if accumulation == post::Accumulation::Rgba8UnormSrgb && !config.post.effects.is_empty() {
+            return Err(error(
+                "Custom post effects are not available with an rgba8unorm_srgb scene; use hdr auto or tone_mapping aces",
+            ));
+        }
+        if accumulation == post::Accumulation::Rgba8UnormSrgb
+            && config.transparency == engine_model::TransparencyMode::Weighted
+        {
+            return Err(error(
+                "Weighted transparency is not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use sorted transparency or hdr auto",
+            ));
+        }
         let outline_frame = outline::Frame::new(entities).map_err(error)?;
         let outlines =
             outline_frame.requirements(config.pixel.as_ref().is_some_and(|p| p.outlines.enabled));
-        key.outline_targets = outlines.targets;
-        key.outline_normals = outlines.normals;
+        let surface_size = [self.config.width, self.config.height];
         let prepared = self
             .render_cache
             .borrow()
             .prepared
             .iter()
-            .find(|value| value.key == key)
+            .find(|value| {
+                value.key.matches(
+                    &config,
+                    surface_size,
+                    hdr,
+                    shadow_map_size,
+                    outlines.targets,
+                    outlines.normals,
+                )
+            })
             .cloned()
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
         self.outline_frame = outline_frame;
         self.outline_pass_count = 0;
-        self.validate_accumulation(entities, &config)?;
+        self.validate_accumulation(entities, accumulation)?;
         // Resolved before any draw state changes, so a missing strip fails cleanly.
         self.grade = match &config.post.lut {
             Some(lut) => {
@@ -4492,35 +4800,35 @@ impl SceneRenderer {
             }
             None => None,
         };
-        // Bind groups retain TextureViews. Drop prior view bindings before replacing
-        // targets, including same-name views resized or prepared for another scene.
-        self.materials.retain(|key, _| {
-            !key.textures
-                .iter()
-                .any(|t| matches!(t, TextureKey::View(_)))
-        });
-        self.view_textures = config
-            .views
-            .iter()
-            .zip(&prepared.views)
-            .map(|(view, target)| {
-                let output = target.output(config.post.fxaa).clone();
-                (
-                    view.id.clone(),
-                    GpuTexture {
-                        srgb: output.clone(),
-                        linear: output,
-                        sampler: self.view_texture_sampler.clone(),
-                    },
-                )
-            })
-            .collect();
         // All consumers are absent from producer views. No target is ever read
         // while attached for writing, and no previous-frame state enters saves.
         // Avoid cloning the entire entity slice when view-texture consumers only
         // hold mesh/primitive presentation; filter them inline in draw_view_staged.
         let has_view_textures =
             !prepared.views.is_empty() && entities.iter().any(|e| e.view_texture.is_some());
+        // Bind groups retain TextureViews. Drop prior view bindings before replacing
+        // targets, including same-name views resized or prepared for another scene.
+        if has_view_textures || !self.view_textures.is_empty() {
+            self.materials.retain(|key| {
+                !key.textures
+                    .iter()
+                    .any(|t| matches!(t, TextureKey::View(_)))
+            });
+            self.view_textures.clear();
+        }
+        if has_view_textures {
+            for (view, target) in config.views.iter().zip(&prepared.views) {
+                let output = target.output(config.post.fxaa).clone();
+                self.view_textures.push((
+                    view.id.clone(),
+                    GpuTexture {
+                        srgb: output.clone(),
+                        linear: output,
+                        sampler: self.view_texture_sampler.clone(),
+                    },
+                ));
+            }
+        }
         let needs_filtered_clone = has_view_textures
             && entities.iter().any(|e| {
                 e.view_texture.is_some()
@@ -4584,7 +4892,12 @@ impl SceneRenderer {
         }
         self.active_view_size = prepared.primary.size;
         self.update_camera();
-        self.render_cache.borrow_mut().presentation_config = config.clone();
+        {
+            let mut cache = self.render_cache.borrow_mut();
+            if cache.presentation_config != *config {
+                cache.presentation_config = config.as_ref().clone();
+            }
+        }
         self.drawing_views = true;
         let primary_camera = self.camera;
         let primary_perspective = primary_camera.perspective;
@@ -4592,15 +4905,14 @@ impl SceneRenderer {
         self.active_hdr = prepared.key.hdr;
         self.active_accumulation = prepared.key.accumulation;
         self.post_pass_count = 0;
-        self.view_receipts.clear();
+        let mut view_receipt_count = 0usize;
         let result: Result<(), RenderError> = (|| {
             // draw_view submits before the next view writes shared camera,
             // light and instance buffers. Encoding all views and submitting
             // only once would let earlier views observe the final camera.
             self.snapping_primary = false;
             for (view, target) in config.views.iter().zip(&prepared.views) {
-                self.camera = Camera::parse(&serde_json::to_string(&view.camera).map_err(error)?)
-                    .map_err(error)?;
+                self.camera = Camera::from_view_camera(&view.camera).map_err(error)?;
                 self.active_view_size = target.size;
                 self.grid = false;
                 self.gizmos = false;
@@ -4617,18 +4929,37 @@ impl SceneRenderer {
                     exclude_view_textures,
                     view_debug,
                 )?;
-                self.view_receipts.push(serde_json::json!({
-                    "id": view.id,
-                    "size": view.size,
-                    "instances": self.mesh_instance_count,
-                    "mesh_batches": self.mesh_batch_count,
-                    "lod_culled": self.lod_culled,
-                    "sprite_visibility": self.sprite_visibility,
-                    "gpu_particles": self.gpu_particle_receipts,
-                    "sprite_batches": self.sprite_batch_count,
-                    "post_passes": self.post_pass_count - before,
-                }));
+                if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
+                    if slot.id != view.id {
+                        slot.id.clear();
+                        slot.id.push_str(&view.id);
+                    }
+                    slot.size = view.size;
+                    slot.instances = self.mesh_instance_count;
+                    slot.mesh_batches = self.mesh_batch_count;
+                    slot.lod_culled = self.lod_culled;
+                    slot.sprite_visibility = self.sprite_visibility;
+                    slot.gpu_particles.clear();
+                    slot.gpu_particles
+                        .extend(self.gpu_particle_receipts.iter().cloned());
+                    slot.sprite_batches = self.sprite_batch_count;
+                    slot.post_passes = self.post_pass_count - before;
+                } else {
+                    self.view_receipts.push(ViewReceipt {
+                        id: view.id.clone(),
+                        size: view.size,
+                        instances: self.mesh_instance_count,
+                        mesh_batches: self.mesh_batch_count,
+                        lod_culled: self.lod_culled,
+                        sprite_visibility: self.sprite_visibility,
+                        gpu_particles: self.gpu_particle_receipts.clone(),
+                        sprite_batches: self.sprite_batch_count,
+                        post_passes: self.post_pass_count - before,
+                    });
+                }
+                view_receipt_count += 1;
             }
+            self.view_receipts.truncate(view_receipt_count);
             self.snapping_primary = true;
             self.camera = primary_camera;
             self.grid = primary_flags.0;
@@ -4697,12 +5028,14 @@ impl SceneRenderer {
         // Do not let per-draw material groups pin outputs after the target cache
         // retires a failed/superseded candidate. GPU submissions retain their own
         // references; the cache alone owns persistent target allocations.
-        self.materials.retain(|key, _| {
-            !key.textures
-                .iter()
-                .any(|t| matches!(t, TextureKey::View(_)))
-        });
-        self.view_textures.clear();
+        if !self.view_textures.is_empty() {
+            self.materials.retain(|key| {
+                !key.textures
+                    .iter()
+                    .any(|t| matches!(t, TextureKey::View(_)))
+            });
+            self.view_textures.clear();
+        }
         self.grade = None;
         result?;
         let frame = if let Some(surface) = &self.surface {
@@ -4788,16 +5121,25 @@ impl SceneRenderer {
         self.pixel_ortho = !primary_perspective;
         {
             let mut cache = self.render_cache.borrow_mut();
-            cache.active_key = key;
-            cache.active_config = config;
+            if cache.active_key != prepared.key {
+                cache.active_key = prepared.key.clone();
+            }
+            if cache.active_config != *config {
+                cache.active_config = config.into_owned();
+            }
         }
         self.finish_gpu_particles();
-        self.terrain_active = terrain::sources(entities)
-            .map_err(error)?
-            .into_keys()
-            .collect();
-        self.terrain_meshes
-            .retain(|key, _| self.terrain_active.contains(key));
+        if entities.iter().any(|e| e.terrain.is_some()) {
+            self.terrain_active = terrain::sources(entities)
+                .map_err(error)?
+                .into_keys()
+                .collect();
+            self.terrain_meshes
+                .retain(|key, _| self.terrain_active.contains(key));
+        } else if !self.terrain_active.is_empty() || !self.terrain_meshes.is_empty() {
+            self.terrain_active.clear();
+            self.terrain_meshes.clear();
+        }
         self.frame_count = self.frame_count.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -4896,10 +5238,12 @@ impl SceneRenderer {
             .raster_observer_camera()
             .eye()
             .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
-        Ok(Geometry::Terrain(
-            source.source_hash()?,
-            source.tier(distance),
-        ))
+        let hash = source.source_hash()?;
+        let id = self
+            .terrain_meshes
+            .get_id(&hash)
+            .ok_or("Terrain mesh is not prepared")?;
+        Ok(Geometry::Terrain(id, source.tier(distance)))
     }
     fn bounds(&self, entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
         let (min, max) = self.undeformed_bounds(entity)?;
@@ -4976,8 +5320,8 @@ impl SceneRenderer {
             } else {
                 Some((asset.min, asset.max))
             }
-        } else if let Some(geometry) = self.curved.get(&entity.kind) {
-            Some(geometry.local_bounds)
+        } else if let Some(kind) = CurvedKind::parse(&entity.kind) {
+            Some(self.curved[kind as usize].local_bounds)
         } else if ["box", "sphere"].contains(&entity.kind.as_str()) {
             Some((Vec3::splat(-0.5), Vec3::splat(0.5)))
         } else {
@@ -5114,27 +5458,178 @@ impl SceneRenderer {
         }
     }
     fn vertex_buffer(&self, geometry: &Geometry) -> &wgpu::Buffer {
-        self.morph_buffers
-            .get(geometry)
-            .unwrap_or(&self.geometry(geometry).vertices)
+        match geometry {
+            Geometry::Morphed(_, _, slot) => &self.morph_pool[*slot as usize].1,
+            _ => &self.geometry(geometry).vertices,
+        }
     }
     fn geometry(&self, key: &Geometry) -> &Mesh {
         match key {
-            Geometry::Procedural(id) => &self.procedural_meshes[id],
+            Geometry::Procedural(id) => self.procedural_meshes.by_id(*id),
             Geometry::Cube => &self.cube,
             Geometry::Sphere => &self.sphere,
-            Geometry::Curved(kind) => &self.curved[kind],
-            Geometry::Terrain(id, tier) => &self.terrain_meshes[id][*tier],
+            Geometry::Curved(kind) => &self.curved[*kind as usize],
+            Geometry::Terrain(id, tier) => &self.terrain_meshes.by_id(*id)[*tier],
             Geometry::Asset(id, index) | Geometry::Morphed(id, index, _) => {
-                &self.assets[id].parts[*index]
+                &self.assets.by_id(*id).parts[*index]
             }
         }
+    }
+    fn upload_skin(&mut self, slot: usize, palette: &skin::Palette) {
+        let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
+            std::array::from_fn(|i| palette[i].to_cols_array_2d());
+        let data: &[u8] = bytemuck::cast_slice(&matrices);
+        if let Some(existing) = self.skin_pool.get(slot) {
+            self.queue.write_buffer(&existing.buffer, 0, data);
+        } else {
+            self.skin_pool
+                .push(skin_binding(&self.device, &self.skin_layout, palette));
+        }
+    }
+    fn upload_morph(&mut self, slot: usize, vertices: &[Vertex]) -> u32 {
+        let data: &[u8] = bytemuck::cast_slice(vertices);
+        let needed = data.len();
+        if let Some((capacity, buffer)) = self.morph_pool.get(slot)
+            && *capacity >= needed
+        {
+            self.queue.write_buffer(buffer, 0, data);
+            return slot as u32;
+        }
+        let alloc_size = if needed <= 1024 * 1024 {
+            needed.next_power_of_two().max(256)
+        } else {
+            needed
+        };
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Reusable actor morph vertices"),
+            size: alloc_size as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, data);
+        if slot < self.morph_pool.len() {
+            self.morph_pool[slot] = (alloc_size, buffer);
+        } else {
+            self.morph_pool.push((alloc_size, buffer));
+        }
+        slot as u32
+    }
+    fn cmp_texture_key(&self, a: TextureKey, b: TextureKey) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if a == b {
+            return Ordering::Equal;
+        }
+        match (a, b) {
+            (TextureKey::External(ia), TextureKey::External(ib)) => {
+                self.textures.key_of(ia).cmp(self.textures.key_of(ib))
+            }
+            (TextureKey::Embedded(ma, pa), TextureKey::Embedded(mb, pb)) => self
+                .assets
+                .key_of(ma)
+                .cmp(self.assets.key_of(mb))
+                .then_with(|| pa.cmp(&pb)),
+            (TextureKey::View(va), TextureKey::View(vb)) => self.view_textures[va.0 as usize]
+                .0
+                .cmp(&self.view_textures[vb.0 as usize].0),
+            _ => a.cmp(&b),
+        }
+    }
+    fn cmp_geometry(&self, a: Geometry, b: Geometry) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if a == b {
+            return Ordering::Equal;
+        }
+        match (a, b) {
+            (Geometry::Asset(ma, pa), Geometry::Asset(mb, pb)) => self
+                .assets
+                .key_of(ma)
+                .cmp(self.assets.key_of(mb))
+                .then_with(|| pa.cmp(&pb)),
+            (Geometry::Morphed(ma, pa, sa), Geometry::Morphed(mb, pb, sb)) => self
+                .assets
+                .key_of(ma)
+                .cmp(self.assets.key_of(mb))
+                .then_with(|| pa.cmp(&pb))
+                .then_with(|| sa.cmp(&sb)),
+            (Geometry::Terrain(ta, la), Geometry::Terrain(tb, lb)) => self
+                .terrain_meshes
+                .key_of(ta)
+                .cmp(self.terrain_meshes.key_of(tb))
+                .then_with(|| la.cmp(&lb)),
+            (Geometry::Procedural(pa), Geometry::Procedural(pb)) => self
+                .procedural_meshes
+                .key_of(pa)
+                .cmp(self.procedural_meshes.key_of(pb)),
+            _ => a.cmp(&b),
+        }
+    }
+    fn cmp_material_key(
+        &self,
+        programs: &program_gpu::Cache,
+        a: &MaterialKey,
+        b: &MaterialKey,
+    ) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        for (ta, tb) in a.textures.iter().zip(&b.textures) {
+            let ord = self.cmp_texture_key(*ta, *tb);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        let ord = a.parameters.cmp(&b.parameters);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        if a.program != b.program {
+            let ord = match (a.program, b.program) {
+                (Some(pa), Some(pb)) => programs
+                    .programs
+                    .key_of(pa)
+                    .cmp(programs.programs.key_of(pb)),
+                _ => a.program.cmp(&b.program),
+            };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        let ord = a.program_parameters.cmp(&b.program_parameters);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        for (ta, tb) in a.program_textures.iter().zip(&b.program_textures) {
+            let ord = self.cmp_texture_key(*ta, *tb);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        let ord = a.program_data.cmp(&b.program_data);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        let ord = self.cmp_texture_key(a.environment_texture, b.environment_texture);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        let ord = self.cmp_texture_key(a.lightmap_texture, b.lightmap_texture);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        let ord = a.environment_parameters.cmp(&b.environment_parameters);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        let ord = a.toon_parameters.cmp(&b.toon_parameters);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        self.cmp_texture_key(a.toon_palette, b.toon_palette)
     }
     fn draw_trail_batch(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         chunk: &trails::Batch<'_>,
         material: &MaterialKey,
+        material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
     ) {
@@ -5145,17 +5640,17 @@ impl SceneRenderer {
             (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
             (engine_features::TrailDimension::Billboard, true) => &pipelines.additive_trails,
         };
-        let texture = chunk
-            .texture
-            .map_or(&self.white_sprite, |id| &self.textures[id].sprite_linear);
+        let texture = chunk.texture.map_or(&self.white_sprite, |id| {
+            &self.textures.get(id).unwrap().sprite_linear
+        });
         pass.set_pipeline(if let Some(phase) = weighted {
             self.oit.as_ref().unwrap().trails.get(phase)
         } else {
             pipeline
         });
-        if let Some(id) = &material.program {
+        if let Some(id) = material.program {
             let programs = self.programs.borrow();
-            let program = programs.programs[id].surface();
+            let program = programs.programs.by_id(id).surface();
             let color = if self.active_hdr {
                 program.hdr.as_ref().unwrap_or(&program.ldr)
             } else {
@@ -5175,7 +5670,7 @@ impl SceneRenderer {
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, texture, &[]);
-        pass.set_bind_group(2, &self.materials[material].group, &[]);
+        pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
         pass.set_bind_group(3, soft, &[]);
         pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
         pass.draw(chunk.start..chunk.end, 0..1);
@@ -5186,17 +5681,17 @@ impl SceneRenderer {
         pass: &mut wgpu::RenderPass<'_>,
         draw: &TransparentDraw<'_>,
         batches: &[Batch],
-        skin_bindings: &[SkinBinding],
         material: &MaterialKey,
+        material_slot: usize,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
     ) {
         match draw {
             TransparentDraw::Trail(batch) => {
-                self.draw_trail_batch(pass, batch, material, soft, weighted)
+                self.draw_trail_batch(pass, batch, material, material_slot, soft, weighted)
             }
             TransparentDraw::Mesh(index) => {
-                self.draw_mesh_batch(pass, &batches[*index], skin_bindings, false, weighted)
+                self.draw_mesh_batch(pass, &batches[*index], false, weighted)
             }
             TransparentDraw::Particles(batch) => {
                 pass.set_pipeline(if let Some(phase) = weighted {
@@ -5206,9 +5701,9 @@ impl SceneRenderer {
                 } else {
                     &self.scene_pipelines().particles
                 });
-                if let Some(id) = &material.program {
+                if let Some(id) = material.program {
                     let programs = self.programs.borrow();
-                    let program = programs.programs[id].surface();
+                    let program = programs.programs.by_id(id).surface();
                     let color = if self.active_hdr {
                         program.hdr.as_ref().unwrap_or(&program.ldr)
                     } else {
@@ -5224,7 +5719,7 @@ impl SceneRenderer {
                 }
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, self.quad_texture(batch), &[]);
-                pass.set_bind_group(2, &self.materials[material].group, &[]);
+                pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
                 pass.set_bind_group(3, soft, &[]);
                 pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
@@ -5247,6 +5742,7 @@ impl SceneRenderer {
         let mut buffers = ViewScratch {
             uploads: self.cpu_staging.take(),
             particles: std::mem::take(&mut self.particle_scratch),
+            containers: std::mem::take(&mut self.view_containers),
         };
         let result = self.draw_view_staged(
             entities,
@@ -5258,8 +5754,10 @@ impl SceneRenderer {
             pre_debug,
             &mut buffers,
         );
+        buffers.containers.recycle();
         self.cpu_staging.finish(buffers.uploads, result.is_ok());
         self.particle_scratch = buffers.particles;
+        self.view_containers = buffers.containers;
         result
     }
     #[allow(clippy::too_many_arguments)]
@@ -5289,17 +5787,20 @@ impl SceneRenderer {
             })
             .collect();
         let has_effects = !particle_instances.is_empty() || !trail_strips.is_empty();
-        let hidden_emitters: BTreeSet<&str> = if has_effects {
-            entities
-                .iter()
-                .filter(|e| !e.active && !(exclude_view_textures && e.view_texture.is_some()))
-                .map(|e| e.id.as_str())
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
+        let mut hidden_emitters: BorrowedVecLease<'_, &'static str, &'a str> =
+            BorrowedVecLease::new(&mut staging.containers.hidden_emitters);
+        if has_effects {
+            hidden_emitters.extend(
+                entities
+                    .iter()
+                    .filter(|e| !e.active && !(exclude_view_textures && e.view_texture.is_some()))
+                    .map(|e| e.id.as_str()),
+            );
+            hidden_emitters.sort_unstable();
+            hidden_emitters.dedup();
+        }
         let mesh_particles = if particle_instances.iter().any(|p| p.mesh.is_some()) {
-            particles::meshes(particle_instances, &hidden_emitters).map_err(error)?
+            particles::meshes_sorted(particle_instances, &hidden_emitters).map_err(error)?
         } else {
             Vec::new()
         };
@@ -5343,10 +5844,9 @@ impl SceneRenderer {
         };
         self.sprite_visibility = sprite_frame.statistics;
         let mut sprite_quads = sprite_frame.quads;
-        let mut sprite_materials: Vec<MaterialKey> = Vec::new();
-        let mut sprite_material_used: Vec<bool> = Vec::new();
-        let mut sprite_material_cache: BTreeMap<(Option<usize>, Option<&str>), usize> =
-            BTreeMap::new();
+        let sprite_materials = &mut staging.containers.sprite_materials;
+        let sprite_material_used = &mut staging.containers.sprite_material_used;
+        let sprite_material_cache = &mut staging.containers.sprite_material_cache;
         // Camera visibility must not hide missing assets or invalid authored
         // surface parameters. Host asset discovery/retention also stays complete.
         for entity in entities.iter().filter(|entity| entity.active) {
@@ -5374,11 +5874,19 @@ impl SceneRenderer {
                         .light2d_receiver
                         .as_ref()
                         .and_then(|r| r.normal_texture.as_deref());
+                    let normal_id = match normal {
+                        Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
+                            error(format!(
+                                "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
+                            ))
+                        })?),
+                        None => None,
+                    };
                     let cache_key = (
                         surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
-                        normal,
+                        normal_id,
                     );
-                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
                         sprite_material_cache.entry(cache_key)
                     {
                         let key = self.sprite_material(surface, normal)?;
@@ -5390,15 +5898,20 @@ impl SceneRenderer {
                 }
             }
         }
-        let effect_surfaces: BTreeMap<_, _> = if has_effects {
-            entities
-                .iter()
-                .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
-                .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface)))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let mut effect_surfaces: BorrowedVecLease<
+            '_,
+            (&'static str, &'static engine_model::SurfaceDefinition),
+            (&'a str, &'a engine_model::SurfaceDefinition),
+        > = BorrowedVecLease::new(&mut staging.containers.effect_surfaces);
+        if has_effects {
+            effect_surfaces.extend(
+                entities
+                    .iter()
+                    .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
+                    .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface))),
+            );
+            effect_surfaces.sort_unstable_by_key(|(id, _)| *id);
+        }
         let mut particle_frame = staging.particles.lease();
         if !particle_instances.is_empty() {
             particles::fill_frame(
@@ -5475,8 +5988,10 @@ impl SceneRenderer {
                     match receiver.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
-                        "capsule" | "cylinder" | "ring" => Geometry::Curved(receiver.kind.clone()),
-                        _ => return Err(error("Decal receiver has no supported geometry")),
+                        _ => match CurvedKind::parse(&receiver.kind) {
+                            Some(kind) => Geometry::Curved(kind),
+                            None => return Err(error("Decal receiver has no supported geometry")),
+                        },
                     }
                 };
                 append(self.geometry(&geometry), entity_matrix(receiver))?;
@@ -5503,7 +6018,7 @@ impl SceneRenderer {
                 needs_soft_depth: false,
             }
         } else {
-            trails::frame(
+            trails::frame_sorted(
                 trail_strips,
                 &self.effective_camera(),
                 self.aspect(),
@@ -5591,18 +6106,20 @@ impl SceneRenderer {
                 bytemuck::cast_slice(&staging.uploads.sprites),
             );
         }
-        let mut groups: BTreeMap<(Geometry, MaterialKey, Option<usize>), Vec<Instance>> =
-            BTreeMap::new();
+        let group_map = &mut staging.containers.group_map;
+        let group_keys = &mut staging.containers.group_keys;
+        let group_lists = &mut staging.containers.group_lists;
+        let mut last_group: Option<(GroupKey, usize)> = None;
         let mut transparent = Vec::new();
         let mut admitted_instances = 0;
         let view_direction =
             (self.effective_camera().target - self.effective_camera().eye()).normalize();
-        let mut skin_bindings = Vec::new();
+        let mut skin_count = 0usize;
         self.skin_draws = 0;
         self.toon_row_clamped.set(0);
         self.skin_vertices = 0;
         self.morph_vertices = 0;
-        let mut morph_buffers = BTreeMap::new();
+        let mut morph_uploads = 0usize;
         self.lod_culled = 0;
         self.dither_skipped = 0;
         self.mesh_lod_receipts.clear();
@@ -5661,161 +6178,179 @@ impl SceneRenderer {
                 );
             }
             if let Some(id) = &e.mesh_id {
-                let asset = self.assets.get(id).ok_or_else(|| {
-                    error(format!(
-                        "Mesh asset {id} is not loaded. Import its GLB bytes before drawing."
-                    ))
-                })?;
-                let palette = skin::palette(e, &asset.nodes, &asset.skins).map_err(error)?;
+                let (mesh_id, palette, part_count) = {
+                    let (mesh_id, asset) = self.assets.get_with_id(id).ok_or_else(|| {
+                        error(format!(
+                            "Mesh asset {id} is not loaded. Import its GLB bytes before drawing."
+                        ))
+                    })?;
+                    let palette = skin::palette(e, &asset.nodes, &asset.skins).map_err(error)?;
+                    (mesh_id, palette, asset.parts.len())
+                };
                 let palette_index = if let Some(palette) = &palette {
-                    if skin_bindings.len() >= skin::MAX_SKIN_BINDINGS {
+                    if skin_count >= skin::MAX_SKIN_BINDINGS {
                         return Err(error("Skinned draw budget exceeds 512 mesh entities"));
                     }
-                    let index = skin_bindings.len();
-                    skin_bindings.push(skin_binding(&self.device, &self.skin_layout, palette));
+                    let index = skin_count;
+                    self.upload_skin(index, palette);
+                    skin_count += 1;
                     Some(index)
                 } else {
                     None
                 };
-                for (index, part) in
-                    asset.parts.iter().enumerate().filter(|(_, p)| {
-                        e.mesh_node.is_none_or(|node| p.node == Some(node as usize))
-                    })
-                {
+                for index in 0..part_count {
+                    let node_matches = {
+                        let part = &self.assets.by_id(mesh_id).parts[index];
+                        e.mesh_node
+                            .is_none_or(|node| part.node == Some(node as usize))
+                    };
+                    if !node_matches {
+                        continue;
+                    }
                     admitted_instances =
                         material::admit_instances(admitted_instances, 1).map_err(error)?;
-                    let sampled_vertices = morph::vertices(
-                        &part.cpu_vertices,
-                        &part.morph_targets,
-                        &part.morph_weights,
-                        e.morph_weights.as_ref(),
-                    )
-                    .map_err(error)?;
-                    let morphed = matches!(sampled_vertices, std::borrow::Cow::Owned(_));
-                    if morphed {
-                        self.morph_vertices += sampled_vertices.len();
-                        if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
-                            return Err(error("Morphed vertex budget exceeds 2,000,000 per frame"));
-                        }
-                    }
-                    let model = self.part_model(e, part);
-                    let blended = if e.material_override {
-                        e.material_features
-                            .as_ref()
-                            .map(material::Values::authored)
-                            .unwrap_or_default()
-                            .blended()
-                    } else {
-                        part.features.blended()
-                    };
-                    let mut draw_center = Vec3::ZERO;
-                    if palette.is_some() || morphed {
-                        self.skin_vertices += part.cpu_vertices.len();
-                        if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
-                            return Err(error(
-                                "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
-                            ));
-                        }
-                        if blended {
-                            draw_center =
-                                skin::positions_bounds(&sampled_vertices, palette.as_ref(), model)
-                                    .map_err(error)?
-                                    .map_or_else(
-                                        || {
-                                            model.transform_point3(
-                                                (part.local_bounds.0 + part.local_bounds.1) * 0.5,
-                                            )
-                                        },
-                                        |(min, max)| (min + max) * 0.5,
-                                    );
-                        } else if let Some(palette) = palette.as_ref() {
-                            skin::validate_skin(&sampled_vertices, palette, model)
-                                .map_err(error)?;
-                        } else if !model.is_finite()
-                            || sampled_vertices
-                                .iter()
-                                .any(|v| !model.transform_point3(v.position.into()).is_finite())
-                        {
-                            return Err(error("Deformed mesh position is nonfinite"));
-                        }
-                        self.skin_draws += 1;
-                    } else if blended {
-                        draw_center = model
-                            .transform_point3((part.local_bounds.0 + part.local_bounds.1) * 0.5);
-                    }
-                    let (color, roughness, metallic) = if e.material_override {
-                        (e.color, e.roughness, e.metallic)
-                    } else {
-                        (part.color, part.roughness, part.metallic)
-                    };
-                    let (features, material) = if e.material_override {
-                        self.count_toon_row_clamp(e, part.material_name.as_deref());
-                        self.authored_part_material(e, part.material_name.as_deref())?
-                    } else {
-                        let textures = [
-                            part.color_texture,
-                            part.normal_texture,
-                            part.metallic_roughness_texture,
-                            part.emissive_texture,
-                            part.occlusion_texture,
-                        ]
-                        .map(|texture| {
-                            texture
-                                .map(|i| TextureKey::Embedded(id.clone(), i))
-                                .unwrap_or(TextureKey::White)
-                        });
-                        let parameters = part.features.parameters(textures[1] != TextureKey::White);
-                        (
-                            part.features,
-                            self.attach_surface(
-                                MaterialKey::new(textures, parameters),
-                                e.surface.as_ref(),
-                            )?,
+                    let (morphed_verts, draw_center, features, material, instance) = {
+                        let part = &self.assets.by_id(mesh_id).parts[index];
+                        let sampled_vertices = morph::vertices(
+                            &part.cpu_vertices,
+                            &part.morph_targets,
+                            &part.morph_weights,
+                            e.morph_weights.as_ref(),
                         )
-                    };
-                    let material = self.attach_environment(material, e, selected_environment)?;
-                    if let Some(map) = &e.lightmap
-                        && !(if map.transform.tex_coord == 0 {
-                            part.has_uv
+                        .map_err(error)?;
+                        let morphed = matches!(sampled_vertices, std::borrow::Cow::Owned(_));
+                        if morphed {
+                            self.morph_vertices += sampled_vertices.len();
+                            if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
+                                return Err(error(
+                                    "Morphed vertex budget exceeds 2,000,000 per frame",
+                                ));
+                            }
+                        }
+                        let model = self.part_model(e, part);
+                        let blended = if e.material_override {
+                            e.material_features
+                                .as_ref()
+                                .map(material::Values::authored)
+                                .unwrap_or_default()
+                                .blended()
                         } else {
-                            part.has_uv1
-                        })
-                    {
-                        return Err(error("Mesh primitive is missing selected lightmap UV set"));
-                    }
-                    for (map, transform) in material.textures.iter().zip(features.transforms) {
-                        if *map != TextureKey::White
-                            && !(if transform.tex_coord == 0 {
+                            part.features.blended()
+                        };
+                        let mut draw_center = Vec3::ZERO;
+                        if palette.is_some() || morphed {
+                            self.skin_vertices += part.cpu_vertices.len();
+                            if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
+                                return Err(error(
+                                    "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
+                                ));
+                            }
+                            if blended {
+                                draw_center = skin::positions_bounds(
+                                    &sampled_vertices,
+                                    palette.as_ref(),
+                                    model,
+                                )
+                                .map_err(error)?
+                                .map_or_else(
+                                    || {
+                                        model.transform_point3(
+                                            (part.local_bounds.0 + part.local_bounds.1) * 0.5,
+                                        )
+                                    },
+                                    |(min, max)| (min + max) * 0.5,
+                                );
+                            } else if let Some(palette) = palette.as_ref() {
+                                skin::validate_skin(&sampled_vertices, palette, model)
+                                    .map_err(error)?;
+                            } else if !model.is_finite()
+                                || sampled_vertices
+                                    .iter()
+                                    .any(|v| !model.transform_point3(v.position.into()).is_finite())
+                            {
+                                return Err(error("Deformed mesh position is nonfinite"));
+                            }
+                            self.skin_draws += 1;
+                        } else if blended {
+                            draw_center = model.transform_point3(
+                                (part.local_bounds.0 + part.local_bounds.1) * 0.5,
+                            );
+                        }
+                        let (color, roughness, metallic) = if e.material_override {
+                            (e.color, e.roughness, e.metallic)
+                        } else {
+                            (part.color, part.roughness, part.metallic)
+                        };
+                        let (features, material) = if e.material_override {
+                            self.count_toon_row_clamp(e, part.material_name.as_deref());
+                            self.authored_part_material(e, part.material_name.as_deref())?
+                        } else {
+                            let textures = [
+                                part.color_texture,
+                                part.normal_texture,
+                                part.metallic_roughness_texture,
+                                part.emissive_texture,
+                                part.occlusion_texture,
+                            ]
+                            .map(|texture| {
+                                texture
+                                    .map(|i| TextureKey::Embedded(mesh_id, i))
+                                    .unwrap_or(TextureKey::White)
+                            });
+                            let parameters =
+                                part.features.parameters(textures[1] != TextureKey::White);
+                            (
+                                part.features,
+                                self.attach_surface(
+                                    MaterialKey::new(textures, parameters),
+                                    e.surface.as_ref(),
+                                )?,
+                            )
+                        };
+                        let material =
+                            self.attach_environment(material, e, selected_environment)?;
+                        if let Some(map) = &e.lightmap
+                            && !(if map.transform.tex_coord == 0 {
                                 part.has_uv
                             } else {
                                 part.has_uv1
                             })
                         {
-                            return Err(error(format!(
-                                "Mesh {id} primitive {index} is missing UV{} for a mapped material",
-                                transform.tex_coord
-                            )));
+                            return Err(error(
+                                "Mesh primitive is missing selected lightmap UV set",
+                            ));
                         }
-                    }
-                    let mut instance = Instance::with_model(model, color, roughness, metallic);
-                    instance.normal[0][3] = fade;
-                    instance.color[3] = features.opacity;
-                    instance.material[2] = if palette.is_some() { 1. } else { 0. };
-                    instance.material[3] += if features.double_sided { 1. } else { 0. };
-                    let geometry = if morphed {
-                        let key = Geometry::Morphed(id.clone(), index, e.id.clone());
-                        morph_buffers.insert(
-                            key.clone(),
-                            self.device
-                                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                    label: Some("Immutable actor morph vertices"),
-                                    contents: bytemuck::cast_slice(sampled_vertices.as_ref()),
-                                    usage: wgpu::BufferUsages::VERTEX,
-                                }),
-                        );
-                        key
+                        for (map, transform) in material.textures.iter().zip(features.transforms) {
+                            if *map != TextureKey::White
+                                && !(if transform.tex_coord == 0 {
+                                    part.has_uv
+                                } else {
+                                    part.has_uv1
+                                })
+                            {
+                                return Err(error(format!(
+                                    "Mesh {id} primitive {index} is missing UV{} for a mapped material",
+                                    transform.tex_coord
+                                )));
+                            }
+                        }
+                        let mut instance = Instance::with_model(model, color, roughness, metallic);
+                        instance.normal[0][3] = fade;
+                        instance.color[3] = features.opacity;
+                        instance.material[2] = if palette.is_some() { 1. } else { 0. };
+                        instance.material[3] += if features.double_sided { 1. } else { 0. };
+                        let morphed_verts = match sampled_vertices {
+                            std::borrow::Cow::Owned(verts) => Some(verts),
+                            std::borrow::Cow::Borrowed(_) => None,
+                        };
+                        (morphed_verts, draw_center, features, material, instance)
+                    };
+                    let geometry = if let Some(verts) = morphed_verts {
+                        let slot = self.upload_morph(morph_uploads, &verts);
+                        morph_uploads += 1;
+                        Geometry::Morphed(mesh_id, index, slot)
                     } else {
-                        Geometry::Asset(id.clone(), index)
+                        Geometry::Asset(mesh_id, index)
                     };
                     if features.blended() {
                         transparent.push((
@@ -5830,28 +6365,52 @@ impl SceneRenderer {
                             ),
                         ));
                     } else {
-                        groups
-                            .entry((geometry, material, palette_index))
-                            .or_default()
-                            .push(instance);
+                        let group_key = (geometry, material, palette_index);
+                        let slot = if let Some((prev, slot)) = last_group
+                            && prev == group_key
+                        {
+                            slot
+                        } else {
+                            let slot = if let Some(&slot) = group_map.get(&group_key) {
+                                slot
+                            } else {
+                                let slot = group_keys.len();
+                                group_keys.push(group_key);
+                                if slot >= group_lists.len() {
+                                    group_lists.push(Vec::new());
+                                }
+                                group_map.insert(group_key, slot);
+                                slot
+                            };
+                            last_group = Some((group_key, slot));
+                            slot
+                        };
+                        group_lists[slot].push(instance);
                     }
                 }
             } else {
                 let key = if let Some(source) = &e.procedural_mesh {
-                    Geometry::Procedural(source.content_hash().map_err(error)?)
+                    let hash = source.content_hash().map_err(error)?;
+                    let id = self
+                        .procedural_meshes
+                        .get_id(&hash)
+                        .ok_or_else(|| error("Procedural mesh is not prepared"))?;
+                    Geometry::Procedural(id)
                 } else if let Some(terrain) = &e.terrain {
                     let key = self.terrain_geometry(e).map_err(error)?;
-                    let Geometry::Terrain(source, tier) = &key else {
+                    let Geometry::Terrain(source, tier) = key else {
                         unreachable!()
                     };
-                    self.terrain_receipts.push(serde_json::json!({"entity":e.id,"source":source,"tier":tier,"blend":terrain.lod_sample(self.effective_camera().eye().distance(entity_matrix(e).transform_point3(Vec3::ZERO))).1,"triangles":self.geometry(&key).count/3}));
+                    self.terrain_receipts.push(serde_json::json!({"entity":e.id,"source":self.terrain_meshes.key_of(source),"tier":tier,"blend":terrain.lod_sample(self.effective_camera().eye().distance(entity_matrix(e).transform_point3(Vec3::ZERO))).1,"triangles":self.geometry(&key).count/3}));
                     key
                 } else {
                     match e.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
-                        "capsule" | "cylinder" | "ring" => Geometry::Curved(e.kind.clone()),
-                        _ => continue,
+                        _ => match CurvedKind::parse(&e.kind) {
+                            Some(kind) => Geometry::Curved(kind),
+                            None => continue,
+                        },
                     }
                 };
                 admitted_instances =
@@ -5887,37 +6446,72 @@ impl SceneRenderer {
                         (key, material, None, instance, e.id.as_str(), 0),
                     ));
                 } else {
-                    groups
-                        .entry((key, material, None))
-                        .or_default()
-                        .push(instance);
+                    let group_key = (key, material, None);
+                    let slot = if let Some((prev, slot)) = last_group
+                        && prev == group_key
+                    {
+                        slot
+                    } else {
+                        let slot = if let Some(&slot) = group_map.get(&group_key) {
+                            slot
+                        } else {
+                            let slot = group_keys.len();
+                            group_keys.push(group_key);
+                            if slot >= group_lists.len() {
+                                group_lists.push(Vec::new());
+                            }
+                            group_map.insert(group_key, slot);
+                            slot
+                        };
+                        last_group = Some((group_key, slot));
+                        slot
+                    };
+                    group_lists[slot].push(instance);
                 }
             }
         }
         #[cfg(feature = "allocation-tracing")]
         work.stage(3);
-        self.morph_buffers = morph_buffers;
+        self.morph_uploads = morph_uploads;
         let instances = &mut staging.uploads.meshes;
-        let mut batches = Vec::new();
-        for ((geometry, material, skin), group) in groups {
+        let batches = &mut staging.containers.batches;
+        let group_order = &mut staging.containers.group_order;
+        group_order.extend(0..group_keys.len());
+        if group_order.len() > 1 {
+            let programs = self.programs.borrow();
+            group_order.sort_unstable_by(|&a, &b| {
+                let (ga, ma, sa) = &group_keys[a];
+                let (gb, mb, sb) = &group_keys[b];
+                self.cmp_geometry(*ga, *gb)
+                    .then_with(|| self.cmp_material_key(&programs, ma, mb))
+                    .then_with(|| sa.cmp(sb))
+            });
+        }
+        for &slot in group_order.iter() {
+            let (geometry, material, skin) = group_keys[slot];
             let start = instances.len() as u32;
-            instances.extend(group);
+            instances.extend_from_slice(&group_lists[slot]);
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
                 skin,
                 material,
+                material_slot: 0,
                 blended: false,
                 geometry,
                 start,
                 end: instances.len() as u32,
             });
         }
-        let static_count = self.append_instance_sets(entities, &mut batches)?;
-        self.append_bursts(entities, instances, &mut batches)?;
+        let static_count = self.append_instance_sets(entities, batches)?;
+        self.append_bursts(entities, instances, batches)?;
         #[cfg(feature = "allocation-tracing")]
         work.stage(4);
-        let mut transparent_order = Vec::new();
+        let mut transparent_order: BorrowedVecLease<
+            '_,
+            particles::TransparentEntry<'static>,
+            particles::TransparentEntry<'_>,
+        > = BorrowedVecLease::new(&mut staging.containers.transparent_order);
         for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
             transparent_order.push(particles::TransparentEntry {
                 depth,
@@ -5932,6 +6526,7 @@ impl SceneRenderer {
                 casts_shadow: true,
                 geometry,
                 material,
+                material_slot: 0,
                 skin,
                 blended: true,
                 start,
@@ -5960,10 +6555,14 @@ impl SceneRenderer {
             });
         }
         particles::sort_transparent(&mut transparent_order);
-        let mut transparent_draws: Vec<TransparentDraw<'_>> = Vec::new();
+        let mut transparent_draws: BorrowedVecLease<
+            '_,
+            TransparentDraw<'static>,
+            TransparentDraw<'_>,
+        > = BorrowedVecLease::new(&mut staging.containers.transparent_draws);
         let billboard_instances = &mut staging.uploads.billboards;
         billboard_instances.reserve(particle_frame.billboards.len());
-        for entry in transparent_order {
+        for entry in transparent_order.drain(..) {
             match entry.item {
                 particles::TransparentItem::Trail(index) => {
                     let chunk = &trail_frame.chunks[index];
@@ -6064,9 +6663,17 @@ impl SceneRenderer {
         let mut resolve_sprite_material = |surface: Option<&'a engine_model::SurfaceDefinition>,
                                            normal: Option<&'a str>|
          -> Result<usize, RenderError> {
+            let normal_id = match normal {
+                Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
+                    error(format!(
+                        "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
+                    ))
+                })?),
+                None => None,
+            };
             let cache_key = (
                 surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
-                normal,
+                normal_id,
             );
             if let Some(&idx) = sprite_material_cache.get(&cache_key) {
                 sprite_material_used[idx] = true;
@@ -6079,43 +6686,60 @@ impl SceneRenderer {
             sprite_material_cache.insert(cache_key, idx);
             Ok(idx)
         };
-        let xy_materials: Vec<usize> = xy_draws
-            .iter()
-            .map(|draw| match draw {
+        let xy_materials = &mut staging.containers.xy_materials;
+        for draw in &xy_draws {
+            let idx = match draw {
                 trails::XyDraw::Quads(batch) => {
-                    resolve_sprite_material(batch.surface, batch.normal_texture)
+                    resolve_sprite_material(batch.surface, batch.normal_texture)?
                 }
-                trails::XyDraw::Trail(batch) => resolve_sprite_material(batch.surface, None),
-            })
-            .collect::<Result<_, _>>()?;
-        let cutout_materials: Vec<usize> = cutout_batches
-            .iter()
-            .map(|batch| resolve_sprite_material(batch.surface, batch.normal_texture))
-            .collect::<Result<_, _>>()?;
-        let transparent_materials: Vec<Option<usize>> = transparent_draws
-            .iter()
-            .map(|draw| match draw {
-                TransparentDraw::Mesh(_) => Ok(None),
+                trails::XyDraw::Trail(batch) => resolve_sprite_material(batch.surface, None)?,
+            };
+            xy_materials.push(idx);
+        }
+        let cutout_materials = &mut staging.containers.cutout_materials;
+        for batch in &cutout_batches {
+            cutout_materials.push(resolve_sprite_material(
+                batch.surface,
+                batch.normal_texture,
+            )?);
+        }
+        let transparent_materials = &mut staging.containers.transparent_materials;
+        for draw in transparent_draws.iter() {
+            let idx = match draw {
+                TransparentDraw::Mesh(_) => None,
                 TransparentDraw::Particles(batch) => {
-                    resolve_sprite_material(batch.surface, None).map(Some)
+                    Some(resolve_sprite_material(batch.surface, None)?)
                 }
                 TransparentDraw::Trail(batch) => {
-                    resolve_sprite_material(batch.surface, None).map(Some)
+                    Some(resolve_sprite_material(batch.surface, None)?)
                 }
-            })
-            .collect::<Result<_, _>>()?;
-        let mut material_keys: BTreeSet<_> =
-            batches.iter().map(|batch| batch.material.clone()).collect();
+            };
+            transparent_materials.push(idx);
+        }
+        let material_keys = &mut staging.containers.material_keys;
+        material_keys.extend(batches.iter().map(|batch| batch.material));
         material_keys.extend(
             sprite_materials
                 .iter()
-                .zip(&sprite_material_used)
+                .zip(sprite_material_used.iter())
                 .filter(|&(_, used)| *used)
-                .map(|(key, _)| key.clone()),
+                .map(|(&key, _)| key),
         );
-        let post_materials = self.post_materials(settings)?;
-        material_keys.extend(post_materials.iter().cloned());
+        let post_materials = &mut staging.containers.post_materials;
+        self.fill_post_materials(settings, post_materials)?;
+        material_keys.extend(post_materials.iter().copied());
         self.admit_materials(material_keys)?;
+        for batch in batches.iter_mut() {
+            batch.material_slot = self.materials.slot(&batch.material);
+        }
+        let sprite_material_slots = &mut staging.containers.sprite_material_slots;
+        for (key, &used) in sprite_materials.iter().zip(sprite_material_used.iter()) {
+            sprite_material_slots.push(if used { self.materials.slot(key) } else { 0 });
+        }
+        let post_material_slots = &mut staging.containers.post_material_slots;
+        for key in post_materials.iter() {
+            post_material_slots.push(self.materials.slot(key));
+        }
         if instances.len() > 50_000 {
             return Err(error(
                 "Renderer exceeds the 50,000 primitive-instance budget",
@@ -6196,7 +6820,8 @@ impl SceneRenderer {
             lighting2d.counts[1] as usize,
             lighting2d.counts[0] as usize,
         ];
-        let (mut lines, grid_count) = self.editor_lines(entities);
+        let lines = &mut staging.containers.lines;
+        let grid_count = self.fill_editor_lines(entities, lines);
         // This legacy bound applies only to editor grid/selection controls.
         // Explicit runtime diagnostics are admitted separately and never truncated.
         if lines.len() > 4096 {
@@ -6216,7 +6841,7 @@ impl SceneRenderer {
         lines.extend_from_slice(&debug.overlay);
         if !lines.is_empty() {
             self.queue
-                .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(&lines));
+                .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(lines));
         }
         // The scene target decodes/encodes sRGB around blending on both browser backends.
         let clear_channel = |value: f64| {
@@ -6253,7 +6878,7 @@ impl SceneRenderer {
                     .iter()
                     .filter(|batch| !batch.blended && batch.casts_shadow)
                 {
-                    self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
+                    self.draw_geometry_batch(&mut pass, batch, true);
                 }
                 self.shadow_depth_dirty = true;
             } else {
@@ -6339,7 +6964,7 @@ impl SceneRenderer {
                         .iter()
                         .filter(|batch| !batch.blended && batch.casts_shadow)
                     {
-                        self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
+                        self.draw_geometry_batch(&mut pass, batch, true);
                     }
                 }
                 self.local_shadow_depth_dirty = true;
@@ -6403,12 +7028,7 @@ impl SceneRenderer {
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_outline_batch(
-                    &mut pass,
-                    batch,
-                    &skin_bindings,
-                    outlines.normals.is_some(),
-                );
+                self.draw_outline_batch(&mut pass, batch, outlines.normals.is_some());
             }
             self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
@@ -6455,7 +7075,7 @@ impl SceneRenderer {
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_mesh_batch(&mut pass, batch, &skin_bindings, true, None);
+                self.draw_mesh_batch(&mut pass, batch, true, None);
             }
         }
         {
@@ -6499,13 +7119,14 @@ impl SceneRenderer {
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_mesh_batch(&mut pass, batch, &skin_bindings, false, None);
+                self.draw_mesh_batch(&mut pass, batch, false, None);
             }
             self.draw_cutout_color(
                 &mut pass,
                 &cutout_batches,
-                &cutout_materials,
-                &sprite_materials,
+                cutout_materials,
+                sprite_materials,
+                sprite_material_slots,
                 soft_group,
             );
         }
@@ -6573,20 +7194,23 @@ impl SceneRenderer {
                 });
                 self.set_world_viewport(&mut pass, target.size);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                for (draw, &material_index) in transparent_draws.iter().zip(&transparent_materials)
+                for (draw, &material_index) in
+                    transparent_draws.iter().zip(transparent_materials.iter())
                 {
                     if !draw.additive() {
-                        let material = match (draw, material_index) {
-                            (TransparentDraw::Mesh(index), _) => &batches[*index].material,
-                            (_, Some(idx)) => &sprite_materials[idx],
+                        let (material, material_slot) = match (draw, material_index) {
+                            (TransparentDraw::Mesh(index), _) => {
+                                (&batches[*index].material, batches[*index].material_slot)
+                            }
+                            (_, Some(idx)) => (&sprite_materials[idx], sprite_material_slots[idx]),
                             (_, None) => unreachable!(),
                         };
                         self.draw_transparent(
                             &mut pass,
                             draw,
-                            &batches,
-                            &skin_bindings,
+                            batches,
                             material,
+                            material_slot,
                             soft_group,
                             Some(phase),
                         );
@@ -6630,29 +7254,41 @@ impl SceneRenderer {
             });
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            for (draw, &material_index) in transparent_draws.iter().zip(&transparent_materials) {
+            for (draw, &material_index) in
+                transparent_draws.iter().zip(transparent_materials.iter())
+            {
                 if !weighted || draw.additive() {
-                    let material = match (draw, material_index) {
-                        (TransparentDraw::Mesh(index), _) => &batches[*index].material,
-                        (_, Some(idx)) => &sprite_materials[idx],
+                    let (material, material_slot) = match (draw, material_index) {
+                        (TransparentDraw::Mesh(index), _) => {
+                            (&batches[*index].material, batches[*index].material_slot)
+                        }
+                        (_, Some(idx)) => (&sprite_materials[idx], sprite_material_slots[idx]),
                         (_, None) => unreachable!(),
                     };
                     self.draw_transparent(
                         &mut pass,
                         draw,
-                        &batches,
-                        &skin_bindings,
+                        batches,
                         material,
+                        material_slot,
                         soft_group,
                         None,
                     );
                 }
             }
-            for (draw, &material_index) in xy_draws.into_iter().zip(&xy_materials) {
+            for (draw, &material_index) in xy_draws.into_iter().zip(xy_materials.iter()) {
                 let material = &sprite_materials[material_index];
+                let material_slot = sprite_material_slots[material_index];
                 let trails::XyDraw::Quads(batch) = draw else {
                     if let trails::XyDraw::Trail(batch) = draw {
-                        self.draw_trail_batch(&mut pass, &batch, material, soft_group, None);
+                        self.draw_trail_batch(
+                            &mut pass,
+                            &batch,
+                            material,
+                            material_slot,
+                            soft_group,
+                            None,
+                        );
                     }
                     continue;
                 };
@@ -6663,10 +7299,10 @@ impl SceneRenderer {
                 });
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, self.quad_texture(&batch), &[]);
-                pass.set_bind_group(2, &self.materials[material].group, &[]);
-                if let Some(id) = &material.program {
+                pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+                if let Some(id) = material.program {
                     let programs = self.programs.borrow();
-                    let program = programs.programs[id].surface();
+                    let program = programs.programs.by_id(id).surface();
                     let color = if self.active_hdr {
                         program.hdr.as_ref().unwrap_or(&program.ldr)
                     } else {
@@ -6698,8 +7334,14 @@ impl SceneRenderer {
                 bytemuck::cast_slice(&[self.presentation_time, 0., 0., 0.]),
             );
             let programs = self.programs.borrow();
-            for (index, material) in post_materials.iter().enumerate() {
-                let program = programs.programs[material.program.as_ref().unwrap()]
+            for (index, (material, &material_slot)) in post_materials
+                .iter()
+                .zip(post_material_slots.iter())
+                .enumerate()
+            {
+                let program = programs
+                    .programs
+                    .by_id(material.program.unwrap())
                     .post
                     .as_ref()
                     .expect("post domain was admitted");
@@ -6711,7 +7353,7 @@ impl SceneRenderer {
                 effects.encode(
                     &mut encoder,
                     pipeline,
-                    &self.materials[material].group,
+                    &self.materials.binding(material_slot).group,
                     index,
                     post_materials.len(),
                 );
@@ -6767,8 +7409,8 @@ impl SceneRenderer {
         self.queue.submit([encoder.finish()]);
         Ok(())
     }
-    fn editor_lines(&self, entities: &[RenderEntity]) -> (Vec<LineVertex>, u32) {
-        let mut lines = Vec::new();
+    fn fill_editor_lines(&self, entities: &[RenderEntity], lines: &mut Vec<LineVertex>) -> u32 {
+        lines.clear();
         if self.grid {
             let height = if self.camera.perspective {
                 self.camera.distance
@@ -6803,7 +7445,7 @@ impl SceneRenderer {
                     [0.075, 0.10, 0.14]
                 };
                 line(
-                    &mut lines,
+                    lines,
                     Vec3::new(x, -0.002, center.z - extent),
                     Vec3::new(x, -0.002, center.z + extent),
                     if x.abs() < unit * 0.01 {
@@ -6813,7 +7455,7 @@ impl SceneRenderer {
                     },
                 );
                 line(
-                    &mut lines,
+                    lines,
                     Vec3::new(center.x - extent, -0.002, z),
                     Vec3::new(center.x + extent, -0.002, z),
                     if z.abs() < unit * 0.01 {
@@ -6825,7 +7467,7 @@ impl SceneRenderer {
             }
         }
         if self.camera.flat_2d {
-            for vertex in &mut lines {
+            for vertex in lines.iter_mut() {
                 vertex.position = [vertex.position[0], vertex.position[2], -0.002];
             }
         }
@@ -6847,7 +7489,7 @@ impl SceneRenderer {
                     (5, 7),
                     (6, 7),
                 ] {
-                    line(&mut lines, points[a], points[b], [1., 0.59, 0.12]);
+                    line(lines, points[a], points[b], [1., 0.59, 0.12]);
                 }
             }
             if self.gizmos {
@@ -6859,15 +7501,15 @@ impl SceneRenderer {
                     (Vec3::Z, [0.2, 0.5, 1.], Vec3::Y),
                 ] {
                     let tip = origin + axis * size;
-                    line(&mut lines, origin, tip, color);
+                    line(lines, origin, tip, color);
                     line(
-                        &mut lines,
+                        lines,
                         tip,
                         tip - axis * size * 0.18 + side * size * 0.07,
                         color,
                     );
                     line(
-                        &mut lines,
+                        lines,
                         tip,
                         tip - axis * size * 0.18 - side * size * 0.07,
                         color,
@@ -6875,7 +7517,7 @@ impl SceneRenderer {
                 }
             }
         }
-        (lines, grid_count)
+        grid_count
     }
 }
 
@@ -7026,18 +7668,19 @@ fn mesh(
         has_uv: true,
     }
 }
-/// Each draw owns a distinct immutable palette until both command passes finish. Rewriting
-/// one shared buffer while encoding would make every draw see the final actor's palette.
+/// Each draw owns a distinct palette until all passes of the current view finish.
+/// Pooled buffers use `COPY_DST` so subsequent views update them via `queue.write_buffer`.
 fn skin_binding(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     palette: &skin::Palette,
 ) -> SkinBinding {
-    let matrices: Vec<_> = palette.iter().map(Mat4::to_cols_array_2d).collect();
+    let matrices: [[[f32; 4]; 4]; engine_assets::MAX_JOINTS] =
+        std::array::from_fn(|i| palette[i].to_cols_array_2d());
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable actor skin palette"),
+        label: Some("Reusable actor skin palette"),
         contents: bytemuck::cast_slice(&matrices),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Actor skin binding"),
@@ -7047,10 +7690,7 @@ fn skin_binding(
             resource: buffer.as_entire_binding(),
         }],
     });
-    SkinBinding {
-        _buffer: buffer,
-        group,
-    }
+    SkinBinding { buffer, group }
 }
 fn geometry_pipeline(
     device: &wgpu::Device,

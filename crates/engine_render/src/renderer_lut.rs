@@ -12,12 +12,12 @@
 //! `bayer(x mod 4, y mod 4)` is below `round(blend · 16)`; `mix` interpolates.
 //! The functions below are the CPU reference the shader is tested against.
 use super::TextureAsset;
+use super::interner::{AssetMap, TextureId};
 use super::post::{Accumulation, fullscreen_pipeline};
 use engine_model::{
     LUT_DITHER_STEPS, LutBlendMode, LutFilter, LutSettings, PostProcessSettings, ToneMapping,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 /// Bind groups kept for the most recent texture pairs; a dormant night strip keeps its
 /// pair across frames, and replaced textures fall out of the list.
@@ -200,7 +200,7 @@ impl Pipeline {
 /// ordinary texture assets, so this is the dimension check of their admission. Returns
 /// the views of LUT A and LUT B (A again when there is no B).
 pub(super) fn strips<'a>(
-    textures: &'a BTreeMap<String, TextureAsset>,
+    textures: &'a AssetMap<TextureId, TextureAsset>,
     lut: &LutSettings,
 ) -> Result<[&'a wgpu::TextureView; 2], String> {
     let [width, height] = LutSettings::strip_dimensions(lut.size);

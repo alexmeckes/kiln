@@ -3,6 +3,7 @@
 use super::{camera::Camera, sprites};
 use engine_features::{ParticleBlend, ParticleDimension, ParticleRenderInstance};
 use glam::{Mat4, Vec3, Vec4};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ParticleQuad<'a> {
@@ -86,6 +87,9 @@ pub(super) fn frame<'a>(
     hidden_emitters: &BTreeSet<&str>,
     surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
+    let hidden: Vec<&str> = hidden_emitters.iter().copied().collect();
+    let surface_list: Vec<(&str, &'a engine_model::SurfaceDefinition)> =
+        surfaces.iter().map(|(&k, &v)| (k, v)).collect();
     let mut result = Frame {
         xy: Vec::new(),
         billboards: Vec::new(),
@@ -96,8 +100,8 @@ pub(super) fn frame<'a>(
         particles,
         camera,
         aspect,
-        hidden_emitters,
-        surfaces,
+        &hidden,
+        &surface_list,
         &mut result,
     )?;
     Ok(result)
@@ -107,8 +111,8 @@ pub(super) fn fill_frame<'a>(
     particles: &'a [ParticleRenderInstance],
     camera: &Camera,
     aspect: f32,
-    hidden_emitters: &BTreeSet<&str>,
-    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
     result: &mut Frame<'a>,
 ) -> Result<(), String> {
     #[cfg(feature = "allocation-tracing")]
@@ -137,11 +141,14 @@ pub(super) fn fill_frame<'a>(
         let (is_hidden, surface) = match cached_emitter {
             Some((prev, is_hidden, surface)) if prev == emitter => (is_hidden, surface),
             _ => {
-                let is_hidden = hidden_emitters.contains(emitter);
+                let is_hidden = hidden_emitters.binary_search(&emitter).is_ok();
                 let surface = if is_hidden {
                     None
                 } else {
-                    surfaces.get(emitter).copied()
+                    surfaces
+                        .binary_search_by_key(&emitter, |(id, _)| *id)
+                        .ok()
+                        .map(|index| surfaces[index].1)
                 };
                 cached_emitter = Some((emitter, is_hidden, surface));
                 (is_hidden, surface)
@@ -314,9 +321,18 @@ fn transparent_kind(item: TransparentItem) -> u8 {
 }
 
 /// Synthetic mesh presentation never enters the world, picking or checkpoints.
+#[cfg(test)]
 pub(super) fn meshes(
     particles: &[ParticleRenderInstance],
     hidden: &BTreeSet<&str>,
+) -> Result<Vec<engine_core::RenderEntity>, String> {
+    let hidden: Vec<&str> = hidden.iter().copied().collect();
+    meshes_sorted(particles, &hidden)
+}
+
+pub(super) fn meshes_sorted(
+    particles: &[ParticleRenderInstance],
+    hidden: &[&str],
 ) -> Result<Vec<engine_core::RenderEntity>, String> {
     if particles.iter().filter(|p| p.mesh.is_some()).count() > 256 {
         return Err("At most 256 mesh particles per frame".into());
@@ -325,7 +341,7 @@ pub(super) fn meshes(
         .iter()
         .filter(|p| {
             p.mesh.is_some()
-                && !hidden.contains(p.emitter.as_str())
+                && hidden.binary_search(&p.emitter.as_str()).is_err()
                 && p.size > 0.
                 && p.color[3] > 0.
         })

@@ -390,6 +390,14 @@ impl WasmSimulation {
         json_f64::to_string(&view).map_err(error)
     }
 
+    /// Slim player host state: identical tick, device scene, events and audio mix as
+    /// `game_host_state_json`, with `entities` trimmed to `{ id, translation }` entries
+    /// for entities carrying an active `engine.audio_source@1` component.
+    pub fn player_host_state_json(&self) -> Result<String, JsValue> {
+        let view = game_host::observe_player(self.simulation().engine());
+        json_f64::to_string(&view).map_err(error)
+    }
+
     /// Stable-ID routes and physics receipts only. No stepping, pathfinding,
     /// cache population or scene/checkpoint serialization is performed here.
     pub fn navigation_state_json(&self) -> Result<String, JsValue> {

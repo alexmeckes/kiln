@@ -1,5 +1,6 @@
 //! Candidate programs compile against real mesh, shadow and sprite interfaces.
 //! Only the owned promise commits them; a failed candidate leaves prior handles live.
+use super::interner::{AssetMap, ProgramId};
 use super::{geometry_pipeline, geometry_pipeline_kind, program_shader, sprites_gpu};
 use engine_assets::{CompiledMaterialProgram, MaterialProgram};
 use std::collections::BTreeMap;
@@ -48,7 +49,7 @@ pub(super) struct Pending {
 }
 #[derive(Default)]
 pub(super) struct Cache {
-    pub programs: BTreeMap<String, Program>,
+    pub programs: AssetMap<ProgramId, Program>,
     pub tickets: BTreeMap<u64, Pending>,
     pub generation: u64,
     pub epoch: u64,

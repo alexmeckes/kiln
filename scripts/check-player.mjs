@@ -721,6 +721,8 @@ console.log('Player retains runtime, exact save and input tick history across GP
   let fastMissingCalls = 0;
   let controlsJsonCalls = 0;
   let fastPausedCalls = 0;
+  let fullHostJsonCalls = 0;
+  let slimHostJsonCalls = 0;
   const savedMissingAssets = replacement.missing_assets;
   const savedMissingTextures = replacement.missing_textures;
   replacement.missing_assets = () => {
@@ -737,6 +739,7 @@ console.log('Player retains runtime, exact save and input tick history across GP
   };
   const sim = vm.runInContext('simulation', context);
   const savedPlayerControls = sim.player_controls_json;
+  const savedGameHostState = sim.game_host_state_json;
   sim.controls = { pause_action: 'pause', paused: false };
   sim.player_controls_json = () => {
     controlsJsonCalls++;
@@ -746,6 +749,19 @@ console.log('Player retains runtime, exact save and input tick history across GP
     fastPausedCalls++;
     return Boolean(sim.controls?.paused);
   };
+  sim.game_host_state_json = () => {
+    fullHostJsonCalls++;
+    return savedGameHostState.call(sim);
+  };
+  sim.player_host_state_json = () => {
+    slimHostJsonCalls++;
+    return JSON.stringify({
+      tick: sim.tick ?? 1,
+      scene: { id: 'test', entities: {} },
+      entities: [],
+      events: [],
+    });
+  };
   vm.runInContext(
     'host.sampleGamepads = undefined; running = true; loadingAssets = false; operationBusy = false; previous = 2000; draw(2005);',
     context,
@@ -754,13 +770,29 @@ console.log('Player retains runtime, exact save and input tick history across GP
   assert.equal(missingJsonCalls, 0, 'Fast path skips JSON missing_* calls');
   assert(fastPausedCalls > 0, 'Fast path queries simulation.is_player_paused');
   assert.equal(controlsJsonCalls, 0, 'Fast path skips player_controls_json on steady-state draw');
+  assert.equal(slimHostJsonCalls, 1, 'Fast path queries simulation.player_host_state_json once');
+  assert.equal(
+    fullHostJsonCalls,
+    0,
+    'Fast path skips full game_host_state_json on steady-state draw',
+  );
   sim.controls.paused = true;
   assert.equal(vm.runInContext('playing()', context), false, 'Fast path reflects paused state');
   assert.equal(controlsJsonCalls, 0, 'playing() uses is_player_paused without JSON parsing');
+  delete sim.player_host_state_json;
+  vm.runInContext('running = true; previous = 2005; draw(2010);', context);
+  assert.equal(
+    fullHostJsonCalls,
+    1,
+    'Fallback queries game_host_state_json when player_host_state_json is absent',
+  );
   delete replacement.has_missing_resources;
   replacement.missing_assets = savedMissingAssets;
   replacement.missing_textures = savedMissingTextures;
   delete sim.is_player_paused;
   sim.player_controls_json = savedPlayerControls;
-  console.log('Player steady-state fast paths skip per-frame missing_* and player_controls JSON');
+  sim.game_host_state_json = savedGameHostState;
+  console.log(
+    'Player steady-state fast paths skip per-frame missing_*, player_controls and full game_host JSON',
+  );
 }

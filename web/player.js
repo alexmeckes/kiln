@@ -172,7 +172,11 @@ function fail(error) {
 }
 
 function updateHost() {
-  snapshot = JSON.parse(simulation.game_host_state_json());
+  snapshot = JSON.parse(
+    simulation.player_host_state_json
+      ? simulation.player_host_state_json()
+      : simulation.game_host_state_json(),
+  );
   tick = snapshot.tick;
   host.update(snapshot, {
     simulation,
@@ -339,7 +343,11 @@ async function prepareSimulation(json = null, preparationHash = null) {
       loadRenderAssets(renderer, candidate, undefined, token),
     );
     if (!token.isCurrent()) throw new DOMException('Superseded load', 'AbortError');
-    const restored = JSON.parse(candidate.game_host_state_json());
+    const restored = JSON.parse(
+      candidate.player_host_state_json
+        ? candidate.player_host_state_json()
+        : candidate.game_host_state_json(),
+    );
     return { candidate, restored };
   } catch (error) {
     candidate?.free();
@@ -428,7 +436,11 @@ function preparePendingTransition() {
     recoverRenderer: (error, retained, token) =>
       rendererRecovery.lost(renderer) ? recoverPlayerRenderer(retained, token) : null,
     onActivated: () => {
-      snapshot = JSON.parse(owner.game_host_state_json());
+      snapshot = JSON.parse(
+        owner.player_host_state_json
+          ? owner.player_host_state_json()
+          : owner.game_host_state_json(),
+      );
       host.configure(snapshot.scene, snapshot);
       if (errorPanel) errorPanel.hidden = true;
       saveMessage('Scene transition complete.');
@@ -764,7 +776,11 @@ function draw(now) {
     persistence?.tick(activeMs);
     preparePendingTransition();
     const queryStart = performance.now();
-    snapshot = JSON.parse(simulation.game_host_state_json());
+    snapshot = JSON.parse(
+      simulation.player_host_state_json
+        ? simulation.player_host_state_json()
+        : simulation.game_host_state_json(),
+    );
     frame.host_query_ms = performance.now() - queryStart;
     tick = snapshot.tick;
     frame.tick = tick;

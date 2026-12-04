@@ -16,9 +16,9 @@ impl SceneRenderer {
                 continue;
             };
             source.validate().map_err(error)?;
-            let asset = self
+            let (mesh_id, asset) = self
                 .assets
-                .get(&source.mesh)
+                .get_with_id(&source.mesh)
                 .ok_or_else(|| error("Burst mesh is not admitted"))?;
             if !asset.skins.is_empty() || asset.parts.iter().any(|p| !p.morph_targets.is_empty()) {
                 return Err(error(
@@ -61,7 +61,7 @@ impl SceneRenderer {
             if e.active && self.geometry_visible(e) {
                 for (index, part) in parts {
                     let (features, material, color, roughness, metallic) =
-                        self.instance_part_material(e, &source.mesh, part)?;
+                        self.instance_part_material(e, mesh_id, part)?;
                     self.count_toon_row_clamp(e, part.material_name.as_deref());
                     if features.blended() {
                         return Err(error(
@@ -99,8 +99,9 @@ impl SceneRenderer {
                         casts_shadow: true,
                         skin: None,
                         material,
+                        material_slot: 0,
                         blended: false,
-                        geometry: Geometry::Asset(source.mesh.clone(), index),
+                        geometry: Geometry::Asset(mesh_id, index),
                         start,
                         end: instances.len() as u32,
                     });

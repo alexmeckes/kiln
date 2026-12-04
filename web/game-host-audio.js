@@ -492,7 +492,11 @@ export class AudioDevice {
     } else listener.setOrientation?.(...forward, ...up);
   }
   updateLegacySources(snapshot, alive) {
-    const poses = new Map(snapshot.entities.map((entity) => [entity.id, entity]));
+    let poses = null;
+    const poseFor = (id) => {
+      if (!poses) poses = new Map((snapshot.entities || []).map((entity) => [entity.id, entity]));
+      return poses.get(id)?.translation || [0, 0, 0];
+    };
     for (const [id, entity] of Object.entries(snapshot.scene.entities)) {
       const source = entity.components['engine.audio_source@1'],
         transport = entity.components['engine.audio_state@1'];
@@ -518,7 +522,7 @@ export class AudioDevice {
           spatial: source.spatial
             ? { rolloff: 'inverse', min_distance: 1, max_distance: 10000 }
             : null,
-          position: poses.get(id)?.translation || [0, 0, 0],
+          position: poseFor(id),
         };
         this.updateStreamVoice(id, intent, token, this.audioContext.currentTime, true);
         continue;
@@ -556,12 +560,7 @@ export class AudioDevice {
         audio.start(0, source.looped ? offset % buffer.duration : offset);
       }
       voice.gain.gain.setValueAtTime(source.gain, this.audioContext.currentTime);
-      if (voice.panner)
-        setAudioPosition(
-          voice.panner,
-          poses.get(id)?.translation || [0, 0, 0],
-          this.audioContext.currentTime,
-        );
+      if (voice.panner) setAudioPosition(voice.panner, poseFor(id), this.audioContext.currentTime);
     }
   }
   streamPosition(stream, seconds) {

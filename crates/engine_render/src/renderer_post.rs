@@ -13,6 +13,7 @@ use super::{compose, outline, tone};
 use engine_model::{HdrMode, RenderPipeline, ToneMapping, TransparencyMode};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 pub(super) const MAX_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -119,6 +120,55 @@ impl AllocationKey {
                 .map(|view| (view.id.clone(), view.size))
                 .collect(),
         }
+    }
+    /// Zero-allocation equivalence check against a live configuration and outline requirements.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matches(
+        &self,
+        config: &RenderPipeline,
+        surface: [u32; 2],
+        hdr: bool,
+        shadow_map_size: u32,
+        outline_targets: bool,
+        outline_normals: bool,
+    ) -> bool {
+        let pixel = config.pixel.as_ref().map(FitInputs::from);
+        let res = resolved(config, surface);
+        let internal = pixel.map_or(res.internal, |p| p.target_size(surface));
+        let target = pixel.map_or(res.target, |p| p.target_size(surface));
+        let accumulation = if hdr {
+            Accumulation::Rgba16Float
+        } else if config.pixel.is_some() && config.post.tone_mapping == ToneMapping::None {
+            Accumulation::Rgba8UnormSrgb
+        } else {
+            Accumulation::Rgba8Unorm
+        };
+        let resolution_size = config.resolution.as_ref().and_then(|r| r.size);
+        let resolution_scale_bits = config
+            .resolution
+            .as_ref()
+            .map_or(1f64, |r| r.scale)
+            .to_bits();
+        self.surface == surface
+            && self.internal == internal
+            && self.target == target
+            && self.overscan == res.overscan
+            && self.resolution_size == resolution_size
+            && self.resolution_scale_bits == resolution_scale_bits
+            && self.pixel == pixel
+            && self.hdr == hdr
+            && self.accumulation == accumulation
+            && self.transparency == config.transparency
+            && self.outline_targets == outline_targets
+            && self.outline_normals == outline_normals
+            && self.custom_effects == !config.post.effects.is_empty()
+            && self.shadow_map_size == shadow_map_size
+            && self.views.len() == config.views.len()
+            && self
+                .views
+                .iter()
+                .zip(&config.views)
+                .all(|((id, size), view)| id == &view.id && *size == view.size)
     }
     /// The same allocation after the surface changed size.
     pub fn resized(&self, surface: [u32; 2]) -> Self {
@@ -228,7 +278,7 @@ pub(super) struct Cache {
     /// The host-selected configuration, used while no scene entity authors one.
     pub manual: RenderPipeline,
     pub manual_key: AllocationKey,
-    pub prepared: Vec<Prepared>,
+    pub prepared: Vec<Rc<Prepared>>,
     pub active_key: AllocationKey,
     /// The configuration of the last completed draw, read by capabilities.
     pub active_config: RenderPipeline,
@@ -250,7 +300,7 @@ impl Cache {
             (value.key == self.active_key || value.key == self.manual_key)
                 && value.key != candidate.key
         });
-        self.prepared.push(candidate);
+        self.prepared.push(Rc::new(candidate));
     }
     pub fn note_allocation(&mut self, bytes: u64) {
         self.allocations += 1;

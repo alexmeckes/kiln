@@ -546,6 +546,13 @@ impl SceneRenderer {
         &mut self,
         entities: &[RenderEntity],
     ) -> Result<(), RenderError> {
+        if !entities.iter().any(|e| e.gpu_particle_emitter.is_some()) {
+            if self.gpu_particles_population != "{}" {
+                self.gpu_particles_population.clear();
+                self.gpu_particles_population.push_str("{}");
+            }
+            return Ok(());
+        }
         validate(entities, self.gpu_particles_supported).map_err(error)?;
         if !self.gpu_particles_ready(entities) {
             return Err(error(
@@ -556,7 +563,11 @@ impl SceneRenderer {
         Ok(())
     }
     pub(super) fn finish_gpu_particles(&mut self) {
-        self.gpu_particles.borrow_mut().active_key = self.gpu_particles_population.clone();
+        let mut state = self.gpu_particles.borrow_mut();
+        if state.active_key != self.gpu_particles_population {
+            state.active_key.clear();
+            state.active_key.push_str(&self.gpu_particles_population);
+        }
     }
     pub(super) fn compute_gpu_particles(
         &mut self,
@@ -765,7 +776,7 @@ impl SceneRenderer {
             });
             pass.set_bind_group(0, &owner.render_group, &[]);
             let texture = source.texture.as_ref().map_or(&self.white_sprite, |t| {
-                &self.textures[&t.asset].sprite_nearest
+                &self.textures.get(&t.asset).unwrap().sprite_nearest
             });
             pass.set_bind_group(1, texture, &[]);
             pass.set_bind_group(2, soft, &[]);

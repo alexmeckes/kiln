@@ -180,6 +180,7 @@ impl SceneRenderer {
         batches: &[sprites::QuadBatch<'_>],
         materials: &[usize],
         material_table: &[MaterialKey],
+        material_slots: &[usize],
         soft_group: &wgpu::BindGroup,
     ) {
         if batches.is_empty() {
@@ -191,9 +192,9 @@ impl SceneRenderer {
         for (batch, &material_index) in batches.iter().zip(materials) {
             let material = &material_table[material_index];
             pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
-            if let Some(id) = &material.program {
+            if let Some(id) = material.program {
                 let programs = self.programs.borrow();
-                let program = programs.programs[id].surface();
+                let program = programs.programs.by_id(id).surface();
                 let color = if self.active_hdr {
                     program.hdr.as_ref().unwrap_or(&program.ldr)
                 } else {
@@ -202,7 +203,11 @@ impl SceneRenderer {
                 pass.set_pipeline(&color.sprite_cutout);
             }
             pass.set_bind_group(1, self.quad_texture(batch), &[]);
-            pass.set_bind_group(2, &self.materials[material].group, &[]);
+            pass.set_bind_group(
+                2,
+                &self.materials.binding(material_slots[material_index]).group,
+                &[],
+            );
             pass.draw(0..6, batch.start..batch.end);
         }
     }

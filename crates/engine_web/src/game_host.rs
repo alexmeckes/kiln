@@ -20,6 +20,27 @@ pub(crate) struct GameHostState<'a> {
     audio_mix_error: Option<String>,
 }
 
+#[derive(Serialize)]
+struct AudioSourcePose<'a> {
+    id: &'a str,
+    translation: [f32; 3],
+}
+
+/// Slim player host projection: preserves tick, device scene, events and audio mix,
+/// while omitting non-audio render entities so 60 FPS polling never serializes
+/// tilemaps, terrain grids, bone palettes or materials.
+#[derive(Serialize)]
+pub(crate) struct PlayerHostState<'a> {
+    tick: u64,
+    scene: GameHostScene<'a>,
+    entities: Vec<AudioSourcePose<'a>>,
+    events: &'a [GameEvent],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mix: Option<AudioMixFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mix_error: Option<String>,
+}
+
 /// This is a projection for GameHost, not an authored Scene or save format.
 #[derive(Serialize)]
 struct GameHostScene<'a> {
@@ -77,9 +98,17 @@ impl DeviceComponents<'_> {
     }
 }
 
-pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
+fn observe_device(
+    engine: &Engine,
+) -> (
+    GameHostScene<'_>,
+    Option<AudioMixFrame>,
+    Option<String>,
+    bool,
+) {
     let world = engine.world();
     let mut entities = BTreeMap::new();
+    let mut has_audio_source = false;
     for id in world.ids() {
         let components = DeviceComponents {
             ui_grid: world.get::<engine_features::UiGrid>(&id),
@@ -98,6 +127,9 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
                 .then(|| world.get::<AudioState>(&id))
                 .flatten(),
         };
+        if components.audio_source.is_some() {
+            has_audio_source = true;
+        }
         if !components.is_empty() {
             entities.insert(id, GameHostEntity { components });
         }
@@ -108,15 +140,55 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
         Ok(frame) => (frame, None),
         Err(error) => (None, Some(error)),
     };
+    (
+        GameHostScene { entities },
+        audio_mix,
+        audio_mix_error,
+        has_audio_source,
+    )
+}
+
+pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
+    let (scene, audio_mix, audio_mix_error, _) = observe_device(engine);
     GameHostState {
         audio_mix,
         audio_mix_error,
         tick: engine.tick(),
-        scene: GameHostScene { entities },
+        scene,
         // This observation is serialized before the immutable engine borrow ends.
         // Preserve every presentation field without cloning skin palettes first.
         entities: engine.presentation_ref(),
-        events: world.events(),
+        events: engine.world().events(),
+    }
+}
+
+pub(crate) fn observe_player(engine: &Engine) -> PlayerHostState<'_> {
+    let (scene, audio_mix, audio_mix_error, has_audio_source) = observe_device(engine);
+    let entities = if has_audio_source {
+        engine
+            .presentation_ref()
+            .iter()
+            .filter(|entity| {
+                scene
+                    .entities
+                    .get(entity.id.as_str())
+                    .is_some_and(|entry| entry.components.audio_source.is_some())
+            })
+            .map(|entity| AudioSourcePose {
+                id: entity.id.as_str(),
+                translation: entity.translation,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    PlayerHostState {
+        audio_mix,
+        audio_mix_error,
+        tick: engine.tick(),
+        scene,
+        entities,
+        events: engine.world().events(),
     }
 }
 
@@ -329,5 +401,137 @@ mod tests {
         let view = serde_json::to_value(observe(&engine)).unwrap();
         assert!(view.get("audio_mix").is_none());
         assert!(view["audio_mix_error"].as_str().is_some());
+    }
+
+    #[test]
+    fn player_host_projection_omits_non_audio_entities_and_preserves_audio_poses() {
+        const AUDIO_ID: &str = "50000000-0000-4000-8000-000000000011";
+        const INACTIVE_AUDIO_ID: &str = "50000000-0000-4000-8000-000000000012";
+        const PROP_ID: &str = "50000000-0000-4000-8000-000000000013";
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesTypesPlugin).unwrap();
+        builder
+            .add_plugin(engine_core::activation::ActivationPlugin)
+            .unwrap();
+        let scene = Scene::from_json_with_registry(
+            &json!({
+                "schema_version": 1,
+                "id": "50000000-0000-4000-8000-000000000000",
+                "label": "Slim player host test",
+                "entities": {
+                    AUDIO_ID: {
+                        "label": "Active speaker",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": {"translation": [3.5, -1.25, 7.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                            "engine.presentation@1": {"role": "decoration", "active": true},
+                            "engine.shape@1": {"kind": "box", "color": [0.2, 0.4, 0.6]},
+                            AUDIO_SOURCE: {"asset": "a".repeat(64), "gain": 0.5, "spatial": true},
+                            AUDIO_STATE: {"playing": true, "position_ticks": 3, "generation": 1}
+                        }
+                    },
+                    INACTIVE_AUDIO_ID: {
+                        "label": "Inactive speaker",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": {"translation": [9.0, 2.0, -4.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                            "engine.presentation@1": {"role": "decoration", "active": true},
+                            AUDIO_SOURCE: {"asset": "b".repeat(64), "gain": 0.5, "spatial": true},
+                            AUDIO_STATE: {"playing": true, "position_ticks": 1, "generation": 1}
+                        }
+                    },
+                    PROP_ID: {
+                        "label": "Non-audio prop",
+                        "parent": null,
+                        "components": {
+                            "engine.transform3d@1": {"translation": [1.0, 2.0, 3.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                            "engine.presentation@1": {"role": "decoration", "active": true},
+                            "engine.shape@1": {"kind": "box", "color": [0.8, 0.3, 0.1]},
+                            UI: {"text": "HUD", "font_size": 14.0}
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            builder.model_registry(),
+        )
+        .unwrap();
+        let mut engine = builder.build(scene, 17).unwrap();
+        engine = engine
+            .edited_candidate(|world| world.set_entity_active(INACTIVE_AUDIO_ID, false))
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        let full: serde_json::Value =
+            serde_json::from_str(&crate::json_f64::to_string(&observe(&engine)).unwrap()).unwrap();
+        let slim: serde_json::Value =
+            serde_json::from_str(&crate::json_f64::to_string(&observe_player(&engine)).unwrap())
+                .unwrap();
+
+        assert_eq!(slim["tick"], full["tick"]);
+        assert_eq!(slim["scene"], full["scene"]);
+        assert_eq!(slim["events"], full["events"]);
+        assert_eq!(slim.get("audio_mix"), full.get("audio_mix"));
+        assert_eq!(slim.get("audio_mix_error"), full.get("audio_mix_error"));
+
+        assert!(
+            full["entities"].as_array().unwrap().len() >= 2,
+            "Full game_host_state_json retains all render entities"
+        );
+        let expected_translation = full["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entity| entity["id"] == AUDIO_ID)
+            .unwrap()["translation"]
+            .clone();
+        assert_eq!(
+            slim["entities"],
+            json!([{"id": AUDIO_ID, "translation": expected_translation}])
+        );
+    }
+
+    #[test]
+    fn player_host_projection_emits_empty_entities_when_no_audio_source_is_active() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        let mut scene = mixer_scene();
+        scene.entities.insert(
+            "50000000-0000-4000-8000-000000000002".into(),
+            EntityDef {
+                label: "Mesh prop".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!({"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}),
+                    ),
+                    (
+                        "engine.presentation@1".into(),
+                        json!({"role": "decoration", "active": true}),
+                    ),
+                    (
+                        "engine.shape@1".into(),
+                        json!({"kind": "box", "color": [0.2, 0.5, 0.8]}),
+                    ),
+                ]),
+            },
+        );
+        let mut engine = builder.build(scene, 17).unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        let full: serde_json::Value =
+            serde_json::from_str(&crate::json_f64::to_string(&observe(&engine)).unwrap()).unwrap();
+        let slim: serde_json::Value =
+            serde_json::from_str(&crate::json_f64::to_string(&observe_player(&engine)).unwrap())
+                .unwrap();
+
+        assert_eq!(slim["tick"], full["tick"]);
+        assert_eq!(slim["scene"], full["scene"]);
+        assert_eq!(slim["events"], full["events"]);
+        assert_eq!(slim["audio_mix"], full["audio_mix"]);
+        assert!(slim.get("audio_mix_error").is_none());
+        assert!(!full["entities"].as_array().unwrap().is_empty());
+        assert_eq!(slim["entities"], json!([]));
     }
 }

@@ -86,7 +86,7 @@ impl SceneRenderer {
     pub(super) fn instance_part_material(
         &self,
         e: &RenderEntity,
-        id: &str,
+        mesh_id: interner::MeshId,
         part: &Mesh,
     ) -> Result<PartMaterial, RenderError> {
         let result = if e.material_override {
@@ -102,7 +102,7 @@ impl SceneRenderer {
                 part.occlusion_texture,
             ]
             .map(|t| {
-                t.map(|i| TextureKey::Embedded(id.into(), i))
+                t.map(|i| TextureKey::Embedded(mesh_id, i))
                     .unwrap_or(TextureKey::White)
             });
             let parameters = part.features.parameters(textures[1] != TextureKey::White);
@@ -192,9 +192,9 @@ impl SceneRenderer {
             if end as usize > table.records.len() {
                 return Err(error("Visible instance range exceeds table count"));
             }
-            let asset = self
+            let (mesh_id, asset) = self
                 .assets
-                .get(&set.mesh)
+                .get_with_id(&set.mesh)
                 .ok_or_else(|| error("Instance set mesh is not admitted"))?;
             if !asset.skins.is_empty() || asset.parts.iter().any(|p| !p.morph_targets.is_empty()) {
                 return Err(error(
@@ -234,7 +234,7 @@ impl SceneRenderer {
                 let mut hi = Vec3::splat(f32::NEG_INFINITY);
                 for (index, part) in parts {
                     let (features, _material, color, roughness, metallic) =
-                        self.instance_part_material(e, &set.mesh, part)?;
+                        self.instance_part_material(e, mesh_id, part)?;
                     if features.blended() {
                         return Err(error(
                             "Instance sets require opaque or cutout mesh materials",
@@ -280,7 +280,7 @@ impl SceneRenderer {
                             });
                     cached.push(CachedPart {
                         buffer,
-                        geometry: Geometry::Asset(set.mesh.clone(), index),
+                        geometry: Geometry::Asset(mesh_id, index),
                     });
                 }
                 self.instance_set_uploads += 1;
@@ -327,7 +327,7 @@ impl SceneRenderer {
                     };
                     // Revalidate live references even on a transform-buffer cache hit.
                     let (_, material, _, _, _) =
-                        self.instance_part_material(e, &set.mesh, &asset.parts[*index])?;
+                        self.instance_part_material(e, mesh_id, &asset.parts[*index])?;
                     self.count_toon_row_clamp(e, asset.parts[*index].material_name.as_deref());
                     batches.push(Batch {
                         skin: None,
@@ -336,8 +336,9 @@ impl SceneRenderer {
                             e,
                             environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
                         )?,
+                        material_slot: 0,
                         blended: false,
-                        geometry: part.geometry.clone(),
+                        geometry: part.geometry,
                         start: set.visible[0],
                         end,
                         static_instances: Some(part.buffer.clone()),

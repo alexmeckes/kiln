@@ -169,6 +169,54 @@ impl Camera {
     pub fn json(&self) -> String {
         json!({"projection":if self.flat_2d {"2d"} else if self.perspective {"perspective"} else {"orthographic"},"target":self.target.to_array(),"yaw":self.yaw,"pitch":self.pitch,"distance":self.distance,"ortho_height":self.ortho_height,"fov_y":self.fov_y,"near":self.near,"far":self.far}).to_string()
     }
+    pub fn from_view_camera(source: &engine_model::RenderViewCamera) -> Result<Self, String> {
+        let (perspective, flat_2d) = match source.projection {
+            engine_model::ViewProjection::Perspective => (true, false),
+            engine_model::ViewProjection::Orthographic => (false, false),
+            engine_model::ViewProjection::Flat2d => (false, true),
+        };
+        let extent_limit: f32 = if flat_2d { 1.0e14 } else { 100_000. };
+        let target = Vec3::from_array(source.target);
+        if !target.is_finite() || target.abs().max_element() > extent_limit {
+            return Err("Vector components must be finite and bounded".into());
+        }
+        let mut candidate = Self {
+            target,
+            perspective,
+            flat_2d,
+            yaw: source.yaw,
+            pitch: source.pitch,
+            distance: source.distance,
+            ortho_height: source.ortho_height,
+            fov_y: source.fov_y,
+            near: source.near,
+            far: source.far,
+        };
+        if !candidate.yaw.is_finite()
+            || !candidate.pitch.is_finite()
+            || !candidate.distance.is_finite()
+            || !candidate.ortho_height.is_finite()
+            || !candidate.fov_y.is_finite()
+            || !candidate.near.is_finite()
+            || !candidate.far.is_finite()
+            || candidate.yaw.abs() > 100_000.0
+            || candidate.pitch.abs() > 1.54
+            || !(0.1..=1800.0).contains(&candidate.distance)
+            || !(0.1..=if flat_2d { extent_limit } else { 4000.0 })
+                .contains(&candidate.ortho_height)
+            || !(0.1..=2.5).contains(&candidate.fov_y)
+            || !(0.001..=10.0).contains(&candidate.near)
+            || candidate.far <= candidate.near
+            || candidate.far > 100_000.0
+        {
+            return Err("Camera values are outside supported ranges".into());
+        }
+        if candidate.flat_2d {
+            candidate.yaw = 0.;
+            candidate.pitch = 0.;
+        }
+        Ok(candidate)
+    }
     pub fn parse(json: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let number = |key: &str| {
