@@ -536,12 +536,17 @@ async function main() {
         row.request_sha256 = sha(bytes);
         retain(prefix + '-request', request);
         function command(command, args, name) {
-          const result = spawnSync(command, args, {
-            cwd: project,
-            encoding: 'utf8',
-            timeout,
-            maxBuffer: MAX_COMMAND_BYTES,
-          });
+          const isBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
+          const result = spawnSync(
+            isBatch ? process.env.ComSpec || 'cmd.exe' : command,
+            isBatch ? ['/d', '/c', command, ...args] : args,
+            {
+              cwd: project,
+              encoding: 'utf8',
+              timeout,
+              maxBuffer: MAX_COMMAND_BYTES,
+            },
+          );
           writeFileSync(join(output, name + '.json'), result.stdout ?? '');
           writeFileSync(join(output, name + '.stderr.log'), result.stderr ?? '');
           const failure = commandFailure(result, {

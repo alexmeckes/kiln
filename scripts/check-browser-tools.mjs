@@ -14,7 +14,7 @@ try {
   symlinkSync(
     fileURLToPath(new URL('../node_modules', import.meta.url)),
     join(external, 'node_modules'),
-    'dir',
+    process.platform === 'win32' ? 'junction' : 'dir',
   );
   assert.equal(typeof loadBrowserTools(external).chromium.launch, 'function');
   const wrong = join(root, 'wrong');

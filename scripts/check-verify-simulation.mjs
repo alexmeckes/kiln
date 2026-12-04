@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 const request = {
   ticks: 4,
   checkpoint_at: 2,
@@ -215,11 +216,17 @@ try {
     `export ${Simulation.toString()}\nexport {Simulation as WasmSimulation}; export function initSync() {}`,
   );
   writeFileSync(join(root, 'web/pkg/engine_web_bg.wasm'), 'fixture');
-  writeFileSync(
-    join(root, 'native'),
-    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
-    { mode: 0o755 },
-  );
+  const nativeName = process.platform === 'win32' ? 'native.cmd' : 'native';
+  const writeNative = (body) => {
+    if (process.platform === 'win32') {
+      const scriptPath = join(root, 'native.cjs');
+      writeFileSync(scriptPath, body);
+      writeFileSync(join(root, nativeName), `@"${process.execPath}" "${scriptPath}" %*\r\n`);
+    } else {
+      writeFileSync(join(root, nativeName), `#!/usr/bin/env node\n${body}`, { mode: 0o755 });
+    }
+  };
+  writeNative(`console.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`);
   writeFileSync(
     join(root, 'build.json'),
     JSON.stringify({
@@ -228,7 +235,7 @@ try {
         status: 'ready',
         stale: false,
         build_id: 'fixture',
-        native: 'native',
+        native: nativeName,
         web: 'web',
       },
     }),
@@ -238,7 +245,7 @@ try {
     spawnSync(
       process.execPath,
       [
-        new URL('./verify-simulation.mjs', import.meta.url).pathname,
+        fileURLToPath(new URL('./verify-simulation.mjs', import.meta.url)),
         '--project',
         root,
         '--output',
@@ -263,9 +270,8 @@ try {
     events.some((e) => e.index === 13 && e.total === 13 && e.stage === 'wasm_parity_and_saves'),
   );
   const wrongNative = { ...native, snapshot: { ...snapshot, resources: { n: 11 } } };
-  writeFileSync(
-    join(root, 'native'),
-    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: wrongNative })}));\n`,
+  writeNative(
+    `console.log(JSON.stringify(${JSON.stringify({ ok: true, result: wrongNative })}));\n`,
   );
   result = run('parity-failure');
   assert.notEqual(result.status, 0);
@@ -283,10 +289,7 @@ try {
     JSON.parse(readFileSync(join(root, 'parity-failure/case-000-native-wasm-final-expected.json'))),
     wrongNative.snapshot,
   );
-  writeFileSync(
-    join(root, 'native'),
-    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
-  );
+  writeNative(`console.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`);
   // A native child killed by a signal or past the verifier timeout is named, not `null !== 0`.
   const failOpts = { label: 'Native', name: 'case-001-native', timeout: 3600000, maxBuffer: 1000 };
   assert.equal(commandFailure({ status: 0 }, failOpts), null);
@@ -328,36 +331,32 @@ try {
     assert(failure.message.startsWith('Native command failed; inspect case-001-native.json'));
     assert(failure.message.includes(text), failure.message);
   }
-  writeFileSync(
-    join(root, 'native'),
-    '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");\n',
-  );
-  result = run('external-signal');
-  assert.notEqual(result.status, 0);
-  report = JSON.parse(readFileSync(join(root, 'external-signal/report.json')));
-  assert.match(
-    report.error,
-    /test-0\.json \(native\).*terminated by SIGTERM from outside the verifier/s,
-  );
-  assert.deepEqual(report.cases[0].native_exit, {
-    command: 'case-000-native',
-    cause: 'external_signal',
-    status: null,
-    signal: 'SIGTERM',
-    error: null,
-    stdout_bytes: 0,
-  });
-  assert.equal(report.cases.length, 1);
-  writeFileSync(join(root, 'native'), '#!/usr/bin/env node\nsetTimeout(() => {}, 10000);\n');
+  if (process.platform !== 'win32') {
+    writeNative('process.kill(process.pid, "SIGTERM");\n');
+    result = run('external-signal');
+    assert.notEqual(result.status, 0);
+    report = JSON.parse(readFileSync(join(root, 'external-signal/report.json')));
+    assert.match(
+      report.error,
+      /test-0\.json \(native\).*terminated by SIGTERM from outside the verifier/s,
+    );
+    assert.deepEqual(report.cases[0].native_exit, {
+      command: 'case-000-native',
+      cause: 'external_signal',
+      status: null,
+      signal: 'SIGTERM',
+      error: null,
+      stdout_bytes: 0,
+    });
+    assert.equal(report.cases.length, 1);
+  }
+  writeNative('setTimeout(() => {}, 1000);\n');
   result = run('verifier-timeout', ['--timeout-ms', '300']);
   assert.notEqual(result.status, 0);
   report = JSON.parse(readFileSync(join(root, 'verifier-timeout/report.json')));
   assert.equal(report.cases[0].native_exit.cause, 'verifier_timeout');
   assert.match(report.error, /exceeded the verifier's 300 ms timeout/);
-  writeFileSync(
-    join(root, 'native'),
-    `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`,
-  );
+  writeNative(`console.log(JSON.stringify(${JSON.stringify({ ok: true, result: native })}));\n`);
   // A changed final scenario is never silently accepted, even with a stale pin.
   writeFileSync(join(root, 'test-12.json'), '{}');
   result = run('conflict');
@@ -378,7 +377,7 @@ try {
   assert.match(report.error, /test-9.json \(source\)/);
   assert.equal(report.not_run.length, 3);
 } finally {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 }
 console.log(
   'Simulation verifier: successful replay, native failure, mismatched state, corrupt save, divergent continuation, exact mismatch evidence, and native signal and timeout classification passed.',

@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { SaveSlots } from '../web/game-host.js';
 import {
   readBounded,
+  pixelDeviceFacts,
   loadRenderAssets,
   RuntimeGeneration,
   WorldAssetPreloader,
@@ -57,6 +58,7 @@ let hostOptions;
 class FakeHost {
   constructor(_canvas, _layer, options) {
     hostOptions = options;
+    this.ui = {};
   }
   stopVoices() {
     counts.stopped++;
@@ -178,6 +180,7 @@ const context = vm.createContext({
   BrowserProfiler,
   FixedStepAccounting,
   observeFixedTick,
+  pixelDeviceFacts,
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
@@ -243,9 +246,11 @@ assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
   'claimController',
   'controllers',
   'inputPreferences',
+  'platform',
   'profile',
   'progress',
   'ready',
+  'recording',
   'releaseController',
   'rendererRecovery',
   'report',

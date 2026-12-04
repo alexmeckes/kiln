@@ -38,10 +38,23 @@ try {
     let stdout;
     let processFailed = false;
     try {
+      const enginePath = resolve(args.get('engine'));
+      const engineArgs = [
+        operation,
+        '--project',
+        resolve(args.get('project')),
+        '--request',
+        request,
+      ];
+      const isBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(enginePath);
       stdout = execFileSync(
-        resolve(args.get('engine')),
-        [operation, '--project', resolve(args.get('project')), '--request', request],
-        { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 },
+        isBatch ? process.env.ComSpec || 'cmd.exe' : enginePath,
+        isBatch ? ['/d', '/c', enginePath, ...engineArgs] : engineArgs,
+        {
+          encoding: 'utf8',
+          timeout,
+          maxBuffer: 16 * 1024 * 1024,
+        },
       );
     } catch (error) {
       processFailed = true;

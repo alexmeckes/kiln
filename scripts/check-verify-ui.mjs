@@ -7,10 +7,7 @@ import { join, resolve } from 'node:path';
 
 const root = await mkdtemp(join(tmpdir(), 'engine-ui-batch-'));
 try {
-  const engine = join(root, 'engine');
-  await writeFile(
-    engine,
-    `#!/usr/bin/env node
+  const engineScript = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const project = args[args.indexOf('--project') + 1];
@@ -32,9 +29,17 @@ if (args[0] === 'ui-layout-batch') {
   console.log(JSON.stringify({ok:true,result:{scope:'authored_ui_without_startup',results:body.queries.map(item => result(item.query))}}));
 } else console.log(JSON.stringify({ok:true,result:result(body)}));
 if (mode === 'process-failure') process.exit(1);
-`,
-    { mode: 0o755 },
-  );
+`;
+  let engine;
+  if (process.platform === 'win32') {
+    const scriptPath = join(root, 'engine.cjs');
+    engine = join(root, 'engine.cmd');
+    await writeFile(scriptPath, engineScript);
+    await writeFile(engine, `@"${process.execPath}" "${scriptPath}" %*\r\n`);
+  } else {
+    engine = join(root, 'engine');
+    await writeFile(engine, engineScript, { mode: 0o755 });
+  }
   const discovery = join(root, 'discovery.json');
   const policy = join(root, 'policy.json');
   await writeFile(
