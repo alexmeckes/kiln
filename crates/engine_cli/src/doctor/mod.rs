@@ -1,5 +1,6 @@
 //! Read-only aggregation of existing validators. Missing/stale custom builds
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
+mod deadlines;
 mod native;
 mod platform;
 mod prerequisites;

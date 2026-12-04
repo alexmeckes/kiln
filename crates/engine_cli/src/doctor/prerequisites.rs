@@ -167,6 +167,7 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             json!({"expected":"RUSTUP_HOME or HOME"}),
         );
     }
+    super::deadlines::check(root, request, report);
     report.passed_stage("prerequisites");
 }
 /// Lowest Android build-tools and platform the packager accepts (`targetSdkVersion` 35).

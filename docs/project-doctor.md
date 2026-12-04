@@ -43,8 +43,10 @@ durations with its validated frame count, and aggregate the native 128 MiB
 reserved-byte / 1,024-asset budget per scene. Shared references count once;
 dormant variants are included. No audio device or game startup is required.
 Prerequisite checks inspect host compatibility, executable presence, installed
-pinned Rust target directories, Android SDK paths and 12 GiB build headroom;
-they do not execute tools to verify versions or SDK usability.
+pinned Rust target directories, Android SDK paths, pinned mobile SDK/store deadlines
+(`hosts/sdk-deadlines.toml`: `sdk_deadline_approaching` warning within 90 days of an
+unsatisfied deadline affecting the target, `sdk_deadline_expired` error after it) and
+12 GiB build headroom; they do not execute tools to verify versions or SDK usability.
 
 Doctor inspects authored `.scene.json` documents, including inactive scenes, under
 the existing project discovery rules. It holds the observation guard, refuses

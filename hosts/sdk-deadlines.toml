@@ -1,0 +1,53 @@
+# Pinned SDK and store policy deadlines (docs/release-pipeline.md).
+# `engine doctor --target` warns `warn_days` before an unsatisfied deadline that
+# affects the project and fails after `effective_date`.
+format = "engine.sdk-deadlines@1"
+warn_days = 90
+
+[[deadlines]]
+id = "android_play_target_sdk_36"
+target = "android"
+subject = "android.target_sdk"
+minimum_version = "36"
+effective_date = "2026-08-31"
+source_url = "https://developer.android.com/google/play/requirements/target-sdk"
+summary = "Google Play requires targetSdkVersion 36 for new apps and updates"
+
+[[deadlines]]
+id = "android_play_target_sdk_37"
+target = "android"
+subject = "android.target_sdk"
+minimum_version = "37"
+effective_date = "2027-08-31"
+source_url = "https://developer.android.com/google/play/requirements/target-sdk"
+summary = "Google Play next annual targetSdkVersion step (API 37)"
+
+[[deadlines]]
+id = "android_play_billing_major_8"
+target = "android"
+subject = "android.gradle_dependency"
+coordinate = "com.android.billingclient:billing"
+coordinate_aliases = ["com.android.billingclient:billing-ktx"]
+minimum_version = "8.0.0"
+effective_date = "2026-08-31"
+source_url = "https://developer.android.com/google/play/billing/deprecation-faq"
+summary = "Google Play requires Play Billing Library 8 or later when billing is linked"
+
+[[deadlines]]
+id = "android_gma_legacy_sunset"
+target = "android"
+subject = "android.deprecated_gradle_dependency"
+coordinate = "com.google.android.gms:play-services-ads"
+minimum_version = "next-gen"
+effective_date = "2027-06-30"
+source_url = "https://developers.google.com/admob/android/next-gen"
+summary = "Legacy Google Mobile Ads Android SDK is deprecated; migrate to GMA Next-Gen"
+
+[[deadlines]]
+id = "ios_xcode_27_upload_floor"
+target = "ios"
+subject = "ios.xcode_floor"
+minimum_version = "27.0"
+effective_date = "2027-04-28"
+source_url = "https://developer.apple.com/news/upcoming-requirements/"
+summary = "App Store Connect upload floor for Xcode 27 / iOS 27 SDK (requires UIScene shell)"

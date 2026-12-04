@@ -206,7 +206,7 @@ Retries follow the engine's uncertain-outcome discipline: a retry reuses the sam
 
 ## SDK and store deadlines
 
-`hosts/sdk-deadlines.toml` lists each pinned SDK and store floor with its minimum version, effective date and source URL (for example Play Billing Library majors, the Play target-API step, the App Store upload Xcode floor, the Google Mobile Ads SDK sunset dates). `engine doctor --target` warns 90 days before a deadline that affects the project and fails after it. A recurring lookup keeps the file current; template bumps are scheduled before the deadline, not after.
+`hosts/sdk-deadlines.toml` (`engine.sdk-deadlines@1`) lists each pinned SDK and store floor with its minimum version, effective date and source URL (for example Play Billing Library majors, the Play target-API step, the App Store upload Xcode floor, the Google Mobile Ads SDK sunset dates). `engine doctor --target` embeds and evaluates this file offline in `crates/engine_cli/src/doctor/deadlines.rs`: it warns (`sdk_deadline_approaching`) within 90 days before an unsatisfied deadline that affects the project and fails (`sdk_deadline_expired`) after it. A recurring lookup keeps the file current; template bumps are scheduled before the deadline, not after.
 
 ## Build storage
 
