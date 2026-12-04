@@ -26,10 +26,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<BodyMassProperties2d>() {
-        world.get::<BodyMassProperties2d>(&id).unwrap().validate()?;
-        if !world.get::<crate::RigidBody2d>(&id).is_some_and(|body| {
-            let id = id.as_str();
+    for (id, settings) in world.iter::<BodyMassProperties2d>() {
+        settings.validate()?;
+        if !world.get::<crate::RigidBody2d>(id).is_some_and(|body| {
             body.kind == crate::BodyKind2d::Dynamic
                 && world.get::<crate::CharacterController2d>(id).is_none()
                 && world.get::<crate::TopDownController2d>(id).is_none()
@@ -93,13 +92,9 @@ pub fn body_mass_properties(
 }
 
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
-    let mut desired: BTreeMap<_, _> = world
-        .query::<BodyMassProperties2d>()
-        .into_iter()
-        .map(|id| {
-            let settings = world.get::<BodyMassProperties2d>(&id).cloned();
-            (id, settings)
-        })
+    let mut desired: BTreeMap<String, Option<BodyMassProperties2d>> = world
+        .iter::<BodyMassProperties2d>()
+        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
         .collect();
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
     // Removed components must also reconcile back to automatic properties.
@@ -144,6 +139,10 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             body.wake_up(true);
         }
         link.mass_properties = settings;
+        link.shape_proof.update_mass(
+            link.mass_properties.clone(),
+            state.world.colliders[link.collider].mass_properties(),
+        );
     }
     Ok(())
 }

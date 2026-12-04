@@ -16,10 +16,9 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    for id in w.query::<BodyMotionSettings2d>() {
-        w.get::<BodyMotionSettings2d>(&id).unwrap().validate()?;
-        if !w.get::<crate::RigidBody2d>(&id).is_some_and(|b| {
-            let id = id.as_str();
+    for (id, settings) in w.iter::<BodyMotionSettings2d>() {
+        settings.validate()?;
+        if !w.get::<crate::RigidBody2d>(id).is_some_and(|b| {
             b.kind == crate::BodyKind2d::Dynamic
                 && w.get::<crate::CharacterController2d>(id).is_none()
                 && w.get::<crate::TopDownController2d>(id).is_none()
@@ -78,13 +77,9 @@ pub(crate) fn validate_backend(
 pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
     // Only opted-in or formerly opted-in bodies need settings work. Do not
     // allocate a second full-body list for legacy scenes.
-    let mut desired: std::collections::BTreeMap<_, _> = w
-        .query::<BodyMotionSettings2d>()
-        .into_iter()
-        .map(|id| {
-            let settings = w.get::<BodyMotionSettings2d>(&id).cloned();
-            (id, settings)
-        })
+    let mut desired: std::collections::BTreeMap<String, Option<BodyMotionSettings2d>> = w
+        .iter::<BodyMotionSettings2d>()
+        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
         .collect();
     let state = w.resource_mut::<crate::state::PhysicsState>().unwrap();
     for (id, link) in &state.links {

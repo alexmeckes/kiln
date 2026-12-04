@@ -213,18 +213,26 @@ pub(crate) fn validate_geometry(
     Ok(())
 }
 
+pub(crate) fn validate_membership_flags(
+    has_controller: bool,
+    has_motor: bool,
+    has_other_authority: bool,
+) -> Result<(), String> {
+    if has_controller != has_motor {
+        return Err("Top-down controller and motor require each other".into());
+    }
+    if has_controller && has_other_authority {
+        return Err("Top-down movement cannot share an entity with platformer controllers/motors, character platforms or tile maps".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_membership(
     controller: &Option<TopDownController2d>,
     motor: &Option<TopDownMotor2d>,
     has_other_authority: bool,
 ) -> Result<(), String> {
-    if controller.is_some() != motor.is_some() {
-        return Err("Top-down controller and motor require each other".into());
-    }
-    if controller.is_some() && has_other_authority {
-        return Err("Top-down movement cannot share an entity with platformer controllers/motors, character platforms or tile maps".into());
-    }
-    Ok(())
+    validate_membership_flags(controller.is_some(), motor.is_some(), has_other_authority)
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {

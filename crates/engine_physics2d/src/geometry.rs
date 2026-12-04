@@ -231,7 +231,10 @@ pub(crate) fn planar_pose(position: [f32; 2], angle: f32) -> Pose {
     )
 }
 
-pub(crate) fn validate_shape(config: &Collider2d, transform: &Transform) -> Result<(), String> {
+pub(crate) fn validate_shape_header(
+    config: &Collider2d,
+    transform: &Transform,
+) -> Result<(), String> {
     validate_transform(transform)?;
     validate_collider_geometry(config)?;
     match config.shape {
@@ -245,6 +248,13 @@ pub(crate) fn validate_shape(config: &Collider2d, transform: &Transform) -> Resu
             "2D compound requires equal XY scale; child rotations must never introduce shear"
                 .into(),
         ),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_shape(config: &Collider2d, transform: &Transform) -> Result<(), String> {
+    validate_shape_header(config, transform)?;
+    match config.shape {
         ColliderShape2d::Polygon | ColliderShape2d::Compound => {
             shape(config, transform).map(|_| ())
         }

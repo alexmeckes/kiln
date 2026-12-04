@@ -311,21 +311,20 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    let ids = world.query::<PhysicsJoint2d>();
-    if ids.len() > MAX_PHYSICS_JOINTS2D {
+    if world.iter::<PhysicsJoint2d>().count() > MAX_PHYSICS_JOINTS2D {
         return Err(format!(
             "At most {MAX_PHYSICS_JOINTS2D} physics joints are supported"
         ));
     }
-    for id in world.query::<JointState2d>() {
-        if world.get::<PhysicsJoint2d>(&id).is_none() {
+    for (id, _) in world.iter::<JointState2d>() {
+        if world.get::<PhysicsJoint2d>(id).is_none() {
             return Err("2D joint state requires a joint component".into());
         }
     }
-    for id in ids {
+    for (id, joint) in world.iter::<PhysicsJoint2d>() {
         validate_endpoints(
-            &id,
-            world.get::<PhysicsJoint2d>(&id).unwrap(),
+            id,
+            joint,
             |body_id| {
                 world.get::<RigidBody2d>(body_id).map(|body| {
                     (
@@ -335,7 +334,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                     )
                 })
             },
-            world.get::<RigidBody2d>(&id).is_some(),
+            world.get::<RigidBody2d>(id).is_some(),
         )
         .map_err(|error| format!("Physics joint {id}: {error}"))?;
     }

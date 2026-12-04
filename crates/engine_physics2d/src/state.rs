@@ -1,9 +1,13 @@
 //! Complete Rapier state plus stable authored-to-backend correspondence.
-use crate::{BodyKind2d, Collider2d, Physics2dSettings, RigidBody2d, geometry, types::*};
+use crate::{
+    BodyKind2d, Collider2d, ColliderShape2d, Physics2dSettings, RigidBody2d, geometry, types::*,
+};
 use engine_core::{EngineWorld, Transform};
+use rapier2d::parry::shape::Segment;
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-lifecycle-activation-v9";
 type Pair = (String, String);
@@ -14,6 +18,89 @@ fn default_enabled() -> bool {
 fn is_enabled(value: &bool) -> bool {
     *value
 }
+
+struct ShapeProof {
+    shape: SharedShape,
+    expected_mass_properties: MassProperties,
+    collider_shape: ColliderShape2d,
+    scale_bits: [u32; 2],
+    has_tiles: bool,
+    vertices_len: usize,
+    parts_len: usize,
+    mass_bits: u32,
+    mass_properties: Option<crate::BodyMassProperties2d>,
+}
+
+/// Transient in-memory shape proof. Never serialized and cleared on Clone so
+/// deserialized or cloned checkpoints always execute full shape verification.
+#[derive(Default)]
+pub(crate) struct TransientShapeProof(Option<ShapeProof>);
+
+impl Clone for TransientShapeProof {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl TransientShapeProof {
+    pub(crate) fn new(
+        shape: SharedShape,
+        expected_mass_properties: MassProperties,
+        config: &RigidBody2d,
+        collider_config: &Collider2d,
+        world_template: &Transform,
+        has_tiles: bool,
+        mass_properties: Option<crate::BodyMassProperties2d>,
+    ) -> Self {
+        Self(Some(ShapeProof {
+            shape,
+            expected_mass_properties,
+            collider_shape: collider_config.shape,
+            scale_bits: [
+                world_template.scale[0].to_bits(),
+                world_template.scale[1].to_bits(),
+            ],
+            has_tiles,
+            vertices_len: collider_config.vertices.len(),
+            parts_len: collider_config.parts.len(),
+            mass_bits: config.mass.to_bits(),
+            mass_properties,
+        }))
+    }
+
+    pub(crate) fn update_mass(
+        &mut self,
+        mass_properties: Option<crate::BodyMassProperties2d>,
+        expected_mass_properties: MassProperties,
+    ) {
+        if let Some(proof) = &mut self.0 {
+            proof.mass_properties = mass_properties;
+            proof.expected_mass_properties = expected_mass_properties;
+        }
+    }
+
+    fn verify(&self, collider: &Collider, link: &BodyLink) -> Option<MassProperties> {
+        let proof = self.0.as_ref()?;
+        if Arc::ptr_eq(&proof.shape.0, &collider.shared_shape().0)
+            && proof.collider_shape == link.collider_config.shape
+            && proof.scale_bits
+                == [
+                    link.world_template.scale[0].to_bits(),
+                    link.world_template.scale[1].to_bits(),
+                ]
+            && proof.has_tiles == link.tiles.is_some()
+            && proof.vertices_len == link.collider_config.vertices.len()
+            && proof.parts_len == link.collider_config.parts.len()
+            && proof.mass_bits == link.config.mass.to_bits()
+            && proof.mass_properties == link.mass_properties
+        {
+            Some(proof.expected_mass_properties)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BodyLink {
@@ -37,6 +124,8 @@ pub(crate) struct BodyLink {
     pub platform: Option<crate::CharacterPlatform2d>,
     pub top_down: Option<crate::TopDownController2d>,
     pub top_down_motor: Option<crate::TopDownMotor2d>,
+    #[serde(skip)]
+    pub shape_proof: TransientShapeProof,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +213,94 @@ pub(crate) fn locked_axes(config: &RigidBody2d) -> LockedAxes {
         LockedAxes::empty()
     }
 }
+fn same_bits(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+fn segment_matches(a: &Segment, b: &Segment) -> bool {
+    same_bits(a.a.x, b.a.x)
+        && same_bits(a.a.y, b.a.y)
+        && same_bits(a.b.x, b.b.x)
+        && same_bits(a.b.y, b.b.y)
+}
+
+fn primitive_shape_matches(
+    actual: &dyn Shape,
+    config: &Collider2d,
+    transform: &Transform,
+) -> Option<bool> {
+    let [width, height, _] = transform.scale;
+    match config.shape {
+        ColliderShape2d::Box => {
+            let hx = width * 0.5;
+            let hy = height * 0.5;
+            Some(actual.as_cuboid().is_some_and(|cuboid| {
+                same_bits(cuboid.half_extents.x, hx) && same_bits(cuboid.half_extents.y, hy)
+            }))
+        }
+        ColliderShape2d::Circle => {
+            let radius = width * 0.5;
+            Some(
+                actual
+                    .as_ball()
+                    .is_some_and(|ball| same_bits(ball.radius, radius)),
+            )
+        }
+        ColliderShape2d::Capsule => {
+            let expected =
+                rapier2d::parry::shape::Capsule::new_y((height - width) * 0.5, width * 0.5);
+            Some(actual.as_capsule().is_some_and(|capsule| {
+                segment_matches(&capsule.segment, &expected.segment)
+                    && same_bits(capsule.radius, expected.radius)
+            }))
+        }
+        ColliderShape2d::Polygon | ColliderShape2d::Compound => None,
+    }
+}
+
+fn shape_matches(expected: &dyn Shape, actual: &dyn Shape) -> Option<bool> {
+    if let Some(exp) = expected.as_cuboid() {
+        return Some(actual.as_cuboid().is_some_and(|act| {
+            same_bits(exp.half_extents.x, act.half_extents.x)
+                && same_bits(exp.half_extents.y, act.half_extents.y)
+        }));
+    }
+    if let Some(exp) = expected.as_ball() {
+        return Some(
+            actual
+                .as_ball()
+                .is_some_and(|act| same_bits(exp.radius, act.radius)),
+        );
+    }
+    if let Some(exp) = expected.as_capsule() {
+        return Some(actual.as_capsule().is_some_and(|act| {
+            segment_matches(&exp.segment, &act.segment) && same_bits(exp.radius, act.radius)
+        }));
+    }
+    if let Some(exp) = expected.as_segment() {
+        return Some(
+            actual
+                .as_segment()
+                .is_some_and(|act| segment_matches(exp, act)),
+        );
+    }
+    None
+}
+
+fn same_integration_parameters(actual: &IntegrationParameters) -> Result<bool, String> {
+    let mut actual_buf = [0u8; 256];
+    let mut default_buf = [0u8; 256];
+    let default_params = IntegrationParameters::default();
+    match (
+        postcard::to_slice(actual, &mut actual_buf),
+        postcard::to_slice(&default_params, &mut default_buf),
+    ) {
+        (Ok(a), Ok(b)) => Ok(a == b),
+        _ => Ok(postcard::to_allocvec(actual).map_err(|e| e.to_string())?
+            == postcard::to_allocvec(&default_params).map_err(|e| e.to_string())?),
+    }
+}
+
 pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     crate::collision_exceptions::validate_applied(state)?;
     if state.backend != BACKEND
@@ -161,7 +338,12 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         )?;
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
-        geometry::validate_shape(&link.collider_config, &link.world_template)?;
+        let proof_mass = link.shape_proof.verify(collider, link);
+        if proof_mass.is_some() {
+            geometry::validate_shape_header(&link.collider_config, &link.world_template)?;
+        } else {
+            geometry::validate_shape(&link.collider_config, &link.world_template)?;
+        }
         if let Some(matrix) = link.parent_matrix {
             geometry::validate_parent(glam::Mat4::from_cols_array_2d(&matrix))?;
         }
@@ -286,34 +468,61 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 );
             }
         }
-        let mut expected = geometry::collision_shape(
-            &link.collider_config,
-            &link.world_template,
-            link.tiles.as_ref(),
-        )?
-        .mass(link.config.mass)
-        .build();
-        let expected_mass = crate::mass_properties::resolve(
-            expected.shared_shape(),
-            link.config.mass,
-            link.mass_properties.as_ref(),
-        )?;
-        if link
-            .mass_properties
-            .as_ref()
-            .is_some_and(|s| *s != crate::BodyMassProperties2d::default())
-        {
-            expected.set_mass_properties(expected_mass);
-        }
         crate::material::validate_backend(
             collider,
             link.collider_config.friction,
             link.collider_config.restitution,
             link.physics_material.as_ref(),
         )?;
-        let same_shape = postcard::to_allocvec(expected.shared_shape())
-            .map_err(|e| e.to_string())?
-            == postcard::to_allocvec(collider.shared_shape()).map_err(|e| e.to_string())?;
+        let (same_shape, expected_mass) = if let Some(expected_mass) = proof_mass {
+            if let Some(settings) = &link.mass_properties {
+                settings.validate()?;
+            }
+            (true, expected_mass)
+        } else if link.tiles.is_none()
+            && let Some(matches) = primitive_shape_matches(
+                collider.shape(),
+                &link.collider_config,
+                &link.world_template,
+            )
+        {
+            if matches {
+                let expected_mass = crate::mass_properties::resolve(
+                    collider.shared_shape(),
+                    link.config.mass,
+                    link.mass_properties.as_ref(),
+                )?;
+                (true, expected_mass)
+            } else {
+                if let Some(settings) = &link.mass_properties {
+                    settings.validate()?;
+                }
+                (false, MassProperties::default())
+            }
+        } else {
+            let expected = geometry::collision_shape(
+                &link.collider_config,
+                &link.world_template,
+                link.tiles.as_ref(),
+            )?
+            .mass(link.config.mass)
+            .build();
+            let expected_mass = crate::mass_properties::resolve(
+                expected.shared_shape(),
+                link.config.mass,
+                link.mass_properties.as_ref(),
+            )?;
+            let same_shape = match shape_matches(expected.shared_shape().as_ref(), collider.shape())
+            {
+                Some(matched) => matched,
+                None => {
+                    postcard::to_allocvec(expected.shared_shape()).map_err(|e| e.to_string())?
+                        == postcard::to_allocvec(collider.shared_shape())
+                            .map_err(|e| e.to_string())?
+                }
+            };
+            (same_shape, expected_mass)
+        };
         if !body.translation().is_finite()
             || body.translation().abs().max_element() > 100000.
             || !body.rotation().re.is_finite()
@@ -335,7 +544,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || body.mass_properties().additional_local_mprops.is_some()
             || body.mass_properties().local_mprops
                 != if link.enabled {
-                    expected.mass_properties()
+                    expected_mass
                 } else {
                     MassProperties::default()
                 }
@@ -345,11 +554,11 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
             || collider.position() != body.position()
             || !same_shape
-            || collider.mass_properties() != expected.mass_properties()
-            || collider.contact_skin() != expected.contact_skin()
+            || collider.mass_properties() != expected_mass
+            || collider.contact_skin() != 0.
             || collider.active_hooks() != crate::collision_exceptions::active_hooks_for(state, id)
-            || collider.active_events() != expected.active_events()
-            || collider.contact_force_event_threshold() != expected.contact_force_event_threshold()
+            || collider.active_events() != ActiveEvents::empty()
+            || collider.contact_force_event_threshold() != 0.
             || collider.is_sensor() != link.collider_config.sensor
             || collider.is_enabled() != link.enabled
             || collider.collision_groups() != geometry::groups(&link.collider_config)
@@ -369,7 +578,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 collider.is_enabled(),
                 body.mass_properties().local_mprops
                     == if link.enabled {
-                        expected.mass_properties()
+                        expected_mass
                     } else {
                         MassProperties::default()
                     },
@@ -380,7 +589,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                         &link.world_template,
                         link.parent_matrix
                     ),
-                collider.mass_properties() == expected.mass_properties(),
+                collider.mass_properties() == expected_mass,
                 body.mass_properties().additional_local_mprops.is_some()
             ));
         }
@@ -390,11 +599,55 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             return Err("2D physics checkpoint has invalid contact IDs".into());
         }
     }
-    let (contacts, sensors) = pairs(state);
-    if contacts != state.contacts || sensors != state.sensors {
+    if !pairs_match(state) {
         return Err("2D physics checkpoint contact cache disagrees with backend".into());
     }
     Ok(())
+}
+fn pairs_match(state: &PhysicsState) -> bool {
+    let reverse: BTreeMap<_, &str> = state
+        .links
+        .iter()
+        .map(|(id, l)| (l.collider.into_raw_parts(), id.as_str()))
+        .collect();
+    let ordered = |a: ColliderHandle, b: ColliderHandle| {
+        let a = *reverse.get(&a.into_raw_parts())?;
+        let b = *reverse.get(&b.into_raw_parts())?;
+        Some(if a < b { (a, b) } else { (b, a) })
+    };
+    let mut contacts = BTreeSet::new();
+    for p in state
+        .world
+        .contact_pairs()
+        .filter(|p| p.has_any_active_contact())
+    {
+        if let Some(pair) = ordered(p.collider1, p.collider2) {
+            contacts.insert(pair);
+        }
+    }
+    if contacts.len() != state.contacts.len()
+        || !state
+            .contacts
+            .iter()
+            .all(|(a, b)| contacts.contains(&(a.as_str(), b.as_str())))
+    {
+        return false;
+    }
+    let mut sensors = BTreeSet::new();
+    for (a, _, b, _, _) in state
+        .world
+        .intersection_pairs()
+        .filter(|(_, _, _, _, hit)| *hit)
+    {
+        if let Some(pair) = ordered(a, b) {
+            sensors.insert(pair);
+        }
+    }
+    sensors.len() == state.sensors.len()
+        && state
+            .sensors
+            .iter()
+            .all(|(a, b)| sensors.contains(&(a.as_str(), b.as_str())))
 }
 fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bool {
     state
@@ -417,44 +670,41 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         .resource::<Physics2dSettings>()
         .ok_or("Missing 2D physics settings")?;
     if state.world.gravity != Vector::from_array(settings.gravity)
-        || postcard::to_allocvec(&state.world.integration_parameters).map_err(|e| e.to_string())?
-            != postcard::to_allocvec(&IntegrationParameters::default())
-                .map_err(|e| e.to_string())?
+        || !same_integration_parameters(&state.world.integration_parameters)?
     {
         return Err("2D physics checkpoint simulation settings mismatch".into());
     }
-    let ids = world.query::<RigidBody2d>();
-    if ids.len() != state.links.len() {
+    if world.iter::<RigidBody2d>().count() != state.links.len() {
         return Err("2D physics checkpoint scene membership mismatch; schedule body edits before physics2d.step".into());
     }
-    for id in ids {
+    for (id, body) in world.iter::<RigidBody2d>() {
         let link = state
             .links
-            .get(&id)
+            .get(id)
             .ok_or("2D physics checkpoint entity mismatch")?;
         if let Some(receipt) = link
             .top_down_motor
             .as_ref()
             .and_then(|motor| motor.receipt.as_ref())
-            && (receipt.tick >= world.tick() || receipt.hits.iter().any(|hit| hit == &id))
+            && (receipt.tick >= world.tick() || receipt.hits.iter().any(|hit| hit == id))
         {
             return Err("Top-down receipt clock or collision identity is inconsistent with the restored world".into());
         }
-        if world.is_entity_active(&id) != link.enabled
-            || world.entity_generation(&id) != Some(link.generation)
-            || world.get::<crate::BodyMotionSettings2d>(&id) != link.motion_settings.as_ref()
-            || world.get::<crate::BodyMassProperties2d>(&id) != link.mass_properties.as_ref()
-            || world.get::<crate::PhysicsMaterial2d>(&id) != link.physics_material.as_ref()
-            || world.get::<RigidBody2d>(&id) != Some(&link.config)
-            || world.get::<Collider2d>(&id) != Some(&link.collider_config)
-            || world.get::<Transform>(&id) != Some(&link.last_local)
-            || world.get::<crate::TileCollider2d>(&id) != link.tiles.as_ref()
-            || world.get::<crate::CharacterController2d>(&id) != link.character.as_ref()
-            || world.get::<crate::CharacterMotor2d>(&id) != link.motor.as_ref()
-            || world.get::<crate::CharacterPlatform2d>(&id) != link.platform.as_ref()
-            || world.get::<crate::TopDownController2d>(&id) != link.top_down.as_ref()
-            || world.get::<crate::TopDownMotor2d>(&id) != link.top_down_motor.as_ref()
-            || geometry::parent(world, &id)? != link.parent_matrix
+        if world.is_entity_active(id) != link.enabled
+            || world.entity_generation(id) != Some(link.generation)
+            || world.get::<crate::BodyMotionSettings2d>(id) != link.motion_settings.as_ref()
+            || world.get::<crate::BodyMassProperties2d>(id) != link.mass_properties.as_ref()
+            || world.get::<crate::PhysicsMaterial2d>(id) != link.physics_material.as_ref()
+            || body != &link.config
+            || world.get::<Collider2d>(id) != Some(&link.collider_config)
+            || world.get::<Transform>(id) != Some(&link.last_local)
+            || world.get::<crate::TileCollider2d>(id) != link.tiles.as_ref()
+            || world.get::<crate::CharacterController2d>(id) != link.character.as_ref()
+            || world.get::<crate::CharacterMotor2d>(id) != link.motor.as_ref()
+            || world.get::<crate::CharacterPlatform2d>(id) != link.platform.as_ref()
+            || world.get::<crate::TopDownController2d>(id) != link.top_down.as_ref()
+            || world.get::<crate::TopDownMotor2d>(id) != link.top_down_motor.as_ref()
+            || geometry::parent(world, id)? != link.parent_matrix
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());
         }
@@ -834,5 +1084,82 @@ mod tests {
             assert!(run.restore(checkpoint).is_err());
             assert_eq!(run.checkpoint().unwrap(), before);
         }
+    }
+
+    #[test]
+    fn shape_proof_clears_on_clone_and_deserialize_and_primitive_matches_cover_all_types() {
+        let cuboid = SharedShape::cuboid(1.5, 2.5);
+        let ball = SharedShape::ball(0.75);
+        let capsule = SharedShape::capsule_y(0.5, 0.25);
+        let zero_capsule = SharedShape::capsule_y(0., 0.5);
+        let segment = SharedShape::segment(Vector::new(0., -1.), Vector::new(2., 3.));
+
+        assert_eq!(shape_matches(cuboid.as_ref(), cuboid.as_ref()), Some(true));
+        assert_eq!(shape_matches(cuboid.as_ref(), ball.as_ref()), Some(false));
+        assert_eq!(shape_matches(ball.as_ref(), ball.as_ref()), Some(true));
+        assert_eq!(
+            shape_matches(capsule.as_ref(), capsule.as_ref()),
+            Some(true)
+        );
+        assert_eq!(
+            shape_matches(zero_capsule.as_ref(), zero_capsule.as_ref()),
+            Some(true)
+        );
+        assert_eq!(
+            shape_matches(segment.as_ref(), segment.as_ref()),
+            Some(true)
+        );
+        assert_eq!(
+            shape_matches(
+                segment.as_ref(),
+                SharedShape::segment(Vector::new(0., -1.), Vector::new(2., 4.)).as_ref(),
+            ),
+            Some(false)
+        );
+
+        let mut run = movement::builder()
+            .unwrap()
+            .build(movement::scene(), 17)
+            .unwrap();
+        run.advance(5, InputState::default()).unwrap();
+        let live = run.world().resource::<PhysicsState>().unwrap();
+        let tiles_link = &live.links[movement::TILES];
+        let tiles_collider = &live.world.colliders[tiles_link.collider];
+        assert!(
+            tiles_link
+                .shape_proof
+                .verify(tiles_collider, tiles_link)
+                .is_some()
+        );
+
+        // Cloning clears transient proof so cloned states always run full verification.
+        let cloned = live.clone();
+        assert!(
+            cloned.links[movement::TILES]
+                .shape_proof
+                .verify(
+                    &cloned.world.colliders[cloned.links[movement::TILES].collider],
+                    &cloned.links[movement::TILES],
+                )
+                .is_none()
+        );
+        validate(&cloned).unwrap();
+
+        // Deserializing clears transient proof and rejects tampered shapes.
+        let serialized = serde_json::to_value(live).unwrap();
+        let mut deserialized: PhysicsState = serde_json::from_value(serialized).unwrap();
+        assert!(
+            deserialized.links[movement::TILES]
+                .shape_proof
+                .verify(
+                    &deserialized.world.colliders[deserialized.links[movement::TILES].collider],
+                    &deserialized.links[movement::TILES],
+                )
+                .is_none()
+        );
+        validate(&deserialized).unwrap();
+        let handle = deserialized.links[movement::TILES].collider;
+        deserialized.world.colliders[handle].set_shape(SharedShape::cuboid(1., 1.));
+        assert!(validate(&deserialized).is_err());
     }
 }

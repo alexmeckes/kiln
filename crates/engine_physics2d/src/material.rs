@@ -18,10 +18,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<PhysicsMaterial2d>() {
-        world.get::<PhysicsMaterial2d>(&id).unwrap().validate()?;
-        if world.get::<crate::RigidBody2d>(&id).is_none()
-            || world.get::<crate::Collider2d>(&id).is_none()
+    for (id, material) in world.iter::<PhysicsMaterial2d>() {
+        material.validate()?;
+        if world.get::<crate::RigidBody2d>(id).is_none()
+            || world.get::<crate::Collider2d>(id).is_none()
         {
             return Err(
                 "Physics material requires a body and collider in the selected dimension".into(),
@@ -103,13 +103,9 @@ pub fn physics_material(world: &EngineWorld, id: &str) -> Result<PhysicsMaterial
     })
 }
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
-    let desired: BTreeMap<_, _> = world
-        .query::<PhysicsMaterial2d>()
-        .into_iter()
-        .map(|id| {
-            let material = world.get::<PhysicsMaterial2d>(&id).unwrap().clone();
-            (id, material)
-        })
+    let desired: BTreeMap<String, PhysicsMaterial2d> = world
+        .iter::<PhysicsMaterial2d>()
+        .map(|(id, material)| (id.to_owned(), material.clone()))
         .collect();
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
     for (id, link) in &mut state.links {
