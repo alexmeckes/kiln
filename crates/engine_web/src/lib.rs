@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::*;
 
 mod chunk_pages;
 mod controllers;
+mod frame_pacer;
 mod game_host;
 mod navigation;
 mod network;
@@ -20,6 +21,7 @@ mod profile;
 mod progress;
 mod resource_loading;
 mod visual_preview;
+pub use frame_pacer::WasmFramePacer;
 pub use platform::WasmPlatformHost;
 pub use resource_loading::WasmResourceLedger;
 

@@ -96,11 +96,20 @@ restores from the last good save ([Persistence](#persistence)). After a Wasm tra
 (`wasm32-unknown-unknown` aborts on panic) every later call on the simulation throws, so
 that flush writes nothing and the last completed save is the one restored.
 
-**Throttle.** Hidden pages draw nothing and tick nothing: the browser stops
-`requestAnimationFrame`, and `draw()` admits no simulation time while
-`document.hidden`. On return the existing `resetClock('visibility', true)` prevents a
-catch-up burst. The shell does not change this; PX-16 adds the pacer's
-`requestAnimationFrame` policy.
+**Throttle (PX-16).** Hidden pages draw nothing and tick nothing: the browser stops
+`requestAnimationFrame`, `draw()` admits no simulation time while `document.hidden`, and
+`visibilitychange` suspends the shared Rust `WasmFramePacer` (`crates/engine_web/src/frame_pacer.rs`)
+alongside `resetClock('visibility', true)`. In the ship shell (excluding `?measure=1` and the dev
+player), `WasmFramePacer` wraps `engine_runtime::frame_pacer::FramePacer` in the rendered-only
+callback model: skipped vsyncs do not update `previous` or submit GPU work, so rendered callbacks
+still advance the fixed 60 Hz simulation at exact parity capped by `tick_cap(t) / 60` (reporting
+`overloaded()` when clamped, with zero `FixedStepAccounting` reconciliation error). Keyboard,
+pointer, wheel, drag, and gamepad activity wake the pacer to 60 Hz immediately; `GameHostUi`
+tracks `lastChanged` across rendered layout reports for the two-consecutive-changed-frame animation
+hold; games may opt into `engine.presentation_activity@1`; `navigator.getBattery()` feeds
+`low_power`; and EN-35 holds 60 Hz after launch or resume until the first presented frame.
+`window.enginePlayer.progress().pacer` and `profile().pacer` expose `report_json()` without
+changing the top-level `enginePlayer` keys.
 
 ## Persistence
 

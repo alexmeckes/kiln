@@ -614,6 +614,82 @@ assert.equal(vm.runInContext('platform.afterCount', context), 1);
 vm.runInContext('platform = null;', context);
 console.log('Player RAF pumps neutral platform steps while kernel-paused (PS-8)');
 
+// PX-16 web half: rendered-only rAF pacing preserves 60 Hz simulation across skipped vsyncs,
+// clamps overload to tick_cap / 60 with exact clock accounting, and reports pacer telemetry.
+{
+  const drawsBefore = counts.draws;
+  vm.runInContext(
+    `
+    simulation.controls = null;
+    simulation.tick = 10;
+    simulation.current_tick = () => simulation.tick;
+    simulation.action_step = () => { simulation.tick++; };
+    running = true; loadingAssets = false; operationBusy = false;
+    resetClock('fault'); previous = 1200;
+    host.ui.lastChanged = true;
+    const pacerLog = { vsync: [], observe: [], overloaded: 0, cap: 3, allow: [false, true, true] };
+    pacer = {
+      vsync: (t) => { pacerLog.vsync.push(t); return pacerLog.allow.shift() ?? true; },
+      tick_cap: () => pacerLog.cap,
+      observe: (t, _sim, uiChanged) => { pacerLog.observe.push({ t, uiChanged }); },
+      overloaded: () => { pacerLog.overloaded++; },
+      set_suspended: () => {},
+      touch: () => {},
+      report_json: () => JSON.stringify({ state: 'idle', rate: 30, overloads: pacerLog.overloaded }),
+    };
+    globalThis.__pacerLog = pacerLog;
+    // Skipped vsync at 1216.67 ms: previous stays 1200, no step or draw, uiChanged is undefined.
+    draw(1216.6667);
+  `,
+    context,
+  );
+  assert.equal(counts.draws, drawsBefore, 'Skipped vsync must not draw');
+  assert.equal(
+    vm.runInContext('previous', context),
+    1200,
+    'Skipped vsync must not advance previous',
+  );
+  assert.equal(vm.runInContext('simulation.tick', context), 10, 'Skipped vsync must not step');
+  // Rendered vsync at 1233.34 ms: admits 33.34 ms across the skipped callback -> 2 ticks at 60 Hz.
+  vm.runInContext('draw(1233.34);', context);
+  assert.equal(counts.draws, drawsBefore + 1, 'Rendered vsync must draw once');
+  assert.equal(
+    vm.runInContext('simulation.tick', context),
+    12,
+    'Rendered vsync must preserve 60 Hz sim rate',
+  );
+  // Overload stall at 1500 ms (266.66 ms > tick_cap 3/60 = 50 ms): clamps and marks overloaded.
+  vm.runInContext('draw(1500);', context);
+  assert.equal(
+    vm.runInContext('__pacerLog.overloaded', context),
+    1,
+    'Overload stall must notify pacer.overloaded()',
+  );
+  assert.equal(
+    vm.runInContext('simulation.tick', context),
+    15,
+    'Overload stall must admit exactly tick_cap ticks',
+  );
+  assert.equal(vm.runInContext('__pacerLog.observe[0].uiChanged', context), undefined);
+  assert.equal(vm.runInContext('__pacerLog.observe[1].uiChanged', context), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.window.enginePlayer.progress().pacer)), {
+    state: 'idle',
+    rate: 30,
+    overloads: 1,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(context.window.enginePlayer.profile().pacer)), {
+    state: 'idle',
+    rate: 30,
+    overloads: 1,
+  });
+  assert(
+    Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12,
+    'Paced overload clamping must keep FixedStepAccounting reconciliation exact',
+  );
+  vm.runInContext('pacer = null; running = false; delete globalThis.__pacerLog;', context);
+}
+console.log('Player ship RAF pacing preserves 60 Hz simulation and clock accounting (PX-16)');
+
 // A lost renderer changes only device ownership. The live simulation, active
 // save storage and clock tick stay retained while the candidate is admitted.
 const recoveryOwner = vm.runInContext('simulation', context);

@@ -86,8 +86,9 @@ function fixture(kind) {
     operationBusy: false,
     recoveringRenderer: false,
     manifest: {},
-    // player.js attaches its platform slice (ship shell only) when a runtime is installed.
+    // player.js attaches its platform slice and ship frame pacer when a runtime is installed.
     platform: null,
+    pacer: null,
     host,
     gameHost: host,
     errorPanel: { hidden: true },

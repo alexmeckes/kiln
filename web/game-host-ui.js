@@ -138,6 +138,8 @@ export class GameHostUi {
     this.released = new Map();
     this.scroll = {};
     this.report = emptyReport();
+    this.lastReportJson = null;
+    this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
     this.simulation = null;
@@ -246,6 +248,8 @@ export class GameHostUi {
     this.scrollTargets.clear();
     this.scroll = {};
     this.report = emptyReport();
+    this.lastReportJson = null;
+    this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
     this.simulation = null;
@@ -333,13 +337,14 @@ export class GameHostUi {
       });
     }
     const previousLifetimes = this.report.routing?.lifetimes;
-    this.report = !hasUi
-      ? emptyReport()
-      : JSON.parse(
-          simulation.ui_layout_projected
-            ? simulation.ui_layout_projected(request, JSON.stringify(projections))
-            : simulation.ui_layout(request),
-        );
+    const reportJson = !hasUi
+      ? ''
+      : simulation.ui_layout_projected
+        ? simulation.ui_layout_projected(request, JSON.stringify(projections))
+        : simulation.ui_layout(request);
+    this.lastChanged = this.lastReportJson !== null && reportJson !== this.lastReportJson;
+    this.lastReportJson = reportJson;
+    this.report = !hasUi ? emptyReport() : JSON.parse(reportJson);
     if (
       this.dragDrainTick !== null &&
       this.dragQueue.length === 0 &&

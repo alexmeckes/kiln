@@ -41,6 +41,8 @@ let persistence = null;
 // ship/platform-slice.js: the shared platform driver, consent sheet and analytics upload.
 // Ship shell only, and only for an export that carries ./platform.json.
 let platform = null;
+// PX-16 web half: shared Rust frame pacer for ship rAF throttling. Ship shell only, never ?measure=1.
+let pacer = null;
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
 const canvas = document.getElementById('canvas');
@@ -154,6 +156,7 @@ function fail(error) {
   if (playtest.recorder.active)
     playtest.recorder.stop(`host fault: ${String(error).slice(0, 300)}`);
   resetClock('fault');
+  pacer?.set_suspended(true);
   faulted = true;
   running = false;
   host.enabled = false;
@@ -378,6 +381,7 @@ function installSimulation({ candidate, restored }) {
   tick = restored.tick;
   faulted = false;
   loadingAssets = false;
+  pacer?.set_suspended(Boolean(document.hidden));
   if (errorPanel) errorPanel.hidden = true;
   previousSimulation?.free();
   try {
@@ -526,11 +530,62 @@ async function recoverPlayerRenderer(retained = [], token = { isCurrent: () => t
       },
     });
     resetClock('gpu-recovery', true);
+    touchPacer();
     if (!retained.length) worldPreloader.refresh(owner);
     updateHost();
     return renderer;
   } finally {
     recoveringRenderer = false;
+  }
+}
+
+function touchPacer(now = performance.now()) {
+  if (!pacer) return;
+  const t = now / 1000;
+  if (Number.isFinite(t)) pacer.touch(t);
+}
+function observePacer(t, uiChanged) {
+  if (!pacer) return;
+  if (simulation) pacer.observe(t, simulation, uiChanged);
+  else pacer.observe_idle?.(t, uiChanged);
+}
+function pollGamepadActivity(now) {
+  if (!pacer || typeof navigator === 'undefined' || !navigator.getGamepads) return;
+  const pads = navigator.getGamepads() || [];
+  for (const pad of pads) {
+    if (!pad) continue;
+    const active =
+      pad.buttons?.some((button) => button?.pressed || (button?.value ?? 0) > 0.1) ||
+      pad.axes?.some((axis) => Number.isFinite(axis) && Math.abs(axis) > 0.2);
+    if (active) {
+      touchPacer(now);
+      return;
+    }
+  }
+}
+function mountPacerSignals() {
+  const onActivity = () => touchPacer();
+  for (const type of ['keydown', 'pointerdown', 'pointerup', 'wheel']) {
+    window.addEventListener?.(type, onActivity, { capture: true, passive: true });
+  }
+  window.addEventListener?.(
+    'pointermove',
+    (event) => {
+      if (event.buttons > 0 || host.pointerLocked) touchPacer();
+    },
+    { capture: true, passive: true },
+  );
+  if (typeof navigator !== 'undefined' && navigator.getBattery) {
+    navigator
+      .getBattery()
+      .then((battery) => {
+        const apply = () =>
+          pacer?.set_environment(Boolean(battery && !battery.charging && battery.level <= 0.2));
+        apply();
+        battery.addEventListener?.('chargingchange', apply);
+        battery.addEventListener?.('levelchange', apply);
+      })
+      .catch(() => {});
   }
 }
 
@@ -547,6 +602,21 @@ function draw(now) {
   if (faulted) {
     requestAnimationFrame(draw);
     return;
+  }
+  const t = now / 1000;
+  if (pacer) {
+    try {
+      pollGamepadActivity(now);
+      if (Number.isFinite(t) && !pacer.vsync(t)) {
+        observePacer(t, undefined);
+        requestAnimationFrame(draw);
+        return;
+      }
+    } catch (error) {
+      if (!rendererRecovery.lost(renderer)) fail(error);
+      requestAnimationFrame(draw);
+      return;
+    }
   }
   const started = performance.now();
   const elapsed = previous ? Math.max(0, (now - previous) / 1000) : 0;
@@ -575,11 +645,17 @@ function draw(now) {
       !loadingAssets &&
       !operationBusy
     ) {
-      frame.dropped_seconds = Math.max(0, elapsed - 0.1);
+      let admitted = Math.min(elapsed, 0.1);
+      if (pacer) {
+        const cap = pacer.tick_cap(t) / 60;
+        if (accumulator + elapsed > cap) pacer.overloaded();
+        admitted = Math.max(0, Math.min(elapsed, cap - accumulator));
+      }
+      frame.dropped_seconds = Math.max(0, elapsed - admitted);
       droppedSeconds += frame.dropped_seconds;
-      clockAccounting.admit(elapsed, Math.min(elapsed, 0.1));
-      accumulator += Math.min(elapsed, 0.1);
-      if (playing()) activeMs = Math.min(elapsed, 0.1) * 1000;
+      clockAccounting.admit(elapsed, admitted);
+      accumulator += admitted;
+      if (playing()) activeMs = admitted * 1000;
       const before = performance.now();
       while (accumulator >= 1 / 60) {
         if (simulation.needs_chunk_pages?.()) {
@@ -777,6 +853,7 @@ function draw(now) {
         });
       }
     }
+    observePacer(t, !missing ? Boolean(host.ui?.lastChanged) : undefined);
     frames++;
     frame.total_cpu_ms = performance.now() - started;
   } catch (error) {
@@ -836,6 +913,7 @@ document
 document.addEventListener('visibilitychange', () => {
   presentationClock.sample(simulation, 0, false);
   resetClock('visibility', true);
+  pacer?.set_suspended(Boolean(document.hidden));
   if (document.hidden) persistence?.flush('hidden');
 });
 new ResizeObserver(() => {
@@ -866,6 +944,7 @@ new ResizeObserver(() => {
     setInputPreferences: (preferences) => host.setInputPreferences(preferences),
     progress: () => ({
       ...(persistence ? { persistence: persistence.status() } : {}),
+      ...(pacer ? { pacer: JSON.parse(pacer.report_json()) } : {}),
       frames,
       tick: simulation?.current_tick?.() ?? tick,
       dropped_seconds: droppedSeconds,
@@ -880,6 +959,7 @@ new ResizeObserver(() => {
     }),
     profile: (options) => ({
       ...profiler.report(options),
+      ...(pacer ? { pacer: JSON.parse(pacer.report_json()) } : {}),
       clock: clockAccounting.report(accumulator),
       identity: {
         build_id: manifest?.application_build?.build_id ?? null,
@@ -1061,6 +1141,11 @@ async function boot() {
   if (chrome) chrome.fit();
   else resizeRenderer(canvas, renderer);
   if (shell === 'ship') {
+    if (!measuring && imported.WasmFramePacer) {
+      pacer = new imported.WasmFramePacer();
+      pacer.set_suspended(Boolean(document.hidden));
+      mountPacerSignals();
+    }
     const { createShipPlatform } = await import('./ship/platform-slice.js');
     platform = await createShipPlatform({
       HostClass: imported.WasmPlatformHost,
