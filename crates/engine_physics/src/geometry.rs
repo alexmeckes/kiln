@@ -184,21 +184,25 @@ pub(super) fn build_shape(
 
 /// Validate backend primitive geometry against engine-owned dimensions. Triangle index
 /// values may change when Rapier welds duplicate vertices, but the indexed points must not.
-pub(super) fn shape_matches(link: &BodyLink, shape: &dyn Shape) -> bool {
+pub(super) fn shape_matches(link: &BodyLink, shape: &SharedShape) -> bool {
+    if link.validated_shape.matches(shape) {
+        return true;
+    }
+    let shape_ref = shape.as_ref();
     let [x, y, z] = link.last_transform.scale;
     match link.collider_config.shape.as_str() {
-        "sphere" => shape
+        "sphere" => shape_ref
             .as_ball()
             .is_some_and(|ball| ball.radius == x.max(y).max(z) * 0.5),
-        "box" => shape
+        "box" => shape_ref
             .as_cuboid()
             .is_some_and(|cuboid| cuboid.half_extents == Vector::new(x, y, z) * 0.5),
-        "capsule" => shape.as_capsule().is_some_and(|capsule| {
+        "capsule" => shape_ref.as_capsule().is_some_and(|capsule| {
             capsule.radius == x * 0.5
                 && capsule.segment.a == -Vector::Y * ((y - x) * 0.5)
                 && capsule.segment.b == Vector::Y * ((y - x) * 0.5)
         }),
-        "trimesh" => match (shape.as_trimesh(), link.mesh_config.as_ref()) {
+        "trimesh" => match (shape_ref.as_trimesh(), link.mesh_config.as_ref()) {
             (Some(actual), Some(expected)) => {
                 actual.vertices().len() <= expected.vertices.len()
                     && actual.vertices().iter().all(|vertex| vertex.is_finite())
@@ -232,40 +236,41 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &dyn Shape) -> bool {
         .is_ok_and(|expected| {
             // Shapes include derived hull topology/BVH data. Rebuilding and comparing
             // complete serialized geometry rejects tampered derived checkpoint fields.
-            let actual = SharedShape(std::sync::Arc::from(shape.clone_dyn()));
-            postcard::to_allocvec(&expected.shape).ok() == postcard::to_allocvec(&actual).ok()
+            postcard::to_allocvec(&expected.shape).ok() == postcard::to_allocvec(shape).ok()
         }),
         _ => false,
     }
 }
 
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<RigidBody>().len() > MAX_BODIES {
-        return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+    let mut terrain_count = 0usize;
+    let mut terrain_samples = 0usize;
+    for (_, terrain) in world.iter::<Terrain>() {
+        terrain_count += 1;
+        terrain_samples += terrain.0.heights.len();
     }
-    let terrains = world.query::<Terrain>();
-    if terrains.len() > engine_model::MAX_TERRAINS
-        || terrains
-            .iter()
-            .map(|id| world.get::<Terrain>(id).unwrap().0.heights.len())
-            .sum::<usize>()
-            > engine_model::MAX_TERRAIN_SAMPLES
+    if terrain_count > engine_model::MAX_TERRAINS
+        || terrain_samples > engine_model::MAX_TERRAIN_SAMPLES
     {
         return Err("Terrain capacity exceeded".into());
     }
+    let mut body_count = 0usize;
     let (mut vertices, mut triangles, mut points) = (0, 0, 0);
-    for id in world.query::<RigidBody>() {
+    for (id, body) in world.iter::<RigidBody>() {
+        body_count += 1;
+        if body_count > MAX_BODIES {
+            return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+        }
         let local = world
-            .get::<Transform>(&id)
+            .get::<Transform>(id)
             .ok_or("Rigid body missing transform")?;
-        let transform = physical_world_transform(local, physical_parent(world, &id)?)?;
-        let body = world.get::<RigidBody>(&id).unwrap();
+        let transform = physical_world_transform(local, physical_parent(world, id)?)?;
         let collider = world
-            .get::<Collider>(&id)
+            .get::<Collider>(id)
             .ok_or("Rigid body missing collider")?;
-        let mesh = world.get::<TriMeshCollider>(&id);
-        let convex = world.get::<ConvexCollider>(&id);
-        let compound = world.get::<CompoundCollider>(&id);
+        let mesh = world.get::<TriMeshCollider>(id);
+        let convex = world.get::<ConvexCollider>(id);
+        let compound = world.get::<CompoundCollider>(id);
         validate_shape(
             body,
             collider,
@@ -273,7 +278,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             mesh,
             convex,
             compound,
-            world.get::<Terrain>(&id).map(|t| &t.0),
+            world.get::<Terrain>(id).map(|t| &t.0),
         )?;
         points += convex::point_count(convex, compound);
         if let Some(mesh) = mesh {
@@ -282,17 +287,16 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         }
     }
     if world
-        .query::<TriMeshCollider>()
-        .iter()
-        .any(|id| world.get::<RigidBody>(id).is_none())
+        .iter::<TriMeshCollider>()
+        .any(|(id, _)| world.get::<RigidBody>(id).is_none())
     {
         return Err("Collision mesh is missing its rigid body".into());
     }
     if world
-        .query::<ConvexCollider>()
-        .iter()
-        .chain(world.query::<CompoundCollider>().iter())
-        .chain(world.query::<CollisionGroups>().iter())
+        .iter::<ConvexCollider>()
+        .map(|(id, _)| id)
+        .chain(world.iter::<CompoundCollider>().map(|(id, _)| id))
+        .chain(world.iter::<CollisionGroups>().map(|(id, _)| id))
         .any(|id| world.get::<RigidBody>(id).is_none())
     {
         return Err("Collision geometry/groups require a rigid body".into());

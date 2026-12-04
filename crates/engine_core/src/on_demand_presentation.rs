@@ -364,7 +364,7 @@ impl OnDemandPresentation {
 
     /// The step tail's presentation phase. On error nothing changes: the published list
     /// stays the last good list, and the caller quarantines the step.
-    pub(crate) fn step(&mut self, world: &EngineWorld) -> Result<(), String> {
+    pub(crate) fn step(&mut self, world: &mut EngineWorld) -> Result<(), String> {
         if self.mode == PresentationMode::PerTick {
             return self.rebuild(world, FullPresentationReason::PerTick);
         }
@@ -387,6 +387,9 @@ impl OnDemandPresentation {
             )?;
             *self = next;
             return Ok(());
+        }
+        if !world.has_computed_dirty() {
+            world.compute_dirty_values();
         }
         let rows = self.rows.as_ref().expect("Dirty-row cache present");
         let changes = StepChanges::read(world, rows);
@@ -468,7 +471,7 @@ impl OnDemandPresentation {
         // ids may name entities that are gone: the previous commit's index still knows
         // their dependants, the current entities' index knows the new ones.
         let mut moved: Vec<&'w str> = Vec::new();
-        for &(id, name) in &changes.components {
+        for (id, name) in world.computed_dirty_components() {
             dirty.insert(id);
             if Some(name) == changes.transform {
                 moved.push(id);
@@ -540,12 +543,15 @@ impl OnDemandPresentation {
             // otherwise (by id: both lists are sorted by id).
             let mut fresh = fresh.into_iter().peekable();
             let mut base = Vec::with_capacity(world.entities.len());
+            let mut old_cursor = 0usize;
             for id in world.entities.keys() {
                 match fresh.next_if(|row| &row.id == id) {
                     Some(row) => base.push(row),
-                    None => base.push(
-                        rows.base[find(&rows.base, id).expect("Clean rows are cached")].clone(),
-                    ),
+                    None => {
+                        let position = advance_cursor(&rows.base, &mut old_cursor, id)
+                            .expect("Clean rows are cached");
+                        base.push(rows.base[position].clone());
+                    }
                 }
             }
             let published = if full.is_some() {
@@ -564,14 +570,16 @@ impl OnDemandPresentation {
                     world.run_presentation_modifiers(&mut derived, select)?;
                 }
                 let mut derived = derived.into_iter().peekable();
+                let mut pub_cursor = 0usize;
                 base.iter()
                     .map(|row| {
                         derived
                             .next_if(|next| next.id == row.id)
                             .unwrap_or_else(|| {
-                                self.published[find(&self.published, &row.id)
-                                    .expect("Clean rows are published")]
-                                .clone()
+                                let position =
+                                    advance_cursor(&self.published, &mut pub_cursor, &row.id)
+                                        .expect("Clean rows are published");
+                                self.published[position].clone()
                             })
                     })
                     .collect()
@@ -583,11 +591,13 @@ impl OnDemandPresentation {
         if !derived.is_empty() {
             world.run_presentation_modifiers(&mut derived, select)?;
         }
+        let mut base_cursor = 0usize;
         let patches = fresh
             .into_iter()
             .zip(derived)
             .map(|(base, published)| {
-                let position = find(&rows.base, &base.id).expect("No structural change");
+                let position = advance_cursor(&rows.base, &mut base_cursor, &base.id)
+                    .expect("No structural change");
                 (position, base, published)
             })
             .collect();
@@ -597,8 +607,6 @@ impl OnDemandPresentation {
 
 /// What changed since the previous step boundary, read once per step.
 struct StepChanges<'w> {
-    /// Changed registered values (entity id, component name).
-    components: Vec<(&'w str, &'w str)>,
     /// Structural marks, including despawned ids.
     structural: Vec<&'w str>,
     /// The registered `Transform` name.
@@ -611,13 +619,12 @@ struct StepChanges<'w> {
 
 impl<'w> StepChanges<'w> {
     fn read(world: &'w EngineWorld, rows: &Rows) -> Self {
-        let components: Vec<_> = world.changed_components().collect();
         let structural: Vec<_> = world.structural_changes().collect();
         let index = if !structural.is_empty() {
             Some(DependencyIndex::build(world))
-        } else if components
-            .iter()
-            .any(|&(_, name)| name == skin::SKIN || name == SPRITE_SKIN2D)
+        } else if world
+            .computed_dirty_components()
+            .any(|(_, name)| name == skin::SKIN || name == SPRITE_SKIN2D)
         {
             Some(DependencyIndex {
                 children: rows.index.children.clone(),
@@ -627,7 +634,6 @@ impl<'w> StepChanges<'w> {
             None
         };
         Self {
-            components,
             structural,
             transform: world
                 .registry
@@ -651,9 +657,9 @@ impl<'w> StepChanges<'w> {
                 return Some(name.clone());
             }
             let changed = changed.get_or_insert_with(|| {
-                self.components
-                    .iter()
-                    .map(|&(_, component)| component)
+                world
+                    .computed_dirty_components()
+                    .map(|(_, component)| component)
                     .chain(world.touched_resources())
                     .collect()
             });
@@ -665,8 +671,29 @@ impl<'w> StepChanges<'w> {
     }
 }
 
-fn find(rows: &[RenderEntity], id: &str) -> Option<usize> {
-    rows.binary_search_by(|row| row.id.as_str().cmp(id)).ok()
+/// Advance a monotonic cursor in a sorted `RenderEntity` slice to `id` via O(1)
+/// consecutive match + exponential (galloping) merge search.
+fn advance_cursor(rows: &[RenderEntity], cursor: &mut usize, id: &str) -> Option<usize> {
+    let mut i = *cursor;
+    if i >= rows.len() {
+        return None;
+    }
+    if rows[i].id.as_str() == id {
+        *cursor = i + 1;
+        return Some(i);
+    }
+    let mut step = 1usize;
+    while i.saturating_add(step) < rows.len() && rows[i + step].id.as_str() < id {
+        i += step;
+        step <<= 1;
+    }
+    let hi = i.saturating_add(step).saturating_add(1).min(rows.len());
+    let offset = rows[i..hi]
+        .binary_search_by(|row| row.id.as_str().cmp(id))
+        .ok()?;
+    let pos = i + offset;
+    *cursor = pos + 1;
+    Some(pos)
 }
 
 impl EngineWorld {

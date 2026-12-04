@@ -1008,6 +1008,40 @@ impl ComponentRegistry {
         }
         diagnostics
     }
+    /// Whether `name` can validate a live `&T` directly without a JSON DOM roundtrip.
+    #[doc(hidden)]
+    pub fn can_validate_typed_component<T: 'static>(&self, name: &str) -> bool {
+        self.components.get(name).is_some_and(|spec| {
+            spec.original_typed_semantics
+                && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                && spec
+                    .typed
+                    .as_ref()
+                    .is_some_and(|typed| typed.type_id == std::any::TypeId::of::<T>())
+        })
+    }
+    /// Validate a live `&T` directly when `can_validate_typed_component::<T>(name)` holds.
+    #[doc(hidden)]
+    pub fn validate_typed_component<T: 'static>(
+        &self,
+        name: &str,
+        value: &T,
+    ) -> Option<Vec<Diagnostic>> {
+        let spec = self.components.get(name)?;
+        if !spec.original_typed_semantics
+            || spec
+                .asset_references
+                .as_ref()
+                .is_some_and(|refs| !refs.is_empty())
+        {
+            return None;
+        }
+        let typed = spec.typed.as_ref()?;
+        if typed.type_id != std::any::TypeId::of::<T>() {
+            return None;
+        }
+        Some((typed.live_validate)(value, ""))
+    }
     pub fn catalog(&self) -> Value {
         let components: BTreeMap<_, _> = self
             .components

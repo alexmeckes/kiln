@@ -214,6 +214,27 @@ fn default_enabled() -> bool {
 fn is_enabled(value: &bool) -> bool {
     *value
 }
+/// Transient proof that a live Rapier `SharedShape` (by `Arc::ptr_eq`) was built
+/// from and validated against this `BodyLink`'s cached geometry configuration and
+/// scale. Never serialized; resets to `None` on `Deserialize` and `Clone` so
+/// restored, cloned, or tampered resources always run complete validation.
+#[derive(Default)]
+struct ShapeProof(Option<SharedShape>);
+
+impl Clone for ShapeProof {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl ShapeProof {
+    fn matches(&self, shape: &SharedShape) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|proven| std::sync::Arc::ptr_eq(&proven.0, &shape.0))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BodyLink {
@@ -243,6 +264,8 @@ struct BodyLink {
     // A zero-time reactivation may retain historical motion until the next step.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     motion_suspended: bool,
+    #[serde(skip)]
+    validated_shape: ShapeProof,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -461,15 +484,18 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                 return Err("Platform backend angular intent differs from cached policy".into());
             }
         }
-        geometry::validate_shape(
-            &link.config,
-            &link.collider_config,
-            &link.last_transform,
-            link.mesh_config.as_ref(),
-            link.convex_config.as_ref(),
-            link.compound_config.as_ref(),
-            link.terrain_config.as_ref(),
-        )?;
+        let shape_proven = link.validated_shape.matches(collider.shared_shape());
+        if !shape_proven {
+            geometry::validate_shape(
+                &link.config,
+                &link.collider_config,
+                &link.last_transform,
+                link.mesh_config.as_ref(),
+                link.convex_config.as_ref(),
+                link.compound_config.as_ref(),
+                link.terrain_config.as_ref(),
+            )?;
+        }
         if link.platform != link.platform_policy.is_some() {
             return Err("Platform policy membership mismatch".into());
         }
@@ -479,11 +505,14 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             "kinematic" => RigidBodyType::KinematicPositionBased,
             _ => RigidBodyType::Dynamic,
         };
+        let expected_groups = link.groups_config.as_ref().map_or_else(
+            || CollisionGroups::default().backend(),
+            CollisionGroups::backend,
+        );
         if body.body_type() != expected_kind
             || collider.is_sensor() != link.collider_config.sensor
-            || collider.collision_groups()
-                != link.groups_config.clone().unwrap_or_default().backend()
-            || !geometry::shape_matches(link, collider.shape())
+            || collider.collision_groups() != expected_groups
+            || (!shape_proven && !geometry::shape_matches(link, collider.shared_shape()))
         {
             return Err(
                 "Physics checkpoint backend shape or authority disagrees with its cached state"
@@ -736,48 +765,46 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     let physics = world
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    let ids = world.query::<RigidBody>();
-    if ids.len() != physics.links.len() {
-        return Err("Physics checkpoint scene/body membership mismatch".into());
-    }
-    for id in ids {
+    let mut count = 0usize;
+    for (id, body) in world.iter::<RigidBody>() {
+        count += 1;
         let link = physics
             .links
-            .get(&id)
+            .get(id)
             .ok_or("Physics checkpoint has an unknown entity")?;
         let transform = world
-            .get::<Transform>(&id)
+            .get::<Transform>(id)
             .ok_or("Physics transform missing")?;
-        let body = world
-            .get::<RigidBody>(&id)
-            .ok_or("Physics body component missing")?;
         let collider = world
-            .get::<Collider>(&id)
+            .get::<Collider>(id)
             .ok_or("Physics collider component missing")?;
-        let parent = physical_parent(world, &id)?;
-        if world.is_entity_active(&id) != link.enabled
-            || world.entity_generation(&id) != Some(link.generation)
+        let parent = physical_parent(world, id)?;
+        if world.is_entity_active(id) != link.enabled
+            || world.entity_generation(id) != Some(link.generation)
             || transform != &link.last_local
             || parent != link.parent_matrix
             || !pose_near(
                 &physical_world_transform(transform, parent)?,
                 &link.last_transform,
             )
-            || world.get::<BodyMotionSettings3d>(&id) != link.motion_settings.as_ref()
-            || world.get::<BodyMassProperties3d>(&id) != link.mass_properties.as_ref()
-            || world.get::<PhysicsMaterial3d>(&id) != link.physics_material.as_ref()
+            || world.get::<BodyMotionSettings3d>(id) != link.motion_settings.as_ref()
+            || world.get::<BodyMassProperties3d>(id) != link.mass_properties.as_ref()
+            || world.get::<PhysicsMaterial3d>(id) != link.physics_material.as_ref()
             || body != &link.config
             || collider != &link.collider_config
-            || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
-            || world.get::<Terrain>(&id).map(|t| &t.0) != link.terrain_config.as_ref()
-            || world.get::<ConvexCollider>(&id) != link.convex_config.as_ref()
-            || world.get::<CompoundCollider>(&id) != link.compound_config.as_ref()
-            || world.get::<CollisionGroups>(&id) != link.groups_config.as_ref()
-            || world.get::<CharacterController>(&id).is_some() != link.character
-            || world.get::<CharacterPlatform>(&id) != link.platform_policy.as_ref()
+            || world.get::<TriMeshCollider>(id) != link.mesh_config.as_ref()
+            || world.get::<Terrain>(id).map(|t| &t.0) != link.terrain_config.as_ref()
+            || world.get::<ConvexCollider>(id) != link.convex_config.as_ref()
+            || world.get::<CompoundCollider>(id) != link.compound_config.as_ref()
+            || world.get::<CollisionGroups>(id) != link.groups_config.as_ref()
+            || world.get::<CharacterController>(id).is_some() != link.character
+            || world.get::<CharacterPlatform>(id) != link.platform_policy.as_ref()
         {
             return Err("Physics checkpoint components disagree with backend state".into());
         }
+    }
+    if count != physics.links.len() {
+        return Err("Physics checkpoint scene/body membership mismatch".into());
     }
     Ok(())
 }
@@ -905,6 +932,36 @@ enum ReconcileIntent {
     PrepareStep,
 }
 
+enum ReconcileAction {
+    Rebuild {
+        id: String,
+        generation: u64,
+        transform: Transform,
+        local: Transform,
+        parent: Option<[[f32; 4]; 4]>,
+        config: RigidBody,
+        collider: Collider,
+        mesh: Option<TriMeshCollider>,
+        terrain: Option<Box<engine_model::TerrainDefinition>>,
+        convex: Option<ConvexCollider>,
+        compound: Option<CompoundCollider>,
+        groups: Option<CollisionGroups>,
+        character: bool,
+        platform: bool,
+        platform_policy: Option<CharacterPlatform>,
+    },
+    Update {
+        id: String,
+        transform: Transform,
+        local: Transform,
+        parent: Option<[[f32; 4]; 4]>,
+        config: RigidBody,
+        character: bool,
+        platform: bool,
+        platform_policy: Option<CharacterPlatform>,
+    },
+}
+
 fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
     motion_settings::validate_world(world)?;
     mass_properties::validate_world(world)?;
@@ -914,225 +971,289 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     character::validate_world(world)?;
     platform::validate_world(world)?;
     joints::validate_world(world)?;
-    let mut desired = Vec::new();
-    for id in world.query::<RigidBody>() {
-        let local = world
-            .get::<Transform>(&id)
-            .ok_or("Rigid body missing transform")?
-            .clone();
-        let parent = physical_parent(world, &id)?;
-        let transform = observed_physical_transform(world, &id, &local, parent)?;
-        desired.push((
-            id.clone(),
-            world.entity_generation(&id).unwrap(),
-            transform,
-            local,
-            parent,
-            world.get::<RigidBody>(&id).unwrap().clone(),
-            world
-                .get::<Collider>(&id)
-                .ok_or("Rigid body missing collider")?
-                .clone(),
-            world.get::<TriMeshCollider>(&id).cloned(),
-            world.get::<Terrain>(&id).map(|t| t.0.clone()),
-            world.get::<ConvexCollider>(&id).cloned(),
-            world.get::<CompoundCollider>(&id).cloned(),
-            world.get::<CollisionGroups>(&id).cloned(),
-            world.get::<CharacterController>(&id).is_some(),
-        ));
-    }
-    let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
-    let platform_policies: BTreeMap<_, _> = world
-        .query::<CharacterPlatform>()
-        .into_iter()
-        .map(|id| {
-            let p = world.get::<CharacterPlatform>(&id).unwrap().clone();
-            (id, p)
-        })
-        .collect();
-    let platform_ids: BTreeSet<_> = platform_policies.keys().cloned().collect();
-    let physics = world
-        .resource_mut::<PhysicsState>()
-        .ok_or("Physics plugin resource missing")?;
-    let removed: Vec<_> = physics
-        .links
-        .keys()
-        .filter(|id| !ids.contains(*id))
-        .cloned()
-        .collect();
-    for id in removed {
-        if let Some(link) = physics.links.remove(&id) {
-            physics.world.remove_body(link.body);
-        }
-    }
-    for (
-        id,
-        generation,
-        transform,
-        local,
-        parent,
-        config,
-        collider,
-        mesh,
-        terrain,
-        convex,
-        compound,
-        groups,
-        character,
-    ) in desired
-    {
-        // A new incarnation must not inherit the previous entity's contact identity.
-        // Zero-time reconciliation emits no events; the next completed step observes
-        // fresh starts/enters for the replacement body.
-        if physics
+    let (removed, actions) = {
+        let physics = world
+            .resource::<PhysicsState>()
+            .ok_or("Physics plugin resource missing")?;
+        let removed: Vec<String> = physics
             .links
-            .get(&id)
-            .is_some_and(|l| l.generation != generation)
-        {
-            physics.contacts.retain(|(a, b)| a != &id && b != &id);
-            physics.sensors.retain(|(a, b)| a != &id && b != &id);
-        }
-        let platform = platform_ids.contains(&id);
-        let platform_policy = platform_policies.get(&id).cloned();
-        let rebuild = physics.links.get(&id).is_none_or(|link| {
-            link.generation != generation
-                || link.last_transform.scale != transform.scale
-                || link.config.kind != config.kind
-                || link.config.mass != config.mass
-                || link.config.gravity_scale != config.gravity_scale
-                || link.collider_config != collider
-                || link.mesh_config != mesh
-                || link.terrain_config != terrain
-                || link.convex_config != convex
-                || link.compound_config != compound
-                || link.groups_config != groups
-                || link.character != character
-                || link.platform != platform
-        });
-        if rebuild {
-            let angular_velocity = if let Some(old) = physics.links.remove(&id) {
-                // Mass/shape edits replace the Rapier allocation, not
-                // the body's motion. Preserve angular velocity for dynamic to
-                // dynamic replacement, just as the component carries linvel.
-                // A change of authority starts with zero angular velocity.
-                let velocity = if old.generation == generation
-                    && old.config.kind == "dynamic"
-                    && config.kind == "dynamic"
-                {
-                    physics.world.bodies[old.body].angvel()
-                } else {
-                    Vector::ZERO
-                };
-                physics.world.remove_body(old.body);
-                velocity
+            .keys()
+            .filter(|id| world.get::<RigidBody>(id).is_none())
+            .cloned()
+            .collect();
+        let mut actions = Vec::new();
+        for (id, config) in world.iter::<RigidBody>() {
+            let local = world
+                .get::<Transform>(id)
+                .ok_or("Rigid body missing transform")?;
+            let parent = physical_parent(world, id)?;
+            let existing = physics.links.get(id);
+            let transform = if let Some(previous) =
+                existing.filter(|link| &link.last_local == local && link.parent_matrix == parent)
+            {
+                previous.last_transform.clone()
             } else {
-                Vector::ZERO
+                physical_world_transform(local, parent)?
             };
-            let angular_velocity = platform_policy
-                .as_ref()
-                .map_or(angular_velocity, |p| Vector::new(0., p.yaw_speed, 0.));
-            let body = match config.kind.as_str() {
-                "fixed" => RigidBodyBuilder::fixed(),
-                "kinematic" if platform => RigidBodyBuilder::kinematic_velocity_based(),
-                "kinematic" => RigidBodyBuilder::kinematic_position_based(),
-                _ => RigidBodyBuilder::dynamic(),
-            }
-            .pose(pose(&transform))
-            .linvel(Vector::from_array(config.velocity))
-            .angvel(angular_velocity)
-            .gravity_scale(config.gravity_scale)
-            .ccd_enabled(true);
-            let mut shape = geometry::build_shape(
-                &collider,
-                &transform,
-                mesh.as_ref(),
-                convex.as_ref(),
-                compound.as_ref(),
-                terrain.as_ref(),
-            )?;
-            if config.kind == "kinematic" {
-                // Every kinematic body, not only character motors, must produce
-                // fixed/kinematic sensor events. Rapier still owns physical response.
-                shape = shape.active_collision_types(
-                    ActiveCollisionTypes::default()
-                        | ActiveCollisionTypes::KINEMATIC_FIXED
-                        | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
-                );
-            }
-            let (body, collider_handle) = physics.world.insert(
-                body,
-                shape
-                    .mass(config.mass)
-                    .restitution(config.restitution)
-                    .friction(config.friction)
-                    .sensor(collider.sensor)
-                    .collision_groups(groups.clone().unwrap_or_default().backend()),
-            );
-            physics.links.insert(
-                id,
-                BodyLink {
-                    enabled: true,
+            let generation = world.entity_generation(id).unwrap();
+            let collider = world
+                .get::<Collider>(id)
+                .ok_or("Rigid body missing collider")?;
+            let mesh = world.get::<TriMeshCollider>(id);
+            let terrain = world.get::<Terrain>(id).map(|t| &t.0);
+            let convex = world.get::<ConvexCollider>(id);
+            let compound = world.get::<CompoundCollider>(id);
+            let groups = world.get::<CollisionGroups>(id);
+            let character = world.get::<CharacterController>(id).is_some();
+            let platform_policy = world.get::<CharacterPlatform>(id);
+            let platform = platform_policy.is_some();
+            let rebuild = existing.is_none_or(|link| {
+                link.generation != generation
+                    || link.last_transform.scale != transform.scale
+                    || link.config.kind != config.kind
+                    || link.config.mass != config.mass
+                    || link.config.gravity_scale != config.gravity_scale
+                    || &link.collider_config != collider
+                    || link.mesh_config.as_ref() != mesh
+                    || link.terrain_config.as_ref() != terrain
+                    || link.convex_config.as_ref() != convex
+                    || link.compound_config.as_ref() != compound
+                    || link.groups_config.as_ref() != groups
+                    || link.character != character
+                    || link.platform != platform
+            });
+            if rebuild {
+                actions.push(ReconcileAction::Rebuild {
+                    id: id.to_owned(),
                     generation,
-                    body,
-                    collider: collider_handle,
+                    transform,
+                    local: local.clone(),
+                    parent,
+                    config: config.clone(),
+                    collider: collider.clone(),
+                    mesh: mesh.cloned(),
+                    terrain: terrain.cloned().map(Box::new),
+                    convex: convex.cloned(),
+                    compound: compound.cloned(),
+                    groups: groups.cloned(),
+                    character,
+                    platform,
+                    platform_policy: platform_policy.cloned(),
+                });
+            } else {
+                let link = existing.unwrap();
+                let needs_update = transform != link.last_transform
+                    || config != &link.config
+                    || platform_policy != link.platform_policy.as_ref()
+                    || local != &link.last_local
+                    || parent != link.parent_matrix
+                    || link.validated_shape.0.is_none();
+                if needs_update {
+                    actions.push(ReconcileAction::Update {
+                        id: id.to_owned(),
+                        transform,
+                        local: local.clone(),
+                        parent,
+                        config: config.clone(),
+                        character,
+                        platform,
+                        platform_policy: platform_policy.cloned(),
+                    });
+                }
+            }
+        }
+        (removed, actions)
+    };
+    if !removed.is_empty() || !actions.is_empty() {
+        let physics = world
+            .resource_mut::<PhysicsState>()
+            .ok_or("Physics plugin resource missing")?;
+        for id in removed {
+            if let Some(link) = physics.links.remove(&id) {
+                physics.world.remove_body(link.body);
+            }
+        }
+        for action in actions {
+            match action {
+                ReconcileAction::Rebuild {
+                    id,
+                    generation,
+                    transform,
+                    local,
+                    parent,
                     config,
-                    motion_settings: None,
-                    mass_properties: None,
-                    physics_material: None,
-                    collider_config: collider,
-                    mesh_config: mesh,
-                    terrain_config: terrain,
-                    convex_config: convex,
-                    compound_config: compound,
-                    groups_config: groups,
+                    collider,
+                    mesh,
+                    terrain,
+                    convex,
+                    compound,
+                    groups,
                     character,
                     platform,
                     platform_policy,
-                    last_transform: transform,
-                    last_local: local,
-                    parent_matrix: parent,
-                    motion_receipt: None,
-                    motion_suspended: false,
-                },
-            );
-        } else {
-            let link = physics.links.get_mut(&id).unwrap();
-            // Rapier's mutable indexing queues a body as modified even when no
-            // setter runs. Preserve complete solver state during a no-op edit.
-            if transform != link.last_transform
-                || config.velocity != link.config.velocity
-                || platform_policy != link.platform_policy
-            {
-                let body = &mut physics.world.bodies[link.body];
-                if transform != link.last_transform {
-                    if matches!(intent, ReconcileIntent::PrepareStep)
-                        && config.kind == "kinematic"
-                        && !character
-                        && !platform_ids.contains(&id)
+                } => {
+                    let terrain = terrain.map(|value| *value);
+                    // A new incarnation must not inherit the previous entity's contact identity.
+                    // Zero-time reconciliation emits no events; the next completed step observes
+                    // fresh starts/enters for the replacement body.
+                    if physics
+                        .links
+                        .get(&id)
+                        .is_some_and(|l| l.generation != generation)
                     {
-                        body.set_next_kinematic_position(pose(&transform));
-                    } else {
-                        // Rapier updates both current and next poses here. A
-                        // zero-time edit must not leave a queued destination
-                        // behind a cache that already describes the new pose.
-                        body.set_position(pose(&transform), true);
+                        physics.contacts.retain(|(a, b)| a != &id && b != &id);
+                        physics.sensors.retain(|(a, b)| a != &id && b != &id);
                     }
-                }
-                if platform_policy != link.platform_policy {
-                    body.set_angvel(
-                        Vector::new(0., platform_policy.as_ref().map_or(0., |p| p.yaw_speed), 0.),
-                        true,
+                    let angular_velocity = if let Some(old) = physics.links.remove(&id) {
+                        // Mass/shape edits replace the Rapier allocation, not
+                        // the body's motion. Preserve angular velocity for dynamic to
+                        // dynamic replacement, just as the component carries linvel.
+                        // A change of authority starts with zero angular velocity.
+                        let velocity = if old.generation == generation
+                            && old.config.kind == "dynamic"
+                            && config.kind == "dynamic"
+                        {
+                            physics.world.bodies[old.body].angvel()
+                        } else {
+                            Vector::ZERO
+                        };
+                        physics.world.remove_body(old.body);
+                        velocity
+                    } else {
+                        Vector::ZERO
+                    };
+                    let angular_velocity = platform_policy
+                        .as_ref()
+                        .map_or(angular_velocity, |p| Vector::new(0., p.yaw_speed, 0.));
+                    let body = match config.kind.as_str() {
+                        "fixed" => RigidBodyBuilder::fixed(),
+                        "kinematic" if platform => RigidBodyBuilder::kinematic_velocity_based(),
+                        "kinematic" => RigidBodyBuilder::kinematic_position_based(),
+                        _ => RigidBodyBuilder::dynamic(),
+                    }
+                    .pose(pose(&transform))
+                    .linvel(Vector::from_array(config.velocity))
+                    .angvel(angular_velocity)
+                    .gravity_scale(config.gravity_scale)
+                    .ccd_enabled(true);
+                    let mut shape = geometry::build_shape(
+                        &collider,
+                        &transform,
+                        mesh.as_ref(),
+                        convex.as_ref(),
+                        compound.as_ref(),
+                        terrain.as_ref(),
+                    )?;
+                    let built_shape = shape.shape.clone();
+                    if config.kind == "kinematic" {
+                        // Every kinematic body, not only character motors, must produce
+                        // fixed/kinematic sensor events. Rapier still owns physical response.
+                        shape = shape.active_collision_types(
+                            ActiveCollisionTypes::default()
+                                | ActiveCollisionTypes::KINEMATIC_FIXED
+                                | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                        );
+                    }
+                    let (body, collider_handle) = physics.world.insert(
+                        body,
+                        shape
+                            .mass(config.mass)
+                            .restitution(config.restitution)
+                            .friction(config.friction)
+                            .sensor(collider.sensor)
+                            .collision_groups(groups.as_ref().map_or_else(
+                                || CollisionGroups::default().backend(),
+                                CollisionGroups::backend,
+                            )),
+                    );
+                    physics.links.insert(
+                        id,
+                        BodyLink {
+                            enabled: true,
+                            generation,
+                            body,
+                            collider: collider_handle,
+                            config,
+                            motion_settings: None,
+                            mass_properties: None,
+                            physics_material: None,
+                            collider_config: collider,
+                            mesh_config: mesh,
+                            terrain_config: terrain,
+                            convex_config: convex,
+                            compound_config: compound,
+                            groups_config: groups,
+                            character,
+                            platform,
+                            platform_policy,
+                            last_transform: transform,
+                            last_local: local,
+                            parent_matrix: parent,
+                            motion_receipt: None,
+                            motion_suspended: false,
+                            validated_shape: ShapeProof(Some(built_shape)),
+                        },
                     );
                 }
-                if config.velocity != link.config.velocity {
-                    body.set_linvel(Vector::from_array(config.velocity), true);
+                ReconcileAction::Update {
+                    id,
+                    transform,
+                    local,
+                    parent,
+                    config,
+                    character,
+                    platform,
+                    platform_policy,
+                } => {
+                    let link = physics.links.get_mut(&id).unwrap();
+                    // Rapier's mutable indexing queues a body as modified even when no
+                    // setter runs. Preserve complete solver state during a no-op edit.
+                    if transform != link.last_transform
+                        || config.velocity != link.config.velocity
+                        || platform_policy != link.platform_policy
+                    {
+                        let body = &mut physics.world.bodies[link.body];
+                        if transform != link.last_transform {
+                            if matches!(intent, ReconcileIntent::PrepareStep)
+                                && config.kind == "kinematic"
+                                && !character
+                                && !platform
+                            {
+                                body.set_next_kinematic_position(pose(&transform));
+                            } else {
+                                // Rapier updates both current and next poses here. A
+                                // zero-time edit must not leave a queued destination
+                                // behind a cache that already describes the new pose.
+                                body.set_position(pose(&transform), true);
+                            }
+                        }
+                        if platform_policy != link.platform_policy {
+                            body.set_angvel(
+                                Vector::new(
+                                    0.,
+                                    platform_policy.as_ref().map_or(0., |p| p.yaw_speed),
+                                    0.,
+                                ),
+                                true,
+                            );
+                        }
+                        if config.velocity != link.config.velocity {
+                            body.set_linvel(Vector::from_array(config.velocity), true);
+                        }
+                    }
+                    link.config = config;
+                    link.platform_policy = platform_policy;
+                    link.last_transform = transform;
+                    link.last_local = local;
+                    link.parent_matrix = parent;
+                    if link.validated_shape.0.is_none() {
+                        let collider_shape = physics.world.colliders[link.collider].shared_shape();
+                        if geometry::shape_matches(link, collider_shape) {
+                            link.validated_shape = ShapeProof(Some(collider_shape.clone()));
+                        }
+                    }
                 }
             }
-            link.config = config;
-            link.platform_policy = platform_policy;
-            link.last_transform = transform;
-            link.last_local = local;
-            link.parent_matrix = parent;
         }
     }
     motion_settings::reconcile(world)?;
@@ -1181,7 +1302,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
         .gravity;
-    let (mut updates, mut events) = (Vec::new(), Vec::new());
+    let mut events = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.world.gravity = Vector::from_array(gravity);
@@ -1230,13 +1351,12 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         }
         physics.contacts = contacts;
         physics.sensors = sensors;
-        for (id, link) in &mut physics.links {
+        for link in physics.links.values_mut() {
             let body = &physics.world.bodies[link.body];
             link.last_transform.translation = body.translation().to_array();
             link.last_transform.rotation = body.rotation().to_array();
             link.config.velocity = body.linvel().to_array();
             link.last_local = physical_local_transform(&link.last_transform, link.parent_matrix);
-            updates.push((id.clone(), link.last_local.clone(), link.config.clone()));
         }
     }
     if let Some(plan) = kinematics {
@@ -1247,31 +1367,47 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             .resource_mut::<engine_core::kinematic_commands::KinematicCommands<3>>()
             .unwrap() = plan.controls;
     }
+    let updates: Vec<(String, Option<Transform>, Option<RigidBody>)> = {
+        let physics = world.resource::<PhysicsState>().unwrap();
+        let mut updates = Vec::new();
+        for (id, link) in &physics.links {
+            // Fixed/sleeping bodies commonly publish exactly the previous value.
+            // Keep signed-zero bits: ordinary PartialEq would hide a solver write.
+            // Changed values still pass insertion validation before later systems;
+            // the complete world invariant check also remains in the kernel.
+            let write_transform = !world.get::<Transform>(id).is_some_and(|old| {
+                same_float_bits(old.translation, link.last_local.translation)
+                    && same_float_bits(old.rotation, link.last_local.rotation)
+                    && same_float_bits(old.scale, link.last_local.scale)
+            });
+            let write_body = !world.get::<RigidBody>(id).is_some_and(|old| {
+                old.kind == link.config.kind
+                    && same_float_bits(old.velocity, link.config.velocity)
+                    && same_float_bits(
+                        [old.mass, old.restitution, old.friction, old.gravity_scale],
+                        [
+                            link.config.mass,
+                            link.config.restitution,
+                            link.config.friction,
+                            link.config.gravity_scale,
+                        ],
+                    )
+            });
+            if write_transform || write_body {
+                updates.push((
+                    id.clone(),
+                    write_transform.then(|| link.last_local.clone()),
+                    write_body.then(|| link.config.clone()),
+                ));
+            }
+        }
+        updates
+    };
     for (id, transform, config) in updates {
-        // Fixed/sleeping bodies commonly publish exactly the previous value.
-        // Keep signed-zero bits: ordinary PartialEq would hide a solver write.
-        // Changed values still pass insertion validation before later systems;
-        // the complete world invariant check also remains in the kernel.
-        if !world.get::<Transform>(&id).is_some_and(|old| {
-            same_float_bits(old.translation, transform.translation)
-                && same_float_bits(old.rotation, transform.rotation)
-                && same_float_bits(old.scale, transform.scale)
-        }) {
+        if let Some(transform) = transform {
             world.insert(&id, transform)?;
         }
-        if !world.get::<RigidBody>(&id).is_some_and(|old| {
-            old.kind == config.kind
-                && same_float_bits(old.velocity, config.velocity)
-                && same_float_bits(
-                    [old.mass, old.restitution, old.friction, old.gravity_scale],
-                    [
-                        config.mass,
-                        config.restitution,
-                        config.friction,
-                        config.gravity_scale,
-                    ],
-                )
-        }) {
+        if let Some(config) = config {
             world.insert(&id, config)?;
         }
     }
@@ -1330,13 +1466,23 @@ pub fn ray_cast(
 }
 
 fn apply_activation(world: &mut EngineWorld) {
-    let activity: Vec<_> = world
-        .resource::<PhysicsState>()
-        .unwrap()
-        .links
-        .keys()
-        .map(|id| (id.clone(), world.is_entity_active(id)))
-        .collect();
+    let activity: Vec<_> = {
+        let state = world.resource::<PhysicsState>().unwrap();
+        state
+            .links
+            .iter()
+            .filter_map(|(id, link)| {
+                let enabled = world.is_entity_active(id);
+                let differs = enabled != link.enabled
+                    || state.world.bodies[link.body].is_enabled() != enabled
+                    || state.world.colliders[link.collider].is_enabled() != enabled;
+                differs.then(|| (id.clone(), enabled))
+            })
+            .collect()
+    };
+    if activity.is_empty() {
+        return;
+    }
     let state = world.resource_mut::<PhysicsState>().unwrap();
     for (id, enabled) in activity {
         let link = state.links.get_mut(&id).unwrap();

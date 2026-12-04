@@ -21,11 +21,37 @@
 use crate::*;
 use bevy_ecs::{change_detection::Tick, component::ComponentId};
 
+struct CachedCodec {
+    component_id: ComponentId,
+    name: String,
+    encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+}
+
+#[derive(Default)]
+struct ArchetypeCodecCache {
+    valid: bool,
+    archetype_count: usize,
+    component_count: usize,
+    codecs: Vec<CachedCodec>,
+    by_archetype: Vec<Vec<usize>>,
+    populated: Vec<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct DirtyEntry {
+    entity: Entity,
+    codec_idx: usize,
+}
+
 pub(crate) struct TickDirty {
     boundary: Tick,
     world_swapped: bool,
     structural: BTreeSet<String>,
     touched: Vec<TypeId>,
+    cache: ArchetypeCodecCache,
+    dirty_scratch: Vec<DirtyEntry>,
+    present_count: usize,
+    computed: bool,
 }
 
 impl TickDirty {
@@ -36,10 +62,16 @@ impl TickDirty {
             world_swapped: true,
             structural: BTreeSet::new(),
             touched: Vec::new(),
+            cache: ArchetypeCodecCache::default(),
+            dirty_scratch: Vec::new(),
+            present_count: 0,
+            computed: false,
         }
     }
     pub(crate) fn mark_world_swapped(&mut self) {
         self.world_swapped = true;
+        self.cache.valid = false;
+        self.computed = false;
     }
     pub(crate) fn mark_structural(&mut self, ids: impl IntoIterator<Item = String>) {
         self.structural.extend(ids);
@@ -65,12 +97,10 @@ pub struct ComponentCheck {
     pub world_swapped: bool,
 }
 
-/// One registered component value of the dirty set.
+/// One registered component value of the dirty set (read-only fallback for tests).
 struct DirtyValue<'w> {
     id: &'w str,
     name: &'w str,
-    binding: &'w ComponentBinding,
-    entity: Entity,
 }
 
 impl EngineWorld {
@@ -81,16 +111,111 @@ impl EngineWorld {
         dirty.world_swapped = false;
         dirty.structural.clear();
         dirty.touched.clear();
+        dirty.dirty_scratch.clear();
+        dirty.present_count = 0;
+        dirty.computed = false;
     }
 
-    /// Every registered component value written, inserted or (after a world swap) present
-    /// since the previous boundary, in entity id then registry name order. Also returns
-    /// the number of registered values present, for diagnostics.
-    fn dirty_values(&self) -> (Vec<DirtyValue<'_>>, usize) {
+    pub(crate) fn has_computed_dirty(&self) -> bool {
+        self.tick_dirty.computed
+    }
+
+    /// Compute the step's dirty set once into reused scratch buffers, caching registered
+    /// component membership per archetype until `ecs.archetypes().len()` / component count
+    /// changes or the world swaps.
+    pub(crate) fn compute_dirty_values(&mut self) {
         let all = self.tick_dirty.world_swapped;
         let boundary = self.tick_dirty.boundary;
         let this_run = self.ecs.read_change_tick();
-        let codecs: Vec<(ComponentId, &str, &ComponentBinding)> = self
+        let archetype_count = self.ecs.archetypes().len();
+        let component_count = self.ecs.components().len();
+        let cache = &mut self.tick_dirty.cache;
+        if !cache.valid
+            || cache.archetype_count != archetype_count
+            || cache.component_count != component_count
+        {
+            cache.codecs.clear();
+            for (name, binding) in &self.registry.components {
+                if let Some(component_id) = self.ecs.components().get_id(binding.ty) {
+                    cache.codecs.push(CachedCodec {
+                        component_id,
+                        name: name.clone(),
+                        encode: binding.encode,
+                    });
+                }
+            }
+            if cache.by_archetype.len() < archetype_count {
+                cache.by_archetype.resize_with(archetype_count, Vec::new);
+            }
+            cache.populated.clear();
+            cache.populated.resize(archetype_count, false);
+            cache.archetype_count = archetype_count;
+            cache.component_count = component_count;
+            cache.valid = true;
+        }
+        let dirty = &mut self.tick_dirty.dirty_scratch;
+        dirty.clear();
+        let mut present = 0usize;
+        for meta in self.entities.values() {
+            let entity = self.ecs.entity(meta.entity);
+            let archetype = entity.archetype();
+            let arch_idx = archetype.id().index();
+            if !cache.populated[arch_idx] {
+                let members = &mut cache.by_archetype[arch_idx];
+                members.clear();
+                for (codec_idx, codec) in cache.codecs.iter().enumerate() {
+                    if archetype.contains(codec.component_id) {
+                        members.push(codec_idx);
+                    }
+                }
+                cache.populated[arch_idx] = true;
+            }
+            let members = &cache.by_archetype[arch_idx];
+            present += members.len();
+            for &codec_idx in members {
+                let component = cache.codecs[codec_idx].component_id;
+                let changed = all
+                    || entity
+                        .get_change_ticks_by_id(component)
+                        .is_some_and(|ticks| ticks.is_changed(boundary, this_run));
+                if changed {
+                    dirty.push(DirtyEntry {
+                        entity: meta.entity,
+                        codec_idx,
+                    });
+                }
+            }
+        }
+        self.tick_dirty.present_count = present;
+        self.tick_dirty.computed = true;
+    }
+
+    /// Borrow the already-computed step dirty `(entity id, component name)` pairs in
+    /// entity id then registry name order without rescanning the world.
+    pub(crate) fn computed_dirty_components(&self) -> impl Iterator<Item = (&str, &str)> {
+        debug_assert!(
+            self.tick_dirty.computed,
+            "compute_dirty_values must run before reading computed_dirty_components"
+        );
+        self.tick_dirty.dirty_scratch.iter().map(|entry| {
+            let id = self
+                .ecs
+                .get::<typed_queries::RuntimeEntityId>(entry.entity)
+                .expect("Live entity has RuntimeEntityId")
+                .0
+                .as_ref();
+            let name = self.tick_dirty.cache.codecs[entry.codec_idx].name.as_str();
+            (id, name)
+        })
+    }
+
+    /// Read-only scan for test helpers that inspect `&EngineWorld` directly.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn dirty_values_readonly(&self) -> Vec<DirtyValue<'_>> {
+        let all = self.tick_dirty.world_swapped;
+        let boundary = self.tick_dirty.boundary;
+        let this_run = self.ecs.read_change_tick();
+        let codecs: Vec<(ComponentId, &str)> = self
             .registry
             .components
             .iter()
@@ -98,47 +223,39 @@ impl EngineWorld {
                 self.ecs
                     .components()
                     .get_id(binding.ty)
-                    .map(|id| (id, name.as_str(), binding))
+                    .map(|id| (id, name.as_str()))
             })
             .collect();
         let mut by_archetype = BTreeMap::new();
         let mut dirty = Vec::new();
-        let mut present = 0;
         for (id, meta) in &self.entities {
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let members = by_archetype.entry(archetype.id()).or_insert_with(|| {
                 codecs
                     .iter()
-                    .filter(|(component, _, _)| archetype.contains(*component))
+                    .filter(|(component, _)| archetype.contains(*component))
                     .copied()
                     .collect::<Vec<_>>()
             });
-            present += members.len();
-            for &(component, name, binding) in members.iter() {
+            for &(component, name) in members.iter() {
                 let changed = all
                     || entity
                         .get_change_ticks_by_id(component)
                         .is_some_and(|ticks| ticks.is_changed(boundary, this_run));
                 if changed {
-                    dirty.push(DirtyValue {
-                        id,
-                        name,
-                        binding,
-                        entity: meta.entity,
-                    });
+                    dirty.push(DirtyValue { id, name });
                 }
             }
         }
-        (dirty, present)
+        dirty
     }
 
     /// (entity id, component name) for every changed registered value since the previous
     /// step boundary; every value after a world swap.
     #[cfg_attr(not(test), allow(dead_code))] // CONT-5's dirty rows read the set.
     pub(crate) fn changed_components(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.dirty_values()
-            .0
+        self.dirty_values_readonly()
             .into_iter()
             .map(|value| (value.id, value.name))
     }
@@ -188,22 +305,32 @@ impl EngineWorld {
     /// decode and no other check; then each touched resource's registered validator. Every
     /// check here is one `EngineWorld::validate` also runs on the same value, so a failure
     /// here implies a Full failure at the same step.
-    pub(crate) fn validate_changed(&self, report: &mut ComponentCheck) -> Result<(), String> {
-        let (dirty, present) = self.dirty_values();
-        report.components = dirty.len();
-        report.component_values = present;
+    pub(crate) fn validate_changed(&mut self, report: &mut ComponentCheck) -> Result<(), String> {
+        self.compute_dirty_values();
+        report.components = self.tick_dirty.dirty_scratch.len();
+        report.component_values = self.tick_dirty.present_count;
         report.world_swapped = self.tick_dirty.world_swapped;
         report.resources.clear();
-        for value in dirty {
-            if let Some(encoded) = (value.binding.encode)(&self.ecs, value.entity)? {
+        for entry in &self.tick_dirty.dirty_scratch {
+            let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
+            if let Some(encoded) = (codec.encode)(&self.ecs, entry.entity)? {
                 validate_wire_numbers(&encoded)
-                    .map_err(|e| format!("Component {}: {e}", value.name))?;
-                let errors = self.registry.model.validate_component(value.name, &encoded);
+                    .map_err(|e| format!("Component {}: {e}", codec.name))?;
+                let errors = self
+                    .registry
+                    .model
+                    .validate_component(&codec.name, &encoded);
                 if !errors.is_empty() {
+                    let id = self
+                        .ecs
+                        .get::<typed_queries::RuntimeEntityId>(entry.entity)
+                        .expect("Live entity has RuntimeEntityId")
+                        .0
+                        .as_ref();
                     return Err(format!(
                         "Entity {} component {}: {}",
-                        value.id,
-                        value.name,
+                        id,
+                        codec.name,
                         serde_json::to_string(&errors).unwrap()
                     ));
                 }

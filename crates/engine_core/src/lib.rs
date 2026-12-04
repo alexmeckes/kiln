@@ -28,6 +28,7 @@ pub mod body_controls;
 pub mod body_influences;
 pub mod body_mass_properties;
 pub mod body_motion_settings;
+mod canonical_hash;
 pub mod change_tracking;
 pub mod collision_exceptions;
 pub mod contact_observations;
@@ -1338,6 +1339,8 @@ pub struct EngineWorld {
     presentation_entity_versions: BTreeMap<String, u64>,
     // Values and resources written since the previous step boundary (never state).
     tick_dirty: tick_dirty::TickDirty,
+    // Cached membership of CHANGE_TRACKING in `self.resources` (invariant per world).
+    change_tracking_enabled: bool,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -1357,6 +1360,9 @@ impl EngineWorld {
         );
         let mut ecs = EcsWorld::new();
         let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
+        let change_tracking_enabled = registry
+            .resources
+            .contains_key(change_tracking::CHANGE_TRACKING);
         let mut world = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
@@ -1380,6 +1386,7 @@ impl EngineWorld {
             presentation_reset_epoch: 0,
             presentation_entity_versions: BTreeMap::new(),
             tick_dirty,
+            change_tracking_enabled,
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_setup);
@@ -1440,21 +1447,32 @@ impl EngineWorld {
     /// Allocation-free, stable UUID order. Collect IDs first if the caller needs
     /// to mutate this world; the iterator intentionally retains a shared borrow.
     pub fn iter<T: Component>(&self) -> impl Iterator<Item = (&str, &T)> {
-        self.entities.iter().filter_map(|(id, meta)| {
-            self.ecs
-                .get::<T>(meta.entity)
-                .map(|value| (id.as_str(), value))
-        })
+        let present = self.ecs.components().get_id(TypeId::of::<T>()).is_some();
+        present
+            .then(|| self.entities.iter())
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, meta)| {
+                self.ecs
+                    .get::<T>(meta.entity)
+                    .map(|value| (id.as_str(), value))
+            })
     }
     /// Read two components together without allocating or cloning UUIDs.
     pub fn iter_pair<A: Component, B: Component>(&self) -> impl Iterator<Item = (&str, &A, &B)> {
-        self.entities.iter().filter_map(|(id, meta)| {
-            Some((
-                id.as_str(),
-                self.ecs.get::<A>(meta.entity)?,
-                self.ecs.get::<B>(meta.entity)?,
-            ))
-        })
+        let present = self.ecs.components().get_id(TypeId::of::<A>()).is_some()
+            && self.ecs.components().get_id(TypeId::of::<B>()).is_some();
+        present
+            .then(|| self.entities.iter())
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, meta)| {
+                Some((
+                    id.as_str(),
+                    self.ecs.get::<A>(meta.entity)?,
+                    self.ecs.get::<B>(meta.entity)?,
+                ))
+            })
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
         // Bevy registers a type when it first enters this world. An absent type
@@ -1625,8 +1643,22 @@ impl EngineWorld {
             .component_names_by_type
             .get(&TypeId::of::<T>())
             .ok_or("Unregistered component Rust type")?;
-        let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
-        let errors = self.registry.model.validate_component(name, &encoded);
+        let errors = if self.registry.model.can_validate_typed_component::<T>(name) {
+            match canonical_hash::check_insert_wire(&value)? {
+                canonical_hash::InsertWireStatus::Clean => self
+                    .registry
+                    .model
+                    .validate_typed_component(name, &value)
+                    .expect("Typed component eligibility checked"),
+                canonical_hash::InsertWireStatus::NeedsJsonFallback => {
+                    let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+                    self.registry.model.validate_component(name, &encoded)
+                }
+            }
+        } else {
+            let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+            self.registry.model.validate_component(name, &encoded)
+        };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
@@ -2534,7 +2566,7 @@ impl Engine {
         } else {
             self.validation.begin_partial();
             let check = &mut self.component_check;
-            let world = &self.world;
+            let world = &mut self.world;
             if let Err(error) =
                 profiling::observe_phase(&mut profiler, "component_validation", || {
                     world.validate_changed(check)
@@ -2567,7 +2599,7 @@ impl Engine {
         self.validation.finish_step(marks);
         // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
         // when every row and modifier succeeded, so a fault keeps the last good list.
-        let (world, presentation) = (&self.world, &mut self.presentation);
+        let (world, presentation) = (&mut self.world, &mut self.presentation);
         profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
             .inspect_err(|e| self.fault = Some(e.clone()))?;
         self.world.finish_tick_dirty();
@@ -2764,66 +2796,7 @@ fn hash(value: &impl Serialize) -> Result<String, String> {
 /// Integers outside the JavaScript safe range must use decimal-string adapters.
 /// This versioned encoding is a digest format, not JSON text serialization.
 pub fn canonical_hash(value: &impl Serialize) -> Result<String, String> {
-    fn length(hash: &mut Sha256, value: usize) {
-        hash.update((value as u64).to_be_bytes());
-    }
-    fn encode(hash: &mut Sha256, value: &Value) -> Result<(), String> {
-        match value {
-            Value::Null => hash.update(b"z"),
-            Value::Bool(value) => hash.update(if *value { b"t" } else { b"f" }),
-            Value::Number(value) => {
-                let number = value
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or("Non-finite JSON number")?;
-                let bits = if number == 0. { 0 } else { number.to_bits() };
-                hash.update(b"n");
-                hash.update(bits.to_be_bytes());
-            }
-            Value::String(value) => {
-                hash.update(b"s");
-                length(hash, value.len());
-                hash.update(value.as_bytes());
-            }
-            Value::Array(values) => {
-                hash.update(b"a");
-                length(hash, values.len());
-                for value in values {
-                    encode(hash, value)?;
-                }
-            }
-            Value::Object(values) => {
-                hash.update(b"o");
-                length(hash, values.len());
-                // The usual serde_json map is already ordered. Downstream Cargo
-                // feature unification may enable preserve_order, so verify the
-                // actual keys rather than assuming a particular map backend.
-                let mut entry = |key: &str, value: &Value| -> Result<(), String> {
-                    length(hash, key.len());
-                    hash.update(key.as_bytes());
-                    encode(hash, value)
-                };
-                if values.keys().is_sorted() {
-                    for (key, value) in values {
-                        entry(key, value)?;
-                    }
-                } else {
-                    let mut sorted: Vec<_> = values.iter().collect();
-                    sorted.sort_unstable_by(|left, right| left.0.cmp(right.0));
-                    for (key, value) in sorted {
-                        entry(key, value)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
-    validate_wire_numbers(&value)?;
-    let mut digest = Sha256::new();
-    digest.update(b"engine-semantic-json-v1\0");
-    encode(&mut digest, &value)?;
-    Ok(format!("{:x}", digest.finalize()))
+    canonical_hash::hash_streaming(value)
 }
 
 /// JSON is parsed by native tools and JavaScript. Large integers need explicit

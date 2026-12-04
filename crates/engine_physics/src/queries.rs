@@ -136,6 +136,39 @@ pub struct RayHit3d {
     pub point: [f32; 3],
     pub normal: [f32; 3],
 }
+/// Conservative padded AABB ray test guarding against grazing-ray ULP error,
+/// exact `t == max_toi` boundaries, and subnormal `1.0 / dir` overflow.
+fn ray_may_hit_aabb(ray: &Ray, inv_dir: Vector, aabb: Aabb, max_toi: f32) -> bool {
+    let scale = aabb.mins.abs().max(aabb.maxs.abs()).max_element().max(1.0);
+    let pad = scale * 1e-4;
+    let mins = aabb.mins - Vector::splat(pad);
+    let maxs = aabb.maxs + Vector::splat(pad);
+    let mut tmin = 0.0_f32;
+    let mut tmax = max_toi + pad;
+    for axis in 0..3 {
+        let dir = ray.dir[axis];
+        let inv = inv_dir[axis];
+        let origin = ray.origin[axis];
+        if dir == 0.0 || !inv.is_finite() {
+            if origin < mins[axis] || origin > maxs[axis] {
+                return false;
+            }
+        } else {
+            let mut t1 = (mins[axis] - origin) * inv;
+            let mut t2 = (maxs[axis] - origin) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Query completed physics geometry (also available at startup). No solver state
 /// is changed. Nearest ties resolve by entity UUID; distances are world meters.
 /// Origins inside solid geometry return distance zero. At most2048 colliders.
@@ -143,40 +176,83 @@ pub fn filtered_ray_cast(
     world: &EngineWorld,
     query: &RayQuery3d,
 ) -> Result<Option<RayHit3d>, String> {
-    let hits = ray_hits(world, query)?;
-    let origin = Vector::from_array(query.origin);
-    let direction = Vector::from_array(query.direction).normalize();
-    let mut nearest: Option<RayHit3d> = None;
-    for (id, hit) in hits {
-        if nearest
-            .as_ref()
-            .is_none_or(|old| hit.time_of_impact < old.distance)
+    let (state, ray, inv_dir, groups) = prepare_ray_query(world, query)?;
+    let mut best_toi = query.max_distance;
+    let mut nearest: Option<(&str, rapier3d::parry::query::RayIntersection)> = None;
+    for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
+        let collider = &state.world.colliders[link.collider];
+        if (!query.include_sensors && collider.is_sensor())
+            || (!query.excluded_entities.is_empty() && query.excluded_entities.contains(id))
+            || !groups.test(collider.collision_groups())
         {
-            nearest = Some(RayHit3d {
-                entity_id: id.to_owned(),
-                distance: hit.time_of_impact,
-                point: (origin + direction * hit.time_of_impact).to_array(),
-                normal: hit.normal.to_array(),
-            });
+            continue;
+        }
+        if !ray_may_hit_aabb(&ray, inv_dir, collider.compute_aabb(), best_toi) {
+            continue;
+        }
+        if let Some(hit) =
+            collider
+                .shape()
+                .cast_ray_and_get_normal(collider.position(), &ray, best_toi, true)
+            && nearest
+                .as_ref()
+                .is_none_or(|(_, old)| hit.time_of_impact < old.time_of_impact)
+        {
+            best_toi = hit.time_of_impact;
+            nearest = Some((id.as_str(), hit));
+            if best_toi == 0. {
+                break;
+            }
         }
     }
-    Ok(nearest)
+    Ok(nearest.map(|(id, hit)| RayHit3d {
+        entity_id: id.to_owned(),
+        distance: hit.time_of_impact,
+        point: (ray.origin + ray.dir * hit.time_of_impact).to_array(),
+        normal: hit.normal.to_array(),
+    }))
 }
 
 /// Test whether any completed collider blocks the ray. Shares the exact filters,
 /// solid-origin behavior and geometry predicate with `filtered_ray_cast`, but stops at
 /// the first hit. It neither selects a nearest collider nor allocates a receipt.
 pub fn ray_intersects(world: &EngineWorld, query: &RayQuery3d) -> Result<bool, String> {
-    Ok(ray_hits(world, query)?.next().is_some())
+    let (state, ray, inv_dir, groups) = prepare_ray_query(world, query)?;
+    for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
+        let collider = &state.world.colliders[link.collider];
+        if (!query.include_sensors && collider.is_sensor())
+            || (!query.excluded_entities.is_empty() && query.excluded_entities.contains(id))
+            || !groups.test(collider.collision_groups())
+        {
+            continue;
+        }
+        if !ray_may_hit_aabb(&ray, inv_dir, collider.compute_aabb(), query.max_distance) {
+            continue;
+        }
+        if collider
+            .shape()
+            .cast_ray_and_get_normal(collider.position(), &ray, query.max_distance, true)
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-// Lazy traversal lets boolean and nearest queries share admission and filtering.
+// Shared admission and filtering for boolean and nearest 3D ray queries.
 // Use completed collider poses directly: queries also work after zero-time edits,
 // before another solver step or broad-phase update.
-fn ray_hits<'a>(
+fn prepare_ray_query<'a>(
     world: &'a EngineWorld,
-    query: &'a RayQuery3d,
-) -> Result<impl Iterator<Item = (&'a str, rapier3d::parry::query::RayIntersection)> + 'a, String> {
+    query: &RayQuery3d,
+) -> Result<(&'a PhysicsState, Ray, Vector, InteractionGroups), String> {
     let origin = Vector::from_array(query.origin);
     let direction = Vector::from_array(query.direction);
     if !origin.is_finite()
@@ -193,28 +269,15 @@ fn ray_hits<'a>(
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Physics3dPlugin is not installed")?;
-    let ray = Ray::new(origin, direction.normalize());
+    let dir = direction.normalize();
+    let ray = Ray::new(origin, dir);
+    let inv_dir = Vector::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
     let groups = InteractionGroups::new(
         Group::from_bits_retain(query.memberships),
         Group::from_bits_retain(query.filter),
         InteractionTestMode::And,
     );
-    Ok(state.links.iter().filter_map(move |(id, link)| {
-        if !link.enabled {
-            return None;
-        }
-        let collider = &state.world.colliders[link.collider];
-        if (!query.include_sensors && collider.is_sensor())
-            || query.excluded_entities.contains(id)
-            || !groups.test(collider.collision_groups())
-        {
-            return None;
-        }
-        collider
-            .shape()
-            .cast_ray_and_get_normal(collider.position(), &ray, query.max_distance, true)
-            .map(|hit| (id.as_str(), hit))
-    }))
+    Ok((state, ray, inv_dir, groups))
 }
 
 fn prepare_shape_query(
@@ -472,4 +535,147 @@ pub fn sphere_cast(
         point: hit.point,
         normal: hit.normal,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{COLLIDER, Collider as AuthorCollider, PhysicsPlugin, RIGID_BODY, RigidBody};
+    use engine_core::{EngineBuilder, Transform};
+    use engine_model::{EntityDef, Scene};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn box_entity(translation: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> EntityDef {
+        EntityDef {
+            label: "Box".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation,
+                        rotation,
+                        scale,
+                    }),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: "fixed".into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(AuthorCollider {
+                        shape: "box".into(),
+                        sensor: false,
+                    }),
+                ),
+            ]),
+        }
+    }
+
+    #[test]
+    fn ray_aabb_culling_preserves_grazing_subnormal_and_uuid_tie_breaking() {
+        const A: &str = "a1000000-0000-4000-8000-000000000001";
+        const B: &str = "a1000000-0000-4000-8000-000000000002";
+        const ROTATED: &str = "a1000000-0000-4000-8000-000000000003";
+        const FAR: &str = "a1000000-0000-4000-8000-000000000004";
+        let rot = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4).to_array();
+        let scene = Scene {
+            schema_version: 1,
+            id: "a1000000-0000-4000-8000-000000000000".into(),
+            label: "Ray culling test".into(),
+            entities: BTreeMap::from([
+                (
+                    A.into(),
+                    box_entity([0., 0., 0.], [0., 0., 0., 1.], [2., 2., 2.]),
+                ),
+                (
+                    B.into(),
+                    box_entity([0., 0., 0.], [0., 0., 0., 1.], [2., 2., 2.]),
+                ),
+                (ROTATED.into(), box_entity([10., 0., 0.], rot, [2., 2., 2.])),
+                (
+                    FAR.into(),
+                    box_entity([50_000., 0., 0.], [0., 0., 0., 1.], [2., 2., 2.]),
+                ),
+            ]),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let engine = builder.build(scene, 1).unwrap();
+
+        // Exact equal-distance tie resolves to the smaller UUID (A), and excluding A resolves to B.
+        let tie = RayQuery3d {
+            origin: [0., 5., 0.],
+            direction: [0., -1., 0.],
+            max_distance: 4.0,
+            ..Default::default()
+        };
+        let hit_a = filtered_ray_cast(engine.world(), &tie).unwrap().unwrap();
+        assert_eq!(hit_a.entity_id, A);
+        assert_eq!(hit_a.distance, 4.0);
+        assert!(ray_intersects(engine.world(), &tie).unwrap());
+
+        let tie_without_a = RayQuery3d {
+            excluded_entities: vec![A.into()],
+            ..tie.clone()
+        };
+        let hit_b = filtered_ray_cast(engine.world(), &tie_without_a)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit_b.entity_id, B);
+        assert_eq!(hit_b.distance, 4.0);
+
+        // Subnormal direction component (1.0 / dir overflows to inf) still hits accurately.
+        let subnormal = RayQuery3d {
+            origin: [0., 5., 0.],
+            direction: [1e-40, -1., 0.],
+            max_distance: 10.,
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ray_cast(engine.world(), &subnormal)
+                .unwrap()
+                .unwrap()
+                .entity_id,
+            A
+        );
+        assert!(ray_intersects(engine.world(), &subnormal).unwrap());
+
+        // Grazing ray on rotated box edge and box at large coordinates matches exact narrow-phase.
+        let half_diag = std::f32::consts::SQRT_2;
+        let grazing = RayQuery3d {
+            origin: [10. + half_diag - 1e-5, 5., 0.],
+            direction: [0., -1., 0.],
+            max_distance: 10.,
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ray_cast(engine.world(), &grazing)
+                .unwrap()
+                .unwrap()
+                .entity_id,
+            ROTATED
+        );
+        assert!(ray_intersects(engine.world(), &grazing).unwrap());
+
+        let far_grazing = RayQuery3d {
+            origin: [50_000. + 1.0, 5., 0.],
+            direction: [0., -1., 0.],
+            max_distance: 4.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ray_cast(engine.world(), &far_grazing)
+                .unwrap()
+                .unwrap()
+                .entity_id,
+            FAR
+        );
+        assert!(ray_intersects(engine.world(), &far_grazing).unwrap());
+    }
 }

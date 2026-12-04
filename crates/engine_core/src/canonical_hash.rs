@@ -1,0 +1,1356 @@
+//! Zero-DOM streaming canonical hash and wire-number check serializers.
+use serde::ser::{
+    self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
+    SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
+};
+use sha2::{Digest, Sha256};
+use std::fmt;
+use std::io::Write as _;
+
+const SAFE_INT: u64 = 9_007_199_254_740_991;
+const SAFE_INT_I64: i64 = 9_007_199_254_740_991;
+const SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
+const WIRE_ERROR: &str =
+    "Integer exceeds JavaScript safe range; use a decimal-string serde adapter";
+
+#[derive(Debug)]
+struct CanonicalError(String);
+
+impl fmt::Display for CanonicalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CanonicalError {}
+
+impl ser::Error for CanonicalError {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EntrySpan {
+    entry_start: usize,
+    entry_end: usize,
+    key_start: usize,
+    key_end: usize,
+    wire_error: bool,
+}
+
+struct CanonicalEncoder {
+    digest: Sha256,
+    buf: Vec<u8>,
+    buf_depth: usize,
+    entry_spans: Vec<EntrySpan>,
+    reorder_scratch: Vec<u8>,
+    wire_error: bool,
+}
+
+impl CanonicalEncoder {
+    fn new() -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"engine-semantic-json-v1\0");
+        Self {
+            digest,
+            buf: Vec::new(),
+            buf_depth: 0,
+            entry_spans: Vec::new(),
+            reorder_scratch: Vec::new(),
+            wire_error: false,
+        }
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        if self.buf_depth == 0 {
+            self.digest.update(bytes);
+        } else {
+            self.buf.extend_from_slice(bytes);
+        }
+    }
+
+    #[inline]
+    fn write_len(&mut self, value: usize) {
+        self.write_bytes(&(value as u64).to_be_bytes());
+    }
+
+    #[inline]
+    fn write_f64_bits(&mut self, f: f64) {
+        let bits = if f == 0.0 { 0u64 } else { f.to_bits() };
+        let mut tmp = [0u8; 9];
+        tmp[0] = b'n';
+        tmp[1..].copy_from_slice(&bits.to_be_bytes());
+        self.write_bytes(&tmp);
+    }
+
+    #[inline]
+    fn write_float(&mut self, f: f64) {
+        if !f.is_finite() {
+            // serde_json::to_value encodes non-finite floats as Value::Null.
+            self.write_bytes(b"z");
+            return;
+        }
+        if f.abs() > SAFE_INT_F64 {
+            self.wire_error = true;
+        }
+        self.write_f64_bits(f);
+    }
+
+    #[inline]
+    fn write_string(&mut self, value: &str) {
+        self.write_bytes(b"s");
+        self.write_len(value.len());
+        self.write_bytes(value.as_bytes());
+    }
+
+    fn write_variant_header(&mut self, variant: &str) {
+        self.write_bytes(b"o");
+        self.write_len(1);
+        self.write_len(variant.len());
+        self.write_bytes(variant.as_bytes());
+    }
+
+    fn finish(self) -> Result<String, String> {
+        if self.wire_error {
+            return Err(WIRE_ERROR.into());
+        }
+        let bytes = self.digest.finalize();
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        Ok(out)
+    }
+}
+
+pub(crate) fn hash_streaming(value: &impl Serialize) -> Result<String, String> {
+    let mut encoder = CanonicalEncoder::new();
+    value
+        .serialize(CanonicalSerializer {
+            encoder: &mut encoder,
+        })
+        .map_err(|error| error.0)?;
+    encoder.finish()
+}
+
+struct CanonicalSerializer<'a> {
+    encoder: &'a mut CanonicalEncoder,
+}
+
+impl<'a> Serializer for CanonicalSerializer<'a> {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = SeqEncoder<'a>;
+    type SerializeTuple = TupleEncoder<'a>;
+    type SerializeTupleStruct = TupleEncoder<'a>;
+    type SerializeTupleVariant = TupleEncoder<'a>;
+    type SerializeMap = MapEncoder<'a>;
+    type SerializeStruct = MapEncoder<'a>;
+    type SerializeStructVariant = MapEncoder<'a>;
+
+    fn serialize_bool(self, v: bool) -> Result<(), CanonicalError> {
+        self.encoder.write_bytes(if v { b"t" } else { b"f" });
+        Ok(())
+    }
+
+    fn serialize_i8(self, v: i8) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_i16(self, v: i16) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_i32(self, v: i32) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_i64(self, v: i64) -> Result<(), CanonicalError> {
+        if !(-SAFE_INT_I64..=SAFE_INT_I64).contains(&v) {
+            self.encoder.wire_error = true;
+        }
+        self.encoder.write_f64_bits(v as f64);
+        Ok(())
+    }
+
+    fn serialize_u8(self, v: u8) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_u16(self, v: u16) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_u32(self, v: u32) -> Result<(), CanonicalError> {
+        self.encoder.write_f64_bits(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_u64(self, v: u64) -> Result<(), CanonicalError> {
+        if v > SAFE_INT {
+            self.encoder.wire_error = true;
+        }
+        self.encoder.write_f64_bits(v as f64);
+        Ok(())
+    }
+
+    fn serialize_f32(self, v: f32) -> Result<(), CanonicalError> {
+        self.encoder.write_float(f64::from(v));
+        Ok(())
+    }
+
+    fn serialize_f64(self, v: f64) -> Result<(), CanonicalError> {
+        self.encoder.write_float(v);
+        Ok(())
+    }
+
+    fn serialize_char(self, v: char) -> Result<(), CanonicalError> {
+        let mut buf = [0u8; 4];
+        self.encoder.write_string(v.encode_utf8(&mut buf));
+        Ok(())
+    }
+
+    fn serialize_str(self, v: &str) -> Result<(), CanonicalError> {
+        self.encoder.write_string(v);
+        Ok(())
+    }
+
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), CanonicalError> {
+        self.encoder.write_bytes(b"a");
+        self.encoder.write_len(v.len());
+        for &byte in v {
+            self.encoder.write_f64_bits(f64::from(byte));
+        }
+        Ok(())
+    }
+
+    fn serialize_none(self) -> Result<(), CanonicalError> {
+        self.encoder.write_bytes(b"z");
+        Ok(())
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Result<(), CanonicalError> {
+        self.encoder.write_bytes(b"z");
+        Ok(())
+    }
+
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<(), CanonicalError> {
+        self.encoder.write_bytes(b"z");
+        Ok(())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<(), CanonicalError> {
+        self.encoder.write_string(variant);
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        self.encoder.write_variant_header(variant);
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, _len: Option<usize>) -> Result<SeqEncoder<'a>, CanonicalError> {
+        let header_pos = if self.encoder.buf_depth > 0 {
+            let pos = self.encoder.buf.len();
+            self.encoder.buf.push(b'a');
+            self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
+            Some(pos)
+        } else {
+            None
+        };
+        self.encoder.buf_depth += 1;
+        Ok(SeqEncoder {
+            encoder: self.encoder,
+            header_pos,
+            count: 0,
+        })
+    }
+
+    fn serialize_tuple(self, len: usize) -> Result<TupleEncoder<'a>, CanonicalError> {
+        self.encoder.write_bytes(b"a");
+        self.encoder.write_len(len);
+        Ok(TupleEncoder {
+            encoder: self.encoder,
+        })
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<TupleEncoder<'a>, CanonicalError> {
+        self.serialize_tuple(len)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<TupleEncoder<'a>, CanonicalError> {
+        self.encoder.write_variant_header(variant);
+        self.serialize_tuple(len)
+    }
+
+    fn serialize_map(self, _len: Option<usize>) -> Result<MapEncoder<'a>, CanonicalError> {
+        Ok(MapEncoder::new(self.encoder))
+    }
+
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<MapEncoder<'a>, CanonicalError> {
+        Ok(MapEncoder::new(self.encoder))
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<MapEncoder<'a>, CanonicalError> {
+        self.encoder.write_variant_header(variant);
+        Ok(MapEncoder::new(self.encoder))
+    }
+}
+
+struct SeqEncoder<'a> {
+    encoder: &'a mut CanonicalEncoder,
+    header_pos: Option<usize>,
+    count: usize,
+}
+
+impl SerializeSeq for SeqEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: ?Sized + Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        if self.header_pos.is_none() {
+            let pos = self.encoder.buf.len();
+            self.encoder.buf.push(b'a');
+            self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
+            self.header_pos = Some(pos);
+        }
+        value.serialize(CanonicalSerializer {
+            encoder: self.encoder,
+        })?;
+        self.count += 1;
+        Ok(())
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        self.encoder.buf_depth -= 1;
+        if let Some(header_pos) = self.header_pos {
+            self.encoder.buf[header_pos + 1..header_pos + 9]
+                .copy_from_slice(&(self.count as u64).to_be_bytes());
+            if self.encoder.buf_depth == 0 {
+                self.encoder.digest.update(&self.encoder.buf);
+                self.encoder.buf.clear();
+            }
+        } else {
+            // Empty top-level sequence: zero heap allocations.
+            self.encoder.digest.update(b"a");
+            self.encoder.digest.update(0u64.to_be_bytes());
+        }
+        Ok(())
+    }
+}
+
+struct TupleEncoder<'a> {
+    encoder: &'a mut CanonicalEncoder,
+}
+
+impl SerializeTuple for TupleEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_element<T: ?Sized + Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(CanonicalSerializer {
+            encoder: self.encoder,
+        })
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeTupleStruct for TupleEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(CanonicalSerializer {
+            encoder: self.encoder,
+        })
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeTupleVariant for TupleEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(CanonicalSerializer {
+            encoder: self.encoder,
+        })
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+struct MapEncoder<'a> {
+    encoder: &'a mut CanonicalEncoder,
+    header_pos: Option<usize>,
+    entries_start: usize,
+    spans_base: usize,
+    last_key_range: Option<(usize, usize)>,
+    pending_key: Option<(usize, usize, usize)>,
+    sorted: bool,
+    count: usize,
+    map_wire_error: bool,
+}
+
+impl<'a> MapEncoder<'a> {
+    fn new(encoder: &'a mut CanonicalEncoder) -> Self {
+        let spans_base = encoder.entry_spans.len();
+        let (header_pos, entries_start) = if encoder.buf_depth > 0 {
+            let pos = encoder.buf.len();
+            encoder.buf.push(b'o');
+            encoder.buf.extend_from_slice(&0u64.to_be_bytes());
+            (Some(pos), encoder.buf.len())
+        } else {
+            (None, 0)
+        };
+        encoder.buf_depth += 1;
+        Self {
+            encoder,
+            header_pos,
+            entries_start,
+            spans_base,
+            last_key_range: None,
+            pending_key: None,
+            sorted: true,
+            count: 0,
+            map_wire_error: false,
+        }
+    }
+
+    fn ensure_header(&mut self) {
+        if self.header_pos.is_none() {
+            let pos = self.encoder.buf.len();
+            self.encoder.buf.push(b'o');
+            self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
+            self.header_pos = Some(pos);
+            self.entries_start = self.encoder.buf.len();
+        }
+    }
+
+    fn record_key_order(&mut self, key_start: usize, key_end: usize) {
+        if let Some((prev_start, prev_end)) = self.last_key_range
+            && self.encoder.buf[prev_start..prev_end] >= self.encoder.buf[key_start..key_end]
+        {
+            self.sorted = false;
+        }
+        self.last_key_range = Some((key_start, key_end));
+    }
+
+    fn finish_value<T: ?Sized + Serialize>(
+        &mut self,
+        entry_start: usize,
+        key_start: usize,
+        key_end: usize,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        let saved_wire_error = self.encoder.wire_error;
+        self.encoder.wire_error = false;
+        let result = value.serialize(CanonicalSerializer {
+            encoder: self.encoder,
+        });
+        let entry_wire_error = self.encoder.wire_error;
+        self.encoder.wire_error = saved_wire_error;
+        result?;
+        let entry_end = self.encoder.buf.len();
+        self.map_wire_error |= entry_wire_error;
+        self.encoder.entry_spans.push(EntrySpan {
+            entry_start,
+            entry_end,
+            key_start,
+            key_end,
+            wire_error: entry_wire_error,
+        });
+        self.count += 1;
+        Ok(())
+    }
+
+    fn finish_map(self) -> Result<(), CanonicalError> {
+        if let Some(header_pos) = self.header_pos {
+            if self.sorted {
+                self.encoder.buf[header_pos + 1..header_pos + 9]
+                    .copy_from_slice(&(self.count as u64).to_be_bytes());
+                self.encoder.wire_error |= self.map_wire_error;
+                self.encoder.entry_spans.truncate(self.spans_base);
+            } else {
+                let buf = &self.encoder.buf;
+                let spans = &mut self.encoder.entry_spans[self.spans_base..];
+                // Stable sort preserves insertion order so duplicate keys keep the last value.
+                spans.sort_by(|a, b| buf[a.key_start..a.key_end].cmp(&buf[b.key_start..b.key_end]));
+                let mut unique_count = 0usize;
+                for read in 0..spans.len() {
+                    let is_last = read + 1 == spans.len()
+                        || buf[spans[read].key_start..spans[read].key_end]
+                            != buf[spans[read + 1].key_start..spans[read + 1].key_end];
+                    if is_last {
+                        spans[unique_count] = spans[read];
+                        unique_count += 1;
+                    }
+                }
+                self.encoder.reorder_scratch.clear();
+                let mut any_wire_error = false;
+                for span in
+                    &self.encoder.entry_spans[self.spans_base..self.spans_base + unique_count]
+                {
+                    any_wire_error |= span.wire_error;
+                    self.encoder
+                        .reorder_scratch
+                        .extend_from_slice(&self.encoder.buf[span.entry_start..span.entry_end]);
+                }
+                self.encoder.buf.truncate(self.entries_start);
+                self.encoder
+                    .buf
+                    .extend_from_slice(&self.encoder.reorder_scratch);
+                self.encoder.buf[header_pos + 1..header_pos + 9]
+                    .copy_from_slice(&(unique_count as u64).to_be_bytes());
+                self.encoder.wire_error |= any_wire_error;
+                self.encoder.entry_spans.truncate(self.spans_base);
+            }
+            self.encoder.buf_depth -= 1;
+            if self.encoder.buf_depth == 0 {
+                self.encoder.digest.update(&self.encoder.buf);
+                self.encoder.buf.clear();
+            }
+        } else {
+            self.encoder.buf_depth -= 1;
+            // Empty top-level map: zero heap allocations.
+            self.encoder.digest.update(b"o");
+            self.encoder.digest.update(0u64.to_be_bytes());
+        }
+        Ok(())
+    }
+}
+
+impl SerializeMap for MapEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), CanonicalError> {
+        self.ensure_header();
+        let entry_start = self.encoder.buf.len();
+        let key_len_pos = self.encoder.buf.len();
+        self.encoder.buf.extend_from_slice(&0u64.to_be_bytes());
+        let key_start = self.encoder.buf.len();
+        key.serialize(MapKeySerializer {
+            buf: &mut self.encoder.buf,
+        })?;
+        let key_end = self.encoder.buf.len();
+        self.encoder.buf[key_len_pos..key_len_pos + 8]
+            .copy_from_slice(&((key_end - key_start) as u64).to_be_bytes());
+        self.record_key_order(key_start, key_end);
+        self.pending_key = Some((entry_start, key_start, key_end));
+        Ok(())
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        let (entry_start, key_start, key_end) = self
+            .pending_key
+            .take()
+            .ok_or_else(|| CanonicalError("serialize_value called before serialize_key".into()))?;
+        self.finish_value(entry_start, key_start, key_end, value)
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        self.finish_map()
+    }
+}
+
+impl SerializeStruct for MapEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        self.ensure_header();
+        let entry_start = self.encoder.buf.len();
+        self.encoder
+            .buf
+            .extend_from_slice(&(key.len() as u64).to_be_bytes());
+        let key_start = self.encoder.buf.len();
+        self.encoder.buf.extend_from_slice(key.as_bytes());
+        let key_end = self.encoder.buf.len();
+        self.record_key_order(key_start, key_end);
+        self.finish_value(entry_start, key_start, key_end, value)
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        self.finish_map()
+    }
+}
+
+impl SerializeStructVariant for MapEncoder<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        SerializeStruct::serialize_field(self, key, value)
+    }
+
+    fn end(self) -> Result<(), CanonicalError> {
+        self.finish_map()
+    }
+}
+
+struct MapKeySerializer<'a> {
+    buf: &'a mut Vec<u8>,
+}
+
+fn non_string_key() -> CanonicalError {
+    CanonicalError("key must be a string".into())
+}
+
+impl Serializer for MapKeySerializer<'_> {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = ser::Impossible<(), CanonicalError>;
+    type SerializeTuple = ser::Impossible<(), CanonicalError>;
+    type SerializeTupleStruct = ser::Impossible<(), CanonicalError>;
+    type SerializeTupleVariant = ser::Impossible<(), CanonicalError>;
+    type SerializeMap = ser::Impossible<(), CanonicalError>;
+    type SerializeStruct = ser::Impossible<(), CanonicalError>;
+    type SerializeStructVariant = ser::Impossible<(), CanonicalError>;
+
+    fn serialize_bool(self, _: bool) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_i8(self, v: i8) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_i16(self, v: i16) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_i32(self, v: i32) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_u16(self, v: u16) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_u32(self, v: u32) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_u64(self, v: u64) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{v}");
+        Ok(())
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_char(self, v: char) -> Result<(), CanonicalError> {
+        let mut tmp = [0u8; 4];
+        self.buf
+            .extend_from_slice(v.encode_utf8(&mut tmp).as_bytes());
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<(), CanonicalError> {
+        self.buf.extend_from_slice(v.as_bytes());
+        Ok(())
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_none(self) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit(self) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<(), CanonicalError> {
+        self.buf.extend_from_slice(variant.as_bytes());
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn collect_str<T: ?Sized + fmt::Display>(self, value: &T) -> Result<(), CanonicalError> {
+        let _ = write!(self.buf, "{value}");
+        Ok(())
+    }
+}
+
+/// Zero-DOM streaming wire check for typed `EngineWorld::insert<T>()`.
+/// Verifies serialization succeeds, map keys are valid JSON keys, and all numbers
+/// are finite and within JS-safe wire bounds without allocating a `serde_json::Value`.
+/// Non-finite or out-of-range numbers signal fallback to the JSON roundtrip path so
+/// all serde/diagnostic error messages stay bit-for-bit identical.
+pub(crate) enum InsertWireStatus {
+    Clean,
+    NeedsJsonFallback,
+}
+
+pub(crate) fn check_insert_wire(value: &impl Serialize) -> Result<InsertWireStatus, String> {
+    let mut checker = WireChecker {
+        needs_fallback: false,
+    };
+    value.serialize(&mut checker).map_err(|error| error.0)?;
+    Ok(if checker.needs_fallback {
+        InsertWireStatus::NeedsJsonFallback
+    } else {
+        InsertWireStatus::Clean
+    })
+}
+
+struct WireChecker {
+    needs_fallback: bool,
+}
+
+impl Serializer for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _: bool) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> Result<(), CanonicalError> {
+        if !(-SAFE_INT_I64..=SAFE_INT_I64).contains(&v) {
+            self.needs_fallback = true;
+        }
+        Ok(())
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u64(self, v: u64) -> Result<(), CanonicalError> {
+        if v > SAFE_INT {
+            self.needs_fallback = true;
+        }
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> Result<(), CanonicalError> {
+        if !v.is_finite() || f64::from(v).abs() > SAFE_INT_F64 {
+            self.needs_fallback = true;
+        }
+        Ok(())
+    }
+    fn serialize_f64(self, v: f64) -> Result<(), CanonicalError> {
+        if !v.is_finite() || v.abs() > SAFE_INT_F64 {
+            self.needs_fallback = true;
+        }
+        Ok(())
+    }
+    fn serialize_char(self, _: char) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_str(self, _: &str) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, CanonicalError> {
+        Ok(self)
+    }
+}
+
+impl SerializeSeq for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_element<T: ?Sized + Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeTuple for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_element<T: ?Sized + Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeTupleStruct for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeTupleVariant for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeMap for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), CanonicalError> {
+        key.serialize(KeyCheckSerializer)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeStruct for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+impl SerializeStructVariant for &mut WireChecker {
+    type Ok = ();
+    type Error = CanonicalError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+struct KeyCheckSerializer;
+
+impl Serializer for KeyCheckSerializer {
+    type Ok = ();
+    type Error = CanonicalError;
+    type SerializeSeq = ser::Impossible<(), CanonicalError>;
+    type SerializeTuple = ser::Impossible<(), CanonicalError>;
+    type SerializeTupleStruct = ser::Impossible<(), CanonicalError>;
+    type SerializeTupleVariant = ser::Impossible<(), CanonicalError>;
+    type SerializeMap = ser::Impossible<(), CanonicalError>;
+    type SerializeStruct = ser::Impossible<(), CanonicalError>;
+    type SerializeStructVariant = ser::Impossible<(), CanonicalError>;
+
+    fn serialize_bool(self, _: bool) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_char(self, _: char) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_str(self, _: &str) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_none(self) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit(self) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), CanonicalError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, CanonicalError> {
+        Err(non_string_key())
+    }
+    fn collect_str<T: ?Sized + fmt::Display>(self, _: &T) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate_wire_numbers;
+    use serde::Serialize;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn oracle_hash(value: &impl Serialize) -> Result<String, String> {
+        fn length(hash: &mut Sha256, value: usize) {
+            hash.update((value as u64).to_be_bytes());
+        }
+        fn encode(hash: &mut Sha256, value: &Value) -> Result<(), String> {
+            match value {
+                Value::Null => hash.update(b"z"),
+                Value::Bool(v) => hash.update(if *v { b"t" } else { b"f" }),
+                Value::Number(v) => {
+                    let n = v
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .ok_or("Non-finite JSON number")?;
+                    let bits = if n == 0. { 0 } else { n.to_bits() };
+                    hash.update(b"n");
+                    hash.update(bits.to_be_bytes());
+                }
+                Value::String(v) => {
+                    hash.update(b"s");
+                    length(hash, v.len());
+                    hash.update(v.as_bytes());
+                }
+                Value::Array(vs) => {
+                    hash.update(b"a");
+                    length(hash, vs.len());
+                    for v in vs {
+                        encode(hash, v)?;
+                    }
+                }
+                Value::Object(vs) => {
+                    hash.update(b"o");
+                    length(hash, vs.len());
+                    let sorted: BTreeMap<_, _> = vs.iter().collect();
+                    for (k, v) in sorted {
+                        length(hash, k.len());
+                        hash.update(k.as_bytes());
+                        encode(hash, v)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+        validate_wire_numbers(&value)?;
+        let mut digest = Sha256::new();
+        digest.update(b"engine-semantic-json-v1\0");
+        encode(&mut digest, &value)?;
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
+    #[derive(Serialize)]
+    struct UnsortedStruct {
+        z_field: i64,
+        a_field: f64,
+        m_field: Option<String>,
+        b_nested: NestedEnum,
+    }
+
+    #[derive(Serialize)]
+    enum NestedEnum {
+        Unit,
+        Newtype(f32),
+        Tuple(u32, bool, Vec<u8>),
+        Struct { z: i32, a: i32 },
+    }
+
+    #[test]
+    fn streaming_matches_oracle_for_structs_enums_tuples_and_edge_numbers() {
+        let cases = [
+            UnsortedStruct {
+                z_field: -SAFE_INT_I64,
+                a_field: -0.0,
+                m_field: None,
+                b_nested: NestedEnum::Unit,
+            },
+            UnsortedStruct {
+                z_field: SAFE_INT_I64,
+                a_field: f64::NAN,
+                m_field: Some("hello 🌍".into()),
+                b_nested: NestedEnum::Newtype(f32::INFINITY),
+            },
+            UnsortedStruct {
+                z_field: 0,
+                a_field: 1.5,
+                m_field: Some(String::new()),
+                b_nested: NestedEnum::Tuple(42, true, vec![0, 1, 255]),
+            },
+            UnsortedStruct {
+                z_field: 1,
+                a_field: f64::NEG_INFINITY,
+                m_field: None,
+                b_nested: NestedEnum::Struct { z: -1, a: 1 },
+            },
+            UnsortedStruct {
+                z_field: SAFE_INT_I64 + 1,
+                a_field: 0.0,
+                m_field: None,
+                b_nested: NestedEnum::Unit,
+            },
+            UnsortedStruct {
+                z_field: 0,
+                a_field: SAFE_INT_F64 + 1.0,
+                m_field: None,
+                b_nested: NestedEnum::Unit,
+            },
+        ];
+        for case in &cases {
+            assert_eq!(hash_streaming(case), oracle_hash(case));
+        }
+        assert_eq!(
+            hash_streaming(&(1_u8, -0.0_f32, json!({}), Vec::<u32>::new(), ())),
+            oracle_hash(&(1_u8, -0.0_f32, json!({}), Vec::<u32>::new(), ()))
+        );
+        assert_eq!(hash_streaming(&json!({})), oracle_hash(&json!({})));
+        assert_eq!(hash_streaming(&json!([])), oracle_hash(&json!([])));
+    }
+
+    #[test]
+    fn streaming_matches_oracle_on_duplicate_unsorted_nested_maps() {
+        struct DupNested;
+        impl Serialize for DupNested {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut outer = serializer.serialize_map(Some(4))?;
+                outer.serialize_entry("b", &json!({"y": u64::MAX}))?;
+                outer.serialize_entry("a", &NestedEnum::Struct { z: 2, a: 1 })?;
+                outer.serialize_entry("b", &json!({"x": -0.0, "a": 1}))?;
+                outer.serialize_entry(&u64::MAX, &f64::NAN)?;
+                outer.end()
+            }
+        }
+        assert_eq!(hash_streaming(&DupNested), oracle_hash(&DupNested));
+    }
+}

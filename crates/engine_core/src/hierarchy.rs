@@ -33,12 +33,30 @@ impl Hierarchy {
         result
     }
     fn invalidate(&mut self, id: &str, matrix: bool, active: bool) {
-        for descendant in self.subtree(&BTreeSet::from([id.to_owned()])) {
+        if matrix {
+            self.matrices.remove(id);
+        }
+        if active {
+            self.active.remove(id);
+        }
+        let Some(direct_children) = self.children.get(id) else {
+            return;
+        };
+        let mut seen = BTreeSet::new();
+        seen.insert(id);
+        let mut pending: Vec<&str> = direct_children.iter().map(String::as_str).collect();
+        while let Some(descendant) = pending.pop() {
+            if !seen.insert(descendant) {
+                continue;
+            }
             if matrix {
-                self.matrices.remove(&descendant);
+                self.matrices.remove(descendant);
             }
             if active {
-                self.active.remove(&descendant);
+                self.active.remove(descendant);
+            }
+            if let Some(children) = self.children.get(descendant) {
+                pending.extend(children.iter().map(String::as_str));
             }
         }
     }

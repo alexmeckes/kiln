@@ -122,7 +122,7 @@ impl ChangeTracking {
         };
         // Serialize one bounded metadata record for accounting, never component
         // values or the scene. Unknown/oversized names force explicit resync.
-        let bytes = serde_json::to_vec(&record).map_or(MAX_CHANGE_BYTES + 1, |v| v.len());
+        let bytes = serialized_byte_len(&record).unwrap_or(MAX_CHANGE_BYTES + 1);
         if !valid_names(&record.change) || bytes > MAX_CHANGE_BYTES {
             self.records.clear();
             self.bytes = 0;
@@ -131,7 +131,7 @@ impl ChangeTracking {
         }
         while self.records.len() >= self.capacity || self.bytes + bytes > MAX_CHANGE_BYTES {
             let removed = self.records.pop_front().expect("nonzero journal capacity");
-            self.bytes -= serde_json::to_vec(&removed).unwrap().len();
+            self.bytes -= serialized_byte_len(&removed).unwrap();
             self.floor = removed.revision;
         }
         self.bytes += bytes;
@@ -167,6 +167,35 @@ impl ChangeTracking {
         })
     }
 }
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_byte_len(record: &ChangeRecord) -> Result<usize, serde_json::Error> {
+    let mut writer = CountingWriter(0);
+    serde_json::to_writer(&mut writer, record)?;
+    Ok(writer.0)
+}
+
+fn is_canonical_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, &b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+    })
+}
+
 fn valid_names(kind: &ChangeKind) -> bool {
     let name = match kind {
         ChangeKind::ComponentAdded { component }
@@ -212,12 +241,12 @@ fn validate(state: &ChangeTracking) -> Result<(), String> {
             || record
                 .entity_id
                 .as_ref()
-                .is_some_and(|id| !uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id))
+                .is_some_and(|id| !is_canonical_uuid(id))
             || record.generation.is_some_and(|g| g > MAX_TICK)
         {
             return Err("Invalid change tracking entity identity".into());
         }
-        bytes += serde_json::to_vec(record).map_err(|e| e.to_string())?.len();
+        bytes += serialized_byte_len(record).map_err(|e| e.to_string())?;
         previous = record.revision;
     }
     if previous != state.revision || bytes != state.bytes {
@@ -229,7 +258,6 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let Some(state) = world.change_tracking() else {
         return Ok(());
     };
-    validate(state)?;
     if world.registry.resources[CHANGE_TRACKING].descriptor["initial"]["capacity"].as_u64()
         != Some(state.capacity as u64)
     {
@@ -294,12 +322,18 @@ impl EngineWorld {
         validate_world(self)
     }
     pub(crate) fn change_tracking_enabled(&self) -> bool {
-        self.resources.contains_key(CHANGE_TRACKING)
+        self.change_tracking_enabled
     }
     fn change_tracking(&self) -> Option<&ChangeTracking> {
+        if !self.change_tracking_enabled {
+            return None;
+        }
         self.resources.get(CHANGE_TRACKING)?.downcast_ref()
     }
     fn change_tracking_mut(&mut self) -> Option<&mut ChangeTracking> {
+        if !self.change_tracking_enabled {
+            return None;
+        }
         self.tick_dirty
             .touch_resource(TypeId::of::<ChangeTracking>());
         self.resources.get_mut(CHANGE_TRACKING)?.downcast_mut()
@@ -406,7 +440,7 @@ impl EngineWorld {
         if let Some(binding) = self.registry.resources.get(name) {
             self.tick_dirty.touch_resource(binding.ty);
         }
-        if name == CHANGE_TRACKING {
+        if name == CHANGE_TRACKING || !self.change_tracking_enabled {
             return;
         }
         let tick = self.tick;
@@ -422,7 +456,7 @@ impl EngineWorld {
         }
     }
     pub(crate) fn record_entity_change(&mut self, id: &str, change: ChangeKind) {
-        if !self.resources.contains_key(CHANGE_TRACKING) {
+        if !self.change_tracking_enabled {
             return;
         }
         let generation = self.entity_generation(id);
@@ -440,7 +474,7 @@ impl EngineWorld {
         }
     }
     pub(crate) fn invalidate_world_transform(&mut self, id: &str) {
-        if !self.resources.contains_key(CHANGE_TRACKING) {
+        if !self.change_tracking_enabled {
             return;
         }
         for descendant in self.subtree_ids(&BTreeSet::from([id.to_owned()])) {
@@ -464,7 +498,7 @@ impl EngineWorld {
             .collect()
     }
     pub(crate) fn record_entity_added(&mut self, id: &str) {
-        if !self.resources.contains_key(CHANGE_TRACKING) {
+        if !self.change_tracking_enabled {
             return;
         }
         self.record_entity_change(id, ChangeKind::EntityAdded);
@@ -474,7 +508,7 @@ impl EngineWorld {
         self.invalidate_world_transform(id);
     }
     pub(crate) fn record_entity_removed(&mut self, id: &str) {
-        if !self.resources.contains_key(CHANGE_TRACKING) {
+        if !self.change_tracking_enabled {
             return;
         }
         for component in self.tracked_component_names(id) {
