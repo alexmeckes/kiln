@@ -2700,3 +2700,64 @@ snapshot digests with the before rows, and `target_met` states which sides meet 
 target. The measured table is `docs/presentation-on-demand-acceptance.json`, with
 repo-relative sources under the CONT-5 evidence folder (target: tick p95 under 1 ms on
 desktop release and on the AVD).
+
+## Core, physics, features, navigation, render and Wasm hot-path passes — 2026-12-04
+
+Two coordinated release-profile optimization rounds (`d96c1070`..`f0131000`) targeted
+CPU time and heap allocations across `engine_model`, `engine_core`, `engine_features`,
+`engine_physics`, `engine_physics2d`, `engine_render`, and `engine_web`:
+
+- **Core kernel and validation (`d96c1070`, `c42688aa`)**: zero-DOM streaming
+  `CanonicalEncoder` for `canonical_hash`; typed direct live validation for registered
+  and built-in (`Transform`, `Shape`, `Body`, `BodyMassProperties`, `BodyMotionSettings`,
+  `PhysicsMaterial`, `Sprite`) components; fine-grained built-in scene validator read
+  contracts (`active_when_present`) and zero-`Scene` `validate_direct_live` fast path;
+  cached `ArchetypeCodecCache` with single-pass dirty tracking and galloping cursor
+  merge in `on_demand_presentation`; zero-alloc leaf `Hierarchy::invalidate`; zero-alloc
+  `CountingWriter` byte checks, `is_canonical_uuid`, borrowed resource decoding, and
+  `OnceLock` validation certificates on `messages::Delivery`.
+- **2D/3D physics and 2D navigation (`d96c1070`, `826e98d7`, `c2ec4d5f`)**: exact
+  `f32::to_bits` write guards in 2D `publish()` (restoring `DirtyRows` and `Periodic`
+  validation skipping on static/sleeping 2D bodies); direct primitive shape matching and
+  transient `#[serde(skip)]` `Arc::ptr_eq` shape proofs on live 2D/3D bodies; zero-clone
+  `world.iter` reconciliation; conservative padded AABB/best-TOI ray culling; single-pass
+  2D navigation follower collection, in-place validated state/motor updates, shared
+  `ObservedPreparationMemo`, precomputed obstacle AABB arrays, and cached 2D grid hashes.
+- **Features and UI (`ffe5ad6b`)**: bounded 4-entry `UiFont` decode cache,
+  `measure_shaped_with_face` and linear cluster wrapping; boxed-key `SourceHashCache` for
+  behaviors, particles, trails, and tilemaps; removal of per-transition `BehaviorState`
+  clones; no-op `UiState` write skipping; O(J) `joints_by_rig` grouping; and removal of
+  `Node::clone()` and UUID memo keys in `ui_layout`.
+- **Render CPU prep and Wasm/JS (`d878767f`, `d93b3bc6`, `f0131000`)**: persistent
+  soft-particle bindings, dirty-tracked shadow passes, and persistent local shadow
+  uniform buffers; guarded `scene_bounds` and single-bone zero-alloc `skin::positions_bounds`;
+  unified sprite deformation, `TilemapBasis`, emitter-cached billboard math, and
+  eliminated whole-scene entity clones; `u32` asset ID interning (`AssetMap` / `Copy`
+  `MaterialKey` / `MaterialTable` / pooled `ViewContainers` / `skin_pool` / `morph_pool`);
+  streaming `f32`-as-`f64` JSON in `engine_web`, `has_missing_resources`, `is_player_paused`,
+  and slim `player_host_state_json()` in `web/player.js`.
+
+Method: sequential quiet-CPU `--release` runs on one Windows x86_64 host comparing
+`7511dd0a` (before) against `f0131000` (after). Every benchmark preserved exact
+state/checkpoint/oracle/pixel SHA-256 digests (0 mismatches across all checks). These
+single-host Windows release numbers are comparative CPU/offscreen benchmarks, not mobile
+or multi-machine device acceptance.
+
+| Benchmark (release, Windows x86_64) | Metric | Before (`7511dd0a`) | After (`f0131000`) | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `canonical_hash_bench` (`nested`) | median / alloc calls | `0.963 ms` / `6,338` | `0.336 ms` / `20` | `-65.1%` / `-99.7%` |
+| `runtime_hotpaths_bench` (`1000`) | `complete_tick` / `checkpoint` | `7.357` / `15.278 ms` | `3.690` / `6.547 ms` | `-49.8%` / `-57.1%` |
+| `runtime_hotpaths_bench` (`1000_hierarchy`) | `scene_projection` / `checkpoint` | `2.556` / `19.747 ms` | `0.937` / `8.984 ms` | `-63.3%` / `-54.5%` |
+| `particles_bench` (8,192 particles, 120 ticks) | `update` median / p95 | `76.60` / `89.06 ms` | `45.37` / `61.52 ms` | `-40.8%` / `-30.9%` |
+| `ui_text_tick_bench` (`text_319` / `fonts_319`) | median | `4.17` / `2.52 ms` | `1.84` / `1.19 ms` | `-55.9%` / `-52.8%` |
+| `composition_scaling_bench` (64 actors) | all ticks / alloc calls / bytes | `724.1 ms` / `2.96M` / `330 MB` | `362.0 ms` / `1.05M` / `165 MB` | `-50.0%` / `-64.3%` / `-50.1%` |
+| `composition_validation_bench` (64 actors) | `world_validation` / `restore_validation` | `3.588` / `1.249 ms` | `2.098` / `0.366 ms` | `-41.5%` / `-70.7%` |
+| `body_scaling_bench` (`dynamic 512` / `fixed 2048`) | tick median | `10.574` / `44.364 ms` | `4.248` / `25.570 ms` | `-59.8%` / `-42.4%` |
+| `render_hotpath_bench` (`culled_scene`) | submit / alloc calls / bytes | `1.249 ms` / `777` / `245 KB` | `0.462 ms` / `196` / `29 KB` | `-63.0%` / `-74.8%` / `-88.3%` |
+| `render_hotpath_bench` (`animated_effects`) | submit / alloc calls / bytes | `1.484 ms` / `738` / `568 KB` | `0.498 ms` / `408` / `87 KB` | `-66.5%` / `-44.7%` / `-84.7%` |
+| `render_hotpath_bench` (`animated_multiview`) | submit / alloc calls / bytes | `3.055 ms` / `1,514` / `1.22 MB` | `1.143 ms` / `684` / `189 KB` | `-62.6%` / `-54.8%` / `-84.5%` |
+
+Real-browser ship exports built with `wasm-bindgen 0.2.129` passed
+`scripts/check-ship-shell.mjs` and `scripts/check-ship-persistence.mjs` in Chromium 153
+(WebGL2) with zero browser or network errors, plus a live `WasmFramePacer` Active (60 Hz)
+→ Idle (30 Hz) → pointer-wake (60 Hz) check.
