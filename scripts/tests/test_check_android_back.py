@@ -55,6 +55,10 @@ class VerdictTest(unittest.TestCase):
             passed, error = back.verdict(False, [], False, before_records, after, 'CLOSE')
             self.assertFalse(passed)
             self.assertTrue(error.startswith('Back finished the activity'), error)
+            # images that log no transition rely on the record check alone
+            passed, error = back.verdict(False, [], False, before_records, after, None)
+            self.assertFalse(passed)
+            self.assertTrue(error.startswith('Back finished the activity'), error)
 
     def test_kept_activity_passes(self):
         kept = records('to-back-kept')
@@ -89,6 +93,56 @@ class RelaunchTest(unittest.TestCase):
         self.assertTrue(back.relaunch_verdict(kept, token, kept, '42', '42')[0])
         self.assertFalse(back.relaunch_verdict(kept, '999', kept, '42', '42')[0])
         self.assertFalse(back.relaunch_verdict(kept, token, kept, '42', '43')[0])
+
+
+class RelaunchFailureTest(unittest.TestCase):
+    def test_failed_relaunch_never_reports_passed(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        from unittest import mock
+
+        kept = (FIXTURES / 'to-back-kept.activities.txt').read_text()
+        logcat = 'engine back home moved=true\n' + ('WindowManagerShell: Transition requested (#1): TransitionRequestInfo { type = TO_BACK, '
+                                                   'triggerTask = TaskInfo{userId=0 taskId=%d} }' % back.app_records(kept, APP)[0]['task'])
+        state = {'back': False}
+
+        def fake(cmd, **kwargs):
+            parts = cmd[3:]
+            if parts[:2] == ['shell', 'date']:
+                return '1000'
+            if parts[:2] == ['shell', 'getprop']:
+                return '36'
+            if parts[:2] == ['shell', 'input'] and 'KEYCODE_BACK' in parts:
+                state['back'] = True
+            if parts[:3] == ['shell', 'dumpsys', 'activity']:
+                return kept
+            if parts[:2] == ['shell', 'pidof']:
+                return '42'
+            if parts[:2] == ['logcat', '-d']:
+                return logcat
+            if 'cat' in parts:
+                if not state['back']:
+                    return json.dumps({'presented_frames': 1, 'focused': True, 'renderer': 'x'})
+                if state.get('relaunched'):
+                    raise subprocess.CalledProcessError(1, cmd)
+                return json.dumps({'focused': False, 'renderer': None})
+            if parts[:3] == ['shell', 'am', 'start'] and state['back']:
+                state['relaunched'] = True
+            return ''
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'out'
+            argv = ['check-android-back.py', '--output', str(out), '--adb', 'adb', '--serial', 's', '--app', APP, '--relaunch']
+            with mock.patch.object(sys, 'argv', argv), mock.patch.object(back.subprocess, 'check_output', fake), \
+                    mock.patch.object(back.time, 'sleep', lambda _s: None), mock.patch.object(back, 'WAIT_S', 0.05), \
+                    mock.patch.object(back.launcher, 'component', lambda *a: 'x/y'), mock.patch.object(back, 'remove_stale_report', lambda *a: None):
+                with self.assertRaises(TimeoutError):
+                    back.main()
+            report = json.loads((out / 'back-report.json').read_text())
+            self.assertIs(report['passed'], False)
+            self.assertIn('relaunch', report['error'])
 
 
 if __name__ == '__main__':

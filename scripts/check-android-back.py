@@ -228,6 +228,7 @@ def main():
                 report['passed'] = False
                 report['error'] = relaunch_error
     except BaseException as error:
+        report['passed'] = False
         report['error'] = str(error)
         raise
     finally:
