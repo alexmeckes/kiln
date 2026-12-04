@@ -329,7 +329,10 @@ fn execute_build(
     };
     #[cfg(not(target_os = "macos"))]
     let link: Option<&PathBuf> = None;
-    let executable = link.unwrap_or(native);
+    let executable = match link {
+        Some(path) => path,
+        None => native,
+    };
     // Keep the original pre-launch Cargo-output check when the supervisor checks a link.
     if resident.is_some() {
         verify_executables(native, link, executable_hash)?;

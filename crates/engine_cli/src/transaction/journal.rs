@@ -11,7 +11,7 @@ use crate::{
     project::Project,
     store::{
         atomic_write, atomic_write_new, check_request_id, create_durable_directory, digest,
-        history_file_exists, read_history_file, sync_directory,
+        history_file_exists, read_history_file, sync_directory, sync_file,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -764,9 +764,19 @@ fn finish(
 }
 
 fn sync_path(path: &Path) -> Result<(), CliError> {
-    fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| CliError::io(path, error))
+    #[cfg(not(windows))]
+    {
+        sync_file(path)
+    }
+    #[cfg(windows)]
+    {
+        let metadata = fs::metadata(path).map_err(|error| CliError::io(path, error))?;
+        if metadata.is_dir() {
+            sync_directory(path)
+        } else {
+            sync_file(path)
+        }
+    }
 }
 
 /// The callback isolates the durability barrier so tests can fail that exact

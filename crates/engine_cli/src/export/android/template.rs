@@ -101,6 +101,7 @@ pub(super) struct Module {
 
 pub(super) struct RenderedFile {
     pub bytes: Vec<u8>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub executable: bool,
 }
 

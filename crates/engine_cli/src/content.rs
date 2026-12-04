@@ -173,6 +173,7 @@ fn directory(path: &Path) -> Result<(), CliError> {
             json!({"path":path}),
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             builder.mode(0o700);
@@ -184,9 +185,7 @@ fn directory(path: &Path) -> Result<(), CliError> {
                 Err(e) => return Err(CliError::io(path, e)),
             };
             if let Some(parent) = path.parent() {
-                File::open(parent)
-                    .and_then(|f| f.sync_all())
-                    .map_err(|e| CliError::io(parent, e))?;
+                crate::store::sync_directory(parent)?;
             }
             Ok(())
         }

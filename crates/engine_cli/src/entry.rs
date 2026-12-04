@@ -75,6 +75,27 @@ impl CommandOutput {
 }
 
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
+    #[cfg(windows)]
+    {
+        // Windows binaries default to a 1 MiB main-thread stack, which debug builds
+        // can exceed while parsing or executing the CLI command tree. Run the CLI
+        // entrypoint on an 8 MiB stack (matching Linux/macOS defaults) without adding
+        // a workspace build.rs script.
+        std::thread::Builder::new()
+            .name("engine-cli".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || run_main_entry(factory))
+            .expect("spawn CLI thread")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+    #[cfg(not(windows))]
+    {
+        run_main_entry(factory);
+    }
+}
+
+fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     let mut output = CommandOutput::Pretty;
     let mut check_outcome = false;
     let result = match Cli::try_parse() {

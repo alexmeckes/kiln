@@ -157,6 +157,7 @@ impl Cache {
         let started = command.spawn();
         #[cfg(unix)]
         let reset = self.inherit(false);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut child = started.map_err(|e| {
             CliError::new(
                 "play_start",
@@ -398,6 +399,7 @@ mod tests {
     /// descriptor from fork until exec, so after the last real holder is gone the
     /// lock can stay busy for a few milliseconds. Only the test that cannot
     /// release the lease explicitly (the child held it) needs this.
+    #[cfg(unix)]
     fn acquire_when_free(root: &Path) -> Cache {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

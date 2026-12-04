@@ -253,6 +253,9 @@ fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Cl
         }
         file.sync_all()
             .map_err(|error| CliError::io(&temporary, error))?;
+        // Close the temporary file handle before renaming or unlinking it so Windows
+        // never sees an active handle during publication.
+        drop(file);
         if replace {
             fs::rename(&temporary, path).map_err(|error| CliError::io(path, error))?;
         } else {
@@ -282,12 +285,49 @@ fn output_exists(path: &Path) -> CliError {
 }
 
 pub(crate) fn sync_directory(path: &Path) -> Result<(), CliError> {
-    File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| CliError::io(path, error))
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| CliError::io(path, error))
+    }
+    #[cfg(windows)]
+    {
+        // Windows rejects opening directories via File::open (os error 5) and has no
+        // unprivileged per-directory FlushFileBuffers equivalent; NTFS journals
+        // directory entry updates internally. Verify the directory exists to keep
+        // error parity with Unix.
+        let metadata = fs::metadata(path).map_err(|error| CliError::io(path, error))?;
+        if !metadata.is_dir() {
+            return Err(CliError::io(
+                path,
+                std::io::Error::new(std::io::ErrorKind::NotADirectory, "path is not a directory"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn sync_file(path: &Path) -> Result<(), CliError> {
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| CliError::io(path, error))
+    }
+    #[cfg(windows)]
+    {
+        // Windows FlushFileBuffers requires write access on the file handle.
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| CliError::io(path, error))
+    }
 }
 
 pub(crate) fn create_durable_directory(path: &Path) -> Result<(), CliError> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
@@ -1128,6 +1168,7 @@ impl SceneStore {
     ) -> Result<Value, CliError> {
         let transaction_id = Uuid::new_v4().to_string();
         let folder = self.transaction_path(&transaction_id)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);

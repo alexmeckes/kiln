@@ -481,7 +481,9 @@ fn parse_child_error(output: &CapturedOutput) -> Result<Option<ChildError>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex, mpsc};
+    #[cfg(unix)]
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     fn capture(bytes: &[u8], limit: usize) -> CapturedOutput {
@@ -809,7 +811,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     struct ReadyWriter(mpsc::Sender<Vec<u8>>);
+    #[cfg(unix)]
     impl Write for ReadyWriter {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.send(bytes.to_vec()).map_err(io::Error::other)?;

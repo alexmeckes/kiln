@@ -6,7 +6,7 @@ use crate::{
     CliError,
     store::{
         atomic_write, atomic_write_new, create_durable_directory, digest, history_file_exists,
-        read_history_file,
+        read_history_file, sync_file,
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -243,10 +243,11 @@ impl Records {
         let permissions = fs::metadata(executable)
             .map_err(|e| CliError::io(executable, e))?
             .permissions();
+        #[cfg(windows)]
+        sync_file(&path)?;
         fs::set_permissions(&path, permissions).map_err(|e| CliError::io(&path, e))?;
-        File::open(&path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| CliError::io(&path, e))?;
+        #[cfg(not(windows))]
+        sync_file(&path)?;
         Ok((path, hash))
     }
 
