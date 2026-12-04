@@ -663,6 +663,11 @@ pub struct SceneRenderer {
     /// real directional map or local atlas (`stability::ensure_shadow_targets`).
     shadow_depth: wgpu::TextureView,
     local_shadow_depth: wgpu::TextureView,
+    /// True until the current shadow depth texture has been cleared to 1.0 with no casters.
+    shadow_depth_dirty: bool,
+    local_shadow_depth_dirty: bool,
+    /// Persistent per-face uniform buffers and bind groups for local shadow atlas faces.
+    local_shadow_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     shadow_sampler: wgpu::Sampler,
     shadow_alloc: stability::ShadowAlloc,
     /// The authored shadow box of the draw in progress; None is today's refit.
@@ -1148,7 +1153,8 @@ impl SceneRenderer {
         );
         let sprite_capacity = 256;
         let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
-        let post_passes = post::Passes::new(&device, config.format, hdr_supported);
+        let post_passes =
+            post::Passes::new(&device, config.format, hdr_supported, soft_layout.clone());
         let default_pipeline = engine_model::RenderPipeline::default();
         let default_key = post::AllocationKey::new(
             &default_pipeline,
@@ -1334,6 +1340,9 @@ impl SceneRenderer {
             shadow_group,
             shadow_depth,
             local_shadow_depth,
+            shadow_depth_dirty: true,
+            local_shadow_depth_dirty: true,
+            local_shadow_uniforms: Vec::new(),
             shadow_sampler,
             shadow_alloc: stability::ShadowAlloc::default(),
             shadow_settings: None,
@@ -1988,32 +1997,50 @@ impl SceneRenderer {
                 .get(&surface.program)
                 .is_some_and(|p| p.source.vertex.is_some())
         });
-        let points = if has_vertex {
+        let bounds = if has_vertex {
             let (min, max) = self
                 .bounds(entity)
                 .ok_or_else(|| error("No vertex program bounds"))?;
-            corners(min, max)
-                .into_iter()
-                .map(|p| entity_matrix(entity).transform_point3(p))
-                .collect()
+            let matrix = entity_matrix(entity);
+            skin::bounds(
+                corners(min, max)
+                    .into_iter()
+                    .map(|p| matrix.transform_point3(p)),
+            )
         } else if let Some(source) = &entity.procedural_mesh {
             source.validate().map_err(error)?;
-            source
-                .vertices
-                .iter()
-                .map(|v| entity_matrix(entity).transform_point3(Vec3::from_array(v.position)))
-                .collect()
+            let matrix = entity_matrix(entity);
+            skin::bounds(
+                source
+                    .vertices
+                    .iter()
+                    .map(|v| matrix.transform_point3(Vec3::from_array(v.position))),
+            )
         } else if entity.mesh_id.is_some() {
-            self.mesh_points(entity).map_err(error)?
+            self.mesh_bounds(entity).map_err(error)?
         } else if let Some((min, max)) = self.bounds(entity) {
-            corners(min, max)
-                .into_iter()
-                .map(|p| entity_matrix(entity).transform_point3(p))
-                .collect()
+            let matrix = entity_matrix(entity);
+            skin::bounds(
+                corners(min, max)
+                    .into_iter()
+                    .map(|p| matrix.transform_point3(p)),
+            )
         } else {
             return Ok("null".into());
         };
-        Ok(skin::bounds(points).map(|(min,max)| serde_json::json!({"min":min.to_array(),"max":max.to_array(),"space":"world","deformed":entity.skin.is_some() || entity.sprite_skin.is_some() || entity.morph_weights.is_some()})).unwrap_or(serde_json::Value::Null).to_string())
+        Ok(bounds
+            .map(|(min, max)| {
+                serde_json::json!({
+                    "min": min.to_array(),
+                    "max": max.to_array(),
+                    "space": "world",
+                    "deformed": entity.skin.is_some()
+                        || entity.sprite_skin.is_some()
+                        || entity.morph_weights.is_some()
+                })
+            })
+            .unwrap_or(serde_json::Value::Null)
+            .to_string())
     }
     /// Read-only camera ray for a normalized viewport coordinate. Hosts sample
     /// it at their input boundary; replay retains the resulting device observation.
@@ -2579,6 +2606,130 @@ impl SceneRenderer {
             .cloned()
             .collect();
         serde_json::json!(missing).to_string()
+    }
+    /// Short-circuiting zero-JSON check equivalent to `missing_assets`, `missing_textures`
+    /// (entity/terrain/LUT/program textures), `missing_material_programs`,
+    /// `missing_instance_tables`, and `!render_pipeline_ready`.
+    pub fn has_missing_resources(&self, entities: &[RenderEntity]) -> bool {
+        for e in entities {
+            if e.mesh_id
+                .as_deref()
+                .is_some_and(|id| !self.assets.contains_key(id))
+                || e.instance_set
+                    .as_ref()
+                    .is_some_and(|s| !self.assets.contains_key(&s.mesh))
+                || e.instance_burst
+                    .as_ref()
+                    .is_some_and(|s| !self.assets.contains_key(&s.mesh))
+            {
+                return true;
+            }
+            if e.instance_set
+                .as_ref()
+                .is_some_and(|s| !self.instance_tables.contains_key(&s.table))
+            {
+                return true;
+            }
+            let entity_textures = [
+                e.color_texture.as_deref(),
+                e.environment_lighting.as_ref().map(|v| v.texture.as_str()),
+                e.reflection_probe.as_ref().map(|v| v.texture.as_str()),
+                e.lightmap.as_ref().map(|v| v.texture.as_str()),
+                e.decal.as_ref().map(|v| v.texture.as_str()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.normal_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.metallic_roughness_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.emissive_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.occlusion_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.toon.as_ref())
+                    .and_then(|t| t.palette.as_deref()),
+                e.light2d_receiver
+                    .as_ref()
+                    .and_then(|r| r.normal_texture.as_deref()),
+                e.sprite.as_ref().map(|s| s.texture.as_str()),
+                e.tilemap.as_ref().map(|m| m.texture.as_str()),
+                e.gpu_particle_emitter
+                    .as_ref()
+                    .and_then(|s| s.texture.as_ref())
+                    .map(|t| t.asset.as_str()),
+            ];
+            if entity_textures
+                .into_iter()
+                .flatten()
+                .any(|id| !self.textures.contains_key(id))
+            {
+                return true;
+            }
+            if let Some(terrain) = &e.terrain
+                && terrain
+                    .layers
+                    .iter()
+                    .filter_map(|l| l.texture.as_ref())
+                    .any(|t| !self.textures.contains_key(&t.asset))
+            {
+                return true;
+            }
+        }
+        {
+            let cache = self.render_cache.borrow();
+            let programs = self.programs.borrow();
+            let check_program = |id: &str| -> bool {
+                match programs.programs.get(id) {
+                    None => true,
+                    Some(program) => program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .any(|texture| !self.textures.contains_key(&texture.asset)),
+                }
+            };
+            for e in entities {
+                if let Some(surface) = &e.surface
+                    && check_program(&surface.program)
+                {
+                    return true;
+                }
+                if let Some(pipeline) = &e.render_pipeline {
+                    if let Some(lut) = &pipeline.post.lut
+                        && lut.texture_ids().any(|id| !self.textures.contains_key(id))
+                    {
+                        return true;
+                    }
+                    if pipeline
+                        .post
+                        .effects
+                        .iter()
+                        .any(|s| check_program(&s.program))
+                    {
+                        return true;
+                    }
+                }
+            }
+            if let Some(lut) = &cache.manual.post.lut
+                && lut.texture_ids().any(|id| !self.textures.contains_key(id))
+            {
+                return true;
+            }
+            if cache
+                .manual
+                .post
+                .effects
+                .iter()
+                .any(|s| check_program(&s.program))
+            {
+                return true;
+            }
+        }
+        !self.render_pipeline_ready(entities)
     }
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -4269,17 +4420,24 @@ impl SceneRenderer {
             return Err(error(message));
         }
         self.validate_environment(entities)?;
-        if entities.iter().any(|e| e.surface.is_some()) {
+        if (!particles.is_empty() || !trails.is_empty())
+            && entities.iter().any(|e| e.surface.is_some())
+        {
             let effect_owners: BTreeSet<_> = particles
                 .iter()
                 .map(|p| p.emitter.as_str())
                 .chain(trails.iter().map(|t| t.emitter.as_str()))
                 .collect();
-            let mesh_owners: BTreeSet<_> = particles
-                .iter()
-                .filter(|p| p.mesh.is_some())
-                .map(|p| p.emitter.as_str())
-                .collect();
+            let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
+            let mesh_owners: BTreeSet<_> = if has_mesh_particles {
+                particles
+                    .iter()
+                    .filter(|p| p.mesh.is_some())
+                    .map(|p| p.emitter.as_str())
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
             for entity in entities
                 .iter()
                 .filter(|e| effect_owners.contains(e.id.as_str()))
@@ -4302,7 +4460,7 @@ impl SceneRenderer {
                 lod.validate().map_err(error)?;
             }
         }
-        debug::extract(entities).map_err(error)?;
+        let frame_debug = debug::extract(entities).map_err(error)?;
         self.prepare_gpu_particles(entities)?;
         self.prepare_procedural(entities)?;
         self.prepare_terrain(entities)?;
@@ -4359,18 +4517,47 @@ impl SceneRenderer {
             .collect();
         // All consumers are absent from producer views. No target is ever read
         // while attached for writing, and no previous-frame state enters saves.
-        let source_entities =
-            if prepared.views.is_empty() || !entities.iter().any(|e| e.view_texture.is_some()) {
-                std::borrow::Cow::Borrowed(entities)
-            } else {
+        // Avoid cloning the entire entity slice when view-texture consumers only
+        // hold mesh/primitive presentation; filter them inline in draw_view_staged.
+        let has_view_textures =
+            !prepared.views.is_empty() && entities.iter().any(|e| e.view_texture.is_some());
+        let needs_filtered_clone = has_view_textures
+            && entities.iter().any(|e| {
+                e.view_texture.is_some()
+                    && (e.light.is_some()
+                        || e.light2d.is_some()
+                        || e.decal.is_some()
+                        || e.debug_draw.is_some()
+                        || e.environment_lighting.is_some()
+                        || e.reflection_probe.is_some()
+                        || e.gpu_particle_emitter.is_some()
+                        || e.instance_set.is_some()
+                        || e.instance_burst.is_some()
+                        || e.surface.is_some()
+                        || e.sprite.is_some()
+                        || e.tilemap.is_some()
+                        || e.sprite_skin.is_some()
+                        || entities.iter().any(|other| {
+                            other
+                                .decal
+                                .as_ref()
+                                .is_some_and(|decal| decal.receiver == e.id)
+                        }))
+            });
+        let (source_entities, exclude_view_textures) = if !needs_filtered_clone {
+            (std::borrow::Cow::Borrowed(entities), has_view_textures)
+        } else {
+            (
                 std::borrow::Cow::Owned(
                     entities
                         .iter()
                         .filter(|e| e.view_texture.is_none())
                         .cloned()
                         .collect::<Vec<_>>(),
-                )
-            };
+                ),
+                false,
+            )
+        };
         // Authored settings belong to this draw only. Restore host defaults even
         // when a view fails, so later scenes cannot inherit a removed owner.
         let host_environment = (
@@ -4419,7 +4606,17 @@ impl SceneRenderer {
                 self.gizmos = false;
                 self.update_camera();
                 let before = self.post_pass_count;
-                self.draw_view(&source_entities, particles, trails, target, &config.post)?;
+                let view_debug = matches!(source_entities, std::borrow::Cow::Borrowed(_))
+                    .then_some(&frame_debug);
+                self.draw_view(
+                    &source_entities,
+                    particles,
+                    trails,
+                    target,
+                    &config.post,
+                    exclude_view_textures,
+                    view_debug,
+                )?;
                 self.view_receipts.push(serde_json::json!({
                     "id": view.id,
                     "size": view.size,
@@ -4465,12 +4662,17 @@ impl SceneRenderer {
                 config.pixel.as_ref().map_or(0., |p| p.pixel_world_size),
             );
             self.pixel_sprite_receipt = sprites;
+            let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
+                || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
+            .then_some(&frame_debug);
             self.draw_view(
                 &primary_entities,
                 particles,
                 trails,
                 &prepared.primary,
                 &config.post,
+                false,
+                primary_debug,
             )?;
             Ok(())
         })();
@@ -4762,12 +4964,7 @@ impl SceneRenderer {
                     .any(|part| !part.morph_targets.is_empty())
             {
                 let inverse = entity_matrix(entity).inverse();
-                skin::bounds(
-                    self.mesh_points(entity)
-                        .ok()?
-                        .into_iter()
-                        .map(|p| inverse.transform_point3(p)),
-                )
+                self.mesh_bounds_transformed(entity, Some(inverse)).ok()?
             } else if let Some(node) = entity.mesh_node {
                 skin::bounds(
                     asset
@@ -4840,22 +5037,37 @@ impl SceneRenderer {
             entity_matrix(entity) * part.source_world
         }
     }
-    fn mesh_points(&self, entity: &RenderEntity) -> Result<Vec<Vec3>, String> {
+    fn mesh_bounds(&self, entity: &RenderEntity) -> Result<Option<(Vec3, Vec3)>, String> {
+        self.mesh_bounds_transformed(entity, None)
+    }
+    fn mesh_bounds_transformed(
+        &self,
+        entity: &RenderEntity,
+        post: Option<Mat4>,
+    ) -> Result<Option<(Vec3, Vec3)>, String> {
         let asset = self
             .assets
             .get(entity.mesh_id.as_deref().ok_or("Entity is not a mesh")?)
             .ok_or("Mesh is not loaded")?;
         let palette = skin::palette(entity, &asset.nodes, &asset.skins)?;
-        let mut result = Vec::new();
+        let mut vertices = 0usize;
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
         for part in asset.parts.iter().filter(|p| {
             entity
                 .mesh_node
                 .is_none_or(|node| p.node == Some(node as usize))
         }) {
-            if result.len() + part.cpu_vertices.len() > skin::MAX_DEFORMED_VERTICES {
+            if vertices + part.cpu_vertices.len() > skin::MAX_DEFORMED_VERTICES {
                 return Err("Deformed vertex budget exceeded".into());
             }
-            result.extend(skin::positions(
+            vertices += part.cpu_vertices.len();
+            let model = self.part_model(entity, part);
+            let transform = match post {
+                Some(post) => post * model,
+                None => model,
+            };
+            if let Some((lo, hi)) = skin::positions_bounds(
                 &morph::vertices(
                     &part.cpu_vertices,
                     &part.morph_targets,
@@ -4863,25 +5075,33 @@ impl SceneRenderer {
                     entity.morph_weights.as_ref(),
                 )?,
                 palette.as_ref(),
-                self.part_model(entity, part),
-            )?);
+                transform,
+            )? {
+                min = min.min(lo);
+                max = max.max(hi);
+            }
         }
-        Ok(result)
+        Ok(min.is_finite().then_some((min, max)))
     }
     fn scene_bounds(&self, entities: &[RenderEntity]) -> (Vec3, Vec3) {
+        self.scene_bounds_iter(entities.iter())
+    }
+    fn scene_bounds_iter<'a>(
+        &self,
+        entities: impl Iterator<Item = &'a RenderEntity>,
+    ) -> (Vec3, Vec3) {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for e in entities.iter().filter(|e| e.active) {
+        for e in entities.filter(|e| e.active) {
             if e.skin.is_some() {
-                if let Ok(points) = self.mesh_points(e) {
-                    for point in points {
-                        min = min.min(point);
-                        max = max.max(point);
-                    }
+                if let Ok(Some((lo, hi))) = self.mesh_bounds(e) {
+                    min = min.min(lo);
+                    max = max.max(hi);
                 }
             } else if let Some((lo, hi)) = self.bounds(e) {
+                let matrix = entity_matrix(e);
                 for point in corners(lo, hi) {
-                    let p = entity_matrix(e).transform_point3(point);
+                    let p = matrix.transform_point3(point);
                     min = min.min(p);
                     max = max.max(p);
                 }
@@ -5011,6 +5231,7 @@ impl SceneRenderer {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn draw_view(
         &mut self,
         entities: &[RenderEntity],
@@ -5018,6 +5239,8 @@ impl SceneRenderer {
         trail_strips: &[engine_features::TrailRenderStrip],
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
+        exclude_view_textures: bool,
+        pre_debug: Option<&debug::Frame>,
     ) -> Result<(), RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
@@ -5031,19 +5254,24 @@ impl SceneRenderer {
             trail_strips,
             target,
             settings,
+            exclude_view_textures,
+            pre_debug,
             &mut buffers,
         );
         self.cpu_staging.finish(buffers.uploads, result.is_ok());
         self.particle_scratch = buffers.particles;
         result
     }
-    fn draw_view_staged(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view_staged<'a>(
         &mut self,
-        entities: &[RenderEntity],
-        particle_instances: &[engine_features::ParticleRenderInstance],
-        trail_strips: &[engine_features::TrailRenderStrip],
+        entities: &'a [RenderEntity],
+        particle_instances: &'a [engine_features::ParticleRenderInstance],
+        trail_strips: &'a [engine_features::TrailRenderStrip],
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
+        exclude_view_textures: bool,
+        pre_debug: Option<&debug::Frame>,
         staging: &mut ViewScratch,
     ) -> Result<(), RenderError> {
         #[cfg(feature = "allocation-tracing")]
@@ -5052,7 +5280,7 @@ impl SceneRenderer {
         // Recompute for every secondary and primary view; this is not simulation state.
         let gpu_visible: BTreeSet<&str> = entities
             .iter()
-            .filter(|e| e.active)
+            .filter(|e| e.active && !(exclude_view_textures && e.view_texture.is_some()))
             .filter_map(|e| {
                 let source = e.gpu_particle_emitter.as_ref()?;
                 let state = e.gpu_particle_state.as_ref()?;
@@ -5060,12 +5288,21 @@ impl SceneRenderer {
                     .then_some(e.id.as_str())
             })
             .collect();
-        let hidden: BTreeSet<_> = entities
-            .iter()
-            .filter(|e| !e.active)
-            .map(|e| e.id.as_str())
-            .collect();
-        let mesh_particles = particles::meshes(particle_instances, &hidden).map_err(error)?;
+        let has_effects = !particle_instances.is_empty() || !trail_strips.is_empty();
+        let hidden_emitters: BTreeSet<&str> = if has_effects {
+            entities
+                .iter()
+                .filter(|e| !e.active && !(exclude_view_textures && e.view_texture.is_some()))
+                .map(|e| e.id.as_str())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mesh_particles = if particle_instances.iter().any(|p| p.mesh.is_some()) {
+            particles::meshes(particle_instances, &hidden_emitters).map_err(error)?
+        } else {
+            Vec::new()
+        };
         // Bound source complexity before expanding repeated imported geometry.
         let mut particle_triangles = 0usize;
         for p in &mesh_particles {
@@ -5092,21 +5329,6 @@ impl SceneRenderer {
         if particle_triangles > 131072 {
             return Err(error("Mesh particle frame exceeds 131072 triangles"));
         }
-        let combined = if mesh_particles.is_empty() {
-            std::borrow::Cow::Borrowed(entities)
-        } else {
-            self.copied_view_entities = self
-                .copied_view_entities
-                .saturating_add(entities.len() as u64);
-            std::borrow::Cow::Owned(
-                entities
-                    .iter()
-                    .cloned()
-                    .chain(mesh_particles)
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let entities = combined.as_ref();
 
         if let Some(message) = self.gpu_failure() {
             return Err(error(message));
@@ -5121,6 +5343,10 @@ impl SceneRenderer {
         };
         self.sprite_visibility = sprite_frame.statistics;
         let mut sprite_quads = sprite_frame.quads;
+        let mut sprite_materials: Vec<MaterialKey> = Vec::new();
+        let mut sprite_material_used: Vec<bool> = Vec::new();
+        let mut sprite_material_cache: BTreeMap<(Option<usize>, Option<&str>), usize> =
+            BTreeMap::new();
         // Camera visibility must not hide missing assets or invalid authored
         // surface parameters. Host asset discovery/retention also stays complete.
         for entity in entities.iter().filter(|entity| entity.active) {
@@ -5143,35 +5369,48 @@ impl SceneRenderer {
                     if missing {
                         return Err(error(format!("Quad texture {texture} is not loaded")));
                     }
-                    self.sprite_material(
-                        entity.surface.as_ref(),
-                        entity
-                            .light2d_receiver
-                            .as_ref()
-                            .and_then(|r| r.normal_texture.as_deref()),
-                    )?;
+                    let surface = entity.surface.as_ref();
+                    let normal = entity
+                        .light2d_receiver
+                        .as_ref()
+                        .and_then(|r| r.normal_texture.as_deref());
+                    let cache_key = (
+                        surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
+                        normal,
+                    );
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        sprite_material_cache.entry(cache_key)
+                    {
+                        let key = self.sprite_material(surface, normal)?;
+                        let idx = sprite_materials.len();
+                        sprite_materials.push(key);
+                        sprite_material_used.push(false);
+                        slot.insert(idx);
+                    }
                 }
             }
         }
-        let effect_surfaces: BTreeMap<_, _> = entities
-            .iter()
-            .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface)))
-            .collect();
-        let hidden_emitters = entities
-            .iter()
-            .filter(|entity| !entity.active)
-            .map(|entity| entity.id.as_str())
-            .collect();
+        let effect_surfaces: BTreeMap<_, _> = if has_effects {
+            entities
+                .iter()
+                .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
+                .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let mut particle_frame = staging.particles.lease();
-        particles::fill_frame(
-            particle_instances,
-            &self.effective_camera(),
-            self.aspect(),
-            &hidden_emitters,
-            &effect_surfaces,
-            &mut particle_frame,
-        )
-        .map_err(error)?;
+        if !particle_instances.is_empty() {
+            particles::fill_frame(
+                particle_instances,
+                &self.effective_camera(),
+                self.aspect(),
+                &hidden_emitters,
+                &effect_surfaces,
+                &mut particle_frame,
+            )
+            .map_err(error)?;
+        }
         self.decal_receiver_visits = 0;
         let mut decal_input = 0usize;
         let mut decal_output = 0usize;
@@ -5256,14 +5495,23 @@ impl SceneRenderer {
             particle_frame.billboards.extend(quads);
         }
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
-        let trail_frame = trails::frame(
-            trail_strips,
-            &self.effective_camera(),
-            self.aspect(),
-            &hidden_emitters,
-            &effect_surfaces,
-        )
-        .map_err(error)?;
+        let trail_frame = if trail_strips.is_empty() {
+            trails::Frame {
+                vertices: Vec::new(),
+                chunks: Vec::new(),
+                statistics: Default::default(),
+                needs_soft_depth: false,
+            }
+        } else {
+            trails::frame(
+                trail_strips,
+                &self.effective_camera(),
+                self.aspect(),
+                &hidden_emitters,
+                &effect_surfaces,
+            )
+            .map_err(error)?
+        };
         for chunk in &trail_frame.chunks {
             if let Some(texture) = chunk.texture
                 && !self.textures.contains_key(texture)
@@ -5367,11 +5615,18 @@ impl SceneRenderer {
         // needs owned per-view substitutions; keep those alive through encoding
         // so borrowed material/entity identities cannot outlive their source.
         let selected_meshes = selection::Selection::new(entities, |e| {
-            (e.active && e.mesh_lod.is_some()).then(|| self.mesh_level_selection(e))
+            (e.active
+                && !(exclude_view_textures && e.view_texture.is_some())
+                && e.mesh_lod.is_some())
+            .then(|| self.mesh_level_selection(e))
         });
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
-        for (e, fade) in selected_meshes.iter().filter(|(e, _)| e.active) {
+        for (e, fade) in selected_meshes
+            .iter()
+            .filter(|(e, _)| e.active && !(exclude_view_textures && e.view_texture.is_some()))
+            .chain(mesh_particles.iter().map(|e| (e, 0.)))
+        {
             // engine.dither_fade@1 drives the same lane as mesh LOD (the two are
             // never combined on one entity).
             let fade = match stability::lane(e) {
@@ -5444,8 +5699,16 @@ impl SceneRenderer {
                         }
                     }
                     let model = self.part_model(e, part);
-                    let mut draw_center =
-                        model.transform_point3((part.local_bounds.0 + part.local_bounds.1) * 0.5);
+                    let blended = if e.material_override {
+                        e.material_features
+                            .as_ref()
+                            .map(material::Values::authored)
+                            .unwrap_or_default()
+                            .blended()
+                    } else {
+                        part.features.blended()
+                    };
+                    let mut draw_center = Vec3::ZERO;
                     if palette.is_some() || morphed {
                         self.skin_vertices += part.cpu_vertices.len();
                         if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
@@ -5453,12 +5716,32 @@ impl SceneRenderer {
                                 "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
                             ));
                         }
-                        let deformed = skin::positions(&sampled_vertices, palette.as_ref(), model)
-                            .map_err(error)?;
-                        if let Some((min, max)) = skin::bounds(deformed) {
-                            draw_center = (min + max) * 0.5;
+                        if blended {
+                            draw_center =
+                                skin::positions_bounds(&sampled_vertices, palette.as_ref(), model)
+                                    .map_err(error)?
+                                    .map_or_else(
+                                        || {
+                                            model.transform_point3(
+                                                (part.local_bounds.0 + part.local_bounds.1) * 0.5,
+                                            )
+                                        },
+                                        |(min, max)| (min + max) * 0.5,
+                                    );
+                        } else if let Some(palette) = palette.as_ref() {
+                            skin::validate_skin(&sampled_vertices, palette, model)
+                                .map_err(error)?;
+                        } else if !model.is_finite()
+                            || sampled_vertices
+                                .iter()
+                                .any(|v| !model.transform_point3(v.position.into()).is_finite())
+                        {
+                            return Err(error("Deformed mesh position is nonfinite"));
                         }
                         self.skin_draws += 1;
+                    } else if blended {
+                        draw_center = model
+                            .transform_point3((part.local_bounds.0 + part.local_bounds.1) * 0.5);
                     }
                     let (color, roughness, metallic) = if e.material_override {
                         (e.color, e.roughness, e.metallic)
@@ -5778,32 +6061,58 @@ impl SceneRenderer {
         }
         #[cfg(feature = "allocation-tracing")]
         work.stage(5);
-        let xy_materials: Vec<_> = xy_draws
+        let mut resolve_sprite_material = |surface: Option<&'a engine_model::SurfaceDefinition>,
+                                           normal: Option<&'a str>|
+         -> Result<usize, RenderError> {
+            let cache_key = (
+                surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
+                normal,
+            );
+            if let Some(&idx) = sprite_material_cache.get(&cache_key) {
+                sprite_material_used[idx] = true;
+                return Ok(idx);
+            }
+            let key = self.sprite_material(surface, normal)?;
+            let idx = sprite_materials.len();
+            sprite_materials.push(key);
+            sprite_material_used.push(true);
+            sprite_material_cache.insert(cache_key, idx);
+            Ok(idx)
+        };
+        let xy_materials: Vec<usize> = xy_draws
             .iter()
             .map(|draw| match draw {
                 trails::XyDraw::Quads(batch) => {
-                    self.sprite_material(batch.surface, batch.normal_texture)
+                    resolve_sprite_material(batch.surface, batch.normal_texture)
                 }
-                trails::XyDraw::Trail(batch) => self.sprite_material(batch.surface, None),
+                trails::XyDraw::Trail(batch) => resolve_sprite_material(batch.surface, None),
             })
             .collect::<Result<_, _>>()?;
-        let cutout_materials: Vec<_> = cutout_batches
+        let cutout_materials: Vec<usize> = cutout_batches
             .iter()
-            .map(|batch| self.sprite_material(batch.surface, batch.normal_texture))
+            .map(|batch| resolve_sprite_material(batch.surface, batch.normal_texture))
             .collect::<Result<_, _>>()?;
-        let transparent_materials: Vec<_> = transparent_draws
+        let transparent_materials: Vec<Option<usize>> = transparent_draws
             .iter()
             .map(|draw| match draw {
-                TransparentDraw::Mesh(index) => Ok(batches[*index].material.clone()),
-                TransparentDraw::Particles(batch) => self.sprite_material(batch.surface, None),
-                TransparentDraw::Trail(batch) => self.sprite_material(batch.surface, None),
+                TransparentDraw::Mesh(_) => Ok(None),
+                TransparentDraw::Particles(batch) => {
+                    resolve_sprite_material(batch.surface, None).map(Some)
+                }
+                TransparentDraw::Trail(batch) => {
+                    resolve_sprite_material(batch.surface, None).map(Some)
+                }
             })
             .collect::<Result<_, _>>()?;
         let mut material_keys: BTreeSet<_> =
             batches.iter().map(|batch| batch.material.clone()).collect();
-        material_keys.extend(xy_materials.iter().cloned());
-        material_keys.extend(cutout_materials.iter().cloned());
-        material_keys.extend(transparent_materials.iter().cloned());
+        material_keys.extend(
+            sprite_materials
+                .iter()
+                .zip(&sprite_material_used)
+                .filter(|&(_, used)| *used)
+                .map(|(key, _)| key.clone()),
+        );
         let post_materials = self.post_materials(settings)?;
         material_keys.extend(post_materials.iter().cloned());
         self.admit_materials(material_keys)?;
@@ -5822,12 +6131,27 @@ impl SceneRenderer {
             self.queue
                 .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
         }
+        let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
+        let local_plan = local_shadows::plan(entities, &mut lights).map_err(error)?;
+        self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
+        // The shadow maps exist from the first frame that samples them.
+        let directional_size = self.directional_shadow_size(self.shadow_settings.as_ref());
+        let casters = batches
+            .iter()
+            .any(|batch| !batch.blended && batch.casts_shadow);
         // An authored box is fixed in the world; without one the box refits to the
-        // scene every frame.
-        let light_projection = if let Some(shadow) = &self.shadow_settings {
+        // scene every frame. Skip scene_bounds entirely when no directional shadows cast.
+        let light_projection = if !(self.shadows && casters) {
+            Mat4::IDENTITY
+        } else if let Some(shadow) = &self.shadow_settings {
             stability::authored_projection(shadow, self.light_direction)
         } else {
-            let (min, max) = self.scene_bounds(entities);
+            let (min, max) = self.scene_bounds_iter(
+                entities
+                    .iter()
+                    .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
+                    .chain(&mesh_particles),
+            );
             let center = (min + max) * 0.5;
             let radius = ((max - min).length() * 0.5).max(2.);
             let light_eye = center + self.light_direction * (radius * 2. + 10.);
@@ -5839,14 +6163,6 @@ impl SceneRenderer {
             Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
                 * Mat4::look_at_rh(light_eye, center, light_up)
         };
-        let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
-        let local_plan = local_shadows::plan(entities, &mut lights).map_err(error)?;
-        self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
-        // The shadow maps exist from the first frame that samples them.
-        let directional_size = self.directional_shadow_size(self.shadow_settings.as_ref());
-        let casters = batches
-            .iter()
-            .any(|batch| !batch.blended && batch.casts_shadow);
         self.ensure_shadow_targets(
             (self.shadows && casters).then_some(directional_size),
             self.local_shadow_faces > 0,
@@ -5887,10 +6203,17 @@ impl SceneRenderer {
             lines.truncate(4096);
         }
         let editor_count = lines.len() as u32;
-        let debug = debug::extract(entities).map_err(error)?;
-        lines.extend(debug.depth);
+        let extracted_debug;
+        let debug = match pre_debug {
+            Some(frame) => frame,
+            None => {
+                extracted_debug = debug::extract(entities).map_err(error)?;
+                &extracted_debug
+            }
+        };
+        lines.extend_from_slice(&debug.depth);
         let debug_depth_end = lines.len() as u32;
-        lines.extend(debug.overlay);
+        lines.extend_from_slice(&debug.overlay);
         if !lines.is_empty() {
             self.queue
                 .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(&lines));
@@ -5908,7 +6231,7 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Scene frame"),
             });
-        {
+        if self.shadows && (casters || self.shadow_depth_dirty) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
                 color_attachments: &[],
@@ -5922,7 +6245,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
-            if self.shadows {
+            if casters {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
@@ -5932,41 +6255,54 @@ impl SceneRenderer {
                 {
                     self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                 }
+                self.shadow_depth_dirty = true;
+            } else {
+                self.shadow_depth_dirty = false;
             }
         }
-        // Each face gets immutable uniforms. Queue writes to one shared buffer
-        // would make all encoded passes observe the last face's projection.
-        let local_groups: Vec<_> = local_plan
-            .projections
-            .iter()
-            .take(self.local_shadow_faces)
-            .map(|projection| {
-                let mut face_uniforms = uniforms;
-                face_uniforms.light_projection = *projection;
-                let buffer = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Local shadow face camera"),
-                        contents: bytemuck::bytes_of(&face_uniforms),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Local shadow face binding"),
-                    layout: &self.camera_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: self.lighting2d_buffer.as_entire_binding(),
-                        },
-                    ],
-                })
-            })
-            .collect();
+        if self.shadows && self.local_shadow_faces > 0 && (casters || self.local_shadow_depth_dirty)
         {
+            if casters {
+                // Each face owns a persistent uniform buffer so queue writes never
+                // alias across faces within one command buffer.
+                while self.local_shadow_uniforms.len() < self.local_shadow_faces {
+                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Local shadow face camera"),
+                        size: std::mem::size_of::<Uniforms>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Local shadow face binding"),
+                        layout: &self.camera_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: self.lighting2d_buffer.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    self.local_shadow_uniforms.push((buffer, group));
+                }
+                for (index, projection) in local_plan
+                    .projections
+                    .iter()
+                    .take(self.local_shadow_faces)
+                    .enumerate()
+                {
+                    let mut face_uniforms = uniforms;
+                    face_uniforms.light_projection = *projection;
+                    self.queue.write_buffer(
+                        &self.local_shadow_uniforms[index].0,
+                        0,
+                        bytemuck::bytes_of(&face_uniforms),
+                    );
+                }
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Point, spot and rectangular shadow atlas"),
                 color_attachments: &[],
@@ -5980,11 +6316,16 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
-            if self.shadows {
+            if casters {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 let size = (self.shadow_size / local_shadows::ATLAS_COLUMNS) as f32;
-                for (index, group) in local_groups.iter().enumerate() {
+                for (index, (_, group)) in self
+                    .local_shadow_uniforms
+                    .iter()
+                    .take(self.local_shadow_faces)
+                    .enumerate()
+                {
                     pass.set_viewport(
                         (index as u32 % 4) as f32 * size,
                         (index as u32 / 4) as f32 * size,
@@ -6001,16 +6342,18 @@ impl SceneRenderer {
                         self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                     }
                 }
+                self.local_shadow_depth_dirty = true;
+            } else {
+                self.local_shadow_depth_dirty = false;
             }
         }
-        let soft_group = soft_particles::bind(
-            &self.device,
-            &self.soft_layout,
-            &target.soft_depth,
+        target.soft.update(
+            &self.queue,
             &self.effective_camera(),
             target.size,
             self.soft_depth_projection(target.size),
         );
+        let soft_group = &target.soft.group;
         if let Some(outlines) = &target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque outline packed-depth and identity prepass"),
@@ -6158,7 +6501,13 @@ impl SceneRenderer {
             for batch in batches.iter().filter(|batch| !batch.blended) {
                 self.draw_mesh_batch(&mut pass, batch, &skin_bindings, false, None);
             }
-            self.draw_cutout_color(&mut pass, &cutout_batches, &cutout_materials, &soft_group);
+            self.draw_cutout_color(
+                &mut pass,
+                &cutout_batches,
+                &cutout_materials,
+                &sprite_materials,
+                soft_group,
+            );
         }
         if let Some(outlines) = &target.outline {
             let params = outline::Params::new(
@@ -6224,15 +6573,21 @@ impl SceneRenderer {
                 });
                 self.set_world_viewport(&mut pass, target.size);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                for (draw, material) in transparent_draws.iter().zip(&transparent_materials) {
+                for (draw, &material_index) in transparent_draws.iter().zip(&transparent_materials)
+                {
                     if !draw.additive() {
+                        let material = match (draw, material_index) {
+                            (TransparentDraw::Mesh(index), _) => &batches[*index].material,
+                            (_, Some(idx)) => &sprite_materials[idx],
+                            (_, None) => unreachable!(),
+                        };
                         self.draw_transparent(
                             &mut pass,
                             draw,
                             &batches,
                             &skin_bindings,
                             material,
-                            &soft_group,
+                            soft_group,
                             Some(phase),
                         );
                     }
@@ -6241,7 +6596,7 @@ impl SceneRenderer {
                     &mut pass,
                     entities,
                     &gpu_visible,
-                    &soft_group,
+                    soft_group,
                     Some(phase),
                     false,
                 );
@@ -6275,23 +6630,29 @@ impl SceneRenderer {
             });
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            for (draw, material) in transparent_draws.iter().zip(&transparent_materials) {
+            for (draw, &material_index) in transparent_draws.iter().zip(&transparent_materials) {
                 if !weighted || draw.additive() {
+                    let material = match (draw, material_index) {
+                        (TransparentDraw::Mesh(index), _) => &batches[*index].material,
+                        (_, Some(idx)) => &sprite_materials[idx],
+                        (_, None) => unreachable!(),
+                    };
                     self.draw_transparent(
                         &mut pass,
                         draw,
                         &batches,
                         &skin_bindings,
                         material,
-                        &soft_group,
+                        soft_group,
                         None,
                     );
                 }
             }
-            for (draw, material) in xy_draws.into_iter().zip(&xy_materials) {
+            for (draw, &material_index) in xy_draws.into_iter().zip(&xy_materials) {
+                let material = &sprite_materials[material_index];
                 let trails::XyDraw::Quads(batch) = draw else {
                     if let trails::XyDraw::Trail(batch) = draw {
-                        self.draw_trail_batch(&mut pass, &batch, material, &soft_group, None);
+                        self.draw_trail_batch(&mut pass, &batch, material, soft_group, None);
                     }
                     continue;
                 };
@@ -6317,7 +6678,7 @@ impl SceneRenderer {
                         &color.sprite
                     });
                 }
-                pass.set_bind_group(3, &soft_group, &[]);
+                pass.set_bind_group(3, soft_group, &[]);
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
             }
@@ -6325,7 +6686,7 @@ impl SceneRenderer {
                 &mut pass,
                 entities,
                 &gpu_visible,
-                &soft_group,
+                soft_group,
                 None,
                 weighted,
             );

@@ -178,7 +178,8 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[sprites::QuadBatch<'_>],
-        materials: &[MaterialKey],
+        materials: &[usize],
+        material_table: &[MaterialKey],
         soft_group: &wgpu::BindGroup,
     ) {
         if batches.is_empty() {
@@ -187,7 +188,8 @@ impl SceneRenderer {
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(3, soft_group, &[]);
         pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
-        for (batch, material) in batches.iter().zip(materials) {
+        for (batch, &material_index) in batches.iter().zip(materials) {
+            let material = &material_table[material_index];
             pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
             if let Some(id) = &material.program {
                 let programs = self.programs.borrow();

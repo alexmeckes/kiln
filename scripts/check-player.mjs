@@ -714,3 +714,53 @@ assert.ok(counts.cleared > beforeRecoveryClears, 'lost device releases capture')
 assert.ok(oldRendererFreed, 'old GPU freed only after candidate publication');
 assert.equal(vm.runInContext('recoveringRenderer', context), false);
 console.log('Player retains runtime, exact save and input tick history across GPU reconstruction');
+
+// Steady-state Wasm->JS fast paths bypass JSON serialization when exposed by the runtime.
+{
+  let missingJsonCalls = 0;
+  let fastMissingCalls = 0;
+  let controlsJsonCalls = 0;
+  let fastPausedCalls = 0;
+  const savedMissingAssets = replacement.missing_assets;
+  const savedMissingTextures = replacement.missing_textures;
+  replacement.missing_assets = () => {
+    missingJsonCalls++;
+    return '[]';
+  };
+  replacement.missing_textures = () => {
+    missingJsonCalls++;
+    return '[]';
+  };
+  replacement.has_missing_resources = () => {
+    fastMissingCalls++;
+    return false;
+  };
+  const sim = vm.runInContext('simulation', context);
+  const savedPlayerControls = sim.player_controls_json;
+  sim.controls = { pause_action: 'pause', paused: false };
+  sim.player_controls_json = () => {
+    controlsJsonCalls++;
+    return JSON.stringify(sim.controls);
+  };
+  sim.is_player_paused = () => {
+    fastPausedCalls++;
+    return Boolean(sim.controls?.paused);
+  };
+  vm.runInContext(
+    'host.sampleGamepads = undefined; running = true; loadingAssets = false; operationBusy = false; previous = 2000; draw(2005);',
+    context,
+  );
+  assert.equal(fastMissingCalls, 1, 'Fast path queries renderer.has_missing_resources once');
+  assert.equal(missingJsonCalls, 0, 'Fast path skips JSON missing_* calls');
+  assert(fastPausedCalls > 0, 'Fast path queries simulation.is_player_paused');
+  assert.equal(controlsJsonCalls, 0, 'Fast path skips player_controls_json on steady-state draw');
+  sim.controls.paused = true;
+  assert.equal(vm.runInContext('playing()', context), false, 'Fast path reflects paused state');
+  assert.equal(controlsJsonCalls, 0, 'playing() uses is_player_paused without JSON parsing');
+  delete replacement.has_missing_resources;
+  replacement.missing_assets = savedMissingAssets;
+  replacement.missing_textures = savedMissingTextures;
+  delete sim.is_player_paused;
+  sim.player_controls_json = savedPlayerControls;
+  console.log('Player steady-state fast paths skip per-frame missing_* and player_controls JSON');
+}

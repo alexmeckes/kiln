@@ -250,6 +250,7 @@ impl SceneRenderer {
                 true,
                 "Directional shadow map",
             );
+            self.shadow_depth_dirty = true;
             self.shadow_alloc.directional = Some(size);
             self.shadow_alloc.total_bytes += ShadowAlloc::bytes(Some(size));
             changed = true;
@@ -264,6 +265,7 @@ impl SceneRenderer {
                 true,
                 "Local point/spot shadow atlas",
             );
+            self.local_shadow_depth_dirty = true;
             self.shadow_alloc.local = Some(size);
             self.shadow_alloc.total_bytes += ShadowAlloc::bytes(Some(size));
             changed = true;

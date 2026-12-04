@@ -202,6 +202,7 @@ pub(super) struct Target {
     pub scene: wgpu::TextureView,
     pub depth: wgpu::TextureView,
     pub soft_depth: wgpu::TextureView,
+    pub soft: super::soft_particles::Binding,
     pub oit: Option<super::oit::Targets>,
     pub outline: Option<outline::Targets>,
     pub tone: wgpu::TextureView,
@@ -409,6 +410,12 @@ fn target(
         wgpu::TextureFormat::Rgba8Unorm,
         "Packed opaque soft particle depth",
     );
+    let soft = super::soft_particles::Binding::new(
+        device,
+        &passes.soft_layout,
+        &passes.soft_sampler,
+        &soft_depth,
+    );
     let effects = effects.then(|| {
         super::effects::Targets::new(device, &passes.effects, size, format, &scene, &soft_depth)
     });
@@ -418,6 +425,7 @@ fn target(
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
         outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft_depth,
+        soft,
         post: passes.tone.bind(
             device,
             tone::Textures {
@@ -486,14 +494,23 @@ pub(super) fn prepare(
 /// The post pipelines, created once with the renderer.
 pub(super) struct Passes {
     pub effects: wgpu::BindGroupLayout,
+    pub soft_layout: wgpu::BindGroupLayout,
+    pub soft_sampler: wgpu::Sampler,
     pub tone: tone::Tone,
     pub compose: compose::Compose,
     pub outline: outline::Passes,
 }
 impl Passes {
-    pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat, hdr_supported: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        surface: wgpu::TextureFormat,
+        hdr_supported: bool,
+        soft_layout: wgpu::BindGroupLayout,
+    ) -> Self {
         Self {
             effects: super::effects::layout(device),
+            soft_layout,
+            soft_sampler: super::soft_particles::sampler(device),
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
             outline: outline::Passes::new(device, hdr_supported),

@@ -185,8 +185,13 @@ function updateHost() {
 function playerControls() {
   return simulation?.player_controls_json ? JSON.parse(simulation.player_controls_json()) : null;
 }
+function isPlayerPaused() {
+  if (!simulation) return false;
+  if (simulation.is_player_paused) return Boolean(simulation.is_player_paused());
+  return Boolean(playerControls()?.paused);
+}
 function playing() {
-  return running && !playerControls()?.paused;
+  return running && !isPlayerPaused();
 }
 function setPaused(paused) {
   if (operationBusy || faulted || loadingAssets || !simulation) return;
@@ -226,8 +231,9 @@ host.onControlSample = (sample, repeat) => {
 };
 let pauseGamepadHeld = false;
 function pollPauseGamepad() {
+  if (!host.sampleGamepads) return;
   const controls = playerControls();
-  if (!controls || !host.sampleGamepads) return;
+  if (!controls) return;
   const mapped = JSON.parse(
     simulation.map_input(JSON.stringify({ gamepads: host.sampleGamepads(simulation) })),
   );
@@ -732,7 +738,7 @@ function draw(now) {
         simulation &&
         !simulation.needs_chunk_pages?.() &&
         sessionStatus(simulation).phase === 'active' &&
-        playerControls()?.paused &&
+        isPlayerPaused() &&
         platform?.neutralStepDue?.(hostMs)
       ) {
         const before = performance.now();
@@ -786,12 +792,14 @@ function draw(now) {
     });
     frame.host_update_ms = performance.now() - hostStart;
     const missing =
-      JSON.parse(renderer.missing_assets(simulation)).length +
-      JSON.parse(renderer.missing_textures(simulation)).length +
-      JSON.parse(renderer.missing_material_programs?.(simulation) || '[]').length +
-      JSON.parse(renderer.missing_instance_tables?.(simulation) || '[]').length +
-      Number(renderer.render_pipeline_ready?.(simulation) === false) +
-      Number(simulation.needs_chunk_pages?.() || false);
+      (renderer.has_missing_resources
+        ? renderer.has_missing_resources(simulation)
+        : JSON.parse(renderer.missing_assets(simulation)).length +
+            JSON.parse(renderer.missing_textures(simulation)).length +
+            JSON.parse(renderer.missing_material_programs?.(simulation) || '[]').length +
+            JSON.parse(renderer.missing_instance_tables?.(simulation) || '[]').length +
+            Number(renderer.render_pipeline_ready?.(simulation) === false) >
+          0) || Boolean(simulation.needs_chunk_pages?.());
     if (missing && !loadingAssets) {
       const owner = simulation;
       const token = runtimeGeneration.begin(owner);

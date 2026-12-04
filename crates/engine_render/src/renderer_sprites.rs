@@ -146,50 +146,71 @@ fn place_pixel_sprite(quad: &mut Quad<'_>, sprite: &Sprite, world: Mat4, view_pr
     }
     quad.instance.pixel[1] = pivot.z / pivot.w;
 }
-fn tile_quad<'a>(
+struct TilemapBasis<'a> {
     entity: &'a RenderEntity,
     map: &'a Tilemap,
-    world: Mat4,
-    index: usize,
-    tile: u32,
-) -> Quad<'a> {
-    let column = index % map.columns as usize;
-    let row = index / map.columns as usize;
-    let min = Vec3::new(
-        column as f32 * map.tile_size[0],
-        -(row as f32 + 1.) * map.tile_size[1],
-        0.,
-    );
-    let model = world
-        * Mat4::from_translation(min)
-        * Mat4::from_scale(Vec3::new(map.tile_size[0], map.tile_size[1], 1.));
-    let uv_size = [1. / map.atlas_columns as f32, 1. / map.atlas_rows as f32];
-    let uv = [
-        (tile % map.atlas_columns) as f32 * uv_size[0],
-        (tile / map.atlas_columns) as f32 * uv_size[1],
-    ];
-    Quad {
-        entity: &entity.id,
-        texture: Some(&map.texture),
-        surface: entity.surface.as_ref(),
-        normal_texture: entity
-            .light2d_receiver
-            .as_ref()
-            .and_then(|r| r.normal_texture.as_deref()),
-        additive: false,
-        linear: map.filter == "linear",
-        layer: map.layer,
-        depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
-        index,
-        instance: Instance {
-            model: model.to_cols_array_2d(),
-            uv_rect: [uv[0], uv[1], uv[0] + uv_size[0], uv[1] + uv_size[1]],
-            tint: map.tint,
+    surface: Option<&'a engine_model::SurfaceDefinition>,
+    normal_texture: Option<&'a str>,
+    linear: bool,
+    lighting: [f32; 4],
+    scaled_x: glam::Vec4,
+    scaled_y: glam::Vec4,
+    z_axis: glam::Vec4,
+    origin: glam::Vec4,
+    uv_size: [f32; 2],
+}
+impl<'a> TilemapBasis<'a> {
+    fn new(entity: &'a RenderEntity, map: &'a Tilemap, world: Mat4) -> Self {
+        Self {
+            entity,
+            map,
+            surface: entity.surface.as_ref(),
+            normal_texture: entity
+                .light2d_receiver
+                .as_ref()
+                .and_then(|r| r.normal_texture.as_deref()),
+            linear: map.filter == "linear",
             lighting: receiver(entity, map.layer),
-            triangle_uv01: [0.; 4],
-            triangle_uv2: [0.; 4],
-            pixel: [0.; 4],
-        },
+            scaled_x: world.x_axis * map.tile_size[0],
+            scaled_y: world.y_axis * map.tile_size[1],
+            z_axis: world.z_axis,
+            origin: world.w_axis,
+            uv_size: [1. / map.atlas_columns as f32, 1. / map.atlas_rows as f32],
+        }
+    }
+    fn quad(&self, column: usize, row: usize, index: usize, tile: u32) -> Quad<'a> {
+        let w_axis =
+            self.origin + self.scaled_x * (column as f32) + self.scaled_y * -(row as f32 + 1.);
+        let model = Mat4::from_cols(self.scaled_x, self.scaled_y, self.z_axis, w_axis);
+        let uv = [
+            (tile % self.map.atlas_columns) as f32 * self.uv_size[0],
+            (tile / self.map.atlas_columns) as f32 * self.uv_size[1],
+        ];
+        Quad {
+            entity: &self.entity.id,
+            texture: Some(&self.map.texture),
+            surface: self.surface,
+            normal_texture: self.normal_texture,
+            additive: false,
+            linear: self.linear,
+            layer: self.map.layer,
+            depth: w_axis.z + 0.5 * (self.scaled_x.z + self.scaled_y.z),
+            index,
+            instance: Instance {
+                model: model.to_cols_array_2d(),
+                uv_rect: [
+                    uv[0],
+                    uv[1],
+                    uv[0] + self.uv_size[0],
+                    uv[1] + self.uv_size[1],
+                ],
+                tint: self.map.tint,
+                lighting: self.lighting,
+                triangle_uv01: [0.; 4],
+                triangle_uv2: [0.; 4],
+                pixel: [0.; 4],
+            },
+        }
     }
 }
 
@@ -294,10 +315,20 @@ pub(super) fn extract_visible_quads(
 
 /// Complete raw-presentation admission, including hidden weighted geometry.
 pub(super) fn validate(entities: &[RenderEntity]) -> Result<(), String> {
+    validate_and_deform(entities, false).map(|_| ())
+}
+
+type DeformedSpriteSkin = (usize, Vec<[f32; 2]>);
+
+fn validate_and_deform(
+    entities: &[RenderEntity],
+    keep_active: bool,
+) -> Result<Vec<DeformedSpriteSkin>, String> {
     let mut count = 0;
     let mut vertices = 0;
     let mut primitives = 0;
-    for e in entities {
+    let mut deformed = Vec::new();
+    for (entity_index, e) in entities.iter().enumerate() {
         if let Some(s) = &e.sprite_skin {
             if e.sprite.is_none() || e.tilemap.is_some() || e.mesh_id.is_some() || e.skin.is_some()
             {
@@ -309,7 +340,15 @@ pub(super) fn validate(entities: &[RenderEntity]) -> Result<(), String> {
             if count > 128 || vertices > 32768 {
                 return Err("Sprite skin presentation budget exceeded".into());
             }
-            engine_core::deform_sprite_skin(s, super::transform::entity_matrix(e))?;
+            let points = engine_core::deform_sprite_skin(s, super::transform::entity_matrix(e))?;
+            if keep_active
+                && e.active
+                && e.sprite
+                    .as_ref()
+                    .is_some_and(|sp| sp.tint[3] > 0. || e.surface.is_some())
+            {
+                deformed.push((entity_index, points));
+            }
         } else {
             primitives += usize::from(e.sprite.is_some());
         }
@@ -318,11 +357,11 @@ pub(super) fn validate(entities: &[RenderEntity]) -> Result<(), String> {
             return Err("2D source exceeds 65,536 primitives including skin triangles".into());
         }
     }
-    Ok(())
+    Ok(deformed)
 }
 
 fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<Frame<'_>, String> {
-    validate(entities)?;
+    let mut deformed = validate_and_deform(entities, true)?.into_iter();
     // Admission always sees the full active source, even when every cell is offscreen.
     let count = entities
         .iter()
@@ -352,12 +391,15 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
     } else {
         count
     });
-    for entity in entities.iter().filter(|e| e.active) {
+    for (entity_index, entity) in entities.iter().enumerate().filter(|(_, e)| e.active) {
         let world = super::transform::entity_matrix(entity);
         if let Some(sprite) = &entity.sprite {
             if sprite.tint[3] > 0. || entity.surface.is_some() {
                 if let Some(skin) = &entity.sprite_skin {
-                    let points = engine_core::deform_sprite_skin(skin, world)?;
+                    let (deformed_index, points) = deformed
+                        .next()
+                        .expect("validated active sprite skin points");
+                    debug_assert_eq!(deformed_index, entity_index);
                     for (index, t) in skin.source.triangles.iter().enumerate() {
                         let [a, b, c] = t.map(|i| {
                             let p = points[usize::from(i)];
@@ -440,6 +482,7 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
                 statistics.skipped_tile_cells += map.tiles.len();
                 continue;
             }
+            let tile_basis = TilemapBasis::new(entity, map, world);
             // Fixed chunks need no cached authored state or invalidation. Reject
             // them before touching their cells or constructing per-tile models.
             // A wholly contained map retains the original row-major fast path.
@@ -499,7 +542,7 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
                             if visibility == Visibility::Inside
                                 || clip.as_ref().is_none_or(|clip| clip.visible(min, max))
                             {
-                                result.push(tile_quad(entity, map, world, index, *tile));
+                                result.push(tile_basis.quad(column, row, index, *tile));
                             }
                         }
                     }

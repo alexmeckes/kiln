@@ -458,6 +458,59 @@ impl ArenaRenderer {
         serde_json::to_string(&missing).expect("mesh references")
     }
 
+    /// Short-circuiting steady-state check covering missing meshes, textures,
+    /// material programs, instance tables, effect assets, and render pipeline readiness
+    /// without JSON serialization or collection allocations.
+    pub fn has_missing_resources(&self, simulation: &WasmSimulation) -> bool {
+        let engine = simulation.simulation().engine();
+        if self
+            .renderer
+            .has_missing_resources(engine.presentation_ref())
+        {
+            return true;
+        }
+        let world = engine.world();
+        for id in world.query::<engine_features::particles::ParticleEmitter>() {
+            if let Some(source) = world.get::<engine_features::particles::ParticleEmitter>(&id)
+                && (source.mesh.as_deref().is_some_and(|asset| {
+                    !self
+                        .renderer
+                        .has_render_asset("mesh", asset)
+                        .unwrap_or(false)
+                }) || source.texture.as_ref().is_some_and(|t| {
+                    !self
+                        .renderer
+                        .has_render_asset("texture", &t.asset)
+                        .unwrap_or(false)
+                }) || source
+                    .trail
+                    .as_ref()
+                    .and_then(|t| t.texture.as_deref())
+                    .is_some_and(|asset| {
+                        !self
+                            .renderer
+                            .has_render_asset("texture", asset)
+                            .unwrap_or(false)
+                    }))
+            {
+                return true;
+            }
+        }
+        for id in world.query::<engine_features::trails::TrailEmitter>() {
+            if let Some(source) = world.get::<engine_features::trails::TrailEmitter>(&id)
+                && source.texture.as_deref().is_some_and(|asset| {
+                    !self
+                        .renderer
+                        .has_render_asset("texture", asset)
+                        .unwrap_or(false)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Picking uses the alpha of the last successfully submitted frame.
     pub fn pick(&self, simulation: &WasmSimulation, nx: f32, ny: f32) -> String {
         if !nx.is_finite() || !ny.is_finite() {

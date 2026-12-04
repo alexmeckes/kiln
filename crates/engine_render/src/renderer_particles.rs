@@ -20,9 +20,10 @@ pub(super) struct Frame<'a> {
 /// A quad is culled only if all four vertices lie outside a common homogeneous
 /// clip plane. Checking only its center would incorrectly drop large edge effects.
 fn visible(model: Mat4, view_projection: Mat4) -> bool {
-    let matrix = view_projection * model;
-    let points = [Vec3::ZERO, Vec3::X, Vec3::new(1., 1., 0.), Vec3::Y]
-        .map(|point| matrix * point.extend(1.));
+    let cx = view_projection * model.x_axis;
+    let cy = view_projection * model.y_axis;
+    let cw = view_projection * model.w_axis;
+    let points = [cw, cw + cx, cw + cx + cy, cw + cy];
     !points.iter().all(|p| p.x < -p.w)
         && !points.iter().all(|p| p.x > p.w)
         && !points.iter().all(|p| p.y < -p.w)
@@ -31,40 +32,50 @@ fn visible(model: Mat4, view_projection: Mat4) -> bool {
         && !points.iter().all(|p| p.z > p.w)
 }
 
-/// +Y follows projected velocity; the authored angle is applied afterward.
-/// No camera observation or velocity projection is written back to a save.
-fn billboard_geometry(
-    particle: &ParticleRenderInstance,
-    mut basis: Mat4,
-) -> Result<(Mat4, f32, f32), String> {
+/// Validate billboard parameters and velocity independently of culling.
+fn validate_billboard(particle: &ParticleRenderInstance) -> Result<Option<Vec3>, String> {
     let Some(style) = &particle.billboard else {
-        return Ok((basis, particle.size, particle.size));
+        return Ok(None);
     };
     style.validate(particle.size)?;
     let velocity = Vec3::from_array(particle.velocity.ok_or("Missing particle velocity")?);
     if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
         return Err("Invalid particle velocity".into());
     }
+    Ok(Some(velocity))
+}
+
+/// +Y follows projected velocity; the authored angle is applied afterward.
+/// No camera observation or velocity projection is written back to a save.
+fn billboard_axes(
+    particle: &ParticleRenderInstance,
+    velocity: Option<Vec3>,
+    mut bx: Vec4,
+    mut by: Vec4,
+) -> (Vec4, Vec4, f32, f32) {
+    let (Some(style), Some(velocity)) = (&particle.billboard, velocity) else {
+        return (bx, by, particle.size, particle.size);
+    };
     let speed_squared = velocity.length_squared();
     if style.velocity_aligned {
-        let x = velocity.dot(basis.x_axis.truncate());
-        let y = velocity.dot(basis.y_axis.truncate());
+        let x = velocity.dot(bx.truncate());
+        let y = velocity.dot(by.truncate());
         let projected = x * x + y * y;
         // Relative threshold avoids unstable normalization for camera-parallel
         // travel, with an absolute floor for stationary/subnormal particles.
         if projected > 1e-12 * speed_squared.max(1.) {
             let inverse = 1. / projected.sqrt();
-            basis *= Mat4::from_cols(
-                Vec4::new(y * inverse, -x * inverse, 0., 0.),
-                Vec4::new(x * inverse, y * inverse, 0., 0.),
-                Vec4::Z,
-                Vec4::W,
+            let (rx, ry) = (
+                bx * (y * inverse) + by * (-x * inverse),
+                bx * (x * inverse) + by * (y * inverse),
             );
+            bx = rx;
+            by = ry;
         }
     }
     let height =
         (particle.size + speed_squared.sqrt() * style.stretch_seconds).min(style.max_length);
-    Ok((basis, particle.size * style.aspect_ratio, height))
+    (bx, by, particle.size * style.aspect_ratio, height)
 }
 
 #[cfg(test)]
@@ -110,24 +121,55 @@ pub(super) fn fill_frame<'a>(
     let forward = (camera.target - eye).normalize();
     let right = forward.cross(Vec3::Y).normalize();
     let up = right.cross(forward).normalize();
-    let billboard_basis = Mat4::from_cols(
-        right.extend(0.),
-        up.extend(0.),
-        (-forward).extend(0.),
-        Vec3::ZERO.extend(1.),
-    );
+    let billboard_x = right.extend(0.);
+    let billboard_y = up.extend(0.);
+    let billboard_z = (-forward).extend(0.);
     debug_assert!(result.xy.is_empty() && result.billboards.is_empty());
+    // Particles from the same emitter are typically contiguous; cache emitter
+    // lookups and validated texture IDs across consecutive instances.
+    let mut cached_emitter: Option<(&str, bool, Option<&'a engine_model::SurfaceDefinition>)> =
+        None;
+    let mut cached_valid_texture: Option<&str> = None;
     for particle in particles {
         // Match the emitter's own Presentation.active flag, exactly like sprite
         // and mesh rendering. This hides output without pausing its simulation.
-        if hidden_emitters.contains(particle.emitter.as_str()) {
+        let emitter = particle.emitter.as_str();
+        let (is_hidden, surface) = match cached_emitter {
+            Some((prev, is_hidden, surface)) if prev == emitter => (is_hidden, surface),
+            _ => {
+                let is_hidden = hidden_emitters.contains(emitter);
+                let surface = if is_hidden {
+                    None
+                } else {
+                    surfaces.get(emitter).copied()
+                };
+                cached_emitter = Some((emitter, is_hidden, surface));
+                (is_hidden, surface)
+            }
+        };
+        if is_hidden {
             result.hidden += 1;
             continue;
         }
-        let surface = surfaces.get(particle.emitter.as_str()).copied();
         if surface.is_some() && particle.mesh.is_some() {
             return Err("Mesh particle surface programs are unsupported".into());
         }
+        let invalid_texture = match particle.texture.as_deref() {
+            None => false,
+            Some(id) if cached_valid_texture == Some(id) => false,
+            Some(id) => {
+                let valid = id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+                if valid {
+                    cached_valid_texture = Some(id);
+                    false
+                } else {
+                    true
+                }
+            }
+        };
         let position = Vec3::from_array(particle.position);
         if !particle.soft_distance.is_finite()
             || !(0. ..=100.).contains(&particle.soft_distance)
@@ -155,12 +197,7 @@ pub(super) fn fill_frame<'a>(
                 .all(|channel| channel.is_finite() && (0. ..=1.).contains(channel))
             || particle.uv_rect[0] >= particle.uv_rect[2]
             || particle.uv_rect[1] >= particle.uv_rect[3]
-            || particle.texture.as_ref().is_some_and(|id| {
-                id.len() != 64
-                    || !id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
+            || invalid_texture
         {
             return Err("Particle presentation contains invalid geometry or color".into());
         }
@@ -175,20 +212,28 @@ pub(super) fn fill_frame<'a>(
             }
             continue;
         }
-        let basis = match particle.dimension {
-            ParticleDimension::Xy => Mat4::IDENTITY,
-            ParticleDimension::Billboard => billboard_basis,
+        let velocity = validate_billboard(particle)?;
+        if particle.size == 0. || (particle.color[3] <= 0. && surface.is_none()) {
+            result.culled += 1;
+            continue;
+        }
+        let (bx, by, bz) = match particle.dimension {
+            ParticleDimension::Xy => (Vec4::X, Vec4::Y, Vec4::Z),
+            ParticleDimension::Billboard => (billboard_x, billboard_y, billboard_z),
         };
-        let (basis, width, height) = billboard_geometry(particle, basis)?;
-        let model = Mat4::from_translation(position)
-            * basis
-            * Mat4::from_rotation_z(particle.rotation)
-            * Mat4::from_scale(Vec3::new(width, height, 1.))
-            * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.));
-        if particle.size == 0.
-            || (particle.color[3] <= 0. && surface.is_none())
-            || !visible(model, view_projection)
-        {
+        let (bx, by, width, height) = billboard_axes(particle, velocity, bx, by);
+        let (x_axis, y_axis) = if particle.rotation == 0. {
+            (bx * width, by * height)
+        } else {
+            let (sin, cos) = particle.rotation.sin_cos();
+            (
+                (bx * cos + by * sin) * width,
+                (by * cos - bx * sin) * height,
+            )
+        };
+        let w_axis = position.extend(1.) - 0.5 * (x_axis + y_axis);
+        let model = Mat4::from_cols(x_axis, y_axis, bz, w_axis);
+        if !visible(model, view_projection) {
             result.culled += 1;
             continue;
         }

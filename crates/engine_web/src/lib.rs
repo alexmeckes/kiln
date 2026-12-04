@@ -11,6 +11,7 @@ mod chunk_pages;
 mod controllers;
 mod frame_pacer;
 mod game_host;
+mod json_f64;
 mod navigation;
 mod network;
 mod network_view;
@@ -68,8 +69,7 @@ pub fn preview_trails_json(
     let request: engine_features::TrailPreviewRequest =
         serde_json::from_value(request).map_err(error)?;
     let preview = engine_features::preview_trails(&scene, emitter, &request).map_err(error)?;
-    let value = serde_json::to_value(preview).map_err(error)?;
-    serde_json::to_string(&value).map_err(error)
+    json_f64::to_string(&preview).map_err(error)
 }
 
 #[wasm_bindgen]
@@ -385,10 +385,9 @@ impl WasmSimulation {
     /// complete positional presentation/events. Full scene/state APIs are unchanged.
     pub fn game_host_state_json(&self) -> Result<String, JsValue> {
         let view = game_host::observe(self.simulation().engine());
-        // Match host_state_json's Value-based numeric transport without copying
-        // unrelated authored components such as imported animation keyframes.
-        let value = serde_json::to_value(view).map_err(error)?;
-        serde_json::to_string(&value).map_err(error)
+        // Match host_state_json's Value-based numeric transport without allocating
+        // an intermediate Value DOM or copying unrelated authored components.
+        json_f64::to_string(&view).map_err(error)
     }
 
     /// Stable-ID routes and physics receipts only. No stepping, pathfinding,
@@ -396,8 +395,7 @@ impl WasmSimulation {
     pub fn navigation_state_json(&self) -> Result<String, JsValue> {
         let view = navigation::observe(self.simulation().engine()).map_err(error)?;
         // Keep f32 numeric transport identical to complete authoritative state.
-        let value = serde_json::to_value(view).map_err(error)?;
-        serde_json::to_string(&value).map_err(error)
+        json_f64::to_string(&view).map_err(error)
     }
 
     /// Bounded emitter counters and budget observations without copying particle
@@ -412,8 +410,7 @@ impl WasmSimulation {
     pub fn trails_json(&self) -> Result<String, JsValue> {
         let strips =
             engine_features::extract_trails(self.simulation().engine().world()).map_err(error)?;
-        let value = serde_json::to_value(strips).map_err(error)?;
-        serde_json::to_string(&value).map_err(error)
+        json_f64::to_string(&strips).map_err(error)
     }
 
     /// Compact trail source/clock/counter observations without copying histories
@@ -437,7 +434,7 @@ impl WasmSimulation {
             None => engine_features::resolve_world_ui_layout(world, &request),
         }
         .map_err(error)?;
-        serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
+        json_f64::to_string(&report).map_err(error)
     }
 
     /// Shared geometric hit predicate for captured device pointers.
@@ -612,7 +609,7 @@ impl WasmSimulation {
             .map_err(error)?;
         let points = engine_features::ui_world_anchor_points(engine.world(), Some(&matrices))
             .map_err(error)?;
-        serde_json::to_string(&serde_json::to_value(points).map_err(error)?).map_err(error)
+        json_f64::to_string(&points).map_err(error)
     }
     pub fn ui_layout_projected(
         &self,
@@ -636,7 +633,7 @@ impl WasmSimulation {
             ),
         }
         .map_err(error)?;
-        serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
+        json_f64::to_string(&report).map_err(error)
     }
 
     /// Font data for measured UI. Its matching OFL notice travels with the runtime.
@@ -657,7 +654,7 @@ impl WasmSimulation {
         let input =
             engine_features::map_world_ui_input(self.simulation().engine().world(), &sample)
                 .map_err(error)?;
-        serde_json::to_string(&serde_json::to_value(input).map_err(error)?).map_err(error)
+        json_f64::to_string(&input).map_err(error)
     }
 
     /// Physical device input is mapped by the same Rust contract tested natively.
@@ -872,6 +869,14 @@ impl WasmSimulation {
     /// Explicit registered pause authority; absent for legacy applications.
     pub fn player_controls_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.simulation().engine().player_controls()).map_err(error)
+    }
+
+    /// Steady-state boolean pause check without JSON serialization across Wasm→JS.
+    pub fn is_player_paused(&self) -> bool {
+        self.simulation()
+            .engine()
+            .player_controls()
+            .is_some_and(|controls| controls.paused)
     }
 
     pub fn has_input_contexts(&self) -> bool {

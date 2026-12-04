@@ -75,29 +75,112 @@ pub(super) fn blend(vertex: &Vertex, palette: &Palette) -> Mat4 {
         + palette[vertex.joints[3] as usize] * vertex.weights[3]
 }
 
+fn validate_linear(skin: Mat4) -> Result<(), String> {
+    // Inverse-transpose of the blended linear transform is used in the shader.
+    // A collapsed blend has no well-defined surface normal: reject the pose instead
+    // of emitting NaNs or silently displaying undeformed/rest geometry.
+    let linear = Mat3::from_mat4(skin);
+    let determinant = linear.determinant();
+    if !skin.is_finite()
+        || !determinant.is_finite()
+        || determinant.abs() < 1e-12
+        || !linear.inverse().is_finite()
+    {
+        return Err(
+            "Skin blend is singular or ill-conditioned (absolute determinant below 1e-12)".into(),
+        );
+    }
+    Ok(())
+}
+
+#[inline]
+fn deform_local(
+    vertex: &Vertex,
+    palette: &Palette,
+    joint_valid: &mut [u8; engine_assets::MAX_JOINTS],
+) -> Result<Vec3, String> {
+    // Single-bone vertices avoid the 4-matrix blend and validate each joint's
+    // linear inverse at most once across the primitive.
+    if vertex.weights[0] == 1.
+        && vertex.weights[1] == 0.
+        && vertex.weights[2] == 0.
+        && vertex.weights[3] == 0.
+    {
+        let joint = vertex.joints[0] as usize;
+        let matrix = palette[joint];
+        if joint_valid[joint] == 0 {
+            validate_linear(matrix)?;
+            joint_valid[joint] = 1;
+        }
+        return Ok(matrix.transform_point3(vertex.position.into()));
+    }
+    let skin = blend(vertex, palette);
+    validate_linear(skin)?;
+    Ok(skin.transform_point3(vertex.position.into()))
+}
+
 pub(super) fn positions(
     vertices: &[Vertex],
     palette: Option<&Palette>,
     model: Mat4,
 ) -> Result<Vec<Vec3>, String> {
-    vertices.iter().map(|vertex| {
+    let mut result = Vec::with_capacity(vertices.len());
+    let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    for vertex in vertices {
         let local = if let Some(palette) = palette {
-            let skin = blend(vertex, palette);
-            // Inverse-transpose of the blended linear transform is used in the shader.
-            // A collapsed blend has no well-defined surface normal: reject the pose instead
-            // of emitting NaNs or silently displaying undeformed/rest geometry.
-            let linear = Mat3::from_mat4(skin);
-            let determinant = linear.determinant();
-            if !skin.is_finite() || !determinant.is_finite() || determinant.abs() < 1e-12
-                || !linear.inverse().is_finite() {
-                return Err("Skin blend is singular or ill-conditioned (absolute determinant below 1e-12)".into());
-            }
-            skin.transform_point3(vertex.position.into())
-        } else { vertex.position.into() };
+            deform_local(vertex, palette, &mut joint_valid)?
+        } else {
+            vertex.position.into()
+        };
         let position = model.transform_point3(local);
-        if !position.is_finite() { return Err("Deformed mesh position is nonfinite".into()); }
-        Ok(position)
-    }).collect()
+        if !position.is_finite() {
+            return Err("Deformed mesh position is nonfinite".into());
+        }
+        result.push(position);
+    }
+    Ok(result)
+}
+
+pub(super) fn positions_bounds(
+    vertices: &[Vertex],
+    palette: Option<&Palette>,
+    model: Mat4,
+) -> Result<Option<(Vec3, Vec3)>, String> {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    for vertex in vertices {
+        let local = if let Some(palette) = palette {
+            deform_local(vertex, palette, &mut joint_valid)?
+        } else {
+            vertex.position.into()
+        };
+        let position = model.transform_point3(local);
+        if !position.is_finite() {
+            return Err("Deformed mesh position is nonfinite".into());
+        }
+        min = min.min(position);
+        max = max.max(position);
+    }
+    Ok(min.is_finite().then_some((min, max)))
+}
+
+pub(super) fn validate_skin(
+    vertices: &[Vertex],
+    palette: &Palette,
+    model: Mat4,
+) -> Result<(), String> {
+    if !model.is_finite() {
+        return Err("Deformed mesh position is nonfinite".into());
+    }
+    let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+    for vertex in vertices {
+        let local = deform_local(vertex, palette, &mut joint_valid)?;
+        if !model.transform_point3(local).is_finite() {
+            return Err("Deformed mesh position is nonfinite".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn bounds(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
