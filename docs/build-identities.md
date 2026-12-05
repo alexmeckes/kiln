@@ -185,6 +185,11 @@ identify authored runtime content. Runtime catalog, initial content and profile
 checks remain required when loading an exact checkpoint; matching simulation
 identities alone do not guarantee that an arbitrary save can load.
 
+A native dev wrapper can opt into [feedback screenshots](native-feedback-capture.md#bounds-and-build-effects).
+The publisher probes the executable and binds a positive `provenance.native_capture`
+attestation into the publication ID. A change to the shared renderer then schedules
+both native and Wasm compilation. Existing CPU-only publications keep their IDs.
+
 ## Bind identities in the application factory
 
 The small `game::application()` factory binds both build-tool values before
@@ -228,6 +233,21 @@ edits keep the same CLI digest. On an existing compiler cache, a
 `cli_cache_migration` progress event means Cargo is rebuilding an older
 `engine_cli` unit that predates the digest. The cleanup names that package,
 the active profile and the project's private target directory.
+
+Project native and Wasm builds also pass a separate content digest to
+`engine_render` when the selected SDK supports it. An edited shader with its
+original length and modification time still recompiles the renderer for that
+target. This covers native screenshot feedback and the Wasm renderer in a
+paired build. Gameplay and Studio edits leave the renderer digest unchanged.
+An existing cache can report the same migration event with
+`package: "engine_render"`. Wasm migration targets `wasm32-unknown-unknown`.
+
+On Workshop, a same-length shader edit with the timestamp restored previously
+returned the old HUD pixels. With the digest, the edited native screenshot
+matched the ordinary shader rebuild byte for byte. The edited Wasm package also
+contained the new shared shader. Workshop promotes the renderer into its
+simulation identity through the desktop host. Its checkpoint checksums
+therefore change across that edit, even when the gameplay state is identical.
 
 The native identity check used by build and native Play allows 30 seconds for
 the factory to exit and 250 ms for inherited output pipes to close after exit.
@@ -305,7 +325,7 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 | Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |
 | --- | --- | --- | --- | --- | --- |
 | Studio-only module/CSS | Reuse | Reuse | Refresh | Compatible if its other guards match | Retained |
-| Rust renderer/shader | Reuse | Compile | Refresh | Compatible if its other guards match | Retained |
+| Rust renderer/shader | Compile for a capture-capable publication, otherwise reuse | Compile | Refresh | Compatible if its other guards match | Retained |
 | Native CLI authoring implementation | Compile | Reuse | Refresh | Compatible if its other guards match | Invalidated |
 | Platform host driver (`engine_platform_host`) | Compile | Compile | Refresh | Compatible if its other guards match | Retained |
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |

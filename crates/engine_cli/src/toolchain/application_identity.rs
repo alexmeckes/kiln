@@ -10,7 +10,18 @@ pub(super) fn inspect() -> Result<Value, CliError> {
     serde_json::to_value(identities).map_err(crate::serialization_error)
 }
 
-pub(super) fn verify(root: &Path, native: &Path, expected: &Identities) -> Result<(), CliError> {
+/// Capabilities of this exact compiled native worker, reported without opening a device.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(super) struct NativeCapabilities {
+    #[serde(default)]
+    pub native_capture: bool,
+}
+
+pub(super) fn verify(
+    root: &Path,
+    native: &Path,
+    expected: &Identities,
+) -> Result<NativeCapabilities, CliError> {
     let _phase = PhaseProgress::start("application_identity");
     let mut command = Command::new(native);
     command
@@ -25,7 +36,7 @@ fn verify_command(
     native: &Path,
     expected: &Identities,
     timeout: Duration,
-) -> Result<(), CliError> {
+) -> Result<NativeCapabilities, CliError> {
     let probe::Report {
         status,
         stdout,
@@ -47,7 +58,9 @@ fn verify_command(
             json!({"stdout":stdout,"stderr":stderr,"exit_code":status.code(),"reason":rejection,"timeout_ms":timeout.as_millis()}),
         ));
     }
-    validate(&response.expect("checked response")["result"], expected)
+    let result = response.expect("checked response")["result"].take();
+    validate(&result, expected)?;
+    serde_json::from_value(result).map_err(crate::serialization_error)
 }
 
 pub(super) fn validate(actual: &Value, expected: &Identities) -> Result<(), CliError> {
@@ -82,7 +95,7 @@ mod tests {
     fn shell_probe(script: &str, timeout: Duration) -> Result<(), CliError> {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
-        verify_command(command, Path::new("sh"), &fixture_ids(), timeout)
+        verify_command(command, Path::new("sh"), &fixture_ids(), timeout).map(|_| ())
     }
 
     #[cfg(unix)]

@@ -331,6 +331,11 @@ fn editor_renderer_authoring_and_common_edits_have_distinct_effects() {
     assert_eq!(render.identities.simulation, editor.identities.simulation);
     assert_eq!(render.identities.native, editor.identities.native);
     assert_ne!(render.identities.wasm, editor.identities.wasm);
+    let mut capture_build = previous(&editor);
+    assert_eq!(rebuild_plan(&capture_build, &render)["native"], false);
+    capture_build["provenance"] = json!({"native_capture":true});
+    assert_eq!(rebuild_plan(&capture_build, &render)["native"], true);
+    assert_eq!(rebuild_plan(&capture_build, &editor)["native"], false);
     assert_ne!(
         render.identities.presentation,
         editor.identities.presentation
