@@ -9,6 +9,7 @@ pub mod feedback;
 pub mod native_authoring;
 mod native_build;
 pub(crate) mod native_play;
+pub mod operation_session;
 pub(crate) mod web_play;
 pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
@@ -1596,14 +1597,21 @@ fn dispatch_operation(
         return None;
     }
     let result = (|| {
-        let build = if read_only {
-            observe_current_build(root)?
+        let build = match if read_only {
+            observe_current_build(root)
         } else if operation == "export" {
-            production_build(root)?
+            production_build(root)
         } else {
-            ensure_current_build(root)?
+            ensure_current_build(root)
+        } {
+            Ok(build) => build,
+            Err(error) => {
+                operation_session::invalidate_active(root);
+                return Err(error);
+            }
         };
         let native = PathBuf::from(build["native"].as_str().ok_or_else(|| {
+            operation_session::invalidate_active(root);
             CliError::new(
                 "build_missing",
                 "Native application is unavailable",
@@ -1616,6 +1624,14 @@ fn dispatch_operation(
             == fs::canonicalize(&native).ok()
         {
             return Ok(None);
+        }
+        if !matches!(operation, "test_scenarios" | "export")
+            && let Some(build_id) = build["build_id"].as_str()
+            && let Some(outcome) = operation_session::invoke_active(
+                root, build_id, &native, operation, &args, read_only,
+            )
+        {
+            return outcome.map(Some);
         }
         call_application(&native, root, operation, &args).map(Some)
     })();
@@ -1651,7 +1667,32 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             json!({}),
         ));
     }
-    let args: Value = serde_json::from_slice(&bytes)
+    execute_bridge_bytes(root, operation, &bytes)
+}
+
+pub(super) fn execute_bridge_bytes(
+    root: &Path,
+    operation: &str,
+    bytes: &[u8],
+) -> Result<Value, CliError> {
+    if operation == "build_identity" {
+        let mut identity = application_identity::inspect()?;
+        identity["native_capture"] = json!(cfg!(feature = "native-capture"));
+        return Ok(identity);
+    }
+    let maximum = if operation == "discover" {
+        crate::discovery::MAX_REQUEST_BYTES
+    } else {
+        32 * 1024 * 1024
+    };
+    if bytes.len() > maximum {
+        return Err(CliError::new(
+            "size_limit",
+            "Bridge request too large",
+            json!({}),
+        ));
+    }
+    let args: Value = serde_json::from_slice(bytes)
         .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
     let project = Project::open(root)?;
     let text = |name: &str| {
@@ -1660,9 +1701,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
-        "change" => project.change(crate::changes::ChangeRequest::from_json(&bytes)?),
-        "discover" => project.discover(crate::discovery::DiscoveryRequest::from_json(&bytes)?),
-        "project_query" => project.query(crate::query::QueryRequest::from_json(&bytes)?),
+        "change" => project.change(crate::changes::ChangeRequest::from_json(bytes)?),
+        "discover" => project.discover(crate::discovery::DiscoveryRequest::from_json(bytes)?),
+        "project_query" => project.query(crate::query::QueryRequest::from_json(bytes)?),
         "project_transaction" => {
             project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

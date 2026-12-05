@@ -146,7 +146,8 @@ impl CommandOutput {
         match command {
             Command::Mcp { .. }
             | Command::FeedbackSession { .. }
-            | Command::FeedbackSessionWorker { .. } => Self::Streaming,
+            | Command::FeedbackSessionWorker { .. }
+            | Command::ProjectOperationWorker { .. } => Self::Streaming,
             Command::ProjectOperation { .. }
             | Command::NativeAuthoringWorker { .. }
             | Command::FeedbackWorker { .. }
@@ -324,6 +325,17 @@ pub(crate) fn execute_with_application(
             execute(cli)
         };
     }
+    if let Command::ProjectOperationWorker {
+        project,
+        parent_watch,
+    } = &cli.command
+    {
+        return if *parent_watch {
+            crate::toolchain::operation_session::worker(project, factory)
+        } else {
+            execute(cli)
+        };
+    }
     if matches!(&cli.command, Command::DebugWorker { parent_watch: true }) {
         return crate::debug::worker::run_stdio_with_parent_watch_and_application(factory);
     }
@@ -410,6 +422,21 @@ mod tests {
         let cli = Cli::try_parse_from(["engine", "native-authoring-worker"]).unwrap();
         let cause = execute_with_application(cli, Some(forbidden_factory)).unwrap_err();
         assert_eq!(cause.code, "native_authoring_protocol");
+        assert!(!engine_runtime::has_application());
+    }
+
+    #[test]
+    fn unsupervised_project_operation_worker_rejects_before_factory_registration() {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::try_parse_from([
+            "engine",
+            "project-operation-worker",
+            "--project",
+            temporary.path().to_str().unwrap(),
+        ])
+        .unwrap();
+        let cause = execute_with_application(cli, Some(forbidden_factory)).unwrap_err();
+        assert_eq!(cause.code, "operation_session_protocol");
         assert!(!engine_runtime::has_application());
     }
 

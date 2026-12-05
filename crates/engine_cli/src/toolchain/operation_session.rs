@@ -1,0 +1,620 @@
+//! Lazy, `--parent-watch`-supervised persistent worker for `Project` operations.
+//! Long-lived servers (`McpAdapter`, `ProjectService`) reuse one compiled game
+//! child per `(project, build_id, native_path)` instead of paying cold process
+//! startup on every call, while preserving strict build-freshness verification.
+use crate::CliError;
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fs,
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const PROTOCOL_VERSION: u64 = 1;
+const MAX_REQUEST_LINE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_REPLY_LINE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(200);
+
+thread_local! {
+    static ACTIVE_SESSION: RefCell<Option<Arc<OperationSession>>> = const { RefCell::new(None) };
+}
+
+struct ActiveSessionGuard {
+    previous: Option<Arc<OperationSession>>,
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        ACTIVE_SESSION.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// Manages lazy persistent `project-operation-worker` children for a server.
+#[derive(Default)]
+pub struct OperationSession {
+    state: Mutex<SessionState>,
+}
+
+#[derive(Default)]
+struct SessionState {
+    workers: HashMap<PathBuf, WarmWorker>,
+    unsupported: HashSet<(String, PathBuf)>,
+}
+
+struct WarmWorker {
+    build_id: String,
+    native: PathBuf,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Drop for WarmWorker {
+    fn drop(&mut self) {
+        // Close stdin first so the child's `--parent-watch` thread observes EOF
+        // and exits promptly without waiting for an abrupt kill.
+        drop(self.stdin.take());
+        let deadline = Instant::now() + GRACEFUL_EXIT_TIMEOUT;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+enum StartError {
+    Unsupported,
+    Failed(CliError),
+}
+
+impl WarmWorker {
+    fn start(root: &Path, build_id: &str, native: &Path) -> Result<Self, StartError> {
+        let mut child = Command::new(native)
+            .args(["project-operation-worker", "--project"])
+            .arg(root)
+            .arg("--parent-watch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| StartError::Failed(CliError::io(native, e)))?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let stderr_pipe = child.stderr.take().expect("piped stderr");
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let stderr_sink = Arc::clone(&stderr_tail);
+        let _ = thread::Builder::new()
+            .name("operation-session-stderr".into())
+            .spawn(move || drain_stderr(stderr_pipe, &stderr_sink));
+
+        let mut worker = Self {
+            build_id: build_id.to_owned(),
+            native: native.to_path_buf(),
+            child,
+            stdin: Some(stdin),
+            stdout,
+            stderr_tail,
+        };
+        let line = match read_bounded_line(&mut worker.stdout, 4096) {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                let stderr = worker.stderr_string();
+                if is_unsupported_subcommand(&stderr) {
+                    return Err(StartError::Unsupported);
+                }
+                return Err(StartError::Failed(CliError::new(
+                    "application_protocol",
+                    "Project operation worker exited before ready handshake",
+                    json!({"stderr": stderr}),
+                )));
+            }
+            Err(error) => return Err(StartError::Failed(error)),
+        };
+        let handshake: Value = match serde_json::from_slice(&line) {
+            Ok(value) => value,
+            Err(error) => {
+                let stderr = worker.stderr_string();
+                let line_text = String::from_utf8_lossy(&line);
+                if is_unsupported_subcommand(&stderr) || is_unsupported_subcommand(&line_text) {
+                    return Err(StartError::Unsupported);
+                }
+                return Err(StartError::Failed(CliError::new(
+                    "application_protocol",
+                    error.to_string(),
+                    json!({"stderr": stderr}),
+                )));
+            }
+        };
+        if handshake["ready"] == true && handshake["protocol"] == PROTOCOL_VERSION {
+            return Ok(worker);
+        }
+        // Older compiled game binaries emit `{"ok":false,"error":{"code":"invalid_arguments",...}}`
+        // when they do not recognize `project-operation-worker`.
+        if handshake["ok"] == false && handshake["error"]["code"] == "invalid_arguments" {
+            return Err(StartError::Unsupported);
+        }
+        Err(StartError::Failed(CliError::new(
+            "application_protocol",
+            "Unexpected project operation worker handshake",
+            json!({"handshake": handshake, "stderr": worker.stderr_string()}),
+        )))
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn stderr_string(&self) -> String {
+        let guard = self
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        String::from_utf8_lossy(&guard).into_owned()
+    }
+
+    fn request(&mut self, operation: &str, args: &Value) -> Result<Value, CliError> {
+        let payload = serde_json::to_vec(&json!({
+            "operation": operation,
+            "args": args,
+        }))
+        .map_err(crate::serialization_error)?;
+        if payload.len() as u64 > MAX_REQUEST_LINE_BYTES {
+            return Err(CliError::new(
+                "size_limit",
+                "Operation session request exceeds 32 MiB",
+                json!({"maximum": MAX_REQUEST_LINE_BYTES}),
+            ));
+        }
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            CliError::new(
+                "application_protocol",
+                "Project operation worker stdin is closed",
+                json!({}),
+            )
+        })?;
+        stdin
+            .write_all(&payload)
+            .and_then(|()| stdin.write_all(b"\n"))
+            .and_then(|()| stdin.flush())
+            .map_err(|e| {
+                CliError::new(
+                    "application_input",
+                    e.to_string(),
+                    json!({"stderr": self.stderr_string()}),
+                )
+            })?;
+        let Some(reply_line) = read_bounded_line(&mut self.stdout, MAX_REPLY_LINE_BYTES)? else {
+            return Err(CliError::new(
+                "application_protocol",
+                "Project operation worker exited before replying",
+                json!({"stderr": self.stderr_string()}),
+            ));
+        };
+        let mut envelope: Value = serde_json::from_slice(&reply_line).map_err(|e| {
+            CliError::new(
+                "application_protocol",
+                e.to_string(),
+                json!({"stderr": self.stderr_string()}),
+            )
+        })?;
+        decode_envelope(&mut envelope)
+    }
+}
+
+fn decode_envelope(envelope: &mut Value) -> Result<Value, CliError> {
+    if envelope["ok"] == true {
+        Ok(envelope["result"].take())
+    } else {
+        let e = &envelope["error"];
+        Err(CliError::new(
+            e["code"].as_str().unwrap_or("application_error"),
+            e["message"].as_str().unwrap_or("Application failed"),
+            e["details"].clone(),
+        ))
+    }
+}
+
+fn is_unsupported_subcommand(text: &str) -> bool {
+    text.contains("project-operation-worker")
+        && (text.contains("unrecognized subcommand")
+            || text.contains("unexpected argument")
+            || text.contains("invalid_arguments"))
+}
+
+fn drain_stderr(mut pipe: impl Read, sink: &Mutex<Vec<u8>>) {
+    let mut buf = [0u8; 4096];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let remaining = MAX_STDERR_BYTES.saturating_sub(guard.len());
+                if remaining > 0 {
+                    guard.extend_from_slice(&buf[..count.min(remaining)]);
+                }
+            }
+        }
+    }
+}
+
+fn read_bounded_line(reader: &mut impl BufRead, maximum: u64) -> Result<Option<Vec<u8>>, CliError> {
+    let mut bytes = Vec::new();
+    let count = Read::by_ref(reader)
+        .take(maximum.saturating_add(1))
+        .read_until(b'\n', &mut bytes)
+        .map_err(|e| CliError::new("application_protocol", e.to_string(), json!({})))?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if bytes.len() as u64 > maximum {
+        return Err(CliError::new(
+            "size_limit",
+            "Project operation worker message exceeds its size bound",
+            json!({"maximum": maximum}),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn canonical_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+impl OperationSession {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Activate this session on the current thread for the duration of `f`.
+    pub fn with_active<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
+        let previous = ACTIVE_SESSION.with(|slot| slot.borrow_mut().replace(Arc::clone(self)));
+        let _guard = ActiveSessionGuard { previous };
+        f()
+    }
+
+    /// Return the active worker's OS PID for `root`, if a warm worker is cached.
+    pub fn worker_pid(&self, root: &Path) -> Option<u32> {
+        let key = canonical_key(root);
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.workers.get(&key).map(|worker| worker.child.id())
+    }
+
+    /// Terminate and reap any cached worker for `root`.
+    pub fn invalidate(&self, root: &Path) {
+        let key = canonical_key(root);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.workers.remove(&key);
+    }
+
+    /// Execute `operation` on a warm worker pinned to `(build_id, native)`.
+    /// Reused workers that die mid-call retry at most once for `read_only`
+    /// calls; mutating calls never auto-retry.
+    pub fn invoke(
+        &self,
+        root: &Path,
+        build_id: &str,
+        native: &Path,
+        operation: &str,
+        args: &Value,
+        read_only: bool,
+    ) -> Result<Value, CliError> {
+        let root_key = canonical_key(root);
+        let native_key = canonical_key(native);
+        let unsupported_key = (build_id.to_owned(), native_key.clone());
+
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.unsupported.contains(&unsupported_key) {
+            drop(state);
+            return super::call_application(native, root, operation, args);
+        }
+
+        let needs_restart = match state.workers.get_mut(&root_key) {
+            Some(worker) => {
+                worker.build_id != build_id || worker.native != native_key || !worker.is_alive()
+            }
+            None => false,
+        };
+        if needs_restart {
+            state.workers.remove(&root_key);
+        }
+
+        let reused = state.workers.contains_key(&root_key);
+        if !reused {
+            match WarmWorker::start(root, build_id, &native_key) {
+                Ok(worker) => {
+                    state.workers.insert(root_key.clone(), worker);
+                }
+                Err(StartError::Unsupported) => {
+                    state.unsupported.insert(unsupported_key);
+                    drop(state);
+                    return super::call_application(native, root, operation, args);
+                }
+                Err(StartError::Failed(error)) => return Err(error),
+            }
+        }
+
+        let outcome = state
+            .workers
+            .get_mut(&root_key)
+            .expect("started warm worker")
+            .request(operation, args);
+
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(error) if is_transport_failure(&error) => {
+                state.workers.remove(&root_key);
+                if reused && read_only {
+                    match WarmWorker::start(root, build_id, &native_key) {
+                        Ok(mut fresh) => {
+                            let retry = fresh.request(operation, args);
+                            match retry {
+                                Ok(value) => {
+                                    state.workers.insert(root_key, fresh);
+                                    Ok(value)
+                                }
+                                Err(retry_err) if is_transport_failure(&retry_err) => {
+                                    drop(fresh);
+                                    Err(retry_err)
+                                }
+                                Err(app_err) => {
+                                    state.workers.insert(root_key, fresh);
+                                    Err(app_err)
+                                }
+                            }
+                        }
+                        Err(StartError::Unsupported) => {
+                            state.unsupported.insert(unsupported_key);
+                            drop(state);
+                            super::call_application(native, root, operation, args)
+                        }
+                        Err(StartError::Failed(start_err)) => Err(start_err),
+                    }
+                } else {
+                    Err(error)
+                }
+            }
+            Err(app_error) => Err(app_error),
+        }
+    }
+}
+
+fn is_transport_failure(error: &CliError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "application_input" | "application_protocol"
+    )
+}
+
+pub(super) fn invoke_active(
+    root: &Path,
+    build_id: &str,
+    native: &Path,
+    operation: &str,
+    args: &Value,
+    read_only: bool,
+) -> Option<Result<Value, CliError>> {
+    let session = ACTIVE_SESSION.with(|slot| slot.borrow().clone())?;
+    Some(session.invoke(root, build_id, native, operation, args, read_only))
+}
+
+pub(super) fn invalidate_active(root: &Path) {
+    if let Some(session) = ACTIVE_SESSION.with(|slot| slot.borrow().clone()) {
+        session.invalidate(root);
+    }
+}
+
+enum IncomingLine {
+    Bytes(Vec<u8>),
+    TooLarge,
+}
+
+/// Child-side line-delimited JSON loop for `project-operation-worker --parent-watch`.
+/// Stdin EOF terminates the worker immediately even if a request is in flight.
+pub(crate) fn worker(
+    root: &Path,
+    factory: Option<engine_runtime::ApplicationFactory>,
+) -> Result<Value, CliError> {
+    let (tx, rx) = mpsc::sync_channel::<IncomingLine>(0);
+    thread::Builder::new()
+        .name("operation-session-parent-watch".into())
+        .spawn(move || {
+            let stdin = io::stdin();
+            let mut input = stdin.lock();
+            loop {
+                let mut bytes = Vec::new();
+                let count = match Read::by_ref(&mut input)
+                    .take(MAX_REQUEST_LINE_BYTES.saturating_add(1))
+                    .read_until(b'\n', &mut bytes)
+                {
+                    Ok(0) | Err(_) => std::process::exit(74),
+                    Ok(count) => count,
+                };
+                let message = if count as u64 > MAX_REQUEST_LINE_BYTES {
+                    if !bytes.ends_with(b"\n") {
+                        loop {
+                            let mut discard = Vec::new();
+                            match Read::by_ref(&mut input)
+                                .take(64 * 1024)
+                                .read_until(b'\n', &mut discard)
+                            {
+                                Ok(0) | Err(_) => std::process::exit(74),
+                                Ok(_) if discard.ends_with(b"\n") => break,
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                    IncomingLine::TooLarge
+                } else {
+                    IncomingLine::Bytes(bytes)
+                };
+                if tx.send(message).is_err() {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| CliError::new("operation_session_protocol", e.to_string(), json!({})))?;
+
+    if let Some(factory) = factory {
+        engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
+    }
+
+    let stdout = io::stdout();
+    let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    writeln!(
+        output,
+        "{}",
+        json!({"ready": true, "protocol": PROTOCOL_VERSION})
+    )
+    .and_then(|()| output.flush())
+    .map_err(|e| CliError::new("operation_session_protocol", e.to_string(), json!({})))?;
+
+    for message in rx {
+        let reply = match message {
+            IncomingLine::TooLarge => Err(CliError::new(
+                "size_limit",
+                "Bridge request too large",
+                json!({"maximum": MAX_REQUEST_LINE_BYTES}),
+            )),
+            IncomingLine::Bytes(line) => handle_request_line(root, &line),
+        };
+        let envelope = match reply {
+            Ok(result) => json!({"ok": true, "result": result}),
+            Err(error) => json!({"ok": false, "error": error}),
+        };
+        let serialized = serde_json::to_vec(&envelope).map_err(crate::serialization_error)?;
+        let write_result = if serialized.len() as u64 > MAX_REPLY_LINE_BYTES {
+            let oversize = json!({
+                "ok": false,
+                "error": CliError::new(
+                    "size_limit",
+                    "Project operation response exceeds 128 MiB",
+                    json!({"maximum": MAX_REPLY_LINE_BYTES}),
+                )
+            });
+            serde_json::to_writer(&mut output, &oversize)
+                .map_err(io::Error::other)
+                .and_then(|()| output.write_all(b"\n"))
+                .and_then(|()| output.flush())
+        } else {
+            output
+                .write_all(&serialized)
+                .and_then(|()| output.write_all(b"\n"))
+                .and_then(|()| output.flush())
+        };
+        if write_result.is_err() {
+            break;
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn handle_request_line(root: &Path, line: &[u8]) -> Result<Value, CliError> {
+    let request: Value = serde_json::from_slice(line)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
+    let operation = request["operation"]
+        .as_str()
+        .ok_or_else(|| CliError::new("invalid_request", "Missing operation", json!({})))?;
+    let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    let bytes = serde_json::to_vec(&args).map_err(crate::serialization_error)?;
+    super::execute_bridge_bytes(root, operation, &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_line_enforces_size_limit_and_eof() {
+        let mut empty = io::Cursor::new(Vec::<u8>::new());
+        assert!(read_bounded_line(&mut empty, 16).unwrap().is_none());
+
+        let mut ok = io::Cursor::new(b"{\"ok\":true}\n".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut ok, 16).unwrap().unwrap(),
+            b"{\"ok\":true}\n"
+        );
+
+        let mut too_big = io::Cursor::new(b"01234567890123456789\n".to_vec());
+        let err = read_bounded_line(&mut too_big, 10).unwrap_err();
+        assert_eq!(err.code, "size_limit");
+    }
+
+    #[test]
+    fn with_active_restores_previous_session_on_unwind() {
+        let outer = OperationSession::new();
+        let inner = OperationSession::new();
+        assert!(ACTIVE_SESSION.with(|slot| slot.borrow().is_none()));
+        outer.with_active(|| {
+            assert!(ACTIVE_SESSION.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &outer))
+            }));
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                inner.with_active(|| {
+                    assert!(ACTIVE_SESSION.with(|slot| {
+                        slot.borrow()
+                            .as_ref()
+                            .is_some_and(|s| Arc::ptr_eq(s, &inner))
+                    }));
+                    panic!("simulated failure");
+                });
+            }));
+            assert!(panicked.is_err());
+            assert!(ACTIVE_SESSION.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &outer))
+            }));
+        });
+        assert!(ACTIVE_SESSION.with(|slot| slot.borrow().is_none()));
+    }
+
+    #[test]
+    fn transport_failure_classification_excludes_application_errors() {
+        assert!(is_transport_failure(&CliError::new(
+            "application_protocol",
+            "eof",
+            json!({})
+        )));
+        assert!(is_transport_failure(&CliError::new(
+            "application_input",
+            "broken pipe",
+            json!({})
+        )));
+        assert!(!is_transport_failure(&CliError::new(
+            "revision_conflict",
+            "stale",
+            json!({})
+        )));
+        assert!(!is_transport_failure(&CliError::new(
+            "unknown_operation",
+            "bad op",
+            json!({})
+        )));
+    }
+}

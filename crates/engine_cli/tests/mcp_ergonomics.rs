@@ -394,3 +394,160 @@ fn doctor_scene_filter_and_compact_deduplication_preserve_honesty() {
     assert_eq!(cli_json["result"]["passed"], true);
     assert!(cli_json["result"].get("not_checked").is_none());
 }
+
+#[test]
+fn operation_session_reuses_warm_worker_invalidates_on_build_change_and_matches_one_shot() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+    let engine = Path::new(env!("CARGO_BIN_EXE_engine"));
+    let session = engine_cli::toolchain::operation_session::OperationSession::new();
+    assert_eq!(session.worker_pid(dir.path()), None);
+
+    let discover_args =
+        json!({"operation": "list", "kind": "operation", "search": "doctor", "limit": 5});
+    let first = session
+        .invoke(
+            dir.path(),
+            "build-aaa",
+            engine,
+            "discover",
+            &discover_args,
+            true,
+        )
+        .unwrap();
+    let pid_a = session.worker_pid(dir.path()).expect("warm worker started");
+
+    // Second call with the same build_id reuses the exact same warm worker PID.
+    let second = session
+        .invoke(
+            dir.path(),
+            "build-aaa",
+            engine,
+            "discover",
+            &discover_args,
+            true,
+        )
+        .unwrap();
+    assert_eq!(session.worker_pid(dir.path()), Some(pid_a));
+    assert_eq!(first, second);
+
+    // Exact parity with one-shot `project-operation`.
+    let mut one_shot = Command::new(engine)
+        .args(["project-operation", "--project"])
+        .arg(dir.path())
+        .args(["--operation", "discover"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    one_shot
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&discover_args).unwrap())
+        .unwrap();
+    let one_shot_out = one_shot.wait_with_output().unwrap();
+    assert!(one_shot_out.status.success());
+    let one_shot_json: Value = serde_json::from_slice(&one_shot_out.stdout).unwrap();
+    assert_eq!(first, one_shot_json["result"]);
+
+    // Inspect call + application error keep the same warm worker alive.
+    let inspected = session
+        .invoke(
+            dir.path(),
+            "build-aaa",
+            engine,
+            "inspect_source",
+            &json!({"path": "scenes/main.scene.json"}),
+            true,
+        )
+        .unwrap();
+    assert_eq!(session.worker_pid(dir.path()), Some(pid_a));
+    assert!(inspected["document_revision"].is_string());
+
+    let app_err = session
+        .invoke(
+            dir.path(),
+            "build-aaa",
+            engine,
+            "no_such_operation",
+            &json!({}),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(app_err.code, "unknown_operation");
+    assert_eq!(session.worker_pid(dir.path()), Some(pid_a));
+
+    // Changing build_id terminates the old worker and spawns a fresh PID.
+    let after_rebuild = session
+        .invoke(
+            dir.path(),
+            "build-bbb",
+            engine,
+            "discover",
+            &discover_args,
+            true,
+        )
+        .unwrap();
+    let pid_b = session.worker_pid(dir.path()).expect("restarted worker");
+    assert_ne!(pid_a, pid_b);
+    assert_eq!(after_rebuild, first);
+
+    // Explicit invalidation reaps the worker cleanly.
+    session.invalidate(dir.path());
+    assert_eq!(session.worker_pid(dir.path()), None);
+}
+
+#[test]
+fn operation_session_worker_exits_on_stdin_eof_and_rejects_unsupervised() {
+    use std::io::BufRead;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+    let engine = Path::new(env!("CARGO_BIN_EXE_engine"));
+
+    // Unsupervised invocation fails without starting a session (Streaming writes error to stderr).
+    let unsupervised = Command::new(engine)
+        .args(["project-operation-worker", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!unsupervised.status.success());
+    let err_json: Value = serde_json::from_slice(&unsupervised.stderr).unwrap();
+    assert_eq!(err_json["error"]["code"], "operation_session_protocol");
+
+    // Supervised worker emits ready handshake, serves NDJSON requests, and exits 74 on EOF.
+    let mut child = Command::new(engine)
+        .args(["project-operation-worker", "--project"])
+        .arg(dir.path())
+        .arg("--parent-watch")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let handshake: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(handshake, json!({"ready": true, "protocol": 1}));
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({"operation": "inspect_source", "args": {"path": "scenes/main.scene.json"}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["path"], "scenes/main.scene.json");
+
+    // Closing stdin immediately terminates the child via `--parent-watch` (exit code 74).
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(74));
+}
