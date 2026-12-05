@@ -285,7 +285,7 @@ class Runner:
             progress(stage=name, status="reused", source=str(self.receipts.old_output))
             self.checkpoint()
             if envelope:
-                value = json.loads(stdout.read_text())
+                value = json.loads(stdout.read_text(encoding="utf-8"))
                 if value.get("ok") is not True:
                     raise Failure("resume_evidence_invalid", "Reused command has no successful envelope")
                 return value["result"]
@@ -294,8 +294,18 @@ class Runner:
         progress(stage=name, status="running", seconds=0, stderr=str(stderr))
         start = time.monotonic()
         with stdout.open("wb") as out, stderr.open("wb") as err:
-            process = subprocess.Popen(row["command"], cwd=self.args.project, stdout=out, stderr=err,
-                                       start_new_session=os.name == "posix")
+            process_options = (
+                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            )
+            process = subprocess.Popen(
+                row["command"],
+                cwd=self.args.project,
+                stdout=out,
+                stderr=err,
+                **process_options,
+            )
             row["pid"] = process.pid
             child_progress = ChildProgress(stderr, name, self.observe_case_time if name == "native-feedback" else None)
             next_heartbeat = start + HEARTBEAT_SECONDS
@@ -321,8 +331,13 @@ class Runner:
                     if os.name == "posix":
                         os.killpg(process.pid, signal.SIGTERM)
                     else:
-                        process.terminate()
-                except ProcessLookupError:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                            capture_output=True,
+                            timeout=5,
+                            check=False,
+                        )
+                except (ProcessLookupError, subprocess.SubprocessError, OSError):
                     pass
                 try:
                     process.wait(timeout=10)
@@ -354,7 +369,7 @@ class Runner:
                               **details)
             return None
         try:
-            value = json.loads(stdout.read_text())
+            value = json.loads(stdout.read_text(encoding="utf-8"))
         except (ValueError, UnicodeError) as error:
             raise Failure("invalid_response", "Command did not return a JSON envelope", stage=name) from error
         if not isinstance(value, dict):
@@ -462,7 +477,7 @@ class Runner:
                  plan=development.get("rebuild_plan"), invalidation=development.get("invalidation"))
         policy_path = args.output / "ui-policy.json"
         policy_input = args.output / "ui-policy-input.json"
-        policy_input.write_text(json.dumps(args.ui_policy) + "\n")
+        policy_input.write_text(json.dumps(args.ui_policy) + "\n", encoding="utf-8")
         self.command("ui-policy", [args.node, ROOT / "scripts/ui-checks.mjs", policy_input], envelope=False)
         suite = self.engine("suite", "test-suite")
         if not suite.get("case_count"):
@@ -477,7 +492,7 @@ class Runner:
                      "--project", args.project, "--engine", args.engine,
                      "--suite", args.output / "suite.json", "--output", native_output,
                      "--timeout", str(args.timeout)], envelope=False)
-        native = json.loads((native_output / "report.json").read_text())
+        native = json.loads((native_output / "report.json").read_text(encoding="utf-8"))
         if (native.get("passed") is not True or native.get("acceptance") is not False
                 or native.get("suite_id") != suite["suite_id"]
                 or native.get("case_count") != suite["case_count"]
@@ -525,13 +540,13 @@ class Runner:
         if self.engine("suite-after-build", "test-suite")["suite_id"] != suite["suite_id"]:
             raise Failure("suite_changed", "Declared tests changed while building; rerun after edits finish")
         self.report["development_build_id"] = build["build_id"]
-        (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n")
+        (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
         self.command("test", [args.node, ROOT / "scripts/verify-tests.mjs", "--project", args.project,
                      "--engine", args.engine, "--build", args.output / "build.json",
                      "--suite", args.output / "suite.json", "--output", args.output / "test",
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
         test_bytes = (args.output / "test/report.json").read_bytes()
-        test_digest = json.loads((args.output / "test.json").read_text()).get("executed_evidence_sha256")
+        test_digest = json.loads((args.output / "test.json").read_text(encoding="utf-8")).get("executed_evidence_sha256")
         if test_digest is not None and hashlib.sha256(test_bytes).hexdigest() != test_digest:
             raise Failure("test_evidence_invalid", "Declared test report differs from its producer digest")
         tests = json.loads(test_bytes)
@@ -570,7 +585,7 @@ class Runner:
                      "--output", ui_output, "--policy", policy_path,
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000)], envelope=False)
         self.stage = "verify-ui-evidence"
-        ui = json.loads((ui_output / "report.json").read_text())
+        ui = json.loads((ui_output / "report.json").read_text(encoding="utf-8"))
         viewports = ui.get("policy", {}).get("viewports", [])
         expected = [(scene["path"], viewport) for scene in discovery["scenes"] for viewport in viewports]
         if (ui.get("passed") is not True or not viewports or not expected
@@ -587,7 +602,7 @@ class Runner:
                      "--suite", args.output / "suite-after-build.json", "--output", simulation_output,
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
         self.stage = "verify-simulation-evidence"
-        simulation = json.loads((simulation_output / "report.json").read_text())
+        simulation = json.loads((simulation_output / "report.json").read_text(encoding="utf-8"))
         if (simulation.get("passed") is not True or simulation.get("build_id") != build["build_id"]
                 or simulation.get("suite_id") != suite["suite_id"]
                 or [case.get("path") for case in simulation.get("cases", [])] != manifest["tests"]
@@ -618,7 +633,7 @@ class Runner:
                                 "--app-name", "Verification Player", "--app-version", "1.0.0"])
         self.engine("export", *export_args)
         self.stable("after-export", build, sources)
-        exported = json.loads((package / "export-manifest.json").read_text())
+        exported = json.loads((package / "export-manifest.json").read_text(encoding="utf-8"))
         self.report["release_build_id"] = exported["application_build"]["build_id"]
         package_guard = inventory(package, package=True)
         self.report["coverage"]["release_export"] = "passed"
@@ -634,7 +649,7 @@ class Runner:
             command.extend(["--check", args.browser_check])
         self.command("browser", command, envelope=False)
         self.stage = "verify-evidence"
-        browser = json.loads((browser_output / "report.json").read_text())
+        browser = json.loads((browser_output / "report.json").read_text(encoding="utf-8"))
         if browser.get("passed") is not True or browser.get("build_id") != self.report["release_build_id"]:
             raise Failure("browser_evidence_invalid", "Browser report did not pass for this exported build")
         require_same(package_guard, inventory(package, package=True))
@@ -654,7 +669,7 @@ class Runner:
         finally:
             # Preserve a completed integrity stage even when device launch fails.
             if (output / "report.json").is_file():
-                evidence = json.loads((output / "report.json").read_text())
+                evidence = json.loads((output / "report.json").read_text(encoding="utf-8"))
                 if (evidence.get("build_id") == self.report["release_build_id"]
                         and evidence.get("target") == "macos" and evidence.get("backend") == "native"):
                     for key in ("package_integrity", "native_runtime_and_saves"):
@@ -662,7 +677,7 @@ class Runner:
                         if status in ("passed", "failed", "not_completed"):
                             self.report["coverage"][key] = status
         self.stage = "verify-native-evidence"
-        evidence = json.loads((output / "report.json").read_text())
+        evidence = json.loads((output / "report.json").read_text(encoding="utf-8"))
         if (evidence.get("passed") is not True or evidence.get("build_id") != self.report["release_build_id"]
                 or evidence.get("target") != "macos" or evidence.get("backend") != "native"
                 or any(evidence.get("coverage", {}).get(key) != "passed"

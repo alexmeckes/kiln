@@ -101,7 +101,53 @@ pub(crate) fn invoke_json<T: serde::Serialize>(
     request: &T,
     timeout_ms: u64,
     maximum_timeout_ms: u64,
+    control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+) -> Result<Value, CliError> {
+    invoke_json_inner(
+        executable,
+        expected_hash,
+        worker_command,
+        request,
+        timeout_ms,
+        maximum_timeout_ms,
+        control,
+        true,
+    )
+}
+
+/// Variant for callers holding `BuildSelectionGuard` that just verified
+/// `expected_hash` on `executable` and rely on worker/post-exit rechecks.
+pub(crate) fn invoke_json_preverified<T: serde::Serialize>(
+    executable: &Path,
+    expected_hash: &str,
+    worker_command: &str,
+    request: &T,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+    control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+) -> Result<Value, CliError> {
+    invoke_json_inner(
+        executable,
+        expected_hash,
+        worker_command,
+        request,
+        timeout_ms,
+        maximum_timeout_ms,
+        control,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_json_inner<T: serde::Serialize>(
+    executable: &Path,
+    expected_hash: &str,
+    worker_command: &str,
+    request: &T,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
     mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+    verify_before_spawn: bool,
 ) -> Result<Value, CliError> {
     if !(100..=maximum_timeout_ms).contains(&timeout_ms) {
         return Err(error(
@@ -110,7 +156,7 @@ pub(crate) fn invoke_json<T: serde::Serialize>(
         ));
     }
     poll_control(&mut control, None, Duration::ZERO)?;
-    if file_digest(executable)? != expected_hash {
+    if verify_before_spawn && file_digest(executable)? != expected_hash {
         return Err(error(
             "debug_build_changed",
             "Pinned worker executable changed; start a new session",

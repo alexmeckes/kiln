@@ -82,18 +82,51 @@ fn protocol(error: impl std::fmt::Display) -> CliError {
 }
 
 #[derive(Default)]
-struct Session {
+pub(crate) struct Session {
     artifact: Option<(native_build::NativeArtifact, native_build::NativeUse)>,
     resident: Resident,
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn has_cached_artifact(&self) -> bool {
+        self.artifact.is_some()
+    }
+
     fn check(&mut self, project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
         validate_validation(request.validation, [&request.scenario])?;
         validate_timeout(request.timeout_ms)?;
         crate::scenario::validate_request(&request.scenario)?;
         super::capture::validate(&request.captures, request.scenario.ticks)?;
-        let purpose = if request.captures.is_empty() {
+        let mut result = self.check_cases(
+            project,
+            vec![FeedbackCase {
+                id: "scenario".into(),
+                scenario: request.scenario,
+            }],
+            request.timeout_ms,
+            false,
+            false,
+            request.captures,
+            request.validation,
+        )?;
+        result["scope"] = json!("native_feedback_session");
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_cases(
+        &mut self,
+        project: &Project,
+        cases: Vec<FeedbackCase>,
+        timeout_ms: u64,
+        batch: bool,
+        compact_passing: bool,
+        captures: Vec<super::FeedbackCapture>,
+        validation: engine_core::ValidationPolicy,
+    ) -> Result<Value, CliError> {
+        super::require_manifest(project)?;
+        let purpose = if captures.is_empty() {
             native_build::NativeUse::Feedback
         } else {
             native_build::NativeUse::Capture
@@ -105,8 +138,9 @@ impl Session {
                 if (purpose == native_build::NativeUse::Feedback || *admitted == purpose)
                     && pin.sources.inputs.boundary.fallback_reasons.is_empty() =>
             {
-                let (_, manifest) = manifest(project.root())?;
-                pin.sources.same_sdk(&manifest)
+                let (manifest_root, manifest) = manifest(project.root())?;
+                pin.root == manifest_root
+                    && pin.sources.same_sdk(&manifest)
                     && super::verify_build_boundary(
                         pin.publication_id.is_some(),
                         || pin.sources.verify(),
@@ -135,24 +169,23 @@ impl Session {
         };
         let result = execute_build(
             &artifact,
-            vec![FeedbackCase {
-                id: "scenario".into(),
-                scenario: request.scenario,
-            }],
+            cases,
             ExecutionOptions {
-                batch: false,
-                captures: request.captures,
-                timeout_ms: request.timeout_ms,
-                validation: request.validation,
+                batch,
+                captures,
+                timeout_ms,
+                validation,
             },
             started,
             Some(&mut self.resident),
         );
         match result {
             Ok(mut result) => {
-                result["scope"] = json!("native_feedback_session");
                 if current {
                     result["build_route"] = json!("reused");
+                }
+                if batch && compact_passing {
+                    result["cases"] = super::compact_passing_cases(&result["cases"]);
                 }
                 self.artifact = Some((artifact, admitted));
                 Ok(result)

@@ -34,7 +34,7 @@ def require(condition, message):
 def copy_workshop(project, sdk=ROOT):
     shutil.copytree(SOURCE, project, ignore=shutil.ignore_patterns('.engine', 'target', 'exports'))
     manifest = project / 'engine.toml'
-    config = manifest.read_text()
+    config = manifest.read_text(encoding='utf-8')
     pinned = sdk / 'examples/workshop-game'
     if sdk != ROOT and (pinned / 'engine.toml').is_file():
         # Older comparison SDKs have their own solver graph and lockfile.
@@ -42,19 +42,25 @@ def copy_workshop(project, sdk=ROOT):
         for relative in ('app_native/Cargo.toml', 'app_web/Cargo.toml', 'Cargo.lock'):
             shutil.copyfile(pinned / relative, project / relative)
         build_table = re.compile(r'^\[build\][ \t]*\n.*?(?=^\[|\Z)', re.M | re.S)
-        pinned_build = build_table.search((pinned / 'engine.toml').read_text())
+        pinned_build = build_table.search((pinned / 'engine.toml').read_text(encoding='utf-8'))
         config = build_table.sub('', config).rstrip() + '\n'
         if pinned_build:
             config += '\n' + pinned_build[0]
     if '[build]' not in config:
         config += '\n[build]\njobs = 2\n'
-    manifest.write_text(config.replace('engine_path = "../.."', f'engine_path = "{sdk}"'))
+    manifest.write_text(
+        config.replace('engine_path = "../.."', f'engine_path = "{sdk.as_posix()}"'),
+        encoding='utf-8',
+    )
     for manifest in project.glob('*/Cargo.toml'):
-        manifest.write_text(manifest.read_text().replace('../../../crates/', str(sdk / 'crates') + '/'))
+        manifest.write_text(
+            manifest.read_text(encoding='utf-8').replace('../../../crates/', (sdk / 'crates').as_posix() + '/'),
+            encoding='utf-8',
+        )
 
 
 def workload(kind, index, originals):
-    case = {'path': str(SCENE), 'ticks': 1, 'checkpoint_at': 0}
+    case = {'path': SCENE.as_posix(), 'ticks': 1, 'checkpoint_at': 0}
     if kind == 'rust':
         path = RULE
         value = 181 + index
@@ -83,12 +89,12 @@ def workload(kind, index, originals):
 def measure(engine, project, out, kind, index, label, originals, last_written, environment):
     path, data, case = workload(kind, index, originals)
     request = out / (label + '-request.json')
-    request.write_text(json.dumps(case))
+    request.write_text(json.dumps(case), encoding='utf-8')
     command = [engine, 'feedback', '--project', project, '--request', request, '--timeout-ms', '120000']
     png = out / (label + '.png')
     if kind == 'hud':
         capture = out / (label + '-capture.json')
-        capture.write_text(json.dumps([{'at': 1, 'width': 801, 'height': 450, 'output': str(png)}]))
+        capture.write_text(json.dumps([{'at': 1, 'width': 801, 'height': 450, 'output': str(png)}]), encoding='utf-8')
         command.extend(['--captures', capture])
     cargo_log = out / (label + '-cargo.log')
     require((project / path).read_bytes() == last_written[path], f'Concurrent edit to {path}')
@@ -115,7 +121,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
                 f'{label} capture receipt disagrees with the PNG or simulation')
     return {
         'seconds': elapsed, 'timings_ms': result['timings_ms'],
-        'cargo_commands': cargo_log.read_text().splitlines() if cargo_log.exists() else [],
+        'cargo_commands': cargo_log.read_text(encoding='utf-8').splitlines() if cargo_log.exists() else [],
         'compiled_artifacts': result['cargo_output']['messages']['compiled_artifacts'],
         'build_route': result.get('build_route'), 'worker_launch': result.get('worker_launch'),
         'cargo_output_bytes': sum(result['cargo_output'][k]['total_bytes'] for k in ('stdout', 'stderr')),
@@ -131,7 +137,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
 
 def inspect_after_feedback(engine, project, out, label, row, environment, started):
     request = out / (label + '-inspect-request.json')
-    request.write_text(json.dumps({'operation': 'inspect', 'path': str(SCENE)}))
+    request.write_text(json.dumps({'operation': 'inspect', 'path': SCENE.as_posix()}), encoding='utf-8')
     inspect_started = time.perf_counter()
     command = [engine, 'native-authoring', '--project', project, '--request', request]
     completed = run_owned(command, 5400, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -180,7 +186,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='Fresh evidence directory')
     parser.add_argument('--owned-project', type=Path, help='Reuse a disposable Workshop copy instead of creating one')
-    parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
+    parser.add_argument(
+        '--engine',
+        type=Path,
+        default=ROOT / ('target/debug/engine.exe' if os.name == 'nt' else 'target/debug/engine'),
+    )
     parser.add_argument('--compare-engine', type=Path,
                         help='Alternate coordinators on matched edits and compare complete scenario and save results')
     parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
@@ -217,16 +227,20 @@ def main():
     require(all(data == (SOURCE / path).read_bytes() for path, data in originals.items()),
             'The disposable scene and Rust rule must match Workshop exactly')
     last_written = dict(originals)
-    shim = out / 'bin' / 'cargo'
-    shim.parent.mkdir()
-    shim.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$WORKSHOP_CARGO_LOG"\nexec "$WORKSHOP_REAL_CARGO" "$@"\n')
-    shim.chmod(0o755)
-    cargo = shutil.which('cargo')
-    require(cargo, 'Cargo must be on PATH')
     # Native feedback does not invoke wasm-bindgen. Preserve the caller's build
     # environment so a matching retained dev publication stays eligible.
-    environment = {**os.environ, 'CARGO_NET_OFFLINE': 'true', 'WORKSHOP_REAL_CARGO': cargo,
-                   'PATH': str(shim.parent) + os.pathsep + os.environ['PATH']}
+    environment = {**os.environ, 'CARGO_NET_OFFLINE': 'true'}
+    if os.name == 'posix':
+        shim = out / 'bin' / 'cargo'
+        shim.parent.mkdir()
+        shim.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WORKSHOP_CARGO_LOG"\nexec "$WORKSHOP_REAL_CARGO" "$@"\n',
+            encoding='utf-8',
+        )
+        shim.chmod(0o755)
+        cargo = shutil.which('cargo')
+        require(cargo, 'Cargo must be on PATH')
+        environment.update(WORKSHOP_REAL_CARGO=cargo, PATH=str(shim.parent) + os.pathsep + os.environ['PATH'])
     report = {'passed': False, 'cases': {}, 'baseline': args.baseline,
               'scope': 'Authored write through native feedback exit, including requested GPU/PNG work. Byte counts describe named payloads.'}
     try:
@@ -298,7 +312,7 @@ def main():
             report['evidence_budget'] = budget()
             storage_ok = not report['cleanup'].get('cleanup_failed') and report['evidence_budget']['within_budget']
             report['passed'] = report['passed'] and storage_ok
-            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
             require(storage_ok, f'Check storage and cleanup in {out}/report.json')
 
 

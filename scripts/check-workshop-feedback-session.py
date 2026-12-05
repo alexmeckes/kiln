@@ -93,7 +93,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--owned-project', type=Path)
-    parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
+    parser.add_argument(
+        '--engine',
+        type=Path,
+        default=ROOT / ('target/debug/engine.exe' if os.name == 'nt' else 'target/debug/engine'),
+    )
     parser.add_argument('--hud', action='store_true', help='Compare 12 edited HUD PNGs, including CPU/capture switching')
     parser.add_argument('--check-invalidation', action='store_true')
     parser.add_argument('--keep-build-cache', action='store_true',
@@ -118,7 +122,10 @@ def main():
     if os.name == 'posix':
         shim = out / 'bin/cargo'
         shim.parent.mkdir()
-        shim.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$WORKSHOP_CARGO_LOG"\nexec "$WORKSHOP_REAL_CARGO" "$@"\n')
+        shim.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$WORKSHOP_CARGO_LOG"\nexec "$WORKSHOP_REAL_CARGO" "$@"\n',
+            encoding='utf-8',
+        )
         shim.chmod(0o755)
         env.update(WORKSHOP_REAL_CARGO=shutil.which('cargo'), WORKSHOP_CARGO_LOG=str(cargo_log),
                    PATH=str(shim.parent) + os.pathsep + env['PATH'])
@@ -179,7 +186,7 @@ def main():
                 for i in range(12):
                     path, data, scenario = workshop['workload'](kind, i, originals)
                     case = out / 'request.json'
-                    case.write_text(json.dumps(scenario))
+                    case.write_text(json.dumps(scenario), encoding='utf-8')
                     pair = {}
                     states = []
                     timings = {}
@@ -192,7 +199,7 @@ def main():
                         command = [engine, 'feedback', '--project', project, '--request', case]
                         if args.hud and route == 'normal':
                             capture_file = out / 'captures.json'
-                            capture_file.write_text(json.dumps(captures))
+                            capture_file.write_text(json.dumps(captures), encoding='utf-8')
                             command.extend(['--captures', capture_file])
                         start = time.perf_counter()
                         write(path, data)
@@ -254,7 +261,7 @@ def main():
             report['evidence_budget'] = budget()
             report['passed'] = (report.get('correctness_passed', False) and report.get('met_target', False)
                                 and not report['cleanup'].get('cleanup_failed') and report['evidence_budget']['within_budget'])
-            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
             require(not report['cleanup'].get('cleanup_failed'), str(report['cleanup']))
     require(report['met_target'], f'Session missed the one-second target: {report["medians"]}')
     require(report['passed'], 'Inspect the session report')

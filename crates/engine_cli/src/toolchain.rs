@@ -721,7 +721,9 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
 }
 
 pub fn build_with_profile(path: &Path, profile: BuildProfile) -> Result<Value, CliError> {
-    build_profile(path, profile, true)
+    let result = build_profile(path, profile, true);
+    operation_session::invalidate_active(path);
+    result
 }
 
 /// Production packaging must not change a development server's selected build.

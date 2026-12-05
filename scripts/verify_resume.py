@@ -38,7 +38,7 @@ def atomic_json(path, value):
     temporary = path.with_name(path.name + '.tmp')
     if path.is_symlink() or temporary.is_symlink():
         raise ResumeError(f'Refusing symlink metadata: {path}')
-    with temporary.open('w') as stream:
+    with temporary.open('w', encoding='utf-8', newline='\n') as stream:
         json.dump(value, stream, indent=2)
         stream.write('\n')
         stream.flush()
@@ -50,7 +50,7 @@ def read_json(path):
     path = Path(path)
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
         raise ResumeError(f'Missing, symlinked or oversized receipt: {path}')
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(value, dict):
         raise ResumeError(f'Expected an object receipt: {path}')
     return value
