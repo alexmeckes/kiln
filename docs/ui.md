@@ -5,12 +5,19 @@ are resolved in Rust. The browser applies that report to DOM nodes and collects
 device input. Native tools and Wasm therefore share the same layout and action
 semantics; JavaScript does not reimplement the solver.
 
-Live queries borrow typed components for one immutable observation through
+Live queries borrow component values and entity IDs for one immutable observation through
 `resolve_world_ui_layout` and `map_world_ui_input`. Authored Scene queries use
 the same algorithms and validators. The browser still requests a fresh report
 on every render, including when ticks repeat; it only skips DOM writes whose
 values are unchanged. Resize, scrolling, restore and runtime replacement do not
 depend on a tick-based cache.
+
+Each live layout query scans the world once for UI membership, then uses those
+IDs for popup validation, layout, masks, viewports and focus. Authored layout
+still inspects non-UI entities for misplaced declarations. To measure warm
+layout and input allocations on the controls fixture, with and without 512
+unrelated entities, run
+`cargo run --locked -p engine_features --example live_ui_query_allocations`.
 
 The geometry pass owns measured text until the resolver moves it into the final
 report and applies padding, alignment and scrolling. Each node is published once
@@ -21,6 +28,12 @@ Internal child-rectangle lists borrow entity IDs from that observation's tree.
 Wrapped flow lines are contiguous slices of the ordered child list; sorting still
 uses `(order, UUID)` and the public report owns all of its IDs. No borrowed tree
 data survives the query.
+
+The tree orders its parent/child edges once, so roots (including detached popups)
+and each sibling list use the same layout order and UUID tie-breaker. Ancestry
+validation reuses one bounded list of borrowed IDs for the query. Run
+`cargo run --locked -p engine_features --example workshop_layout_allocations`
+to measure the authored HUD, a 256-element wide tree and a 32-level chain.
 
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.

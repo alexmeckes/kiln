@@ -15,13 +15,33 @@ pub(crate) enum UiSource<'a> {
 }
 
 impl<'a> UiSource<'a> {
-    pub(crate) fn ids(self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
+    /// A single immutable observation shares its UI membership across layout,
+    /// popups, masks, viewports and focus. One extra ID preserves overflow errors.
+    pub(crate) fn ui_ids(self) -> Vec<&'a str> {
+        let limit = crate::MAX_UI_ELEMENTS + 1;
         match self {
-            Self::Scene(scene) => {
-                Box::new(scene.entities.keys().map(|id| Cow::Borrowed(id.as_str())))
-            }
-            Self::World(world) => Box::new(world.query::<UiElement>().into_iter().map(Cow::Owned)),
+            Self::Scene(scene) => scene
+                .entities
+                .iter()
+                .filter(|(_, entity)| entity.components.contains_key(UI))
+                .map(|(id, _)| id.as_str())
+                .take(limit)
+                .collect(),
+            Self::World(world) => world
+                .iter::<UiElement>()
+                .map(|(id, _)| id)
+                .take(limit)
+                .collect(),
         }
+    }
+
+    /// Scene validation must also see malformed declarations on non-UI entities.
+    pub(crate) fn layout_ids(self, ui_ids: &[&'a str]) -> impl Iterator<Item = &'a str> {
+        let (authored, live) = match self {
+            Self::Scene(scene) => (scene.entities.keys(), &[][..]),
+            Self::World(_) => (Default::default(), ui_ids),
+        };
+        authored.map(String::as_str).chain(live.iter().copied())
     }
 
     pub(crate) fn contains(self, id: &str) -> bool {

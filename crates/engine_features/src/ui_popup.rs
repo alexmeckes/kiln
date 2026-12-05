@@ -110,16 +110,15 @@ fn ancestry(source: UiSource<'_>, id: &str) -> Result<Vec<String>, String> {
     Ok(path)
 }
 
-pub(crate) fn validate_source(source: UiSource<'_>) -> Result<(), String> {
-    let ids: Vec<_> = source.ids().filter(|id| source.has_ui(id)).collect();
+pub(crate) fn validate_source(source: UiSource<'_>, ids: &[&str]) -> Result<(), String> {
     if ids.len() > crate::MAX_UI_ELEMENTS {
         return Err("UI popup tree exceeds 256 elements".into());
     }
     let mut popups = BTreeMap::new();
-    for id in &ids {
+    for id in ids {
         if let Some(popup) = source.component::<UiPopup>(id, UI_POPUP)? {
             validate_ui_popup(&popup)?;
-            if popup.anchor == id.as_ref()
+            if popup.anchor == *id
                 || !source.has_ui(&popup.anchor)
                 || source
                     .component::<UiLayout>(id, UI_LAYOUT)?
@@ -151,8 +150,8 @@ pub(crate) fn validate_source(source: UiSource<'_>) -> Result<(), String> {
                 "UI popup anchors cannot belong to popup subtrees (nested/cyclic popups)".into(),
             );
         }
-        for member in &ids {
-            if !paths[member.as_ref()].contains(id) {
+        for member in ids {
+            if !paths[*member].contains(id) {
                 continue;
             }
             validate_popup_member(source, member, popup.mode)?;
@@ -199,7 +198,8 @@ fn validate_popup_member(
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    validate_source(UiSource::World(world))
+    let source = UiSource::World(world);
+    validate_source(source, &source.ui_ids())
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {

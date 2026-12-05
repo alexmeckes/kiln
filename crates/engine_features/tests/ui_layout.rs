@@ -406,6 +406,42 @@ fn zero_inner_space_and_negative_content_are_safe_and_diagnosed() {
 }
 
 #[test]
+fn maximum_depth_ui_chain_distinguishes_a_cycle_from_an_extra_parent() {
+    let mut scene = scene();
+    let request = UiLayoutRequest {
+        device: None,
+        viewport: [320., 240.],
+        scroll: BTreeMap::new(),
+    };
+    for index in 1..=MAX_UI_DEPTH {
+        let parent = (index < MAX_UI_DEPTH).then(|| id(index + 1));
+        add(
+            &mut scene,
+            index,
+            [0., 0., 20., 20.],
+            Some(json!({ "parent": parent })),
+        );
+    }
+    assert_eq!(
+        resolve_ui_layout(&scene, &request).unwrap().elements.len(),
+        MAX_UI_DEPTH
+    );
+
+    component(&mut scene, MAX_UI_DEPTH, UI_LAYOUT)["parent"] = json!(id(1));
+    assert_eq!(
+        resolve_ui_layout(&scene, &request).unwrap_err(),
+        format!("UI parent cycle at {}", id(1))
+    );
+
+    add(&mut scene, MAX_UI_DEPTH + 1, [0., 0., 20., 20.], None);
+    component(&mut scene, MAX_UI_DEPTH, UI_LAYOUT)["parent"] = json!(id(MAX_UI_DEPTH + 1));
+    assert_eq!(
+        resolve_ui_layout(&scene, &request).unwrap_err(),
+        format!("UI ancestry for {} exceeds32 levels", id(1))
+    );
+}
+
+#[test]
 fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
     let mut scene = scene();
     add(

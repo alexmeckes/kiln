@@ -245,6 +245,18 @@ fn invalid_intermediate_data_keeps_error_text_order_and_query_scope() {
 }
 
 #[test]
+fn authored_layout_checks_declarations_outside_the_ui_membership() {
+    let mut scene = fixture();
+    let entity = scene.entities.get_mut(LEGACY).unwrap();
+    entity.components.remove(UI);
+    entity.components.insert(UI_LAYOUT.into(), json!({}));
+    assert_eq!(
+        resolve_ui_layout(&scene, &request([320., 568.], [0., 0.])).unwrap_err(),
+        format!("UI layout/control {LEGACY} requires {UI}")
+    );
+}
+
+#[test]
 fn authored_tree_limit_precedes_decoding_the_first_excess_element() {
     let mut scene = fixture();
     scene.entities.clear();

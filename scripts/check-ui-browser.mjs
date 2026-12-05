@@ -215,8 +215,21 @@ try {
         );
         run.checks.push('Tab/Enter focus activation and End/Home/wheel Rust-clamped scrolling');
         await page.keyboard.press('Escape');
-        await page.evaluate(() => window.lab.setPad([8]));
-        await page.evaluate(() => window.lab.input());
+        await page.evaluate(() => {
+          window.lab.setPad([8]);
+          window.lab.input();
+        });
+        assert.equal(
+          (await page.evaluate(() => window.lab.observation())).ui.focused,
+          null,
+          'A button held at connection must wait for neutral',
+        );
+        await page.evaluate(() => {
+          window.lab.setPad([]);
+          window.lab.input();
+          window.lab.setPad([8]);
+          window.lab.input();
+        });
         assert.ok((await page.evaluate(() => window.lab.observation())).ui.focused);
         await page.evaluate(() => {
           window.lab.setPad([]);
@@ -228,7 +241,9 @@ try {
           window.lab.setPad([]);
           window.lab.input();
         });
-        run.checks.push('Unclaimed gamepad View enters UI focus and A activates focused command');
+        run.checks.push(
+          'Held connection input waits for neutral; fresh View focuses UI and A activates',
+        );
         await page.keyboard.press('Escape');
         const ui = (await page.evaluate(() => window.lab.observation())).ui;
         const stick = ui.elements[id(41)].rect,

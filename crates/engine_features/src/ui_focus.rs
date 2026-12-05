@@ -134,12 +134,16 @@ fn scope_visible(source: UiSource<'_>, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 pub(crate) fn routing(source: UiSource<'_>) -> Result<UiFocusRouting, String> {
+    routing_for_ids(source, &source.ui_ids())
+}
+
+fn routing_for_ids(source: UiSource<'_>, ids: &[&str]) -> Result<UiFocusRouting, String> {
     let mut scopes = vec![];
-    for (index, id) in source.ids().filter(|id| source.has_ui(id)).enumerate() {
+    for (index, id) in ids.iter().copied().enumerate() {
         if index >= crate::MAX_UI_ELEMENTS {
             return Err("UI focus routing exceeds 256 elements".into());
         }
-        if let Some(scope) = source.component::<UiFocusScope>(&id, UI_FOCUS_SCOPE)? {
+        if let Some(scope) = source.component::<UiFocusScope>(id, UI_FOCUS_SCOPE)? {
             validate_ui_focus_scope(&scope)?;
             if let Some(target) = &scope.default_focus
                 && (!source.has_ui(target) || !ancestry(source, target)?.contains(&id.to_string()))
@@ -148,11 +152,11 @@ pub(crate) fn routing(source: UiSource<'_>) -> Result<UiFocusRouting, String> {
                     "UI scope {id} default focus must be a UI descendant"
                 ));
             }
-            if scope.active && scope_visible(source, &id)? {
+            if scope.active && scope_visible(source, id)? {
                 scopes.push((
                     scope.order,
-                    ancestry(source, &id)?.len(),
-                    id.into_owned(),
+                    ancestry(source, id)?.len(),
+                    id.to_owned(),
                     scope.into_owned(),
                 ));
             }
@@ -193,8 +197,12 @@ pub(crate) fn eligible(
         .as_ref()
         .is_none_or(|modal| ancestry(source, id).is_ok_and(|path| path.contains(modal))))
 }
-pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result<(), String> {
-    let mut route = routing(source)?;
+pub(crate) fn apply(
+    source: UiSource<'_>,
+    ids: &[&str],
+    report: &mut UiLayoutReport,
+) -> Result<(), String> {
+    let mut route = routing_for_ids(source, ids)?;
     route.restorable_controls = report.focus_order.clone();
     for (id, element) in &mut report.elements {
         let allowed = eligible(source, id, &route)?;
