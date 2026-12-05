@@ -1,6 +1,39 @@
 //! Audited payload dependencies for the feature-owned scene validators.
 use engine_core::EngineBuilder;
+use engine_model::ComponentRegistry;
 use std::collections::BTreeSet;
+
+const SAFE_WIRE_U64: u64 = 9_007_199_254_740_991;
+
+pub(crate) fn sprite_animation_state_runtime_eligible(state: &crate::SpriteAnimationState) -> bool {
+    let crate::SpriteAnimationState {
+        source_hash: _,
+        clip: _,
+        position_ticks: _,
+        cycles,
+        playing: _,
+        flip_x: _,
+        flip_y: _,
+    } = state;
+    *cycles <= SAFE_WIRE_U64
+}
+
+pub(crate) fn animation_observations_runtime_eligible(obs: &crate::AnimationObservations) -> bool {
+    let crate::AnimationObservations { streams } = obs;
+    streams.values().all(|stream| {
+        let crate::AnimationObservationStream {
+            source_hash: _,
+            frames,
+        } = stream;
+        frames.iter().all(|frame| {
+            let crate::AnimationObservationFrame {
+                tick,
+                occurrences: _,
+            } = frame;
+            *tick <= SAFE_WIRE_U64
+        })
+    })
+}
 
 pub(crate) fn scene_reads() -> BTreeSet<String> {
     // Build the engine-only catalog independently of the caller's plugin order.
@@ -144,6 +177,409 @@ pub(crate) fn scene_reads() -> BTreeSet<String> {
     reads
 }
 
+const UI_TRIGGERS: &[&str] = &[
+    crate::UI,
+    crate::UI_STATE,
+    crate::ui_layout::UI_LAYOUT,
+    crate::UI_GRID,
+    crate::ui_control::UI_CONTROL,
+    crate::ui_text::UI_TEXT,
+    crate::ui_visual::UI_IMAGE,
+    crate::ui_visual::UI_STYLE,
+    crate::ui_visual::UI_THEME,
+    crate::UI_MASK,
+    crate::UI_VIEWPORT,
+    crate::ui_popup::UI_POPUP,
+    crate::ui_progress::UI_PROGRESS,
+    crate::UI_MOTION,
+    crate::ui_world_anchor::UI_WORLD_ANCHOR,
+    crate::ui_widgets::UI_WIDGET,
+    crate::ui_widgets::UI_WIDGET_STATE,
+    crate::ui_drag::UI_DRAG_SOURCE,
+    crate::ui_drag::UI_DRAG_SOURCE_STATE,
+    crate::ui_drag::UI_DROP_TARGET,
+    crate::ui_focus::UI_FOCUS_SCOPE,
+    crate::ui_locale::UI_LOCALE,
+    crate::ui_locale::UI_LOCALE_STATE,
+    crate::ui_locale::UI_LOCALIZED,
+    crate::ui_shaping::UI_FONT,
+    crate::UI_BITMAP_FONT,
+];
+
+const BLOCKED_PRESENT: &[&str] = &[
+    // Capability and target admission can transitively call arbitrary
+    // user code with &Scene. Include orphan states as well as owners.
+    crate::behavior::BEHAVIOR,
+    crate::behavior::BEHAVIOR_STATE,
+    crate::behavior::tree::BEHAVIOR_TREE,
+    crate::behavior::tree::BEHAVIOR_TREE_STATE,
+    crate::sequence::SEQUENCE,
+    crate::sequence::SEQUENCE_STATE,
+    // Generated-content validators compare complete projections. A
+    // withheld payload must never change their ownership diagnostics.
+    crate::chunked_tiles::CHUNKED_LEVEL_MAP,
+    crate::chunked_tiles::CHUNK_STREAM_STATE,
+    crate::chunked_tiles::LEVEL_CHUNK,
+    crate::terrain::stream::TERRAIN_STREAM,
+    crate::terrain::stream::TERRAIN_STREAM_STATE,
+    crate::terrain::stream::TERRAIN_CHUNK,
+];
+
+/// Declare fine-grained per-validator payload reads, presence triggers, and
+/// blockers for every scene validator installed by `FeaturesTypesPlugin`.
+pub(crate) fn declare_feature_scene_validator_reads(
+    registry: &mut ComponentRegistry,
+) -> Result<(), String> {
+    let all_reads_owned: Vec<String> = scene_reads().into_iter().collect();
+    let all_reads: Vec<&str> = all_reads_owned.iter().map(String::as_str).collect();
+
+    // Hot validators with exact audited payload reads:
+    registry.declare_builtin_scene_validator_reads(
+        "engine.grid.scene@1",
+        &[],
+        &[
+            (&[crate::GRID_MAP], &[crate::GRID_MAP]),
+            (
+                &[crate::GRID_OCCUPANT],
+                &[crate::GRID_OCCUPANT, crate::GRID_MAP],
+            ),
+        ],
+        Some(&[crate::GRID_MAP, crate::GRID_OCCUPANT]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.navigation_grid2d.scene@1",
+        &[],
+        &[(
+            &[crate::navigation2d::NAVIGATION_GRID2D],
+            &[crate::navigation2d::NAVIGATION_GRID2D, crate::GRID_MAP],
+        )],
+        Some(&[crate::navigation2d::NAVIGATION_GRID2D]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.sprite_animation.scene@1",
+        &[],
+        &[(
+            &[crate::sprite_animation::SPRITE_ANIMATION_STATE],
+            &[
+                crate::sprite_animation::SPRITE_ANIMATION,
+                crate::sprite_animation::SPRITE_ANIMATION_STATE,
+            ],
+        )],
+        Some(&[
+            crate::sprite_animation::SPRITE_ANIMATION,
+            crate::sprite_animation::SPRITE_ANIMATION_STATE,
+        ]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.animation_observations.scene@1",
+        &[],
+        &[(
+            &[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS],
+            &[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS],
+        )],
+        Some(&[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.features.dependencies@1",
+        &[],
+        &[
+            (&[crate::ANIMATION], &[crate::ANIMATION]),
+            (
+                &[crate::PREFAB_INSTANCE, crate::PREFAB_COMPOSITION],
+                &[crate::PREFAB_INSTANCE, crate::PREFAB_COMPOSITION],
+            ),
+            (&[crate::AUDIO_SOURCE], &[crate::AUDIO_SOURCE]),
+        ],
+        Some(&[
+            crate::ANIMATION,
+            crate::PREFAB_INSTANCE,
+            crate::PREFAB_COMPOSITION,
+            crate::UI,
+            crate::INPUT_MAP,
+            crate::AUDIO_SOURCE,
+        ]),
+    )?;
+
+    // Domain-gated validators: skipped completely when none of their domain
+    // trigger components are present; conservatively preserve the full feature
+    // read set whenever active so no transitive inspection can ever be missed.
+    let gated: &[(&str, &[&str], &[&str])] = &[
+        (
+            "engine.rig.scene@1",
+            &[crate::rig::RIG, crate::rig::JOINT, crate::rig::RIG_STATE],
+            &[],
+        ),
+        (
+            "engine.two_bone_ik.scene@1",
+            &[crate::ik::TWO_BONE_IK, crate::ik::TWO_BONE_IK_STATE],
+            &[],
+        ),
+        (
+            "engine.full_body_ik.scene@1",
+            &[
+                crate::full_body_ik::FULL_BODY_IK,
+                crate::full_body_ik::FULL_BODY_IK_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.foot_surface.scene@1",
+            &[
+                crate::foot_plant::FOOT_PLANT_SURFACE,
+                crate::foot_plant::FOOT_PLANT,
+                crate::foot_plant::FOOT_PLANT_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.joint_constraint.scene@1",
+            &[
+                crate::pose_constraints::JOINT_CONSTRAINT,
+                crate::pose_constraints::JOINT_CONSTRAINT_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.animation_machine.scene@1",
+            &[
+                crate::animation_machine::ANIMATION_MACHINE,
+                crate::animation_machine::ANIMATION_MACHINE_STATE,
+                crate::animation_machine::ANIMATION_PARAMETERS,
+            ],
+            &[],
+        ),
+        (
+            "engine.animation_blend.scene@1",
+            &[
+                crate::animation_blend::ANIMATION_BLEND_GRAPH,
+                crate::animation_blend::ANIMATION_BLEND_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.animation_controller.scene@1",
+            &[
+                crate::animation_controller::ANIMATION_CONTROLLER,
+                crate::animation_controller::ANIMATION_CONTROLLER_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.root_motion.scene@1",
+            &[
+                crate::root_motion::ROOT_MOTION,
+                crate::root_motion::ROOT_MOTION_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.motion_warp.scene@1",
+            &[
+                crate::motion_warp::MOTION_WARP,
+                crate::motion_warp::MOTION_WARP_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.follow_camera.scene@1",
+            &[
+                crate::camera::FOLLOW_CAMERA,
+                crate::camera::FOLLOW_CAMERA_STATE,
+                crate::camera::CAMERA_OBSTRUCTION_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.particles.scene@1",
+            &[
+                crate::particles::PARTICLE_EMITTER,
+                crate::particles::PARTICLE_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.gpu_particles.scene@1",
+            &[
+                crate::gpu_particles::GPU_PARTICLE_EMITTER,
+                crate::gpu_particles::GPU_PARTICLE_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.trails.scene@1",
+            &[
+                crate::trails::TRAIL_EMITTER,
+                crate::trails::TRAIL_STATE,
+                crate::particles::PARTICLE_EMITTER,
+            ],
+            &[],
+        ),
+        (
+            "engine.level_map.projection@1",
+            &[crate::tiles::LEVEL_MAP],
+            &[],
+        ),
+        (
+            "engine.chunked_level_map.scene@1",
+            &[
+                crate::chunked_tiles::CHUNKED_LEVEL_MAP,
+                crate::chunked_tiles::CHUNK_STREAM_STATE,
+                crate::chunked_tiles::LEVEL_CHUNK,
+            ],
+            BLOCKED_PRESENT,
+        ),
+        (
+            "engine.terrain_stream.ownership@1",
+            &[
+                crate::terrain::stream::TERRAIN_STREAM,
+                crate::terrain::stream::TERRAIN_STREAM_STATE,
+                crate::terrain::stream::TERRAIN_CHUNK,
+            ],
+            BLOCKED_PRESENT,
+        ),
+        (
+            "engine.tile_animation.scene@1",
+            &[
+                crate::tile_animation::TILE_ANIMATION_STATE,
+                crate::tiles::LEVEL_MAP,
+            ],
+            &[],
+        ),
+        (
+            "engine.audio_mixer.scene@1",
+            &[
+                crate::audio_mixer::AUDIO_MIXER,
+                crate::audio_mixer::AUDIO_MIXER_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.audio_environment@1",
+            &[
+                crate::audio_mixer::AUDIO_LISTENER,
+                crate::audio_mixer::AUDIO_OCCLUDER,
+                crate::audio_mixer::AUDIO_MIXER,
+                crate::audio_mixer::AUDIO_ROOM,
+            ],
+            &[],
+        ),
+        (
+            "engine.audio_rooms@1",
+            &[
+                crate::audio_mixer::AUDIO_ROOM,
+                crate::audio_mixer::AUDIO_MIXER,
+                crate::audio_mixer::AUDIO_LISTENER,
+                crate::audio_mixer::AUDIO_OCCLUDER,
+            ],
+            &[],
+        ),
+        (
+            "engine.perception.admission@1",
+            &[
+                crate::perception::PERCEPTION,
+                crate::perception::PERCEPTION_TARGET,
+                crate::perception::PERCEPTION_STATE,
+            ],
+            &[],
+        ),
+        ("engine.world.singleton@1", &[crate::world::WORLD], &[]),
+        (
+            crate::background::WORLD_BACKGROUND,
+            &[crate::background::WORLD_BACKGROUND],
+            &[],
+        ),
+        (
+            "engine.world_archive@1",
+            &[crate::world_archive::WORLD_ARCHIVE],
+            &[],
+        ),
+        (
+            crate::world_layer_archive::WORLD_LAYER_ARCHIVE,
+            &[crate::world_layer_archive::WORLD_LAYER_ARCHIVE],
+            &[],
+        ),
+        (
+            "engine.scene_layers.structure@1",
+            &[
+                crate::scene_layers::SCENE_LAYERS,
+                crate::scene_layers::SCENE_ORIGIN,
+                crate::scene_layers::PERSISTENT_ENTITY,
+            ],
+            &[],
+        ),
+        ("engine.ui_layout.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_focus_scope.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_fonts.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_widgets.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_drag.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_drop.scene@1", UI_TRIGGERS, &[]),
+        ("engine.ui_locale.scene@1", UI_TRIGGERS, &[]),
+        (
+            "engine.sequence.scene@1",
+            &[crate::sequence::SEQUENCE, crate::sequence::SEQUENCE_STATE],
+            BLOCKED_PRESENT,
+        ),
+        (
+            "engine.paths.scene@1",
+            &[
+                crate::paths::SPATIAL_PATH,
+                crate::paths::PATH_FOLLOWER,
+                crate::paths::PATH_FOLLOWER_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.path_transform.scene@1",
+            &[
+                crate::paths::transform::PATH_TRANSFORM,
+                crate::paths::PATH_FOLLOWER,
+            ],
+            &[],
+        ),
+        (
+            "engine.transform_constraints.scene@1",
+            &[
+                crate::transform_constraints::TRANSFORM_CONSTRAINT,
+                crate::transform_constraints::TRANSFORM_CONSTRAINT_STATE,
+            ],
+            &[],
+        ),
+        (
+            "engine.behavior.scene@1",
+            &[crate::behavior::BEHAVIOR, crate::behavior::BEHAVIOR_STATE],
+            BLOCKED_PRESENT,
+        ),
+        (
+            "engine.behavior_tree.scene@1",
+            &[
+                crate::behavior::tree::BEHAVIOR_TREE,
+                crate::behavior::tree::BEHAVIOR_TREE_STATE,
+            ],
+            BLOCKED_PRESENT,
+        ),
+        (
+            "engine.behavior_regions.scene@1",
+            &[
+                crate::behavior::BEHAVIOR_REGIONS,
+                crate::behavior::BEHAVIOR_REGIONS_STATE,
+            ],
+            &[],
+        ),
+    ];
+
+    for &(name, triggers, blockers) in gated {
+        registry.declare_builtin_scene_validator_reads_with_blockers(
+            name,
+            &[],
+            &[(triggers, &all_reads)],
+            Some(triggers),
+            blockers,
+        )?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +599,17 @@ mod tests {
         assert!(
             missing.is_empty(),
             "Missing owned payload reads: {missing:?}"
+        );
+        assert!(
+            builder.model_registry().all_scene_validators_declared(),
+            "Every feature scene validator must declare fine-grained runtime reads"
+        );
+        let transform_only = BTreeSet::from([engine_model::TRANSFORM]);
+        assert!(
+            !builder
+                .model_registry()
+                .has_active_scene_validators(&transform_only),
+            "Transform-only scenes should skip all feature scene validators"
         );
     }
 }

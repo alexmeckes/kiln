@@ -137,7 +137,8 @@ impl EngineWorld {
         self.ecs = staged.ecs;
         // A boundary tick of the old ECS world means nothing in the new one.
         self.tick_dirty.mark_world_swapped();
-        self.entities = staged.entities;
+        let old_entities = std::mem::replace(&mut self.entities, staged.entities);
+        self.remap_hierarchy_after_ecs_swap(&old_entities);
         self.attach_hierarchy(presentation_changed.iter().cloned());
         self.commit_relationship_deletion(relationship_deletion);
         self.record_despawn(&removed);
@@ -188,12 +189,10 @@ impl EngineWorld {
         let _staging_phase = staging_bench::enter(staging_bench::Phase::Preparation);
         if batch.spawn.len() + batch.replace.len() + batch.despawn.len()
             > engine_model::MAX_ENTITIES
-            || serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len()
-                > engine_model::MAX_JSON_BYTES
+            || canonical_hash::json_byte_len(&batch)? > engine_model::MAX_JSON_BYTES
         {
             return Err("Entity batch exceeds scene count/byte bounds".into());
         }
-        let mut candidate = self.scene()?;
         if batch.despawn.iter().any(|id| !self.contains(id)) {
             return Err("Unknown despawn root".into());
         }
@@ -212,69 +211,120 @@ impl EngineWorld {
                 "Entity batch has conflicting creation/replacement/removal identities".into(),
             );
         }
-        let replaced_before: BTreeMap<_, _> = batch
-            .replace
-            .keys()
-            .map(|id| (id.clone(), candidate.entities[id].clone()))
-            .collect();
-        for id in &removed {
-            candidate.entities.remove(id);
+        let mut replaced_before = BTreeMap::new();
+        for id in batch.replace.keys() {
+            replaced_before.insert(id.clone(), self.encode_entity(id, true)?);
         }
+        let live_names = if removed.is_empty() {
+            let mut present = BTreeSet::new();
+            for (name, binding) in &self.registry.components {
+                let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                    continue;
+                };
+                if self
+                    .ecs
+                    .archetypes()
+                    .iter()
+                    .any(|archetype| !archetype.is_empty() && archetype.contains(comp_id))
+                {
+                    present.insert(name.as_str());
+                }
+            }
+            for entity in batch.replace.values().chain(batch.spawn.values()) {
+                for name in entity.components.keys() {
+                    present.insert(name.as_str());
+                }
+            }
+            let names = self.registry.model.runtime_validation_components(&present);
+            (!names.is_empty()).then_some(names)
+        } else {
+            None
+        };
+        let (mut candidate, live) =
+            self.project_untouched_entities(&removed, &batch.replace, live_names.as_ref())?;
+        let replace_ids: Vec<_> = batch.replace.keys().cloned().collect();
         candidate.entities.extend(batch.replace);
         let spawned: Vec<_> = batch.spawn.keys().cloned().collect();
         candidate.entities.extend(batch.spawn);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let staging_references = staging_bench::enter(staging_bench::Phase::ReferenceValidation);
-        for (owner, e) in &candidate.entities {
-            for reference in self
-                .registry
-                .model
-                .entity_references(e)
-                .map_err(|e| serde_json::to_string(&e).unwrap())?
-            {
-                if removed.contains(&reference.entity_id)
-                    && !self
-                        .registry
-                        .model
-                        .retain_entity_reference_on_delete(&reference)
+        if removed.is_empty() {
+            for owner in replace_ids.iter().chain(&spawned) {
+                let e = &candidate.entities[owner];
+                self.registry
+                    .model
+                    .entity_references(e)
+                    .map_err(|e| serde_json::to_string(&e).unwrap())?;
+            }
+        } else {
+            for (owner, e) in &candidate.entities {
+                for reference in self
+                    .registry
+                    .model
+                    .entity_references(e)
+                    .map_err(|e| serde_json::to_string(&e).unwrap())?
                 {
-                    return Err(format!(
-                        "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
-                        reference.component, reference.pointer, reference.entity_id
-                    ));
+                    if removed.contains(&reference.entity_id)
+                        && !self
+                            .registry
+                            .model
+                            .retain_entity_reference_on_delete(&reference)
+                    {
+                        return Err(format!(
+                            "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
+                            reference.component, reference.pointer, reference.entity_id
+                        ));
+                    }
                 }
             }
         }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_references);
+        let errors = {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = staging_bench::enter(staging_bench::Phase::ModelValidation);
+            if live.is_empty() {
+                candidate.validate_with_registry(&self.registry.model)
+            } else {
+                candidate.validate_runtime_projection(&self.registry.model, &live)
+            }
+        };
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
         let generation = if spawned.is_empty() {
             None
         } else {
             Some(self.next_generation()?)
         };
-        // Private decoding keeps both existing entities and resource/backend state
-        // intact even when a custom runtime codec fails after model validation.
-        let staged = EngineWorld::from_scene(candidate, self.seed, self.registry.clone())?;
+        let mut replace_defs = BTreeMap::new();
+        for id in &replace_ids {
+            replace_defs.insert(
+                id.clone(),
+                candidate.entities.remove(id).expect("Replaced entity"),
+            );
+        }
+        let mut spawn_defs = BTreeMap::new();
+        for id in &spawned {
+            spawn_defs.insert(
+                id.clone(),
+                candidate.entities.remove(id).expect("Spawned entity"),
+            );
+        }
+        drop(live);
+        drop(candidate);
+        // Private staging copies untouched entities directly from live ECS and
+        // decodes only replaced/spawned entities, keeping existing entities and
+        // resource/backend state intact if a custom runtime codec fails.
+        let staged = self.stage_copied_world(&removed, replace_defs, spawn_defs)?;
         // Compare codec-canonical entity values, rather than raw replacement
         // JSON (1 and 1.0, or explicit/default fields, may decode identically).
-        // The original complete scene was already encoded during preparation;
-        // only replaced entities need another encode after private decoding.
+        // Only replaced entities need encoding before and after private staging.
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let staging_comparison = staging_bench::enter(staging_bench::Phase::ReplacementComparison);
         let mut presentation_changed = spawned.clone();
         for (id, before) in replaced_before {
-            let meta = &staged.entities[&id];
-            let mut components = BTreeMap::new();
-            for (name, binding) in &staged.registry.components {
-                if let Some(value) = (binding.encode)(&staged.ecs, meta.entity)? {
-                    components.insert(name.clone(), value);
-                }
-            }
-            let after = EntityDef {
-                label: meta.label.clone(),
-                parent: meta.parent.clone(),
-                components,
-            };
+            let after = staged.encode_entity(&id, false)?;
             if before != after {
                 presentation_changed.push(id);
             }

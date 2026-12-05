@@ -991,6 +991,27 @@ impl ComponentRegistry {
         conditional_reads: &[(&[&str], &[&str])],
         active_when_present: Option<&[&str]>,
     ) -> Result<(), String> {
+        self.declare_builtin_scene_validator_reads_with_blockers(
+            name,
+            unconditional_reads,
+            conditional_reads,
+            active_when_present,
+            &[],
+        )
+    }
+
+    /// Fine-grained payload-read, trigger, and blocker declaration for built-in
+    /// pure engine scene validators that must fall back to complete-scene
+    /// projection whenever any `blocked_present` component is present.
+    #[doc(hidden)]
+    pub fn declare_builtin_scene_validator_reads_with_blockers(
+        &mut self,
+        name: &str,
+        unconditional_reads: &[&str],
+        conditional_reads: &[(&[&str], &[&str])],
+        active_when_present: Option<&[&str]>,
+        blocked_present: &[&str],
+    ) -> Result<(), String> {
         let validator = self
             .scene_validators
             .get_mut(name)
@@ -1000,7 +1021,7 @@ impl ComponentRegistry {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            blocked_present: BTreeSet::new(),
+            blocked_present: blocked_present.iter().map(|s| (*s).to_owned()).collect(),
             conditional_reads: conditional_reads
                 .iter()
                 .map(|(triggers, reads)| {
@@ -1014,6 +1035,14 @@ impl ComponentRegistry {
                 .map(|triggers| triggers.iter().map(|s| (*s).to_owned()).collect()),
         });
         Ok(())
+    }
+
+    /// Whether every registered scene validator has declared a runtime read contract.
+    #[doc(hidden)]
+    pub fn all_scene_validators_declared(&self) -> bool {
+        self.scene_validators
+            .values()
+            .all(|v| v.runtime_reads.is_some())
     }
 
     /// Determine payloads that every paired callback promises not to inspect.

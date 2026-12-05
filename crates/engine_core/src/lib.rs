@@ -492,6 +492,7 @@ struct ResourceBinding {
     scope: ResourceScope,
     descriptor: Value,
     initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
+    clone: fn(&dyn Any) -> Box<dyn Any + Send + Sync>,
     decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     encode: fn(&dyn Any) -> Result<Value, String>,
     validate: ResourceValidator,
@@ -953,6 +954,13 @@ impl EngineBuilder {
                 scope,
                 descriptor,
                 initial: Arc::new(move || Box::new(initial.clone())),
+                clone: |v| {
+                    Box::new(
+                        v.downcast_ref::<T>()
+                            .expect("Resource type mismatch")
+                            .clone(),
+                    )
+                },
                 decode: |v| Ok(Box::new(T::deserialize(v).map_err(|e| e.to_string())?)),
                 encode: |v| {
                     serde_json::to_value(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
@@ -1567,6 +1575,183 @@ impl EngineWorld {
         );
         Ok(())
     }
+    /// Copy selected entities from `self.ecs` into `dst_ecs` / `dst_entities`
+    /// using an `ArchetypeId`-indexed table of `ComponentBinding::copy` hooks
+    /// (zero JSON encode/decode).
+    fn copy_entities_into(
+        &self,
+        dst_ecs: &mut EcsWorld,
+        dst_entities: &mut BTreeMap<String, EntityMeta>,
+        skip: impl Fn(&str) -> bool,
+    ) {
+        let mut copy_codecs = Vec::with_capacity(
+            self.registry
+                .components
+                .len()
+                .min(self.ecs.components().len()),
+        );
+        for binding in self.registry.components.values() {
+            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            copy_codecs.push((comp_id, binding.copy));
+        }
+        let archetype_count = self.ecs.archetypes().len();
+        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut arch_copiers: Vec<fn(&EcsWorld, Entity, &mut EcsWorld, Entity)> =
+            Vec::with_capacity(copy_codecs.len().saturating_mul(2));
+        for (id, meta) in &self.entities {
+            if skip(id) {
+                continue;
+            }
+            let src_entity = self.ecs.entity(meta.entity);
+            let archetype = src_entity.archetype();
+            let arch_idx = archetype.id().index();
+            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+                let s = arch_copiers.len();
+                for &(comp_id, copy_fn) in &copy_codecs {
+                    if archetype.contains(comp_id) {
+                        arch_copiers.push(copy_fn);
+                    }
+                }
+                (s, arch_copiers.len())
+            });
+            let dst_entity = dst_ecs
+                .spawn(typed_queries::RuntimeEntityId(Arc::from(id.as_str())))
+                .id();
+            for &copy_fn in &arch_copiers[start..end] {
+                copy_fn(&self.ecs, meta.entity, dst_ecs, dst_entity);
+            }
+            dst_entities.insert(
+                id.clone(),
+                EntityMeta {
+                    label: meta.label.clone(),
+                    parent: meta.parent.clone(),
+                    entity: dst_entity,
+                },
+            );
+        }
+    }
+    /// Clone this live world directly in Rust memory without JSON round-trip.
+    fn clone_live(&self) -> Self {
+        let mut ecs = EcsWorld::new();
+        let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
+        let mut entities = BTreeMap::new();
+        self.copy_entities_into(&mut ecs, &mut entities, |_| false);
+        let resources = self
+            .registry
+            .resources
+            .iter()
+            .map(|(name, binding)| (name.clone(), (binding.clone)(self.resources[name].as_ref())))
+            .collect();
+        let mut cloned = Self {
+            derived_identity: Arc::new(()),
+            hierarchy: hierarchy::new_hierarchy(),
+            typed_query_cache: typed_queries::QueryCache::default(),
+            ecs,
+            entities,
+            resources,
+            registry: self.registry.clone(),
+            scene_id: self.scene_id.clone(),
+            scene_label: self.scene_label.clone(),
+            tick: self.tick,
+            seed: self.seed,
+            events: self.events.clone(),
+            trace_events: None,
+            trace_events_dropped: 0,
+            presentation_epoch: self.presentation_epoch.wrapping_add(1),
+            presentation_reset_epoch: self.presentation_reset_epoch.wrapping_add(1),
+            presentation_entity_versions: BTreeMap::new(),
+            tick_dirty,
+            change_tracking_enabled: self.change_tracking_enabled,
+        };
+        cloned.rebuild_hierarchy();
+        cloned
+    }
+    /// Build a private staged world for `prepare_entity_batch` by copying
+    /// untouched entities directly from `self.ecs` and decoding only `replace`
+    /// and `spawn` entities. Skips unused resource initialization and hierarchy
+    /// rebuild because `commit_entity_batch` only consumes `ecs` and `entities`.
+    pub(crate) fn stage_copied_world(
+        &self,
+        removed: &BTreeSet<String>,
+        replace: BTreeMap<String, EntityDef>,
+        spawn: BTreeMap<String, EntityDef>,
+    ) -> Result<Self, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_setup = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::WorldSetup,
+        );
+        let mut ecs = EcsWorld::new();
+        let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
+        let mut entities = BTreeMap::new();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_setup);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_decode = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::EntityDecoding,
+        );
+        self.copy_entities_into(&mut ecs, &mut entities, |id| {
+            removed.contains(id) || replace.contains_key(id)
+        });
+        let mut staged = Self {
+            derived_identity: Arc::new(()),
+            hierarchy: hierarchy::new_hierarchy(),
+            typed_query_cache: typed_queries::QueryCache::default(),
+            ecs,
+            entities,
+            resources: BTreeMap::new(),
+            registry: self.registry.clone(),
+            scene_id: self.scene_id.clone(),
+            scene_label: self.scene_label.clone(),
+            tick: 0,
+            seed: self.seed,
+            events: Vec::new(),
+            trace_events: None,
+            trace_events_dropped: 0,
+            presentation_epoch: 0,
+            presentation_reset_epoch: 0,
+            presentation_entity_versions: BTreeMap::new(),
+            tick_dirty,
+            change_tracking_enabled: self.change_tracking_enabled,
+        };
+        for (id, definition) in replace {
+            staged.insert_entity(&id, definition)?;
+        }
+        for (id, definition) in spawn {
+            staged.insert_entity(&id, definition)?;
+        }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_decode);
+        Ok(staged)
+    }
+    pub(crate) fn encode_entity(&self, id: &str, check_wire: bool) -> Result<EntityDef, String> {
+        let meta = self.entities.get(id).ok_or("Unknown entity")?;
+        let entity = self.ecs.entity(meta.entity);
+        let archetype = entity.archetype();
+        let mut components = BTreeMap::new();
+        for (name, binding) in &self.registry.components {
+            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            if !archetype.contains(comp_id) {
+                continue;
+            }
+            let encoded = if check_wire {
+                (binding.encode_checked)(&self.ecs, meta.entity, name)?
+            } else {
+                (binding.encode)(&self.ecs, meta.entity)?
+            };
+            if let Some(value) = encoded {
+                components.insert(name.clone(), value);
+            }
+        }
+        Ok(EntityDef {
+            label: meta.label.clone(),
+            parent: meta.parent.clone(),
+            components,
+        })
+    }
     pub fn ids(&self) -> Vec<String> {
         self.entities.keys().cloned().collect()
     }
@@ -1985,6 +2170,26 @@ impl EngineWorld {
         &self,
         live_components: Option<&BTreeSet<String>>,
     ) -> Result<(Option<Scene>, engine_model::RuntimeValidationValues<'_>), String> {
+        self.scene_projection_inner::<MATERIALIZE>(live_components, |_| false)
+    }
+
+    pub(crate) fn project_untouched_entities(
+        &self,
+        removed: &BTreeSet<String>,
+        replaced: &BTreeMap<String, EntityDef>,
+        live_components: Option<&BTreeSet<String>>,
+    ) -> Result<(Scene, engine_model::RuntimeValidationValues<'_>), String> {
+        let (scene, live) = self.scene_projection_inner::<true>(live_components, |id| {
+            removed.contains(id) || replaced.contains_key(id)
+        })?;
+        Ok((scene.expect("Materialized untouched projection"), live))
+    }
+
+    fn scene_projection_inner<const MATERIALIZE: bool>(
+        &self,
+        live_components: Option<&BTreeSet<String>>,
+        skip: impl Fn(&str) -> bool,
+    ) -> Result<(Option<Scene>, engine_model::RuntimeValidationValues<'_>), String> {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let _staging_phase = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::SceneEncoding,
@@ -2029,6 +2234,9 @@ impl EngineWorld {
         let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
         let mut arch_codecs: Vec<usize> = Vec::with_capacity(codec_ids.len().saturating_mul(2));
         for (id, meta) in &self.entities {
+            if skip(id) {
+                continue;
+            }
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let arch_idx = archetype.id().index();
@@ -2339,10 +2547,23 @@ impl EngineWorld {
         self.validate_stages(None)
     }
 
+    pub(crate) fn validate_and_scene(&self) -> Result<Scene, String> {
+        self.validate_world_inner(None, true)
+            .map(|scene| scene.expect("Materialized validated scene"))
+    }
+
     fn validate_stages(
         &self,
-        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
+        profiler: Option<&mut profiling::TickProfiler<'_>>,
     ) -> Result<(), String> {
+        self.validate_world_inner(profiler, false).map(|_| ())
+    }
+
+    fn validate_world_inner(
+        &self,
+        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
+        need_scene: bool,
+    ) -> Result<Option<Scene>, String> {
         use profiling::observe_world_stage;
         observe_world_stage(&mut profiler, "invariants", || {
             self.validate_lifecycle()?;
@@ -2405,11 +2626,11 @@ impl EngineWorld {
                 )))
             }
         })?;
-        observe_world_stage(&mut profiler, "model", || {
+        let validated_scene = observe_world_stage(&mut profiler, "model", || {
             if let Some(direct_codecs) = direct_codecs_opt.as_deref()
                 && self.validate_direct_live(direct_codecs)?.is_some()
             {
-                return Ok(());
+                return Ok(None);
             }
             let (scene, live) = match projected {
                 Some(pair) => pair,
@@ -2427,8 +2648,9 @@ impl EngineWorld {
             } else {
                 scene.validate_runtime_projection(&self.registry.model, &live)
             };
+            let had_live = !live.is_empty();
             if errors.is_empty() {
-                Ok(())
+                Ok(need_scene.then_some((scene, had_live)))
             } else {
                 Err(serde_json::to_string(&errors).unwrap())
             }
@@ -2439,7 +2661,35 @@ impl EngineWorld {
                     .map_err(|e| format!("Resource {name}: {e}"))?;
             }
             Ok(())
-        })
+        })?;
+        if !need_scene {
+            return Ok(None);
+        }
+        match validated_scene {
+            Some((mut scene, had_live)) => {
+                if had_live {
+                    let live_codecs: Vec<_> = present_codecs
+                        .iter()
+                        .copied()
+                        .filter(|(_, name, _)| live_names.contains(*name))
+                        .collect();
+                    for (id, entity_def) in &mut scene.entities {
+                        let entity = self.entities[id].entity;
+                        for &(_, name, binding) in &live_codecs {
+                            if let Some(slot) = entity_def.components.get_mut(name)
+                                && slot.is_null()
+                                && let Some(value) =
+                                    (binding.encode_checked)(&self.ecs, entity, name)?
+                            {
+                                *slot = value;
+                            }
+                        }
+                    }
+                }
+                Ok(Some(scene))
+            }
+            None => Ok(Some(self.scene()?)),
+        }
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
         self.cached_world_matrix(id)
@@ -2484,7 +2734,7 @@ impl EngineWorld {
         // matrix for decomposition and geometry; never round or regroup
         // hierarchy multiplication to manufacture matching snapshots.
         let entity = self.ecs.entity(meta.entity);
-        let matrix = self.world_matrix(id)?;
+        let matrix = self.cached_world_matrix_for(id, meta.entity)?;
         let transform = Self::decompose_world_matrix(id, matrix)?;
         let shape = entity.get::<Shape>();
         let material = entity.get::<Material>();
@@ -2701,9 +2951,19 @@ impl Engine {
         replacements: BTreeMap<String, Value>,
         edit: impl FnOnce(&mut EngineWorld) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let mut candidate = self.restored_candidate(self.checkpoint()?)?;
+        if self.fault.is_some() {
+            return Err("Cannot checkpoint a faulted world".into());
+        }
+        self.world.validate()?;
+        for validate in &self.restore_validators {
+            validate(&self.world)?;
+        }
+        for system in &self.systems {
+            processing::validate_system(&self.world, &system.descriptor)?;
+        }
+        let mut candidate_world = self.world.clone_live();
         for (name, value) in replacements {
-            let binding = candidate
+            let binding = self
                 .registry
                 .resources
                 .get(&name)
@@ -2711,32 +2971,51 @@ impl Engine {
             validate_wire_numbers(&value)?;
             let resource = (binding.decode)(&value)?;
             (binding.validate)(resource.as_ref())?;
-            candidate.world.resources.insert(name.clone(), resource);
-            candidate.world.record_resource_change(&name);
+            candidate_world.resources.insert(name.clone(), resource);
+            candidate_world.record_resource_change(&name);
         }
-        edit(&mut candidate.world)?;
-        candidate.world.validate()?;
+        edit(&mut candidate_world)?;
+        candidate_world.validate()?;
         let context = TickContext {
-            tick: candidate.tick(),
+            tick: candidate_world.tick,
             dt: 0.,
             input: InputState::default(),
         };
-        for system in &candidate.reconcile {
-            system
-                .invoke(&mut candidate.world, &context)
-                .map_err(|e| format!("Reconcile {}: {e}", system.descriptor.name))?;
+        if !self.reconcile.is_empty() {
+            for system in &self.reconcile {
+                system
+                    .invoke(&mut candidate_world, &context)
+                    .map_err(|e| format!("Reconcile {}: {e}", system.descriptor.name))?;
+            }
+            candidate_world.validate()?;
         }
-        candidate.world.validate()?;
-        for validate in &candidate.restore_validators {
-            validate(&candidate.world)?;
+        for validate in &self.restore_validators {
+            validate(&candidate_world)?;
         }
-        candidate.presentation = candidate
+        let presentation = self
             .presentation
-            .rebuilt(&candidate.world, FullPresentationReason::Edit)?;
-        candidate.world.presentation_epoch = self.world.presentation_epoch;
-        candidate.world.presentation_reset_epoch = self.world.presentation_reset_epoch;
-        candidate.world.mark_presentation_discontinuity();
-        Ok(candidate)
+            .rebuilt(&candidate_world, FullPresentationReason::Edit)?;
+        candidate_world.presentation_epoch = self.world.presentation_epoch;
+        candidate_world.presentation_reset_epoch = self.world.presentation_reset_epoch;
+        candidate_world.mark_presentation_discontinuity();
+        let validation = self.validation.inherit(&candidate_world);
+        Ok(Self {
+            world: candidate_world,
+            registry: self.registry.clone(),
+            systems: self.systems.clone(),
+            reconcile: self.reconcile.clone(),
+            restore_validators: self.restore_validators.clone(),
+            restore_validator_names: self.restore_validator_names.clone(),
+            catalog: self.catalog.clone(),
+            fingerprint: self.fingerprint.clone(),
+            source_revision: self.source_revision.clone(),
+            source_id: self.source_id.clone(),
+            source_label: self.source_label.clone(),
+            presentation,
+            fault: None,
+            validation,
+            component_check: ComponentCheck::default(),
+        })
     }
 
     /// Atomically replace named registered resources without exposing mutable
@@ -3116,7 +3395,7 @@ impl Engine {
         if self.fault.is_some() {
             return Err("Cannot checkpoint a faulted world".into());
         }
-        self.world.validate()?;
+        let scene = self.world.validate_and_scene()?;
         for validate in &self.restore_validators {
             validate(&self.world)?;
         }
@@ -3127,7 +3406,7 @@ impl Engine {
             scene_revision: self.source_revision.clone(),
             tick: self.tick(),
             seed: self.seed(),
-            scene: self.world.scene()?,
+            scene,
             resources: self.world.resource_values()?,
             events: self.world.events.clone(),
             checksum: String::new(),
