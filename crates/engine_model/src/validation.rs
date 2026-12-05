@@ -7,7 +7,7 @@ use crate::{ComponentRegistry, Scene};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -59,11 +59,90 @@ impl<'world> RuntimeValidationValues<'world> {
         }
     }
 
-    pub(crate) fn get(&self, entity: &str, component: &str) -> Option<&dyn Any> {
-        self.values
-            .binary_search_by(|&(e, c, _)| (e, c).cmp(&(entity, component)))
-            .ok()
-            .map(|idx| self.values[idx].2)
+    pub(crate) fn get_hinted(
+        &self,
+        hint: &Cell<usize>,
+        entity: &str,
+        component: &str,
+    ) -> Option<&dyn Any> {
+        let len = self.values.len();
+        if len == 0 {
+            return None;
+        }
+        let mut idx = hint.get().min(len - 1);
+        let target = (entity, component);
+        // Fast path: same entity or sequential forward walk in sorted entity order.
+        if self.values[idx].0 != entity {
+            let limit = (idx + 8).min(len);
+            let mut probe = idx + 1;
+            while probe < limit && self.values[probe].0 < entity {
+                probe += 1;
+            }
+            if probe < limit && self.values[probe].0 == entity {
+                idx = probe;
+                hint.set(idx);
+            } else {
+                return match self
+                    .values
+                    .binary_search_by(|&(e, c, _)| (e, c).cmp(&target))
+                {
+                    Ok(found) => {
+                        hint.set(found);
+                        Some(self.values[found].2)
+                    }
+                    Err(pos) => {
+                        if pos < len {
+                            hint.set(pos);
+                        }
+                        None
+                    }
+                };
+            }
+        }
+        // `self.values[idx].0 == entity`: walk the small contiguous slice for this entity.
+        match self.values[idx].1.cmp(component) {
+            std::cmp::Ordering::Equal => {
+                hint.set(idx);
+                Some(self.values[idx].2)
+            }
+            std::cmp::Ordering::Less => {
+                let mut i = idx + 1;
+                while i < len && self.values[i].0 == entity {
+                    match self.values[i].1.cmp(component) {
+                        std::cmp::Ordering::Equal => {
+                            hint.set(i);
+                            return Some(self.values[i].2);
+                        }
+                        std::cmp::Ordering::Greater => {
+                            hint.set(i);
+                            return None;
+                        }
+                        std::cmp::Ordering::Less => i += 1,
+                    }
+                }
+                hint.set(i.min(len - 1));
+                None
+            }
+            std::cmp::Ordering::Greater => {
+                let mut i = idx;
+                while i > 0 && self.values[i - 1].0 == entity {
+                    i -= 1;
+                    match self.values[i].1.cmp(component) {
+                        std::cmp::Ordering::Equal => {
+                            hint.set(i);
+                            return Some(self.values[i].2);
+                        }
+                        std::cmp::Ordering::Less => {
+                            hint.set(i);
+                            return None;
+                        }
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
+                hint.set(i);
+                None
+            }
+        }
     }
 
     pub(crate) fn get_from(
@@ -100,6 +179,7 @@ pub struct ValidationContext<'scene> {
     component_names: Vec<&'scene str>,
     shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
     live: Option<&'scene RuntimeValidationValues<'scene>>,
+    live_hint: Cell<usize>,
 }
 
 impl<'scene> ValidationContext<'scene> {
@@ -150,6 +230,7 @@ impl<'scene> ValidationContext<'scene> {
             shared: RefCell::new(shared),
             component_names: Vec::new(),
             live,
+            live_hint: Cell::new(0),
         }
     }
 
@@ -170,7 +251,9 @@ impl<'scene> ValidationContext<'scene> {
     /// JSON scene validation or when the component was materialized in `scene()`.
     #[doc(hidden)]
     pub fn runtime_component<T: Any>(&self, entity: &str, component: &str) -> Option<&T> {
-        self.live?.get(entity, component)?.downcast_ref::<T>()
+        self.live?
+            .get_hinted(&self.live_hint, entity, component)?
+            .downcast_ref::<T>()
     }
 
     /// Decode the exact authored entity/component value as `T`. The type is part

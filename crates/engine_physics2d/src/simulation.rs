@@ -57,13 +57,31 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     crate::mass_properties::validate_world(world)?;
     crate::material::validate_world(world)?;
     crate::joints::validate_world(world)?;
+    let has_tiles = world.has_component_type::<TileCollider2d>();
+    let has_character = world.has_component_type::<CharacterController2d>();
+    let has_motor = world.has_component_type::<CharacterMotor2d>();
+    let has_platform = world.has_component_type::<CharacterPlatform2d>();
+    let has_top_down = world.has_component_type::<TopDownController2d>();
+    let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
     let body_count = world.iter::<RigidBody2d>().count();
-    let character_count = world.iter::<CharacterController2d>().count();
-    let top_down_count = world.iter::<TopDownController2d>().count();
-    let tile_cell_count: usize = world
-        .iter::<TileCollider2d>()
-        .map(|(_, tile)| tile.cells.len())
-        .sum();
+    let character_count = if has_character {
+        world.iter::<CharacterController2d>().count()
+    } else {
+        0
+    };
+    let top_down_count = if has_top_down {
+        world.iter::<TopDownController2d>().count()
+    } else {
+        0
+    };
+    let tile_cell_count: usize = if has_tiles {
+        world
+            .iter::<TileCollider2d>()
+            .map(|(_, tile)| tile.cells.len())
+            .sum()
+    } else {
+        0
+    };
     if body_count > crate::MAX_BODIES2D
         || character_count > crate::MAX_CHARACTERS2D
         || top_down_count > crate::MAX_TOP_DOWN_MOTORS2D
@@ -71,26 +89,50 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     {
         return Err("2D physics scene capacity exceeded".into());
     }
-    let has_orphan = world
-        .iter::<CharacterController2d>()
-        .map(|(id, _)| id)
-        .chain(world.iter::<TileCollider2d>().map(|(id, _)| id))
-        .chain(world.iter::<TopDownController2d>().map(|(id, _)| id))
-        .chain(world.iter::<TopDownMotor2d>().map(|(id, _)| id))
-        .chain(world.iter::<CharacterMotor2d>().map(|(id, _)| id))
-        .chain(world.iter::<CharacterPlatform2d>().map(|(id, _)| id))
-        .any(|id| world.get::<RigidBody2d>(id).is_none());
+    let has_orphan = (has_character
+        && world
+            .iter_views_with::<CharacterController2d>()
+            .any(|(v, _)| v.get::<RigidBody2d>().is_none()))
+        || (has_tiles
+            && world
+                .iter_views_with::<TileCollider2d>()
+                .any(|(v, _)| v.get::<RigidBody2d>().is_none()))
+        || (has_top_down
+            && world
+                .iter_views_with::<TopDownController2d>()
+                .any(|(v, _)| v.get::<RigidBody2d>().is_none()))
+        || (has_top_down_motor
+            && world
+                .iter_views_with::<TopDownMotor2d>()
+                .any(|(v, _)| v.get::<RigidBody2d>().is_none()))
+        || (has_motor
+            && world
+                .iter_views_with::<CharacterMotor2d>()
+                .any(|(v, _)| v.get::<RigidBody2d>().is_none()))
+        || (has_platform
+            && world
+                .iter_views_with::<CharacterPlatform2d>()
+                .any(|(v, _)| v.get::<RigidBody2d>().is_none()));
     if has_orphan {
         return Err("2D controller/motor/tile/platform requires a rigid body".into());
     }
     let prev_state = world.resource::<PhysicsState>();
     let mut actions: Vec<ReconcileAction> = Vec::new();
-    for (id, config) in world.iter::<RigidBody2d>() {
-        let local = world
-            .get::<Transform>(id)
+    let mut matched_links = 0usize;
+    for (view, config) in world.iter_views_with::<RigidBody2d>() {
+        let id = view.id();
+        let local = view
+            .get::<Transform>()
             .ok_or("2D body requires transform")?;
-        let parent = geometry::parent(world, id)?;
+        let parent = if view.parent().is_some() {
+            geometry::parent(world, id)?
+        } else {
+            None
+        };
         let previous = prev_state.and_then(|s| s.links.get(id));
+        if previous.is_some() {
+            matched_links += 1;
+        }
         // Keep exact cached dimensions/depth when exported local values are unchanged.
         // Repeated inverse/forward hierarchy transforms would otherwise drift.
         let transform = if let Some(link) =
@@ -100,8 +142,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         } else {
             Cow::Owned(geometry::world_transform(local, parent)?)
         };
-        let collider = world
-            .get::<Collider2d>(id)
+        let collider = view
+            .get::<Collider2d>()
             .ok_or("2D body requires collider")?;
         crate::types::validate_body(config)?;
         crate::types::validate_collider(collider)?;
@@ -116,12 +158,36 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         } else {
             geometry::validate_shape(collider, &transform)?;
         }
-        let tiles = world.get::<TileCollider2d>(id);
-        let character = world.get::<CharacterController2d>(id);
-        let motor = world.get::<CharacterMotor2d>(id);
-        let platform = world.get::<CharacterPlatform2d>(id);
-        let top_down = world.get::<TopDownController2d>(id);
-        let top_down_motor = world.get::<TopDownMotor2d>(id);
+        let tiles = if has_tiles {
+            view.get::<TileCollider2d>()
+        } else {
+            None
+        };
+        let character = if has_character {
+            view.get::<CharacterController2d>()
+        } else {
+            None
+        };
+        let motor = if has_motor {
+            view.get::<CharacterMotor2d>()
+        } else {
+            None
+        };
+        let platform = if has_platform {
+            view.get::<CharacterPlatform2d>()
+        } else {
+            None
+        };
+        let top_down = if has_top_down {
+            view.get::<TopDownController2d>()
+        } else {
+            None
+        };
+        let top_down_motor = if has_top_down_motor {
+            view.get::<TopDownMotor2d>()
+        } else {
+            None
+        };
         crate::top_down::validate_membership_flags(
             top_down.is_some(),
             top_down_motor.is_some(),
@@ -159,7 +225,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             }
             crate::platform::validate_motion(policy, config, collider, &transform)?;
         }
-        let generation = world.entity_generation(id).unwrap();
+        let generation = view.generation();
         let incarnation_changed = previous.is_some_and(|l| l.generation != generation);
         let rebuild = previous.is_none_or(|l| {
             l.generation != generation
@@ -247,16 +313,15 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             }
         }
     }
-    let removed: Vec<String> = prev_state
-        .map(|state| {
-            state
-                .links
-                .keys()
-                .filter(|id| world.get::<RigidBody2d>(id).is_none())
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let removed: Vec<String> = match prev_state {
+        Some(state) if matched_links < state.links.len() => state
+            .links
+            .keys()
+            .filter(|id| world.get::<RigidBody2d>(id).is_none())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
     let state = world
         .resource_mut::<PhysicsState>()
         .ok_or("2D physics plugin is not installed")?;
@@ -462,15 +527,34 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
     let mut motor_updates: Vec<(String, Option<CharacterMotor2d>)> = Vec::new();
     let mut top_down_motor_updates: Vec<(String, Option<TopDownMotor2d>)> = Vec::new();
     {
+        let has_motor = world.has_component_type::<CharacterMotor2d>();
+        let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
         let state = world.resource::<PhysicsState>().unwrap();
-        for (id, link) in &state.links {
-            let motor = world.get::<CharacterMotor2d>(id);
-            if link.motor.as_ref() != motor {
-                motor_updates.push((id.clone(), motor.cloned()));
-            }
-            let top_down_motor = world.get::<TopDownMotor2d>(id);
-            if link.top_down_motor.as_ref() != top_down_motor {
-                top_down_motor_updates.push((id.clone(), top_down_motor.cloned()));
+        if has_motor
+            || has_top_down_motor
+            || state
+                .links
+                .values()
+                .any(|l| l.motor.is_some() || l.top_down_motor.is_some())
+        {
+            for (id, link) in &state.links {
+                let view = world.entity_view(id);
+                let motor = if has_motor {
+                    view.and_then(|v| v.get::<CharacterMotor2d>())
+                } else {
+                    None
+                };
+                if link.motor.as_ref() != motor {
+                    motor_updates.push((id.clone(), motor.cloned()));
+                }
+                let top_down_motor = if has_top_down_motor {
+                    view.and_then(|v| v.get::<TopDownMotor2d>())
+                } else {
+                    None
+                };
+                if link.top_down_motor.as_ref() != top_down_motor {
+                    top_down_motor_updates.push((id.clone(), top_down_motor.cloned()));
+                }
             }
         }
     }

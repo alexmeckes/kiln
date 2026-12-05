@@ -47,18 +47,25 @@ pub(super) fn geometry_ref<'a>(
     agent: &NavigationAgent2d,
 ) -> Result<([f32; 2], NavigationProfile2d, &'a TopDownController2d), String> {
     validation::agent(agent)?;
-    let controller = world
-        .get::<TopDownController2d>(id)
+    let view = world
+        .entity_view(id)
         .ok_or("Navigation2D requires TopDownController2d")?;
-    if world.get::<TopDownMotor2d>(id).is_none() || agent.speed > controller.max_speed {
+    let controller = view
+        .get::<TopDownController2d>()
+        .ok_or("Navigation2D requires TopDownController2d")?;
+    if view.get::<TopDownMotor2d>().is_none() || agent.speed > controller.max_speed {
         return Err(
             "Navigation2D requires a top-down motor and speed <= controller max_speed".into(),
         );
     }
-    let local = world
-        .get::<Transform>(id)
+    let local = view
+        .get::<Transform>()
         .ok_or("Navigation2D transform missing")?;
-    let parent = crate::geometry::parent(world, id)?;
+    let parent = if view.parent().is_some() {
+        crate::geometry::parent(world, id)?
+    } else {
+        None
+    };
     let physics = world.resource::<PhysicsState>();
     let cached = physics
         .and_then(|state| state.links.get(id))
@@ -74,11 +81,9 @@ pub(super) fn geometry_ref<'a>(
         .unwrap_or([transform.translation[0], transform.translation[1]]);
     crate::top_down::validate_geometry(
         controller,
-        world
-            .get::<crate::RigidBody2d>(id)
+        view.get::<crate::RigidBody2d>()
             .ok_or("Navigation2D body missing")?,
-        world
-            .get::<crate::Collider2d>(id)
+        view.get::<crate::Collider2d>()
             .ok_or("Navigation2D collider missing")?,
         transform.as_ref(),
     )?;
