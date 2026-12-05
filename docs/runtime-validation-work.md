@@ -115,3 +115,34 @@ receipts. Raw reports and complete states are retained under
 archived as `.gz`; decompress them and restore executable permissions before a
 rerun. Six completed debug test binaries and only the superseded trial’s generated
 Wasm bindings were removed; shared dependencies, the CLI and final proof remain.
+
+## Workshop UI layout projection
+
+A full-validation profile of the 61-entity Workshop scene attributed 58–59% of
+tick time to world validation and 18–19% to restore validation across idle and
+completion scenarios. The largest restore callback included the empty tween
+projection check. Its most expensive measured component to encode was
+`engine.ui_layout@1`, present on 21 entities.
+
+UI layout now uses the existing live-validation adapter for derived-serde
+layouts whose floating-point fields all fit within ±32,768. This conservative
+bound covers the common CSS-pixel layout. Larger valid fill weights use the
+ordinary codec. Full scene exports and checkpoints still encode the layout.
+During world validation, callbacks that read layout values still receive their
+payloads. An opaque callback or an active blocker still requires complete
+projection. The registry queries live membership only for eligible payloads
+and blockers that could affect the result.
+
+At tick 16, four warmup operations preceded each set of 25 native dev timing
+samples. Allocation counters ran separately on the same frozen state. A save
+at tick 16 had to reproduce the complete tick-46 checkpoint.
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | ---: | ---: |
+| Component projection check, full or focused | 2,778 → 2,067 | 328,924 → 250,987 |
+| World validation, full features | 5,286 → 5,279 | 698,898 → 697,266 |
+| World validation, focused features | 5,055 → 5,055 | 681,938 → 681,938 |
+
+The component projection row measures the check in isolation. The same work
+also contributes to the empty tween restore callback. The table measures
+allocator traffic on the existing Workshop fixture.

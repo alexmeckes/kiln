@@ -1,7 +1,7 @@
 //! Assemble domain registrations and cross-component validation, without ticking.
 use crate::*;
 use engine_core::{EngineBuilder, Plugin};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use serde_json::json;
 
 impl Plugin for FeaturesTypesPlugin {
@@ -63,7 +63,7 @@ impl Plugin for FeaturesTypesPlugin {
             .register_scene_validator("engine.grid.scene@1", grid::validate_scene)?;
         builder
             .model_registry_mut()
-            .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
+            .register_context_scene_validator("engine.features.dependencies@1", validate_scene)?;
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
         runtime_tweens::register(builder)?;
@@ -102,12 +102,12 @@ impl Plugin for FeaturesTypesPlugin {
         Ok(())
     }
 }
-fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let (mut ui_count, mut audio_count, mut maps) = (0, 0, 0);
-    for (id, entity) in &scene.entities {
+    for (id, entity) in &context.scene().entities {
         let path = format!("/entities/{id}/components");
-        super::animation_bundle::validate_targets(entity, &path, &mut errors);
+        super::animation_bundle::validate_targets(context, id, entity, &path, &mut errors);
         super::prefab_bundle::validate_anchor(id, entity, &path, &mut errors);
         if entity.components.contains_key(UI) {
             ui_count += 1;

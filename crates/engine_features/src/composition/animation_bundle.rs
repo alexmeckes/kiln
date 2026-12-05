@@ -5,7 +5,7 @@ use crate::{
     AnimationTypesPlugin, animation, validate_animation, validate_animation_state,
 };
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
-use engine_model::{Diagnostic, EntityDef};
+use engine_model::{Diagnostic, EntityDef, ValidationContext};
 use serde_json::json;
 
 pub(super) struct AnimationSelection;
@@ -21,13 +21,15 @@ impl Plugin for AnimationTypesPlugin {
         let before = builder
             .model_registry()
             .capture_scene_validator_registrations();
-        builder.model_registry_mut().register_scene_validator(
-            "engine.animation.targets@1",
-            |scene| {
+        builder
+            .model_registry_mut()
+            .register_context_scene_validator("engine.animation.targets@1", |context| {
                 let mut diagnostics = Vec::new();
-                for (id, entity) in &scene.entities {
+                for (id, entity) in &context.scene().entities {
                     if entity.components.contains_key(ANIMATION) {
                         validate_targets(
+                            context,
+                            id,
                             entity,
                             &format!("/entities/{id}/components"),
                             &mut diagnostics,
@@ -35,8 +37,7 @@ impl Plugin for AnimationTypesPlugin {
                     }
                 }
                 diagnostics
-            },
-        )?;
+            })?;
         // Only clip payloads are decoded. Target keys are inspected for presence.
         builder
             .model_registry_mut()
@@ -87,6 +88,9 @@ pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
         descriptor(ANIMATION),
         validate_animation,
     )?;
+    builder
+        .model_registry_mut()
+        .cache_component_decode::<AnimationClip>(ANIMATION)?;
     builder.register_component::<AnimationState>(
         ANIMATION_STATE,
         descriptor(ANIMATION_STATE),
@@ -108,11 +112,19 @@ pub(super) fn install_system(builder: &mut EngineBuilder, physics: bool) -> Resu
     Ok(())
 }
 
-pub(super) fn validate_targets(entity: &EntityDef, path: &str, errors: &mut Vec<Diagnostic>) {
-    if let Some(value) = entity.components.get(ANIMATION)
-        && let Ok(clip) = serde_json::from_value::<AnimationClip>(value.clone())
+pub(super) fn validate_targets(
+    context: &ValidationContext<'_>,
+    id: &str,
+    entity: &EntityDef,
+    path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    // Keep malformed clip diagnostics with component validation. A decoded clip
+    // still participates in target checks if its own semantic validation failed.
+    if entity.components.contains_key(ANIMATION)
+        && let Ok(Some(clip)) = context.decode::<AnimationClip>(id, ANIMATION)
     {
-        for track in clip.tracks {
+        for track in &clip.tracks {
             let valid = match track.property {
                 AnimationProperty::Translation
                 | AnimationProperty::Rotation

@@ -1028,38 +1028,53 @@ impl ComponentRegistry {
     /// before any serializers or semantic callbacks execute.
     #[doc(hidden)]
     pub fn runtime_validation_components(&self, present: &BTreeSet<&str>) -> BTreeSet<String> {
-        let mut candidates: BTreeSet<_> = self
-            .components
-            .iter()
-            .filter(|(name, spec)| {
-                present.contains(name.as_str())
-                    && spec.runtime_live
-                    && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if candidates.is_empty() {
-            return candidates;
-        }
-        for validator in self.scene_validators.values() {
-            let Some(reads) = &validator.runtime_reads else {
-                return BTreeSet::new();
-            };
-            if reads
-                .blocked_present
-                .iter()
-                .any(|name| present.contains(name.as_str()))
+        self.runtime_validation_components_matching(|name| present.contains(name))
+    }
+
+    /// Ask about live membership only for payloads and blockers that can affect
+    /// this projection. A callback's read contract applies even when it is idle.
+    #[doc(hidden)]
+    pub fn runtime_validation_components_matching(
+        &self,
+        mut present: impl FnMut(&str) -> bool,
+    ) -> BTreeSet<String> {
+        let mut candidates = BTreeSet::new();
+        for (name, spec) in &self.components {
+            if !spec.runtime_live
+                || spec
+                    .asset_references
+                    .as_ref()
+                    .is_some_and(|refs| !refs.is_empty())
             {
-                return BTreeSet::new();
+                continue;
             }
-            candidates.retain(|name| !reads.components.contains(name));
-            for (triggers, read_list) in &reads.conditional_reads {
-                if triggers.iter().any(|t| present.contains(t.as_str())) {
-                    candidates.retain(|name| !read_list.iter().any(|r| r == name));
+            let can_withhold = self.scene_validators.values().all(|v| {
+                v.runtime_reads
+                    .as_ref()
+                    .is_some_and(|reads| !reads.components.contains(name))
+            });
+            if can_withhold && present(name) {
+                candidates.insert(name.clone());
+            }
+        }
+        if !candidates.is_empty() {
+            for validator in self.scene_validators.values() {
+                let Some(reads) = &validator.runtime_reads else {
+                    candidates.clear();
+                    break;
+                };
+                if reads.blocked_present.iter().any(|name| present(name)) {
+                    candidates.clear();
+                    break;
                 }
-            }
-            if candidates.is_empty() {
-                break;
+                for (triggers, read_list) in &reads.conditional_reads {
+                    if triggers.iter().any(|t| present(t)) {
+                        candidates.retain(|name| !read_list.iter().any(|r| r == name));
+                    }
+                }
+                if candidates.is_empty() {
+                    break;
+                }
             }
         }
         candidates
@@ -1798,6 +1813,66 @@ mod tests {
                 .unwrap_err()
                 .iter()
                 .any(|error| error.code == "unknown_component")
+        );
+    }
+
+    #[test]
+    fn runtime_projection_queries_only_eligible_payloads_and_live_blockers() {
+        const ALLOWED: &str = "test.allowed@1";
+        const READ: &str = "test.read@1";
+        const BLOCKER: &str = "test.blocker@1";
+        const OTHER: &str = "test.other@1";
+        let mut registry = ComponentRegistry::new();
+        for name in [ALLOWED, READ, BLOCKER, OTHER] {
+            registry
+                .register::<u64>(name, json!({}), |_| Ok(()))
+                .unwrap();
+        }
+        for name in [ALLOWED, READ] {
+            registry
+                .enable_runtime_component_validation::<u64>(name)
+                .unwrap();
+        }
+        let before = registry.capture_scene_validator_registrations();
+        registry
+            .register_scene_validator("test.reads", |_| Vec::new())
+            .unwrap();
+        registry
+            .declare_runtime_scene_reads_since(
+                &before,
+                &[READ.to_owned()].into(),
+                &[BLOCKER.to_owned()].into(),
+            )
+            .unwrap();
+        for mask in 0..16 {
+            let present: BTreeSet<_> = [ALLOWED, READ, BLOCKER, OTHER]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(bit, name)| ((mask & (1 << bit)) != 0).then_some(name))
+                .collect();
+            let actual = registry.runtime_validation_components_matching(|name| {
+                assert!(
+                    name == ALLOWED || name == BLOCKER,
+                    "Unnecessary membership query: {name}"
+                );
+                present.contains(name)
+            });
+            let expected = if present.contains(ALLOWED) && !present.contains(BLOCKER) {
+                BTreeSet::from([ALLOWED.to_owned()])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(actual, expected);
+        }
+        registry
+            .register_scene_validator("test.opaque", |_| Vec::new())
+            .unwrap();
+        assert!(
+            registry
+                .runtime_validation_components_matching(|_| panic!(
+                    "An opaque callback requires all payloads"
+                ))
+                .is_empty()
         );
     }
 

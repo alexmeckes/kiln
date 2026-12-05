@@ -2783,3 +2783,29 @@ Real-browser ship exports built with `wasm-bindgen 0.2.129` passed
 `scripts/check-ship-shell.mjs` and `scripts/check-ship-persistence.mjs` in Chromium 153
 (WebGL2) with zero browser or network errors, plus a live `WasmFramePacer` Active (60 Hz)
 → Idle (30 Hz) → pointer-wake (60 Hz) check.
+
+## Authored animation validation allocations
+
+The component validator decodes each authored animation clip once per scene
+validation. The target-component check borrows that decoded clip through
+`ValidationContext`. A malformed clip produces its component diagnostic. A
+decodable clip with a semantic error still receives target checks in their
+original order.
+
+Run `cargo run --locked -j2 -p engine_features --example animation_validation_allocations -- --check`
+in the shared SDK target. The example counts allocation calls and requested
+bytes inside `Scene::validate_with_registry`. It tests sparse and dense clips,
+invalid inputs, a scene without a clip, and the two animated entities from
+Workshop. The growth check allows one value vector per added key plus a small
+fixed allowance for container growth.
+
+| Authoring workload | Allocation calls before → after | Requested bytes before → after |
+| --- | ---: | ---: |
+| Workshop gate and beacon, focused animation | 130 → 59 | 12,553 → 3,062 |
+| Workshop gate and beacon, full features | 141 → 70 | 14,153 → 4,662 |
+| 2,048-key translation track, focused animation | 12,314 → 2,065 | 1,757,549 → 91,770 |
+| 2,048-key translation track, full features | 12,323 → 2,074 | 1,759,017 → 93,238 |
+
+These native dev measurements cover authoring validation. All 20 cases kept
+identical diagnostics, including their order. Both unanimated controls kept
+their original allocation counts and bytes.

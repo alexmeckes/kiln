@@ -223,6 +223,42 @@ pub struct UiLayoutReport {
 fn bounded(value: f32, min: f32, max: f32) -> bool {
     value.is_finite() && (min..=max).contains(&value)
 }
+// Derived serde preserves every nonnumeric field. Only layouts whose floats
+// are within the CSS-pixel bound take the live path. All other values use
+// ordinary serialization and wire checks before their semantic validation.
+fn layout_wire_eligible(layout: &UiLayout) -> bool {
+    let UiLayout {
+        parent: _,
+        order: _,
+        direction: _,
+        width,
+        height,
+        min_size,
+        max_size,
+        padding,
+        gap,
+        align: _,
+        justify: _,
+        overflow: _,
+        wrap: _,
+        columns,
+    } = layout;
+    let bounded = |value: &f32| value.abs() <= MAX_SIZE;
+    let bounded_length = |length: &UiLength| {
+        let UiLength { kind: _, value } = length;
+        bounded(value)
+    };
+    width.as_ref().is_none_or(bounded_length)
+        && height.as_ref().is_none_or(bounded_length)
+        && bounded(gap)
+        && min_size
+            .iter()
+            .chain(max_size)
+            .chain(padding)
+            .chain(columns)
+            .all(bounded)
+}
+
 pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
     for length in [layout.width, layout.height].into_iter().flatten() {
         let (min, max) = match length.kind {
@@ -1939,6 +1975,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "overflow":{"type":"string","enum":["visible","clip","scroll"],"default":"visible"}
         }
     }),validate_ui_layout)?;
+    builder.enable_runtime_component_validation::<UiLayout>(UI_LAYOUT, layout_wire_eligible)?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.ui_layout.scene@1", |scene| {
@@ -2102,5 +2139,98 @@ mod intrinsic_tests {
                 .iter()
                 .all(|i| font_of(*i).hash.get().is_none())
         );
+    }
+}
+
+#[cfg(test)]
+mod wire_eligibility_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_layout_keeps_wire_values_and_semantic_errors() {
+        let layout = UiLayout {
+            parent: Some("82000000-0000-4000-8000-000000000120".into()),
+            order: i32::MIN,
+            width: Some(UiLength {
+                kind: UiLengthKind::Px,
+                value: 14.25,
+            }),
+            height: Some(UiLength {
+                kind: UiLengthKind::Auto,
+                value: -0.0,
+            }),
+            min_size: [-0.0, f32::from_bits(1)],
+            columns: vec![2.5, 1.0],
+            ..Default::default()
+        };
+        assert!(layout_wire_eligible(&layout));
+        let decoded: UiLayout =
+            serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(decoded, layout);
+        assert_eq!(decoded.min_size[0].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(decoded.height.unwrap().value.to_bits(), (-0.0f32).to_bits());
+        let invalid = UiLayout {
+            gap: -1.0,
+            ..layout
+        };
+        assert!(layout_wire_eligible(&invalid));
+        assert!(validate_ui_layout(&invalid).is_err());
+    }
+
+    #[test]
+    fn outlying_and_nonfinite_values_fall_back_for_every_numeric_field() {
+        for value in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            MAX_SIZE * 2.0,
+        ] {
+            let length = Some(UiLength {
+                kind: UiLengthKind::Fill,
+                value,
+            });
+            for layout in [
+                UiLayout {
+                    width: length,
+                    ..Default::default()
+                },
+                UiLayout {
+                    height: length,
+                    ..Default::default()
+                },
+                UiLayout {
+                    min_size: [0.0, value],
+                    ..Default::default()
+                },
+                UiLayout {
+                    max_size: [value, MAX_SIZE],
+                    ..Default::default()
+                },
+                UiLayout {
+                    padding: [0.0, 0.0, value, 0.0],
+                    ..Default::default()
+                },
+                UiLayout {
+                    gap: value,
+                    ..Default::default()
+                },
+                UiLayout {
+                    columns: vec![1.0, value],
+                    ..Default::default()
+                },
+            ] {
+                assert!(!layout_wire_eligible(&layout));
+            }
+        }
+        let large_fill = UiLayout {
+            width: Some(UiLength {
+                kind: UiLengthKind::Fill,
+                value: MAX_SIZE * 2.0,
+            }),
+            ..Default::default()
+        };
+        assert!(validate_ui_layout(&large_fill).is_ok());
+        assert!(!layout_wire_eligible(&large_fill));
     }
 }
