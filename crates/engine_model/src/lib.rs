@@ -517,6 +517,13 @@ fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Parse an authored identity only in its lowercase, hyphenated wire spelling.
+pub fn parse_canonical_uuid(text: &str) -> Option<uuid::Uuid> {
+    let uuid = uuid::Uuid::parse_str(text).ok()?;
+    let mut canonical = [0; 36];
+    (uuid.hyphenated().encode_lower(&mut canonical) == text).then_some(uuid)
+}
+
 #[doc(hidden)]
 pub fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
     if !is_canonical_uuid(id) {

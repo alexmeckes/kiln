@@ -227,3 +227,9 @@ guard blindly. The complete observed graph is validated before hierarchy travers
 
 See the [combined intrinsic UI acceptance record](ui-intrinsic-acceptance.json)
 for public capture/instantiate retries and native/Wasm/browser layout checks.
+
+## Checking prefab identity costs
+
+Run `cargo run --locked -p engine_features --example prefab_identity_allocations`
+to count native allocations for validating Workshop prefab links and deriving
+their entity IDs. The check compares every derived ID with its authored mapping.
