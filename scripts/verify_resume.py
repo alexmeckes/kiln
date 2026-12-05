@@ -17,7 +17,9 @@ LEASE = 'verification-cache-lease.json'
 
 
 class ResumeError(ValueError):
-    pass
+    def __init__(self, message, *, tool_changes=None):
+        super().__init__(message)
+        self.tool_changes = tool_changes
 
 
 def digest(path):
@@ -149,6 +151,30 @@ def tool_guard(args, sdk):
         json.dumps(relevant, sort_keys=True).encode()).hexdigest()}
 
 
+def check_tool_guard(original, current):
+    if original == current:
+        return
+    if (not isinstance(original, dict) or original.keys() != current.keys()
+            or not isinstance(original['files'], dict) or not isinstance(original['environment'], str)):
+        raise ResumeError('Malformed verification tools receipt')
+    before, after = original['files'], current['files']
+    changed = sorted(path for path, digest in after.items() if before.get(path) != digest)
+    removed = len(before.keys() - after.keys())
+    count = len(changed) + removed
+    environment_changed = original['environment'] != current['environment']
+    causes = []
+    if count:
+        causes.append('1 guarded tool file' if count == 1 else f'{count} guarded tool files')
+    if environment_changed:
+        causes.append('process environment')
+    # Display names only from the current tool inventory. Old receipts may be malformed.
+    # The environment is deliberately a single fingerprint; never print its names or values.
+    raise ResumeError('Verification tools changed: ' + ' and '.join(causes),
+                      tool_changes={'changed_file_count': count, 'removed_file_count': removed,
+                                    'current_files': [Path(path).name[:128] for path in changed[:8]],
+                                    'environment_changed': environment_changed})
+
+
 def build_guard(build, project):
     paths = [Path(build[k]) for k in ('native', 'web')]
     for path in paths:
@@ -196,7 +222,9 @@ class Receipts:
                         raise ResumeError('Previous verifier child may still be running; stop it before resuming')
             self.previous = read_json(self.old_output / '.verify-session.json')
             for key in ('version', 'project', 'options', 'browser_check', 'owned_fixture', 'cache_retention_hours', 'tools', 'sources'):
-                if self.previous.get(key) != self.state[key]:
+                if key == 'tools':
+                    check_tool_guard(self.previous.get(key), self.state[key])
+                elif self.previous.get(key) != self.state[key]:
                     raise ResumeError(f'Resume input changed: {key}; start a fresh verification')
             created = self.previous.get('created')
             if (not isinstance(created, (int, float)) or not math.isfinite(created)
@@ -213,8 +241,7 @@ class Receipts:
         self.save()
 
     def recheck_tools(self):
-        if tool_guard(self.args, self.sdk) != self.state['tools']:
-            raise ResumeError('Verification tools changed during the run')
+        check_tool_guard(self.state['tools'], tool_guard(self.args, self.sdk))
 
     def save(self):
         atomic_json(self.path, self.state)
