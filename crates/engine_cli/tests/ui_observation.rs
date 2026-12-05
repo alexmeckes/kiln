@@ -33,6 +33,8 @@ fn query() -> UiQueryRequest {
         viewport: [320., 240.],
         scroll: BTreeMap::new(),
         input: None,
+        entity_ids: Vec::new(),
+        diagnostics_only: false,
     }
 }
 

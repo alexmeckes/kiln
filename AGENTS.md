@@ -84,11 +84,12 @@ check owns and removes its temporary DerivedData; never erase a user's Simulator
 
 ## Author through public operations
 
-Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR --compact-schemas` to keep the full `engine_discover` schema while shrinking other tool schemas on `tools/list`.
+Bootstrap zero-build with `engine --compact project --project ROOT --summary` (MCP `engine_project {"summary":true}`, HTTP `GET /api/project?summary=true`) or inspect slices via `engine test-suite` (MCP `engine_test_suite`, HTTP `GET /api/test-suite`), `engine schema`, and `engine inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR --compact-schemas` to keep the full `engine_discover` schema while shrinking other tool schemas on `tools/list`.
 
 Prefer `engine discover --project ROOT --request-json '{...}'` for a compact
 catalog search, single `get`, or batched `get_many` (1–16 items) over exact
-registered contracts; pass `"include_metadata":false` to omit static `limits`
+registered contracts (including `kind:"operation"` for `feedback`, `feedback-batch`,
+and `prefab.<op>`); pass `"include_metadata":false` to omit static `limits`
 prose, and use `suggestions` on `discovery_not_found`. [Focused discovery](docs/discovery.md)
 requires a current build without compiling or running game startup. Preserve its
 catalog identity across pages/detail requests; it does not replace scene guards.
@@ -99,14 +100,16 @@ advisory. Keep full-schema providers shared rather than copying contracts.
 queries. Use `engine query` / `engine_query` (optionally with `"include_metadata":false`,
 and `suggestions` on unregistered component filters) to obtain an original project
 observation; queries require a current selected application and never build or
-run startup. For targeted diagnostics, use `engine doctor --project ROOT --scene PATH --compact`.
+run startup. For targeted diagnostics, use `engine doctor --project ROOT --scene PATH --compact`;
+for scoped UI checks, pass `entity_ids` (<=256) or `diagnostics_only:true` on
+`ui-layout` / `ui_layout_batch`.
 Preserve that `query_observation` through asset preparation or project
 transactions, and include the complete `guards` read set, even for nonmatching
 documents. Use `apply_content` for read sets containing prefabs or recipes; prefab
 sources are read guards only. New authored documents invalidate the observation.
 Never refresh query-derived guards without reconsidering the edit.
 
-For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json`, or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices.
+For persistent project edits, preflight with `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate guards, operations, schemas and assets with zero disk writes, then publish with `engine apply` (without `--dry-run`) or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices. For native feedback checks, read `result.failure_summary` on failures and pass `"compact_passing":true` on `feedback-batch`.
 
 For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
 

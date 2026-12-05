@@ -40,6 +40,9 @@ pub struct ApplyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation_catalog: Option<String>,
     pub operations: Vec<AuthoringOperation>,
+    /// Validate guards, operations, component schemas and assets without mutating the scene or journal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -798,7 +801,8 @@ pub fn apply_request_schema() -> Value {
         "protocol_version":{"const":"1.0"},"request_id":{"type":"string","minLength":1,"maxLength":256},"method":{"const":"project.apply"},"params":{
             "type":"object","additionalProperties":false,"required":["documents","operations"],"properties":{
                 "documents":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
-                "validation_catalog":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":MAX_OPERATIONS,"items":{"oneOf":operations}}
+                "validation_catalog":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":MAX_OPERATIONS,"items":{"oneOf":operations}},
+                "dry_run":{"type":"boolean","default":false,"description":"Validate guards, operations, schemas and assets without writing the scene or transaction journal"}
             }
         }
     }})
@@ -967,6 +971,9 @@ impl SceneStore {
         context_digest: &str,
     ) -> Result<Option<Value>, CliError> {
         check_request_id(&request.request_id)?;
+        if request.params.dry_run {
+            return Ok(None);
+        }
         let mut store = Self::open_internal(scene_path, false, true)?;
         let request_digest = contextual_request_digest(request, context_digest);
         let pending = store.history.join("pending.json");
@@ -1088,13 +1095,19 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let request_digest = match context_digest {
-            Some(context) => contextual_request_digest(&request, context),
-            None => digest(&serde_json::to_vec(&request).expect("request is JSON")),
+        let dry_run = request.params.dry_run;
+        let request_digest = if dry_run {
+            String::new()
+        } else {
+            let digest_value = match context_digest {
+                Some(context) => contextual_request_digest(&request, context),
+                None => digest(&serde_json::to_vec(&request).expect("request is JSON")),
+            };
+            if let Some(receipt) = self.deduplicate(&request.request_id, &digest_value)? {
+                return Ok(json!(receipt));
+            }
+            digest_value
         };
-        if let Some(receipt) = self.deduplicate(&request.request_id, &request_digest)? {
-            return Ok(json!(receipt));
-        }
         let loaded = self.read_scene()?;
         if request.params.documents.len() != 1
             || !request.params.documents.contains_key(&loaded.document_id)
@@ -1158,11 +1171,24 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let after = load_scene(bytes)?;
+        let after = load_scene_model(&bytes)?;
         validate(&after.model)?;
+        if dry_run {
+            return Ok(json!({
+                "dry_run": true,
+                "valid": true,
+                "document_id": loaded.document_id,
+                "before_revision": loaded.document_revision,
+                "after_revision": after.document_revision,
+                "scene_revision": after.model.revision(),
+                "validation_catalog": catalog,
+                "operation_count": request.params.operations.len(),
+            }));
+        }
         self.commit(
             loaded,
             after,
+            bytes,
             request.request_id,
             request_digest,
             "apply",
@@ -1213,10 +1239,11 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let restored = load_scene(before)?;
+        let restored = load_scene_model(&before)?;
         self.commit(
             current,
             restored,
+            before,
             request_id,
             request_digest,
             "undo",
@@ -1224,10 +1251,12 @@ impl SceneStore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit(
         &mut self,
         before: LoadedScene,
-        after: LoadedScene,
+        after: LoadedSceneModel,
+        after_bytes: Vec<u8>,
         request_id: String,
         request_digest: String,
         kind: &str,
@@ -1244,7 +1273,7 @@ impl SceneStore {
             .map_err(|error| CliError::io(&folder, error))?;
         // Persist snapshot bytes before the pending decision can refer to them.
         atomic_write(&folder.join("before.json"), &before.bytes)?;
-        atomic_write(&folder.join("after.json"), &after.bytes)?;
+        atomic_write(&folder.join("after.json"), &after_bytes)?;
         sync_directory(folder.parent().expect("transaction parent"))?;
         let receipt = Receipt {
             protocol_version: "1.0".into(),

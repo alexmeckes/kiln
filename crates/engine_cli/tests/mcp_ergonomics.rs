@@ -760,3 +760,339 @@ fn discover_exposes_feedback_and_prefab_schemas_and_compact_mcp_shrinks_export()
         "feedback-batch"
     );
 }
+
+#[test]
+fn apply_dry_run_validates_without_mutating_scene_or_consuming_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+    let scene_path = dir.path().join("scenes/main.scene.json");
+    let before_bytes = fs::read(&scene_path).unwrap();
+
+    let project = Project::open(dir.path()).unwrap();
+    let inspected = project.inspect("scenes/main.scene.json").unwrap();
+    let doc_id = inspected["document_id"].as_str().unwrap().to_string();
+    let doc_rev = inspected["document_revision"].as_str().unwrap().to_string();
+    let catalog = inspected["validation_catalog"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let req_id = "w5-dry-run-req-001";
+    let base_request = json!({
+        "protocol_version": "1.0",
+        "request_id": req_id,
+        "method": "project.apply",
+        "params": {
+            "documents": { doc_id.clone(): doc_rev.clone() },
+            "validation_catalog": catalog.clone(),
+            "operations": [{
+                "op": "entity.rename",
+                "document_id": doc_id.clone(),
+                "entity_id": E1,
+                "expected": "player",
+                "value": "player_renamed"
+            }]
+        }
+    });
+
+    // 1) CLI --dry-run validates without mutating disk or consuming request_id.
+    let bin = env!("CARGO_BIN_EXE_engine");
+    let cli_out = Command::new(bin)
+        .args([
+            "--compact",
+            "apply",
+            "--project",
+            dir.path().to_str().unwrap(),
+            "scenes/main.scene.json",
+            "--dry-run",
+            "--request-json",
+            &serde_json::to_string(&base_request).unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli_out.status.success(),
+        "cli dry-run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&cli_out.stdout),
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    let cli_json: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(cli_json["ok"], true);
+    let preview = &cli_json["result"];
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["document_id"], doc_id);
+    assert_eq!(preview["before_revision"], doc_rev);
+    assert_ne!(preview["after_revision"], doc_rev);
+    assert_eq!(preview["validation_catalog"], catalog);
+    assert_eq!(preview["operation_count"], 1);
+    assert_eq!(fs::read(&scene_path).unwrap(), before_bytes);
+
+    // 2) MCP engine_apply with params.dry_run: true works and rejects invalid candidates without writes.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+
+    let mut dry_req = base_request.clone();
+    dry_req["params"]["dry_run"] = json!(true);
+    let mcp_dry = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_apply",
+                "arguments": {"path": "scenes/main.scene.json", "request": dry_req}
+            }
+        }))
+        .unwrap();
+    let mcp_preview = &mcp_dry["result"]["structuredContent"]["result"];
+    assert_eq!(mcp_preview["dry_run"], true);
+    assert_eq!(mcp_preview["valid"], true);
+    assert_eq!(mcp_preview["after_revision"], preview["after_revision"]);
+    assert_eq!(mcp_preview["scene_revision"], preview["scene_revision"]);
+    assert_eq!(fs::read(&scene_path).unwrap(), before_bytes);
+
+    let invalid_dry = json!({
+        "protocol_version": "1.0",
+        "request_id": req_id,
+        "method": "project.apply",
+        "params": {
+            "documents": { doc_id.clone(): doc_rev.clone() },
+            "validation_catalog": catalog.clone(),
+            "dry_run": true,
+            "operations": [{
+                "op": "component.set",
+                "document_id": doc_id.clone(),
+                "entity_id": E1,
+                "component": "engine.transform3d@1",
+                "pointer": "/translation",
+                "expected": [1.0, 2.0, 3.0],
+                "value": "not-a-vec3"
+            }]
+        }
+    });
+    let mcp_invalid = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_apply",
+                "arguments": {"path": "scenes/main.scene.json", "request": invalid_dry}
+            }
+        }))
+        .unwrap();
+    assert_eq!(mcp_invalid["result"]["isError"], true);
+    assert_eq!(
+        mcp_invalid["result"]["structuredContent"]["error"]["code"],
+        "validation_failed"
+    );
+    assert_eq!(fs::read(&scene_path).unwrap(), before_bytes);
+
+    // 3) Real apply reusing the exact same request_id commits and matches dry-run revisions.
+    let mcp_real = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_apply",
+                "arguments": {"path": "scenes/main.scene.json", "request": base_request}
+            }
+        }))
+        .unwrap();
+    let committed = &mcp_real["result"]["structuredContent"]["result"];
+    assert_eq!(committed["status"], "committed");
+    assert_eq!(committed["request_id"], req_id);
+    assert_eq!(committed["after_revision"], preview["after_revision"]);
+    assert_eq!(committed["scene_revision"], preview["scene_revision"]);
+    assert_ne!(fs::read(&scene_path).unwrap(), before_bytes);
+}
+
+#[test]
+fn ui_layout_entity_ids_and_diagnostics_only_preserve_guards_and_diagnostics() {
+    use engine_cli::ui::{UiBatchItem, UiBatchRequest, UiQueryRequest};
+    use engine_features::{UI, UI_LAYOUT};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(
+        dir.path(),
+        "scenes/ui.scene.json",
+        json!({
+            E1: {
+                "label": "hud_root",
+                "parent": null,
+                "components": {
+                    UI: {"kind": "panel", "rect": [0, 0, 200, 100]},
+                    UI_LAYOUT: {"parent": null, "direction": "row"}
+                }
+            },
+            E2: {
+                "label": "hud_badge",
+                "parent": null,
+                "components": {
+                    UI: {"kind": "panel", "rect": [0, 0, 50, 40]},
+                    UI_LAYOUT: {"parent": E1}
+                }
+            }
+        }),
+    );
+
+    let project = Project::open(dir.path()).unwrap();
+    let full = project
+        .ui_layout(UiQueryRequest {
+            device: None,
+            scene: "scenes/ui.scene.json".into(),
+            viewport: [640.0, 360.0],
+            scroll: BTreeMap::new(),
+            input: None,
+            entity_ids: Vec::new(),
+            diagnostics_only: false,
+        })
+        .unwrap();
+    assert_eq!(full["layout"]["elements"].as_object().unwrap().len(), 2);
+
+    // Scoped entity_ids filter preserves revisions, diagnostics, input, and exact box geometry.
+    let scoped = project
+        .ui_layout(UiQueryRequest {
+            device: None,
+            scene: "scenes/ui.scene.json".into(),
+            viewport: [640.0, 360.0],
+            scroll: BTreeMap::new(),
+            input: None,
+            entity_ids: vec![E2.into(), E3.into(), E2.into()],
+            diagnostics_only: false,
+        })
+        .unwrap();
+    assert_eq!(scoped["document_revision"], full["document_revision"]);
+    assert_eq!(scoped["scene_revision"], full["scene_revision"]);
+    assert_eq!(scoped["validation_catalog"], full["validation_catalog"]);
+    assert_eq!(
+        scoped["layout"]["diagnostics"],
+        full["layout"]["diagnostics"]
+    );
+    assert_eq!(scoped["input"], full["input"]);
+    assert_eq!(scoped["element_count"], 2);
+    assert_eq!(scoped["matched_element_count"], 1);
+    assert_eq!(scoped["missing_entity_ids"], json!([E3]));
+    let scoped_elements = scoped["layout"]["elements"].as_object().unwrap();
+    assert_eq!(scoped_elements.len(), 1);
+    assert_eq!(scoped_elements[E2], full["layout"]["elements"][E2]);
+
+    // diagnostics_only omits resolved element boxes and focus_order while preserving metadata.
+    let diag = project
+        .ui_layout(UiQueryRequest {
+            device: None,
+            scene: "scenes/ui.scene.json".into(),
+            viewport: [640.0, 360.0],
+            scroll: BTreeMap::new(),
+            input: None,
+            entity_ids: Vec::new(),
+            diagnostics_only: true,
+        })
+        .unwrap();
+    assert_eq!(diag["document_revision"], full["document_revision"]);
+    assert_eq!(diag["scene_revision"], full["scene_revision"]);
+    assert_eq!(diag["validation_catalog"], full["validation_catalog"]);
+    assert_eq!(diag["layout"]["diagnostics"], full["layout"]["diagnostics"]);
+    assert_eq!(diag["input"], full["input"]);
+    assert_eq!(diag["diagnostics_only"], true);
+    assert_eq!(diag["element_count"], 2);
+    assert!(diag["layout"].get("elements").is_none());
+    assert!(diag["layout"].get("focus_order").is_none());
+
+    // Batch queries support both modes and preserve guards.
+    let batch = project
+        .ui_layout_batch(UiBatchRequest {
+            validation_catalog: Some(full["validation_catalog"].as_str().unwrap().into()),
+            queries: vec![
+                UiBatchItem {
+                    query: UiQueryRequest {
+                        device: None,
+                        scene: "scenes/ui.scene.json".into(),
+                        viewport: [640.0, 360.0],
+                        scroll: BTreeMap::new(),
+                        input: None,
+                        entity_ids: vec![E1.into()],
+                        diagnostics_only: false,
+                    },
+                    document_revision: Some(full["document_revision"].as_str().unwrap().into()),
+                },
+                UiBatchItem {
+                    query: UiQueryRequest {
+                        device: None,
+                        scene: "scenes/ui.scene.json".into(),
+                        viewport: [320.0, 240.0],
+                        scroll: BTreeMap::new(),
+                        input: None,
+                        entity_ids: Vec::new(),
+                        diagnostics_only: true,
+                    },
+                    document_revision: Some(full["document_revision"].as_str().unwrap().into()),
+                },
+            ],
+        })
+        .unwrap();
+    assert_eq!(batch["results"][0]["matched_element_count"], 1);
+    assert_eq!(batch["results"][1]["diagnostics_only"], true);
+    assert!(batch["results"][1]["layout"].get("elements").is_none());
+
+    // Cap entity_ids at 256 for both single and batch queries.
+    let too_many: Vec<String> = (0..257).map(|i| format!("id-{i}")).collect();
+    let single_err = project
+        .ui_layout(UiQueryRequest {
+            device: None,
+            scene: "scenes/ui.scene.json".into(),
+            viewport: [640.0, 360.0],
+            scroll: BTreeMap::new(),
+            input: None,
+            entity_ids: too_many.clone(),
+            diagnostics_only: false,
+        })
+        .unwrap_err();
+    assert_eq!(single_err.code, "ui_query_limit");
+    let batch_err = project
+        .ui_layout_batch(UiBatchRequest {
+            validation_catalog: None,
+            queries: vec![UiBatchItem {
+                query: UiQueryRequest {
+                    device: None,
+                    scene: "scenes/ui.scene.json".into(),
+                    viewport: [640.0, 360.0],
+                    scroll: BTreeMap::new(),
+                    input: None,
+                    entity_ids: too_many,
+                    diagnostics_only: false,
+                },
+                document_revision: None,
+            }],
+        })
+        .unwrap_err();
+    assert_eq!(batch_err.code, "ui_query_limit");
+
+    // MCP engine_ui_layout accepts entity_ids and diagnostics_only.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+    let mcp_diag = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_ui_layout",
+                "arguments": {
+                    "request": {
+                        "scene": "scenes/ui.scene.json",
+                        "viewport": [640.0, 360.0],
+                        "diagnostics_only": true
+                    }
+                }
+            }
+        }))
+        .unwrap();
+    let mcp_res = &mcp_diag["result"]["structuredContent"]["result"];
+    assert_eq!(mcp_res["diagnostics_only"], true);
+    assert_eq!(mcp_res["element_count"], 2);
+    assert!(mcp_res["layout"].get("elements").is_none());
+}
