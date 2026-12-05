@@ -63,13 +63,26 @@ pub(crate) fn validate_backend(
     body: &RigidBody,
     settings: Option<&BodyMotionSettings3d>,
 ) -> Result<(), String> {
-    let s = settings.cloned().unwrap_or_default();
-    s.validate()?;
-    let (linear, angular) = thresholds(&s);
     let a = body.activation();
+    let Some(s) = settings else {
+        if body.linear_damping() != 0.
+            || body.angular_damping() != 0.
+            || body.locked_axes() != LockedAxes::empty()
+            || !body.is_ccd_enabled()
+            || a.normalized_linear_threshold
+                != RigidBodyActivation::default_normalized_linear_threshold()
+            || a.angular_threshold != RigidBodyActivation::default_angular_threshold()
+            || a.time_until_sleep != RigidBodyActivation::default_time_until_sleep()
+        {
+            return Err("Body motion settings disagree with solver checkpoint".into());
+        }
+        return Ok(());
+    };
+    s.validate()?;
+    let (linear, angular) = thresholds(s);
     if body.linear_damping() != s.linear_damping
         || body.angular_damping() != s.angular_damping
-        || body.locked_axes() != locks(&s)
+        || body.locked_axes() != locks(s)
         || body.is_ccd_enabled() != s.ccd_enabled
         || a.normalized_linear_threshold != linear
         || a.angular_threshold != angular

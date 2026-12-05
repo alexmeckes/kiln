@@ -5,6 +5,29 @@ use engine_model::{Diagnostic, ValidationContext};
 pub fn sprite_animation_source_hash(source: &SpriteAnimation) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-sprite-animation-v1", source))
 }
+thread_local! {
+    /// Pure 1-entry thread-local memo mapping a validated `SpriteAnimation` to
+    /// its deterministic SHA-256 digest. Pure function of `SpriteAnimation`:
+    /// only caches values that have passed `validate_sprite_animation` and
+    /// never affects state, snapshots, or checkpoints.
+    static LAST_VALID_SOURCE: std::cell::RefCell<Option<(SpriteAnimation, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+pub(super) fn with_cached_source_hash<R>(
+    source: &SpriteAnimation,
+    f: impl FnOnce(&str) -> Result<R, String>,
+) -> Result<R, String> {
+    LAST_VALID_SOURCE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let matches = slot.as_ref().is_some_and(|(cached, _)| cached == source);
+        if !matches {
+            validate_sprite_animation(source)?;
+            let hash = sprite_animation_source_hash(source)?;
+            *slot = Some((source.clone(), hash));
+        }
+        f(&slot.as_ref().unwrap().1)
+    })
+}
 /// One caller-local source memo. Exact typed equality permits reuse only within
 /// this immutable observation or serial pass. Nothing survives a tick/draw or
 /// enters a checkpoint, and every actor's state is checked against the digest.
@@ -16,8 +39,7 @@ pub(super) struct SourceMemo {
 impl SourceMemo {
     pub fn hash(&mut self, source: &SpriteAnimation) -> Result<&str, String> {
         if self.source.as_ref() != Some(source) {
-            validate_sprite_animation(source)?;
-            let hash = sprite_animation_source_hash(source)?;
+            let hash = with_cached_source_hash(source, |hash| Ok(hash.to_owned()))?;
             self.source = Some(source.clone());
             self.hash = hash;
         }
@@ -89,12 +111,6 @@ pub fn validate_sprite_animation_state(state: &SpriteAnimationState) -> Result<(
         );
     }
     Ok(())
-}
-pub(super) fn validate_pair(
-    source: &SpriteAnimation,
-    state: &SpriteAnimationState,
-) -> Result<(), String> {
-    validate_pair_hash(source, state, &sprite_animation_source_hash(source)?)
 }
 pub(super) fn validate_pair_hash(
     source: &SpriteAnimation,
@@ -194,26 +210,26 @@ pub(super) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let mut source_memo = SourceMemo::default();
-    let ids = world.query::<SpriteAnimation>();
-    if ids.len() > MAX_ANIMATED_SPRITES {
+    if world.iter::<SpriteAnimation>().count() > MAX_ANIMATED_SPRITES {
         return Err("At most 4096 animated sprites per world".into());
     }
-    for id in ids {
-        let source = world.get::<SpriteAnimation>(&id).unwrap();
-        if world.get::<engine_core::Sprite>(&id).is_none() {
+    let world_tick = world.tick();
+    for (view, source) in world.iter_views_with::<SpriteAnimation>() {
+        if view.get::<engine_core::Sprite>().is_none() {
             return Err("Sprite animation requires a Sprite".into());
         }
-        if let Some(state) = world.get::<SpriteAnimationState>(&id) {
+        if let Some(state) = view.get::<SpriteAnimationState>() {
             validate_pair_hash(source, state, source_memo.hash(source)?)?;
-            if state.cycles > world.tick() {
+            if state.cycles > world_tick {
                 return Err("Sprite cycles exceed the world clock".into());
             }
         }
     }
-    for id in world.query::<SpriteAnimationState>() {
-        if world.get::<SpriteAnimation>(&id).is_none() {
-            return Err("Sprite animation state has no source".into());
-        }
+    if world
+        .iter_views_with::<SpriteAnimationState>()
+        .any(|(view, _)| view.get::<SpriteAnimation>().is_none())
+    {
+        return Err("Sprite animation state has no source".into());
     }
     Ok(())
 }

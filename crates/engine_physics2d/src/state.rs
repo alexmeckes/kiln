@@ -313,8 +313,9 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         return Err("2D physics checkpoint backend/membership mismatch".into());
     }
     crate::joints_backend::validate_backend(state)?;
-    let mut bodies = BTreeSet::new();
-    let mut colliders = BTreeSet::new();
+    let mut bodies = std::collections::HashSet::with_capacity(state.links.len());
+    let mut colliders = std::collections::HashSet::with_capacity(state.links.len());
+    let has_collision_exceptions = !state.collision_exceptions.is_empty();
     for (id, link) in &state.links {
         if !bodies.insert(link.body.into_raw_parts())
             || !colliders.insert(link.collider.into_raw_parts())
@@ -523,6 +524,11 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             };
             (same_shape, expected_mass)
         };
+        let expected_hooks = if has_collision_exceptions {
+            crate::collision_exceptions::active_hooks_for(state, id)
+        } else {
+            ActiveHooks::empty()
+        };
         if !body.translation().is_finite()
             || body.translation().abs().max_element() > 100000.
             || !body.rotation().re.is_finite()
@@ -556,7 +562,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || !same_shape
             || collider.mass_properties() != expected_mass
             || collider.contact_skin() != 0.
-            || collider.active_hooks() != crate::collision_exceptions::active_hooks_for(state, id)
+            || collider.active_hooks() != expected_hooks
             || collider.active_events() != ActiveEvents::empty()
             || collider.contact_force_event_threshold() != 0.
             || collider.is_sensor() != link.collider_config.sensor
@@ -605,14 +611,17 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     Ok(())
 }
 fn pairs_match(state: &PhysicsState) -> bool {
-    let reverse: BTreeMap<_, &str> = state
-        .links
-        .iter()
-        .map(|(id, l)| (l.collider.into_raw_parts(), id.as_str()))
-        .collect();
-    let ordered = |a: ColliderHandle, b: ColliderHandle| {
-        let a = *reverse.get(&a.into_raw_parts())?;
-        let b = *reverse.get(&b.into_raw_parts())?;
+    let mut reverse: Option<std::collections::HashMap<(u32, u32), &str>> = None;
+    let mut ordered = |a: ColliderHandle, b: ColliderHandle| {
+        let map = reverse.get_or_insert_with(|| {
+            let mut m = std::collections::HashMap::with_capacity(state.links.len());
+            for (id, l) in &state.links {
+                m.insert(l.collider.into_raw_parts(), id.as_str());
+            }
+            m
+        });
+        let a = *map.get(&a.into_raw_parts())?;
+        let b = *map.get(&b.into_raw_parts())?;
         Some(if a < b { (a, b) } else { (b, a) })
     };
     let mut contacts = BTreeSet::new();
@@ -677,7 +686,17 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     if world.iter::<RigidBody2d>().count() != state.links.len() {
         return Err("2D physics checkpoint scene membership mismatch; schedule body edits before physics2d.step".into());
     }
-    for (id, body) in world.iter::<RigidBody2d>() {
+    let has_motion = world.has_component_type::<crate::BodyMotionSettings2d>();
+    let has_mass = world.has_component_type::<crate::BodyMassProperties2d>();
+    let has_material = world.has_component_type::<crate::PhysicsMaterial2d>();
+    let has_tiles = world.has_component_type::<crate::TileCollider2d>();
+    let has_character = world.has_component_type::<crate::CharacterController2d>();
+    let has_motor = world.has_component_type::<crate::CharacterMotor2d>();
+    let has_platform = world.has_component_type::<crate::CharacterPlatform2d>();
+    let has_top_down = world.has_component_type::<crate::TopDownController2d>();
+    let has_top_down_motor = world.has_component_type::<crate::TopDownMotor2d>();
+    for (view, body) in world.iter_views_with::<RigidBody2d>() {
+        let id = view.id();
         let link = state
             .links
             .get(id)
@@ -690,21 +709,62 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Top-down receipt clock or collision identity is inconsistent with the restored world".into());
         }
-        if world.is_entity_active(id) != link.enabled
-            || world.entity_generation(id) != Some(link.generation)
-            || world.get::<crate::BodyMotionSettings2d>(id) != link.motion_settings.as_ref()
-            || world.get::<crate::BodyMassProperties2d>(id) != link.mass_properties.as_ref()
-            || world.get::<crate::PhysicsMaterial2d>(id) != link.physics_material.as_ref()
+        let parent = if view.parent().is_some() {
+            geometry::parent(world, id)?
+        } else {
+            None
+        };
+        if view.is_active() != link.enabled
+            || view.generation() != link.generation
+            || (if has_motion {
+                view.get::<crate::BodyMotionSettings2d>()
+            } else {
+                None
+            }) != link.motion_settings.as_ref()
+            || (if has_mass {
+                view.get::<crate::BodyMassProperties2d>()
+            } else {
+                None
+            }) != link.mass_properties.as_ref()
+            || (if has_material {
+                view.get::<crate::PhysicsMaterial2d>()
+            } else {
+                None
+            }) != link.physics_material.as_ref()
             || body != &link.config
-            || world.get::<Collider2d>(id) != Some(&link.collider_config)
-            || world.get::<Transform>(id) != Some(&link.last_local)
-            || world.get::<crate::TileCollider2d>(id) != link.tiles.as_ref()
-            || world.get::<crate::CharacterController2d>(id) != link.character.as_ref()
-            || world.get::<crate::CharacterMotor2d>(id) != link.motor.as_ref()
-            || world.get::<crate::CharacterPlatform2d>(id) != link.platform.as_ref()
-            || world.get::<crate::TopDownController2d>(id) != link.top_down.as_ref()
-            || world.get::<crate::TopDownMotor2d>(id) != link.top_down_motor.as_ref()
-            || geometry::parent(world, id)? != link.parent_matrix
+            || view.get::<Collider2d>() != Some(&link.collider_config)
+            || view.get::<Transform>() != Some(&link.last_local)
+            || (if has_tiles {
+                view.get::<crate::TileCollider2d>()
+            } else {
+                None
+            }) != link.tiles.as_ref()
+            || (if has_character {
+                view.get::<crate::CharacterController2d>()
+            } else {
+                None
+            }) != link.character.as_ref()
+            || (if has_motor {
+                view.get::<crate::CharacterMotor2d>()
+            } else {
+                None
+            }) != link.motor.as_ref()
+            || (if has_platform {
+                view.get::<crate::CharacterPlatform2d>()
+            } else {
+                None
+            }) != link.platform.as_ref()
+            || (if has_top_down {
+                view.get::<crate::TopDownController2d>()
+            } else {
+                None
+            }) != link.top_down.as_ref()
+            || (if has_top_down_motor {
+                view.get::<crate::TopDownMotor2d>()
+            } else {
+                None
+            }) != link.top_down_motor.as_ref()
+            || parent != link.parent_matrix
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());
         }
@@ -712,32 +772,43 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn pairs(state: &PhysicsState) -> (BTreeSet<Pair>, BTreeSet<Pair>) {
-    let reverse: BTreeMap<_, _> = state
-        .links
-        .iter()
-        .map(|(id, l)| (l.collider.into_raw_parts(), id))
-        .collect();
-    let pair = |a: ColliderHandle, b: ColliderHandle| {
-        let a = reverse.get(&a.into_raw_parts())?;
-        let b = reverse.get(&b.into_raw_parts())?;
+    let mut reverse: Option<std::collections::HashMap<(u32, u32), &str>> = None;
+    let mut pair = |a: ColliderHandle, b: ColliderHandle| {
+        let map = reverse.get_or_insert_with(|| {
+            let mut m = std::collections::HashMap::with_capacity(state.links.len());
+            for (id, l) in &state.links {
+                m.insert(l.collider.into_raw_parts(), id.as_str());
+            }
+            m
+        });
+        let a = *map.get(&a.into_raw_parts())?;
+        let b = *map.get(&b.into_raw_parts())?;
         Some(if a < b {
-            ((*a).clone(), (*b).clone())
+            (a.to_owned(), b.to_owned())
         } else {
-            ((*b).clone(), (*a).clone())
+            (b.to_owned(), a.to_owned())
         })
     };
-    let contacts = state
+    let mut contacts = BTreeSet::new();
+    for p in state
         .world
         .contact_pairs()
         .filter(|p| p.has_any_active_contact())
-        .filter_map(|p| pair(p.collider1, p.collider2))
-        .collect();
-    let sensors = state
+    {
+        if let Some(p) = pair(p.collider1, p.collider2) {
+            contacts.insert(p);
+        }
+    }
+    let mut sensors = BTreeSet::new();
+    for (a, _, b, _, _) in state
         .world
         .intersection_pairs()
         .filter(|(_, _, _, _, hit)| *hit)
-        .filter_map(|(a, _, b, _, _)| pair(a, b))
-        .collect();
+    {
+        if let Some(p) = pair(a, b) {
+            sensors.insert(p);
+        }
+    }
     (contacts, sensors)
 }
 

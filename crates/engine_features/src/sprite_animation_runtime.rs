@@ -18,27 +18,26 @@ fn initial_with_hash(source: &SpriteAnimation, hash: &str) -> SpriteAnimationSta
 fn initial(source: &SpriteAnimation) -> Result<SpriteAnimationState, String> {
     // Trusted systems can mutate typed components after insertion. New sources
     // must be validated before any clip/frame indexing during initialization.
-    validate_sprite_animation(source)?;
-    Ok(initial_with_hash(
-        source,
-        &sprite_animation_source_hash(source)?,
-    ))
+    validation::with_cached_source_hash(source, |hash| Ok(initial_with_hash(source, hash)))
 }
 fn current<'a>(
     world: &'a EngineWorld,
     id: &str,
 ) -> Result<(&'a SpriteAnimation, SpriteAnimationState), String> {
-    let source = world
-        .get::<SpriteAnimation>(id)
+    let view = world
+        .entity_view(id)
         .ok_or("Entity has no sprite animation")?;
-    validate_sprite_animation(source)?;
-    let state = world
-        .get::<SpriteAnimationState>(id)
-        .cloned()
-        .map(Ok)
-        .unwrap_or_else(|| initial(source))?;
-    validation::validate_pair(source, &state)?;
-    Ok((source, state))
+    let source = view
+        .get::<SpriteAnimation>()
+        .ok_or("Entity has no sprite animation")?;
+    validation::with_cached_source_hash(source, |hash| {
+        let state = match view.get::<SpriteAnimationState>() {
+            Some(existing) => existing.clone(),
+            None => initial_with_hash(source, hash),
+        };
+        validation::validate_pair_hash(source, &state, hash)?;
+        Ok((source, state))
+    })
 }
 fn step_at(clip: &SpriteAnimationClip, position: u32) -> usize {
     let mut end = 0;
@@ -55,25 +54,78 @@ pub fn sprite_frame<'a>(
     source: &'a SpriteAnimation,
     state: &SpriteAnimationState,
 ) -> Result<(&'a str, &'a SpriteAnimationFrame), String> {
-    validate_sprite_animation(source)?;
-    validation::validate_pair(source, state)?;
+    validation::with_cached_source_hash(source, |hash| {
+        validation::validate_pair_hash(source, state, hash)
+    })?;
     let clip = &source.clips[&state.clip];
     let name = &clip.frames[step_at(clip, state.position_ticks)].frame;
     Ok((name, &source.frames[name]))
 }
 type SpriteEvent = (&'static str, String, Option<AnimationOccurrence>);
-fn frame_events(source: &SpriteAnimation, state: &SpriteAnimationState) -> Vec<SpriteEvent> {
-    let clip = &source.clips[&state.clip];
-    let index = step_at(clip, state.position_ticks);
+#[derive(Serialize)]
+struct FrameEventPayload<'a> {
+    clip: &'a str,
+    cycle: u64,
+    frame: &'a str,
+    step: usize,
+}
+#[derive(Serialize)]
+struct MarkerEventPayload<'a> {
+    clip: &'a str,
+    cycle: u64,
+    frame: &'a str,
+    marker: &'a str,
+    step: usize,
+}
+fn push_frame_events(
+    source: &SpriteAnimation,
+    clip_name: &str,
+    position_ticks: u32,
+    cycles: u64,
+    events: &mut Vec<SpriteEvent>,
+) {
+    let clip = &source.clips[clip_name];
+    let index = step_at(clip, position_ticks);
     let step = &clip.frames[index];
-    let mut events = vec![(
+    events.push((
         "sprite.frame",
-        json!({"clip":state.clip,"frame":step.frame,"step":index,"cycle":state.cycles}).to_string(),
+        serde_json::to_string(&FrameEventPayload {
+            clip: clip_name,
+            cycle: cycles,
+            frame: &step.frame,
+            step: index,
+        })
+        .expect("serializable sprite.frame payload"),
         None,
-    )];
+    ));
     if let Some(marker) = &step.marker {
-        events.push(("sprite.marker",json!({"clip":state.clip,"frame":step.frame,"marker":marker,"step":index,"cycle":state.cycles}).to_string(),Some(AnimationOccurrence { clip:state.clip.clone(), kind:AnimationOccurrenceKind::Marker, marker:Some(marker.clone()) })));
+        events.push((
+            "sprite.marker",
+            serde_json::to_string(&MarkerEventPayload {
+                clip: clip_name,
+                cycle: cycles,
+                frame: &step.frame,
+                marker,
+                step: index,
+            })
+            .expect("serializable sprite.marker payload"),
+            Some(AnimationOccurrence {
+                clip: clip_name.into(),
+                kind: AnimationOccurrenceKind::Marker,
+                marker: Some(marker.clone()),
+            }),
+        ));
     }
+}
+fn frame_events(source: &SpriteAnimation, state: &SpriteAnimationState) -> Vec<SpriteEvent> {
+    let mut events = Vec::with_capacity(2);
+    push_frame_events(
+        source,
+        &state.clip,
+        state.position_ticks,
+        state.cycles,
+        &mut events,
+    );
     events
 }
 fn emit_events(world: &mut EngineWorld, id: &str, events: Vec<SpriteEvent>) -> Result<(), String> {
@@ -126,6 +178,30 @@ pub fn sprite_set_clip(
     clip: &str,
     restart: bool,
 ) -> Result<(), String> {
+    if let Some(view) = world.entity_view(id)
+        && let (Some(source), Some(existing)) = (
+            view.get::<SpriteAnimation>(),
+            view.get::<SpriteAnimationState>(),
+        )
+    {
+        validation::with_cached_source_hash(source, |hash| {
+            validation::validate_pair_hash(source, existing, hash)
+        })?;
+        if !source.clips.contains_key(clip) {
+            return Err(format!("Unknown sprite clip {clip}"));
+        }
+        if existing.clip == clip && !restart {
+            return Ok(());
+        }
+        let mut state = existing.clone();
+        state.clip = clip.into();
+        state.position_ticks = 0;
+        state.cycles = 0;
+        state.playing = true;
+        let events = frame_events(source, &state);
+        emit_events(world, id, events)?;
+        return world.insert(id, state);
+    }
     let (source, mut state) = current(world, id)?;
     if !source.clips.contains_key(clip) {
         return Err(format!("Unknown sprite clip {clip}"));
@@ -170,6 +246,9 @@ pub fn sprite_set_flips(
     world.insert(id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<SpriteAnimation>() {
+        return Ok(());
+    }
     let mut source_memo = validation::SourceMemo::default();
     for id in world.query::<SpriteAnimation>() {
         behavior_animation::ensure_stream(world, &id, AnimationProducer::Sprite)?;
@@ -186,70 +265,103 @@ pub(crate) fn initialize(world: &mut EngineWorld, _context: &TickContext) -> Res
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    initialize(world, context)?;
+    if !world.has_component_type::<SpriteAnimation>() {
+        return Ok(());
+    }
+    let needs_init = world.iter_views_with::<SpriteAnimation>().any(|(view, _)| {
+        view.get::<SpriteAnimationState>().is_none()
+            || view
+                .get::<behavior_animation::AnimationObservations>()
+                .is_none_or(|obs| !obs.streams.contains_key(&AnimationProducer::Sprite))
+    });
+    if needs_init {
+        initialize(world, context)?;
+    }
     let mut source_memo = validation::SourceMemo::default();
     for id in world.query::<SpriteAnimation>() {
         behavior_animation::begin_frame(world, &id, AnimationProducer::Sprite)?;
-        let source = world.get::<SpriteAnimation>(&id).unwrap();
-        let mut state = world.get::<SpriteAnimationState>(&id).unwrap().clone();
-        validation::validate_pair_hash(source, &state, source_memo.hash(source)?)?;
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
-        }
-        let clip = &source.clips[&state.clip];
-        let previous = step_at(clip, state.position_ticks);
-        state.position_ticks += 1;
-        let duration = clip.duration_ticks();
-        let mut events = Vec::new();
-        let mut wrapped = false;
-        if state.position_ticks == duration {
-            if clip.looped {
-                state.position_ticks = 0;
-                state.cycles = state
-                    .cycles
-                    .checked_add(1)
-                    .filter(|value| *value <= engine_core::MAX_TICK)
-                    .ok_or("Sprite cycle bound reached")?;
-                wrapped = true;
-                events.push((
-                    "sprite.loop",
-                    state.clip.clone(),
-                    Some(AnimationOccurrence {
-                        clip: state.clip.clone(),
-                        kind: AnimationOccurrenceKind::Looped,
-                        marker: None,
-                    }),
-                ));
-            } else {
-                state.playing = false;
-                events.push((
-                    "sprite.finished",
-                    state.clip.clone(),
-                    Some(AnimationOccurrence {
-                        clip: state.clip.clone(),
-                        kind: AnimationOccurrenceKind::Finished,
-                        marker: None,
-                    }),
-                ));
+        let (next_position_ticks, next_cycles, next_playing, events) = {
+            let view = world.entity_view(&id).unwrap();
+            let source = view.get::<SpriteAnimation>().unwrap();
+            let state = view.get::<SpriteAnimationState>().unwrap();
+            validation::validate_pair_hash(source, state, source_memo.hash(source)?)?;
+            if !state.playing || !view.is_active() {
+                continue;
             }
+            let clip = &source.clips[&state.clip];
+            let previous = step_at(clip, state.position_ticks);
+            let mut next_position_ticks = state.position_ticks + 1;
+            let mut next_cycles = state.cycles;
+            let mut next_playing = state.playing;
+            let duration = clip.duration_ticks();
+            let mut events = Vec::new();
+            let mut wrapped = false;
+            if next_position_ticks == duration {
+                if clip.looped {
+                    next_position_ticks = 0;
+                    next_cycles = next_cycles
+                        .checked_add(1)
+                        .filter(|value| *value <= engine_core::MAX_TICK)
+                        .ok_or("Sprite cycle bound reached")?;
+                    wrapped = true;
+                    events.push((
+                        "sprite.loop",
+                        state.clip.clone(),
+                        Some(AnimationOccurrence {
+                            clip: state.clip.clone(),
+                            kind: AnimationOccurrenceKind::Looped,
+                            marker: None,
+                        }),
+                    ));
+                } else {
+                    next_playing = false;
+                    events.push((
+                        "sprite.finished",
+                        state.clip.clone(),
+                        Some(AnimationOccurrence {
+                            clip: state.clip.clone(),
+                            kind: AnimationOccurrenceKind::Finished,
+                            marker: None,
+                        }),
+                    ));
+                }
+            }
+            if wrapped || step_at(clip, next_position_ticks) != previous {
+                push_frame_events(
+                    source,
+                    &state.clip,
+                    next_position_ticks,
+                    next_cycles,
+                    &mut events,
+                );
+            }
+            (next_position_ticks, next_cycles, next_playing, events)
+        };
+        if !events.is_empty() {
+            emit_events(world, &id, events)?;
         }
-        if wrapped || step_at(clip, state.position_ticks) != previous {
-            events.extend(frame_events(source, &state));
-        }
-        emit_events(world, &id, events)?;
-        world.insert(&id, state)?;
+        let state = world.get_mut::<SpriteAnimationState>(&id).unwrap();
+        state.position_ticks = next_position_ticks;
+        state.cycles = next_cycles;
+        state.playing = next_playing;
     }
     Ok(())
 }
 pub(super) fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
+    if !world.has_component_type::<SpriteAnimation>() {
+        return Ok(());
+    }
     let mut source_memo = validation::SourceMemo::default();
     for entity in entities {
-        let Some(source) = world.get::<SpriteAnimation>(&entity.id) else {
+        let Some(view) = world.entity_view(&entity.id) else {
+            continue;
+        };
+        let Some(source) = view.get::<SpriteAnimation>() else {
             continue;
         };
         let hash = source_memo.hash(source)?;
         let initial_state;
-        let state = match world.get::<SpriteAnimationState>(&entity.id) {
+        let state = match view.get::<SpriteAnimationState>() {
             Some(state) => state,
             None => {
                 initial_state = initial_with_hash(source, hash);

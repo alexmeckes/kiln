@@ -101,34 +101,76 @@ pub fn validate_animation_observations(value: &AnimationObservations) -> Result<
     }
     Ok(())
 }
+fn source_hash_matches_view(
+    view: &engine_core::EntityView<'_>,
+    producer: AnimationProducer,
+    expected: &str,
+) -> Result<bool, String> {
+    match producer {
+        AnimationProducer::Sprite => {
+            let source = view
+                .get::<SpriteAnimation>()
+                .ok_or("Sprite observations require sprite animation")?;
+            if let Some(state) = view.get::<crate::SpriteAnimationState>() {
+                Ok(state.source_hash == expected)
+            } else {
+                Ok(crate::sprite_animation_source_hash(source)? == expected)
+            }
+        }
+        AnimationProducer::Rig => {
+            if view.get::<crate::AnimationBlendGraph>().is_some()
+                || view.get::<AnimationController>().is_some()
+            {
+                return Err("Rig observations conflict with graph/controller authority".into());
+            }
+            let hash = engine_core::canonical_hash(&(
+                "rig-observations-v1",
+                rig_event_source(view.get::<Rig>().ok_or("Rig observations require a rig")?),
+            ))?;
+            Ok(hash == expected)
+        }
+        AnimationProducer::Controller => {
+            let hash = engine_core::canonical_hash(&(
+                "controller-observations-v1",
+                rig_event_source(
+                    view.get::<Rig>()
+                        .ok_or("Controller observations require a rig")?,
+                ),
+                view.get::<AnimationController>()
+                    .ok_or("Controller observations require a controller")?,
+            ))?;
+            Ok(hash == expected)
+        }
+    }
+}
 fn source_hash(
     world: &EngineWorld,
     id: &str,
     producer: AnimationProducer,
 ) -> Result<String, String> {
+    let view = world.entity_view(id);
     match producer {
         AnimationProducer::Sprite => {
-            let source = world
-                .get::<SpriteAnimation>(id)
+            let source = view
+                .and_then(|v| v.get::<SpriteAnimation>())
                 .ok_or("Sprite observations require sprite animation")?;
             // Features validates sprite source/state before observation streams.
             // Reuse that verified identity rather than hashing every repeated atlas twice.
-            world
-                .get::<crate::SpriteAnimationState>(id)
+            view.and_then(|v| v.get::<crate::SpriteAnimationState>())
                 .map(|state| Ok(state.source_hash.clone()))
                 .unwrap_or_else(|| crate::sprite_animation_source_hash(source))
         }
         AnimationProducer::Rig => {
-            if world.get::<crate::AnimationBlendGraph>(id).is_some()
-                || world.get::<AnimationController>(id).is_some()
-            {
+            if view.is_some_and(|v| {
+                v.get::<crate::AnimationBlendGraph>().is_some()
+                    || v.get::<AnimationController>().is_some()
+            }) {
                 return Err("Rig observations conflict with graph/controller authority".into());
             }
             engine_core::canonical_hash(&(
                 "rig-observations-v1",
                 rig_event_source(
-                    world
-                        .get::<Rig>(id)
+                    view.and_then(|v| v.get::<Rig>())
                         .ok_or("Rig observations require a rig")?,
                 ),
             ))
@@ -136,12 +178,10 @@ fn source_hash(
         AnimationProducer::Controller => engine_core::canonical_hash(&(
             "controller-observations-v1",
             rig_event_source(
-                world
-                    .get::<Rig>(id)
+                view.and_then(|v| v.get::<Rig>())
                     .ok_or("Controller observations require a rig")?,
             ),
-            world
-                .get::<AnimationController>(id)
+            view.and_then(|v| v.get::<AnimationController>())
                 .ok_or("Controller observations require a controller")?,
         )),
     }
@@ -170,16 +210,36 @@ pub(crate) fn begin_frame(
     producer: AnimationProducer,
 ) -> Result<(), String> {
     let tick = world.tick();
-    let existing = world
-        .get::<AnimationObservations>(id)
-        .and_then(|value| value.streams.get(&producer));
-    if existing.is_some_and(|stream| stream.frames.last().is_some_and(|frame| frame.tick == tick)) {
+    let (has_obs, has_stream) = match world.get::<AnimationObservations>(id) {
+        Some(value) => match value.streams.get(&producer) {
+            Some(stream) => {
+                if stream.frames.last().is_some_and(|frame| frame.tick == tick) {
+                    return Ok(());
+                }
+                (true, true)
+            }
+            None => (true, false),
+        },
+        None => (false, false),
+    };
+    if has_stream {
+        let stream = world
+            .get_mut::<AnimationObservations>(id)
+            .unwrap()
+            .streams
+            .get_mut(&producer)
+            .unwrap();
+        if stream.frames.len() == 2 {
+            stream.frames.remove(0);
+        }
+        stream.frames.push(AnimationObservationFrame {
+            tick,
+            occurrences: Vec::new(),
+        });
         return Ok(());
     }
-    let hash = existing
-        .map(|stream| Ok(stream.source_hash.clone()))
-        .unwrap_or_else(|| source_hash(world, id, producer))?;
-    if world.get::<AnimationObservations>(id).is_none() {
+    let hash = source_hash(world, id, producer)?;
+    if !has_obs {
         world.insert(id, AnimationObservations::default())?;
     }
     let stream = world
@@ -294,49 +354,44 @@ pub fn animation_occurred(
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for (ids, producer) in [
-        (
-            world.query::<crate::SpriteAnimationState>(),
-            AnimationProducer::Sprite,
-        ),
-        (world.query::<crate::RigState>(), AnimationProducer::Rig),
-        (
-            world.query::<crate::AnimationControllerState>(),
-            AnimationProducer::Controller,
-        ),
-    ] {
-        for id in ids {
-            if world
-                .get::<AnimationObservations>(&id)
-                .is_none_or(|value| !value.streams.contains_key(&producer))
-            {
-                return Err(
-                    "Animation playback state is missing its authoritative observation stream"
-                        .into(),
-                );
-            }
-        }
+    let missing_stream = |view: &engine_core::EntityView<'_>, producer: AnimationProducer| {
+        view.get::<AnimationObservations>()
+            .is_none_or(|value| !value.streams.contains_key(&producer))
+    };
+    if world
+        .iter_views_with::<crate::SpriteAnimationState>()
+        .any(|(view, _)| missing_stream(&view, AnimationProducer::Sprite))
+        || world
+            .iter_views_with::<crate::RigState>()
+            .any(|(view, _)| missing_stream(&view, AnimationProducer::Rig))
+        || world
+            .iter_views_with::<crate::AnimationControllerState>()
+            .any(|(view, _)| missing_stream(&view, AnimationProducer::Controller))
+    {
+        return Err(
+            "Animation playback state is missing its authoritative observation stream".into(),
+        );
     }
-    for id in world.query::<AnimationObservations>() {
-        let value = world.get::<AnimationObservations>(&id).unwrap();
+    let world_tick = world.tick();
+    for (view, value) in world.iter_views_with::<AnimationObservations>() {
         validate_animation_observations(value)?;
         for (producer, stream) in &value.streams {
-            if stream.source_hash != source_hash(world, &id, *producer)? {
+            if !source_hash_matches_view(&view, *producer, &stream.source_hash)? {
                 return Err("Animation observations disagree with their producer source".into());
             }
             if stream.frames.last().is_none_or(|frame| {
-                frame.tick != world.tick() && frame.tick.checked_add(1) != Some(world.tick())
+                frame.tick != world_tick && frame.tick.checked_add(1) != Some(world_tick)
             }) {
                 return Err(
                     "Animation observation latest frame does not match the simulation clock".into(),
                 );
             }
             for frame in &stream.frames {
-                if frame.tick > world.tick() {
+                if frame.tick > world_tick {
                     return Err("Animation observations are ahead of the world clock".into());
                 }
                 for event in &frame.occurrences {
-                    validate_occurrence(world, &id, *producer, event)?;
+                    validate_occurrence(&view, *producer, event)?;
                 }
             }
         }
@@ -344,20 +399,19 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 fn validate_occurrence(
-    world: &EngineWorld,
-    id: &str,
+    view: &engine_core::EntityView<'_>,
     producer: AnimationProducer,
     event: &AnimationOccurrence,
 ) -> Result<(), String> {
     if producer == AnimationProducer::Controller
-        && !super::registry::controller_event_clips(world.get::<AnimationController>(id).unwrap())
+        && !super::registry::controller_event_clips(view.get::<AnimationController>().unwrap())
             .contains(&event.clip)
     {
         return Err("Animation occurrence clip is not an explicit controller event source".into());
     }
     let (looped, marker_exists) = if producer == AnimationProducer::Sprite {
-        let clip = world
-            .get::<SpriteAnimation>(id)
+        let clip = view
+            .get::<SpriteAnimation>()
             .unwrap()
             .clips
             .get(&event.clip)
@@ -367,8 +421,8 @@ fn validate_occurrence(
             clip.frames.iter().any(|step| step.marker == event.marker),
         )
     } else {
-        let clip = world
-            .get::<Rig>(id)
+        let clip = view
+            .get::<Rig>()
             .unwrap()
             .clips
             .get(&event.clip)

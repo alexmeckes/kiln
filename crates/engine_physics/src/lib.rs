@@ -473,6 +473,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     }
     let mut bodies = std::collections::HashSet::with_capacity(value.links.len());
     let mut colliders = std::collections::HashSet::with_capacity(value.links.len());
+    let has_collision_exceptions = !value.collision_exceptions.is_empty();
     for (id, link) in &value.links {
         if link.motion_suspended && link.motion_receipt.is_none() {
             return Err("Suspended character history requires a receipt".into());
@@ -501,7 +502,12 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
-        if collider.active_hooks() != collision_exceptions::active_hooks_for(value, id)
+        let expected_hooks = if has_collision_exceptions {
+            collision_exceptions::active_hooks_for(value, id)
+        } else {
+            ActiveHooks::empty()
+        };
+        if collider.active_hooks() != expected_hooks
             || body.is_enabled() != link.enabled
             || collider.is_enabled() != link.enabled
             || collider.parent() != Some(link.body)
@@ -1064,7 +1070,7 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             None => pose_near(transform, &link.last_transform),
         };
         if view.is_active() != link.enabled
-            || world.entity_generation(id) != Some(link.generation)
+            || view.generation() != link.generation
             || transform != &link.last_local
             || parent != link.parent_matrix
             || !pose_matches
@@ -1332,7 +1338,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             } else {
                 std::borrow::Cow::Owned(physical_world_transform(local, parent)?)
             };
-            let generation = world.entity_generation(id).unwrap();
+            let generation = view.generation();
             let collider = view
                 .get::<Collider>()
                 .ok_or("Rigid body missing collider")?;

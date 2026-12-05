@@ -283,6 +283,8 @@ impl Scene {
         path.push_str("/entities/");
         let mut component_path = String::with_capacity(96);
         let mut asset_path = String::new();
+        let mut live_asset_ref_checks: Vec<(&str, &dyn std::any::Any, &LiveAssetRefValidator)> =
+            Vec::new();
         for (id, entity) in &self.entities {
             path.truncate("/entities/".len());
             path.push_str(&pointer_segment(id));
@@ -324,7 +326,8 @@ impl Scene {
                 continue;
             }
             let mut all_known = true;
-            let mut has_asset_refs = false;
+            let mut has_json_asset_refs = false;
+            live_asset_ref_checks.clear();
             for (kind, value) in &entity.components {
                 if let Err(pos) = present_components.binary_search(&kind.as_str()) {
                     present_components.insert(pos, kind.as_str());
@@ -335,13 +338,10 @@ impl Scene {
                 component_path.push_str(&pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
-                        if spec
+                        let declares_asset_refs = spec
                             .asset_references
                             .as_ref()
-                            .is_some_and(|r| !r.is_empty())
-                        {
-                            has_asset_refs = true;
-                        }
+                            .is_some_and(|r| !r.is_empty());
                         if let Some(value) =
                             live.and_then(|live| live.get_from(&mut live_cursor, id, kind))
                         {
@@ -365,19 +365,35 @@ impl Scene {
                                 ));
                                 continue;
                             }
-                        } else if spec.cache_decode {
-                            let typed = spec
-                                .typed
-                                .as_ref()
-                                .expect("Only typed components can opt in");
-                            diagnostics.extend((typed.validate)(
-                                &context,
-                                kind,
-                                value,
-                                &component_path,
-                            ));
+                            if declares_asset_refs {
+                                if let Some(check_assets) = &live_spec.live_asset_refs {
+                                    live_asset_ref_checks.push((
+                                        kind.as_str(),
+                                        value,
+                                        check_assets,
+                                    ));
+                                } else {
+                                    has_json_asset_refs = true;
+                                }
+                            }
                         } else {
-                            diagnostics.extend((spec.validate)(value, &component_path));
+                            if declares_asset_refs {
+                                has_json_asset_refs = true;
+                            }
+                            if spec.cache_decode {
+                                let typed = spec
+                                    .typed
+                                    .as_ref()
+                                    .expect("Only typed components can opt in");
+                                diagnostics.extend((typed.validate)(
+                                    &context,
+                                    kind,
+                                    value,
+                                    &component_path,
+                                ));
+                            } else {
+                                diagnostics.extend((spec.validate)(value, &component_path));
+                            }
                         }
                         for required in &spec.requires {
                             require_component(entity, required, &path, &mut diagnostics);
@@ -395,15 +411,31 @@ impl Scene {
             }
             // One shared budget covers all component selectors on this entity.
             // Unknown components already have precise diagnostics above.
-            if all_known
-                && has_asset_refs
-                && let Err(errors) =
-                    registry.validate_entity_asset_references_with_buf(entity, &mut asset_path)
-            {
-                diagnostics.extend(errors.into_iter().map(|mut error| {
-                    error.path = format!("{path}{}", error.path);
-                    error
-                }));
+            if all_known {
+                if has_json_asset_refs {
+                    if let Err(errors) =
+                        registry.validate_entity_asset_references_with_buf(entity, &mut asset_path)
+                    {
+                        diagnostics.extend(errors.into_iter().map(|mut error| {
+                            error.path = format!("{path}{}", error.path);
+                            error
+                        }));
+                    }
+                } else if !live_asset_ref_checks.is_empty() {
+                    let mut visits = 0usize;
+                    let mut references = 0usize;
+                    for &(kind, value, check_assets) in &live_asset_ref_checks {
+                        if let Err(mut error) = check_assets(value, &mut visits, &mut references) {
+                            error.path = format!(
+                                "{path}/components/{}{}",
+                                pointer_segment(kind),
+                                error.path
+                            );
+                            diagnostics.push(error);
+                            break;
+                        }
+                    }
+                }
             }
         }
         context.set_component_names(present_components);
@@ -719,9 +751,13 @@ struct TypedComponentValidation {
 struct LiveComponentValidation {
     type_id: std::any::TypeId,
     validate: LiveComponentValidator,
+    live_asset_refs: Option<LiveAssetRefValidator>,
 }
 type LiveComponentValidator =
     std::sync::Arc<dyn Fn(&dyn std::any::Any, &str) -> Option<Vec<Diagnostic>> + Send + Sync>;
+type LiveAssetRefValidator = std::sync::Arc<
+    dyn Fn(&dyn std::any::Any, &mut usize, &mut usize) -> Result<(), Diagnostic> + Send + Sync,
+>;
 
 #[derive(Clone)]
 enum SceneValidatorCallback {
@@ -875,6 +911,7 @@ impl ComponentRegistry {
                         .unwrap_or_default(),
                 )
             }),
+            live_asset_refs: None,
         });
         spec.original_typed_semantics = true;
         Ok(())
@@ -906,6 +943,47 @@ impl ComponentRegistry {
                     .expect("Live component type checked");
                 validate(component, path)
             }),
+            live_asset_refs: None,
+        });
+        spec.original_typed_semantics = true;
+        Ok(())
+    }
+
+    /// Attach a trusted live typed validator plus live asset-reference checker
+    /// for a built-in component (e.g., `engine.sprite@1`) whose runtime ECS type
+    /// lives in `engine_core` while its JSON validator is a built-in borrowed
+    /// fast path in `engine_model`.
+    #[doc(hidden)]
+    pub fn attach_live_component_validator_with_assets<T: 'static>(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&T, &str) -> Option<Vec<Diagnostic>> + Send + Sync + 'static,
+        live_asset_refs: impl Fn(&T, &mut usize, &mut usize) -> Result<(), Diagnostic>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(), String> {
+        let spec = self
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Component {name} is not registered."))?;
+        if spec.live.is_some() {
+            return Err(format!("Component {name} already has a live registration."));
+        }
+        spec.live = Some(LiveComponentValidation {
+            type_id: std::any::TypeId::of::<T>(),
+            validate: std::sync::Arc::new(move |value, path| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                validate(component, path)
+            }),
+            live_asset_refs: Some(std::sync::Arc::new(move |value, visits, references| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                live_asset_refs(component, visits, references)
+            })),
         });
         spec.original_typed_semantics = true;
         Ok(())
@@ -1073,10 +1151,14 @@ impl ComponentRegistry {
         let mut candidates = BTreeSet::new();
         for (name, spec) in &self.components {
             if !spec.runtime_live
-                || spec
+                || (spec
                     .asset_references
                     .as_ref()
                     .is_some_and(|refs| !refs.is_empty())
+                    && spec
+                        .live
+                        .as_ref()
+                        .is_none_or(|live| live.live_asset_refs.is_none()))
             {
                 continue;
             }
@@ -1154,8 +1236,22 @@ impl ComponentRegistry {
     ) -> bool {
         self.components.get(name).is_some_and(|spec| {
             spec.runtime_live
-                && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                && (spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                    || spec
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.live_asset_refs.is_some()))
                 && std::sync::Arc::ptr_eq(&spec.identity, &registration.0)
+        })
+    }
+
+    /// Whether `name` declares any component asset references.
+    #[doc(hidden)]
+    pub fn component_has_asset_references(&self, name: &str) -> bool {
+        self.components.get(name).is_some_and(|spec| {
+            spec.asset_references
+                .as_ref()
+                .is_some_and(|refs| !refs.is_empty())
         })
     }
 
@@ -1300,11 +1396,11 @@ impl ComponentRegistry {
     pub fn can_validate_typed_component<T: 'static>(&self, name: &str) -> bool {
         self.components.get(name).is_some_and(|spec| {
             spec.original_typed_semantics
-                && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
-                && spec
-                    .live
-                    .as_ref()
-                    .is_some_and(|live| live.type_id == std::any::TypeId::of::<T>())
+                && spec.live.as_ref().is_some_and(|live| {
+                    live.type_id == std::any::TypeId::of::<T>()
+                        && (spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                            || live.live_asset_refs.is_some())
+                })
         })
     }
     /// Validate a live `&T` directly when `can_validate_typed_component::<T>(name)` holds.
@@ -1316,19 +1412,29 @@ impl ComponentRegistry {
         value: &T,
     ) -> Option<Vec<Diagnostic>> {
         let spec = self.components.get(name)?;
-        if !spec.original_typed_semantics
-            || spec
-                .asset_references
-                .as_ref()
-                .is_some_and(|refs| !refs.is_empty())
-        {
+        if !spec.original_typed_semantics {
             return None;
         }
         let live = spec.live.as_ref()?;
         if live.type_id != std::any::TypeId::of::<T>() {
             return None;
         }
-        (live.validate)(value, "")
+        let has_asset_refs = spec
+            .asset_references
+            .as_ref()
+            .is_some_and(|refs| !refs.is_empty());
+        if has_asset_refs && live.live_asset_refs.is_none() {
+            return None;
+        }
+        let mut diagnostics = (live.validate)(value, "")?;
+        if let Some(check_assets) = &live.live_asset_refs {
+            let mut visits = 0usize;
+            let mut references = 0usize;
+            if let Err(err) = check_assets(value, &mut visits, &mut references) {
+                diagnostics.push(err);
+            }
+        }
+        Some(diagnostics)
     }
     pub fn catalog(&self) -> Value {
         let components: BTreeMap<_, _> = self
@@ -1383,6 +1489,84 @@ pub fn validate_transform_fields(
             "Rotation must be a finite, normalized XYZW quaternion (squared norm within 0.001 of 1).",
         ));
     }
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn validate_sprite_fields(
+    texture: &str,
+    tint: &[f32; 4],
+    layer: i32,
+    filter: &str,
+    pixel_scale: bool,
+    size: &[f32; 2],
+    anchor: &[f32; 2],
+    uv_rect: &[f32; 4],
+) -> Result<(), String> {
+    if texture.len() != 64
+        || !texture
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("Texture must be a lowercase SHA256 content ID".into());
+    }
+    if tint
+        .iter()
+        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+    {
+        return Err("Tint must contain four finite linear RGBA channels in [0,1]".into());
+    }
+    if !(-32768..=32767).contains(&layer) || !matches!(filter, "nearest" | "linear") {
+        return Err("Layer must fit signed16-bit; filter must be nearest or linear".into());
+    }
+    if pixel_scale && filter == "linear" {
+        return Err("pixel sprites need nearest filtering".into());
+    }
+    validate_sprite_geometry(size, anchor, uv_rect)
+}
+
+#[doc(hidden)]
+pub fn validate_sprite_texture_asset_ref(
+    texture: &str,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), Diagnostic> {
+    *visits += 1;
+    if *visits > MAX_ASSET_REFERENCE_VISITS {
+        return Err(Diagnostic::new(
+            "asset_reference_limit",
+            "",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    *visits += 1;
+    if *visits > MAX_ASSET_REFERENCE_VISITS {
+        return Err(Diagnostic::new(
+            "asset_reference_limit",
+            "/texture",
+            "Asset resolution exceeds 65536 visited values per entity.",
+        ));
+    }
+    if texture.len() != 64
+        || !texture
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Diagnostic::new(
+            "invalid_asset_id",
+            "/texture",
+            "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
+        ));
+    }
+    *references += 1;
+    if *references > MAX_RESOLVED_ASSET_REFERENCES {
+        return Err(Diagnostic::new(
+            "asset_reference_limit",
+            "/texture",
+            "Asset resolution exceeds 4096 references per entity.",
+        ));
+    }
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -1670,14 +1854,11 @@ pub fn builtin_registry() -> ComponentRegistry {
         .declare_builtin_scene_validator_reads(
             "engine.presentation2d@1",
             &[],
-            &[(
-                &["engine.camera2d@1", "engine.sprite@1", "engine.tilemap@1"],
-                &[
-                    "engine.presentation@1",
-                    "engine.sprite@1",
-                    "engine.tilemap@1",
-                ],
-            )],
+            &[
+                (&["engine.camera2d@1"], &["engine.presentation@1"]),
+                (&[LIGHT2D_RECEIVER], &["engine.sprite@1"]),
+                (&["engine.tilemap@1"], &["engine.tilemap@1"]),
+            ],
             Some(&["engine.camera2d@1", "engine.sprite@1", "engine.tilemap@1"]),
         )
         .expect("presentation2d reads");

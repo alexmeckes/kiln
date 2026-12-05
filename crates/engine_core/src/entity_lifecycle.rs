@@ -43,14 +43,21 @@ pub(crate) struct PreparedEntityBatch {
 impl EngineWorld {
     /// Incarnation is stable through saves, changes only on committed creation.
     pub fn entity_generation(&self, id: &str) -> Option<u64> {
-        self.contains(id).then(|| {
-            self.resource::<EntityLifecycle>()
-                .unwrap()
-                .generations
-                .get(id)
-                .copied()
-                .unwrap_or(0)
-        })
+        self.contains(id).then(|| self.entity_generation_live(id))
+    }
+    /// Generation of an entity already known to be live, fast-pathing 0 when no
+    /// spawned incarnations are tracked.
+    #[inline]
+    pub(crate) fn entity_generation_live(&self, id: &str) -> u64 {
+        let lifecycle = self
+            .resources
+            .get(ENTITY_LIFECYCLE)
+            .and_then(|value| value.downcast_ref::<EntityLifecycle>())
+            .unwrap();
+        if lifecycle.generations.is_empty() {
+            return 0;
+        }
+        lifecycle.generations.get(id).copied().unwrap_or(0)
     }
     pub(crate) fn next_generation(&self) -> Result<u64, String> {
         self.resource::<EntityLifecycle>()

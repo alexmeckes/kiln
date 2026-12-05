@@ -702,6 +702,19 @@ impl EngineBuilder {
             .get_mut("engine.sprite@1")
             .unwrap()
             .encode_checked = encode_sprite_checked;
+        out.registry
+            .model
+            .attach_live_component_validator_with_assets::<Sprite>(
+                "engine.sprite@1",
+                validate_live_sprite,
+                validate_live_sprite_assets,
+            )
+            .expect("builtin live sprite validator");
+        out.enable_runtime_component_validation::<Sprite>(
+            "engine.sprite@1",
+            sprite_runtime_eligible,
+        )
+        .expect("builtin runtime sprite");
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
@@ -1523,6 +1536,11 @@ impl<'a> EntityView<'a> {
         }
         self.world.cached_entity_active(self.id)
     }
+    /// Incarnation generation of this live entity without re-looking up the entity map.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.world.entity_generation_live(self.id)
+    }
 }
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
@@ -2342,10 +2360,14 @@ impl EngineWorld {
                 } else {
                     None
                 };
-            codec_ids.push((comp_id, name, binding, live_adapter));
+            let has_asset_refs = self.registry.model.component_has_asset_references(name);
+            codec_ids.push((comp_id, name, binding, live_adapter, has_asset_refs));
         }
         let archetype_count = self.ecs.archetypes().len();
-        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        // Per archetype: `(start, end, mixed_asset_refs)`. Archetypes with 2+
+        // asset-ref components keep JSON encoding for those components so one
+        // shared `ResolutionBudget` covers all selectors on the entity.
+        let mut arch_ranges: Vec<Option<(usize, usize, bool)>> = vec![None; archetype_count];
         let mut arch_codecs: Vec<usize> = Vec::with_capacity(codec_ids.len().saturating_mul(2));
         for (id, meta) in &self.entities {
             if skip(id) {
@@ -2354,19 +2376,25 @@ impl EngineWorld {
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let arch_idx = archetype.id().index();
-            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+            let (start, end, mixed_asset_refs) = *arch_ranges[arch_idx].get_or_insert_with(|| {
                 let s = arch_codecs.len();
-                for (codec_idx, &(comp_id, _, _, _)) in codec_ids.iter().enumerate() {
+                let mut asset_ref_count = 0usize;
+                for (codec_idx, &(comp_id, _, _, _, has_asset_refs)) in codec_ids.iter().enumerate()
+                {
                     if archetype.contains(comp_id) {
                         arch_codecs.push(codec_idx);
+                        if has_asset_refs {
+                            asset_ref_count += 1;
+                        }
                     }
                 }
-                (s, arch_codecs.len())
+                (s, arch_codecs.len(), asset_ref_count >= 2)
             });
             let mut components = BTreeMap::new();
             for &codec_idx in &arch_codecs[start..end] {
-                let &(_, name, binding, live_adapter) = &codec_ids[codec_idx];
+                let &(_, name, binding, live_adapter, has_asset_refs) = &codec_ids[codec_idx];
                 if let Some(adapter) = live_adapter
+                    && (!has_asset_refs || !mixed_asset_refs)
                     && let Some(value) = (binding.read)(&self.ecs, meta.entity)
                     && (adapter.eligible)(value)
                 {
@@ -2712,6 +2740,7 @@ impl EngineWorld {
             let mut all_live = true;
             for &(id, name, binding) in &present_codecs {
                 if let Some(adapter) = &binding.runtime_eligible
+                    && !self.registry.model.component_has_asset_references(name)
                     && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
                     && self
                         .registry
@@ -3746,6 +3775,66 @@ fn validate_live_body(b: &Body, _path: &str) -> Option<Vec<engine_model::Diagnos
     body_runtime_eligible(b).then(Vec::new)
 }
 
+fn sprite_runtime_eligible(s: &Sprite) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let Sprite {
+        texture: _,
+        size,
+        anchor,
+        uv_rect,
+        flip_x: _,
+        flip_y: _,
+        tint,
+        layer: _,
+        filter: _,
+        orientation: _,
+        pixel_scale: _,
+        depth: _,
+        alpha: _,
+        outline_ids: _,
+    } = s;
+    size.iter()
+        .chain(anchor)
+        .chain(uv_rect)
+        .chain(tint)
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn validate_live_sprite(s: &Sprite, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !sprite_runtime_eligible(s) {
+        return None;
+    }
+    Some(
+        engine_model::validate_sprite_fields(
+            &s.texture,
+            &s.tint,
+            s.layer,
+            &s.filter,
+            s.pixel_scale,
+            &s.size,
+            &s.anchor,
+            &s.uv_rect,
+        )
+        .err()
+        .map(|error| {
+            vec![engine_model::Diagnostic::new(
+                "invalid_component",
+                path,
+                error,
+            )]
+        })
+        .unwrap_or_default(),
+    )
+}
+
+fn validate_live_sprite_assets(
+    s: &Sprite,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_sprite_texture_asset_ref(&s.texture, visits, references)
+}
+
 #[doc(hidden)]
 #[inline]
 pub fn f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
@@ -3952,3 +4041,118 @@ mod validation_policy_tests;
 #[cfg(test)]
 #[path = "on_demand_presentation_tests.rs"]
 mod on_demand_presentation_tests;
+
+#[cfg(test)]
+mod sprite_live_validation_tests {
+    use super::*;
+
+    #[test]
+    fn sprite_is_withheld_and_preserves_asset_reference_diagnostics() {
+        let builder = EngineBuilder::new();
+        let present = BTreeSet::from(["engine.transform3d@1", "engine.sprite@1"]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        assert!(withheld.contains("engine.sprite@1"));
+
+        // When light2d_receiver is present, presentation2d inspects sprite.orientation,
+        // so engine.sprite@1 must stay materialized in JSON.
+        let lit_present = BTreeSet::from([
+            "engine.transform3d@1",
+            "engine.sprite@1",
+            engine_model::LIGHT2D_RECEIVER,
+        ]);
+        let lit_withheld = builder
+            .model_registry()
+            .runtime_validation_components(&lit_present);
+        assert!(!lit_withheld.contains("engine.sprite@1"));
+
+        // Invalid Sprite texture on a live world must emit both invalid_component and
+        // invalid_asset_id with identical paths/messages to JSON validation.
+        let id = "10000000-0000-4000-8000-000000000001";
+        let scene = Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000000".into(),
+            label: "Sprite live".into(),
+            entities: BTreeMap::from([(
+                id.into(),
+                EntityDef {
+                    label: "Actor".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (
+                            "engine.sprite@1".into(),
+                            json!(Sprite {
+                                texture: "a".repeat(64),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+        let mut engine = builder.clone().build(scene, 0).unwrap();
+        assert!(engine.world().validate().is_ok());
+
+        // Mutate sprite texture in place to bypass insert validation and test world.validate().
+        engine.world.get_mut::<Sprite>(id).unwrap().texture = "not-a-sha".into();
+        let live_err = engine.world().validate().unwrap_err();
+        let json_scene = engine.world().scene().unwrap();
+        let json_diags = json_scene.validate_with_registry(builder.model_registry());
+        let json_err = serde_json::to_string(&json_diags).unwrap();
+        assert_eq!(live_err, json_err);
+        assert!(live_err.contains("invalid_asset_id"), "{live_err}");
+        assert!(
+            live_err.contains("/components/engine.sprite@1/texture"),
+            "{live_err}"
+        );
+
+        // Mixed-entity archetype (Sprite + Material, 2 asset-ref components) falls back
+        // to JSON asset_references validation with exact diagnostic parity.
+        let mixed_scene = Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000000".into(),
+            label: "Mixed asset refs".into(),
+            entities: BTreeMap::from([(
+                id.into(),
+                EntityDef {
+                    label: "Mixed".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (
+                            "engine.sprite@1".into(),
+                            json!(Sprite {
+                                texture: "a".repeat(64),
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            "engine.material@1".into(),
+                            json!({
+                                "color": [1.0, 1.0, 1.0],
+                                "roughness": 0.5,
+                                "metallic": 0.0,
+                                "color_texture": "b".repeat(64)
+                            }),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+        let mut mixed_engine = builder.clone().build(mixed_scene, 0).unwrap();
+        assert!(mixed_engine.world().validate().is_ok());
+        mixed_engine.world.get_mut::<Sprite>(id).unwrap().texture = "bad-sprite-tex".into();
+        let mixed_live_err = mixed_engine.world().validate().unwrap_err();
+        let mixed_json_err = serde_json::to_string(
+            &mixed_engine
+                .world()
+                .scene()
+                .unwrap()
+                .validate_with_registry(builder.model_registry()),
+        )
+        .unwrap();
+        assert_eq!(mixed_live_err, mixed_json_err);
+    }
+}
