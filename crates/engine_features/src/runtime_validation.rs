@@ -299,6 +299,42 @@ pub(crate) fn declare_feature_scene_validator_reads(
             crate::AUDIO_SOURCE,
         ]),
     )?;
+    // `engine.particles.scene@1` borrows withheld live `ParticleState` directly via
+    // `ValidationContext::runtime_component` so large particle pools skip JSON encoding.
+    registry.declare_builtin_scene_validator_reads(
+        "engine.particles.scene@1",
+        &[],
+        &[(
+            &[
+                crate::particles::PARTICLE_EMITTER,
+                crate::particles::PARTICLE_STATE,
+            ],
+            &[crate::particles::PARTICLE_EMITTER],
+        )],
+        Some(&[
+            crate::particles::PARTICLE_EMITTER,
+            crate::particles::PARTICLE_STATE,
+        ]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.trails.scene@1",
+        &[],
+        &[
+            (
+                &[crate::particles::PARTICLE_EMITTER],
+                &[crate::particles::PARTICLE_EMITTER],
+            ),
+            (
+                &[crate::trails::TRAIL_EMITTER, crate::trails::TRAIL_STATE],
+                &[crate::trails::TRAIL_EMITTER, crate::trails::TRAIL_STATE],
+            ),
+        ],
+        Some(&[
+            crate::trails::TRAIL_EMITTER,
+            crate::trails::TRAIL_STATE,
+            crate::particles::PARTICLE_EMITTER,
+        ]),
+    )?;
 
     // Domain-gated validators: skipped completely when none of their domain
     // trigger components are present; conservatively preserve the full feature
@@ -390,27 +426,10 @@ pub(crate) fn declare_feature_scene_validator_reads(
             &[],
         ),
         (
-            "engine.particles.scene@1",
-            &[
-                crate::particles::PARTICLE_EMITTER,
-                crate::particles::PARTICLE_STATE,
-            ],
-            &[],
-        ),
-        (
             "engine.gpu_particles.scene@1",
             &[
                 crate::gpu_particles::GPU_PARTICLE_EMITTER,
                 crate::gpu_particles::GPU_PARTICLE_STATE,
-            ],
-            &[],
-        ),
-        (
-            "engine.trails.scene@1",
-            &[
-                crate::trails::TRAIL_EMITTER,
-                crate::trails::TRAIL_STATE,
-                crate::particles::PARTICLE_EMITTER,
             ],
             &[],
         ),
