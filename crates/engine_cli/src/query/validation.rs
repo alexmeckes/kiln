@@ -17,11 +17,7 @@ impl QueryRequest {
     }
 
     pub(super) fn validate(&self) -> Result<(), CliError> {
-        if serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REQUEST_BYTES
-        {
+        if crate::store::json_byte_len(self)? > MAX_REQUEST_BYTES {
             return Err(limit_error("Query request exceeds 64 KiB"));
         }
         // Hashing validates the same exact numeric transport accepted by engine
@@ -34,6 +30,7 @@ impl QueryRequest {
                 fields,
                 limit,
                 cursor,
+                ..
             } => {
                 validate_page(*limit, cursor)?;
                 if filter.paths.len() > 64
@@ -110,6 +107,7 @@ impl QueryRequest {
                 asset_id,
                 limit,
                 cursor,
+                ..
             } => {
                 validate_page(*limit, cursor)?;
                 if !valid_hash(asset_id) {
@@ -120,7 +118,7 @@ impl QueryRequest {
                     ));
                 }
             }
-            Self::Guards { observation } => super::validate_observation_shape(observation)?,
+            Self::Guards { observation, .. } => super::validate_observation_shape(observation)?,
         }
         Ok(())
     }
@@ -201,6 +199,7 @@ pub(super) fn selection_hash(request: &QueryRequest) -> Result<String, CliError>
     if let Value::Object(fields) = &mut selection {
         fields.remove("limit");
         fields.remove("cursor");
+        fields.remove("include_metadata");
     }
     engine_core::canonical_hash(&selection).map_err(crate::runtime_error)
 }

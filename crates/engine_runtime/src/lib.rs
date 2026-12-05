@@ -17,6 +17,7 @@ pub mod compatibility;
 pub use compatibility::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+use std::sync::{Arc, OnceLock};
 pub mod frame_pacer;
 pub mod network;
 pub mod presentation;
@@ -93,6 +94,14 @@ pub fn gameplay_behavior_registry() -> Result<engine_features::behavior::Behavio
 }
 
 pub fn application_registry() -> Result<ComponentRegistry, String> {
+    if !has_application() {
+        static BUILTIN: OnceLock<ComponentRegistry> = OnceLock::new();
+        if let Some(cached) = BUILTIN.get() {
+            return Ok(cached.clone());
+        }
+        let built = authoring_builder()?.model_registry().clone();
+        return Ok(BUILTIN.get_or_init(|| built).clone());
+    }
     Ok(authoring_builder()?.model_registry().clone())
 }
 
@@ -111,10 +120,23 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
     compatibility::install_types(&mut builder)?;
     Ok(builder)
 }
+/// Borrowed/shared authoring catalog. Caches the immutable built-in catalog
+/// across calls while re-evaluating installed custom factories dynamically.
+pub fn application_authoring_catalog_shared() -> Result<Arc<serde_json::Value>, String> {
+    if !has_application() {
+        static BUILTIN: OnceLock<Arc<serde_json::Value>> = OnceLock::new();
+        if let Some(cached) = BUILTIN.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let built = Arc::new(authoring_builder()?.authoring_catalog());
+        return Ok(Arc::clone(BUILTIN.get_or_init(|| built)));
+    }
+    Ok(Arc::new(authoring_builder()?.authoring_catalog()))
+}
 /// The authored data contract plus the selected application's authoring identity.
 /// Unlike the runtime catalog, this also changes for authoring-only code changes.
 pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
-    Ok(authoring_builder()?.authoring_catalog())
+    Ok((*application_authoring_catalog_shared()?).clone())
 }
 
 /// Re-run factory and authoring registration at each verification boundary.
@@ -176,9 +198,13 @@ fn authoring_builder() -> Result<EngineBuilder, String> {
     }
     Ok(builder)
 }
-pub fn application_catalog() -> Result<serde_json::Value, String> {
+pub fn application_catalog_shared() -> Result<Arc<serde_json::Value>, String> {
     if let Some(builder) = application_builder()? {
-        return Ok(builder.catalog());
+        return Ok(Arc::new(builder.catalog()));
+    }
+    static BUILTIN: OnceLock<Arc<serde_json::Value>> = OnceLock::new();
+    if let Some(cached) = BUILTIN.get() {
+        return Ok(Arc::clone(cached));
     }
     let mut builder = EngineBuilder::new();
     network::NetworkPlugin.build(&mut builder)?;
@@ -202,7 +228,11 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     #[cfg(feature = "physics2d")]
     engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
     compatibility::install_types(&mut builder)?;
-    Ok(builder.catalog())
+    let built = Arc::new(builder.catalog());
+    Ok(Arc::clone(BUILTIN.get_or_init(|| built)))
+}
+pub fn application_catalog() -> Result<serde_json::Value, String> {
+    Ok((*application_catalog_shared()?).clone())
 }
 pub fn parse_scene(text: &str) -> Result<Scene, Vec<Diagnostic>> {
     let registry = application_registry()

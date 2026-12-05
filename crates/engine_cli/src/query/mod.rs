@@ -61,12 +61,25 @@ pub(crate) fn observe_identity(
     project: &Project,
     graph: &AssetGraph,
 ) -> Result<ProjectObservation, CliError> {
-    let catalog = engine_runtime::application_catalog().map_err(crate::runtime_error)?;
+    let runtime_catalog = if !engine_runtime::has_application() {
+        static BUILTIN_RUNTIME_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(cached) = BUILTIN_RUNTIME_HASH.get() {
+            cached.clone()
+        } else {
+            let catalog =
+                engine_runtime::application_catalog_shared().map_err(crate::runtime_error)?;
+            let computed = engine_core::canonical_hash(&*catalog).map_err(crate::runtime_error)?;
+            BUILTIN_RUNTIME_HASH.get_or_init(|| computed).clone()
+        }
+    } else {
+        let catalog = engine_runtime::application_catalog_shared().map_err(crate::runtime_error)?;
+        engine_core::canonical_hash(&*catalog).map_err(crate::runtime_error)?
+    };
     Ok(ProjectObservation {
         project_id: digest(project.root().as_os_str().as_encoded_bytes()),
         inventory_hash: graph.inventory_hash.clone(),
         validation_catalog: catalog_revision(),
-        runtime_catalog: engine_core::canonical_hash(&catalog).map_err(crate::runtime_error)?,
+        runtime_catalog,
     })
 }
 
@@ -105,22 +118,45 @@ impl Project {
             let registry = crate::asset_references::application_registry()?;
             for component in &filter.components {
                 if !registry.contains(component) {
+                    let catalog = registry.catalog();
+                    let suggestions = catalog["components"]
+                        .as_object()
+                        .map(|components| {
+                            crate::discovery::suggest_names(
+                                component,
+                                components.keys().map(String::as_str),
+                                5,
+                            )
+                        })
+                        .unwrap_or_default();
                     return Err(error(
                         "invalid_query",
                         "Component filter is not registered by the selected application",
-                        json!({"component":component}),
+                        json!({"component":component,"suggestions":suggestions}),
                     ));
                 }
             }
         }
+        let include_metadata = match &request {
+            QueryRequest::Entities {
+                include_metadata, ..
+            }
+            | QueryRequest::AssetConsumers {
+                include_metadata, ..
+            }
+            | QueryRequest::Guards {
+                include_metadata, ..
+            } => include_metadata.unwrap_or(true),
+        };
         let graph = graph::observe(self)?;
         let observation = observe_identity(self, &graph)?;
         if let QueryRequest::Guards {
             observation: expected,
+            ..
         } = &request
         {
             require_observation(self, &graph, expected)?;
-            let mut result = projection::envelope(&observation, 0);
+            let mut result = projection::envelope(&observation, 0, include_metadata);
             result["read_set"] =
                 serde_json::to_value(&graph.read_set).map_err(crate::serialization_error)?;
             result["world_roots"] = json!(graph.world_roots);
@@ -166,6 +202,7 @@ impl Project {
             &matches,
             fields,
             limit,
+            include_metadata,
         )
     }
 }
@@ -295,4 +332,53 @@ fn error(code: &str, message: impl Into<String>, details: Value) -> CliError {
 
 fn limit_error(message: &str) -> CliError {
     error("query_limit", message, limits())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_metadata_false_omits_prose_and_unregistered_component_returns_suggestions() {
+        let dir = tempfile::tempdir().unwrap();
+        let scene_dir = dir.path().join("scenes");
+        std::fs::create_dir_all(&scene_dir).unwrap();
+        std::fs::write(
+            scene_dir.join("main.scene.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "id": "11111111-1111-4111-8111-111111111111",
+                "label": "Main",
+                "entities": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(dir.path()).unwrap();
+
+        let with_meta = QueryRequest::from_json(br#"{"operation":"entities"}"#).unwrap();
+        let without_meta =
+            QueryRequest::from_json(br#"{"operation":"entities","include_metadata":false}"#)
+                .unwrap();
+        assert_eq!(
+            validation::selection_hash(&with_meta).unwrap(),
+            validation::selection_hash(&without_meta).unwrap()
+        );
+        let full = project.query(with_meta).unwrap();
+        assert!(full.get("coverage").is_some());
+        assert!(full.get("limits").is_some());
+        let slim = project.query(without_meta).unwrap();
+        assert!(slim.get("coverage").is_none());
+        assert!(slim.get("limits").is_none());
+
+        let bad = QueryRequest::from_json(
+            br#"{"operation":"entities","filter":{"components":["engine.transfom3d@1"]}}"#,
+        )
+        .unwrap();
+        let err = project.query(bad).unwrap_err();
+        assert_eq!(err.code, "invalid_query");
+        let suggestions = err.details["suggestions"].as_array().unwrap();
+        assert!(!suggestions.is_empty());
+        assert_eq!(suggestions[0], "engine.transform3d@1");
+    }
 }

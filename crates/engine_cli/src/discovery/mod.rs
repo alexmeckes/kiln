@@ -9,9 +9,10 @@ mod types;
 mod validation;
 
 use crate::{CliError, project::Project};
+pub(crate) use projection::suggest_names;
 pub use schema::request_schema;
 use serde_json::{Value, json};
-pub use types::{DiscoveryCursor, DiscoveryKind, DiscoveryRequest};
+pub use types::{DiscoveryCursor, DiscoveryGetItem, DiscoveryKind, DiscoveryRequest};
 
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_REPORT_BYTES: usize = 64 * 1024;
@@ -56,20 +57,40 @@ impl Project {
                 search,
                 limit,
                 cursor,
-            } => projection::list(
+                include_metadata,
+            } => projection::list_with_metadata(
                 &catalog,
                 *kind,
                 search.as_deref(),
                 *limit,
                 cursor.as_ref(),
                 &validation::selection_hash(&request)?,
+                include_metadata.unwrap_or(true),
             ),
             DiscoveryRequest::Get {
                 kind,
                 name,
                 pointer,
                 catalog_revision,
-            } => projection::get(&catalog, *kind, name, pointer, catalog_revision.as_deref()),
+                include_metadata,
+            } => projection::get_with_metadata(
+                &catalog,
+                *kind,
+                name,
+                pointer,
+                catalog_revision.as_deref(),
+                include_metadata.unwrap_or(true),
+            ),
+            DiscoveryRequest::GetMany {
+                items,
+                catalog_revision,
+                include_metadata,
+            } => projection::get_many(
+                &catalog,
+                items,
+                catalog_revision.as_deref(),
+                include_metadata.unwrap_or(true),
+            ),
         }
     }
 }

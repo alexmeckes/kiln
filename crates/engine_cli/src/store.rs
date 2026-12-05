@@ -147,6 +147,13 @@ pub struct LoadedScene {
     pub document_revision: String,
 }
 
+/// Model-only scene load without constructing a duplicate `serde_json::Value` DOM.
+pub(crate) struct LoadedSceneModel {
+    pub model: Scene,
+    pub document_id: String,
+    pub document_revision: String,
+}
+
 pub struct SceneStore {
     scene_path: PathBuf,
     history: PathBuf,
@@ -178,14 +185,40 @@ pub(crate) fn bounded_file_digest(path: &Path, maximum: u64) -> Result<(String, 
     Ok((format!("{:x}", hash.finalize()), size))
 }
 
+/// Measure exact compact JSON byte length without allocating a buffer.
+pub(crate) fn json_byte_len(value: &impl Serialize) -> Result<usize, CliError> {
+    struct CountingWriter(usize);
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = CountingWriter(0);
+    serde_json::to_writer(&mut writer, value).map_err(crate::serialization_error)?;
+    Ok(writer.0)
+}
+
+/// Stream compact JSON directly into SHA-256 without allocating an intermediate `Vec<u8>`.
+pub(crate) fn json_digest(value: &impl Serialize) -> Result<String, CliError> {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, value).map_err(crate::serialization_error)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub fn catalog_revision() -> String {
-    digest(
-        &serde_json::to_vec(
-            &engine_runtime::application_authoring_catalog()
-                .unwrap_or_else(|error| json!({"registry_error":error})),
-        )
-        .expect("catalog is JSON"),
-    )
+    let compute = || match engine_runtime::application_authoring_catalog_shared() {
+        Ok(catalog) => json_digest(&*catalog).expect("catalog is JSON"),
+        Err(error) => json_digest(&json!({"registry_error":error})).expect("catalog is JSON"),
+    };
+    if !engine_runtime::has_application() {
+        static BUILTIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return BUILTIN.get_or_init(compute).clone();
+    }
+    compute()
 }
 
 pub fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
@@ -454,6 +487,31 @@ fn transaction_uuid(transaction_id: &str) -> Result<String, CliError> {
         )
     })?;
     Ok(id.to_string())
+}
+
+pub(crate) fn load_scene_model(bytes: &[u8]) -> Result<LoadedSceneModel, CliError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+    let model = engine_runtime::Simulation::parse_scene(text).map_err(|diagnostics| {
+        CliError::new(
+            "validation_failed",
+            "Scene validation failed",
+            json!({ "diagnostics": diagnostics }),
+        )
+    })?;
+    if model.id.is_empty() {
+        return Err(CliError::new(
+            "invalid_scene",
+            "Scene has no document ID",
+            Value::Null,
+        ));
+    }
+    let document_id = model.id.clone();
+    Ok(LoadedSceneModel {
+        model,
+        document_id,
+        document_revision: digest(bytes),
+    })
 }
 
 pub(crate) fn load_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
@@ -878,6 +936,15 @@ impl SceneStore {
 
     pub fn read_scene(&self) -> Result<LoadedScene, CliError> {
         load_scene(read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?)
+    }
+
+    pub(crate) fn read_scene_model(&self) -> Result<LoadedSceneModel, CliError> {
+        let bytes = read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?;
+        load_scene_model(&bytes)
+    }
+
+    pub(crate) fn read_raw_bytes(&self) -> Result<Vec<u8>, CliError> {
+        read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)
     }
 
     /// Decode authored structure without a component registry. Only source
@@ -1509,5 +1576,27 @@ mod contextual_recovery_tests {
         let store = SceneStore::open_internal(&path, false, true).unwrap();
         assert!(store.history.join("pending.json").is_file());
         assert!(!store.request_path(&request.request_id).is_file());
+    }
+
+    #[test]
+    fn load_scene_model_and_zero_alloc_helpers_match_full_paths() {
+        let (_directory, path, _request) = fixture();
+        let bytes = fs::read(&path).unwrap();
+        let full = load_scene(bytes.clone()).unwrap();
+        let model_only = load_scene_model(&bytes).unwrap();
+        assert_eq!(model_only.document_id, full.document_id);
+        assert_eq!(model_only.document_revision, full.document_revision);
+        assert_eq!(model_only.model.revision(), full.model.revision());
+
+        let sample = json!({"a": 1, "b": ["hello", true, null], "c": {"nested": 42}});
+        assert_eq!(
+            json_byte_len(&sample).unwrap(),
+            serde_json::to_vec(&sample).unwrap().len()
+        );
+        assert_eq!(
+            json_digest(&sample).unwrap(),
+            digest(&serde_json::to_vec(&sample).unwrap())
+        );
+        assert_eq!(catalog_revision(), catalog_revision());
     }
 }

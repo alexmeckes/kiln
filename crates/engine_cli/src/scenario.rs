@@ -85,16 +85,14 @@ fn deserialize_actions<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<InputS
             messages: frame.messages,
         };
         state.validate().map_err(serde::de::Error::custom)?;
-        let first_bytes = serde_json::to_vec(&state)
-            .map_err(serde::de::Error::custom)?
-            .len();
+        let first_bytes =
+            crate::store::json_byte_len(&state).map_err(|e| serde::de::Error::custom(e.message))?;
         let held = InputState {
             actions: state.actions.clone(),
             messages: vec![],
         };
-        let held_bytes = serde_json::to_vec(&held)
-            .map_err(serde::de::Error::custom)?
-            .len();
+        let held_bytes =
+            crate::store::json_byte_len(&held).map_err(|e| serde::de::Error::custom(e.message))?;
         bytes = bytes
             .saturating_add(first_bytes)
             .saturating_add(held_bytes.saturating_mul(frame.hold as usize - 1));
@@ -310,7 +308,7 @@ impl PreparedScenario {
                 } else {
                     SceneStore::open(&path)?
                 };
-                let loaded = store.read_scene()?;
+                let loaded = store.read_scene_model()?;
                 let metadata = json!({
                     "document_revision": loaded.document_revision,
                     "scene_revision": loaded.model.revision(),
@@ -451,7 +449,11 @@ impl PreparedScenario {
                 }
             }
             if self.request.checkpoint_at == Some(boundary) {
-                let (saved, runtime) = run.runtime.saved_continuation()?;
+                let materialize_save = !matches!(
+                    self.request.response,
+                    Some(ScenarioResponse::Compact { .. })
+                );
+                let (saved, runtime) = run.runtime.saved_continuation(materialize_save)?;
                 save = saved;
                 continuation = Some(ScenarioRun {
                     project: self.project.clone(),
@@ -553,7 +555,7 @@ impl ScenarioRuntime {
             .map_err(crate::runtime_error)
     }
 
-    fn saved_continuation(&self) -> Result<(Value, Self), CliError> {
+    fn saved_continuation(&self, materialize_save: bool) -> Result<(Value, Self), CliError> {
         // Exercise the serialized public save envelope, not an in-memory clone.
         match self {
             Self::Scene(simulation) => {
@@ -568,11 +570,13 @@ impl ScenarioRuntime {
                             .map_err(|error| crate::runtime_error(error.to_string()))?,
                     )
                     .map_err(|error| crate::runtime_error(error.to_string()))?;
-                Ok((
+                let save_value = if materialize_save {
                     serde_json::from_str(&json)
-                        .map_err(|error| crate::runtime_error(error.to_string()))?,
-                    Self::Scene(Box::new(restored)),
-                ))
+                        .map_err(|error| crate::runtime_error(error.to_string()))?
+                } else {
+                    Value::Null
+                };
+                Ok((save_value, Self::Scene(Box::new(restored))))
             }
             Self::Session(session) => {
                 let save = session
@@ -586,11 +590,13 @@ impl ScenarioRuntime {
                             .map_err(|error| crate::runtime_error(error.to_string()))?,
                     )
                     .map_err(|error| crate::runtime_error(error.to_string()))?;
-                Ok((
+                let save_value = if materialize_save {
                     serde_json::from_str(&json)
-                        .map_err(|error| crate::runtime_error(error.to_string()))?,
-                    Self::Session(Box::new(restored)),
-                ))
+                        .map_err(|error| crate::runtime_error(error.to_string()))?
+                } else {
+                    Value::Null
+                };
+                Ok((save_value, Self::Session(Box::new(restored))))
             }
         }
     }
@@ -1297,7 +1303,7 @@ mod tests {
             prepared.set_validation(policy);
             let run = prepared.start().unwrap();
             assert_eq!(policy_of(&run), policy);
-            let (_, continued) = run.runtime.saved_continuation().unwrap();
+            let (_, continued) = run.runtime.saved_continuation(true).unwrap();
             let ScenarioRuntime::Scene(simulation) = &continued else {
                 unreachable!()
             };

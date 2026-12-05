@@ -193,7 +193,7 @@ fn stage_documents(
                     SceneAdmission::Recover => SceneStore::open(&path)?,
                     SceneAdmission::Observe => SceneStore::open_for_observation(&path)?,
                 };
-                Some(store.read_scene()?.bytes)
+                Some(store.read_raw_bytes()?)
             }
             bytes => bytes,
         };

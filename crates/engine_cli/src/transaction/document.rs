@@ -1,6 +1,6 @@
 //! Narrow document kinds admitted by mixed content transactions. This module
 //! never resolves a recipe's source bytes or publishes immutable asset blobs.
-use crate::{CliError, project::Project, store::load_scene};
+use crate::{CliError, project::Project, store::load_scene_model};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -51,14 +51,14 @@ pub(super) fn path(project: &Project, relative: &str) -> Result<PathBuf, CliErro
 
 pub(super) fn validate_bytes(relative: &str, bytes: &[u8]) -> Result<String, CliError> {
     match kind(relative)? {
-        DocumentKind::Scene => Ok(load_scene(bytes.to_vec())?.document_id),
+        DocumentKind::Scene => Ok(load_scene_model(bytes)?.document_id),
         DocumentKind::AssetRecipe => crate::asset_pipeline::validate_record_bytes(bytes),
         DocumentKind::Prefab => {
             let source = crate::content::composition::parse_source_bytes(bytes)?;
             if source.composition.is_none() {
                 // Keep the complete legacy contract. Composed sources are
                 // validated after resolving their guarded closure in the overlay.
-                load_scene(bytes.to_vec())?;
+                load_scene_model(bytes)?;
             }
             Ok(source.id)
         }

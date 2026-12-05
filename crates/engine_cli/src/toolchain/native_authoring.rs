@@ -89,11 +89,7 @@ impl NativeAuthoringRequest {
                 json!({}),
             ));
         }
-        if serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REQUEST_BYTES
-        {
+        if crate::store::json_byte_len(self)? > MAX_REQUEST_BYTES {
             return Err(CliError::new(
                 "size_limit",
                 "Native authoring request exceeds its byte limit",

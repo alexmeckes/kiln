@@ -655,7 +655,7 @@ fn receipt(
                     .after
                     .as_ref()
                     .map(|bytes| {
-                        crate::store::load_scene(bytes.clone()).map(|scene| scene.model.revision())
+                        crate::store::load_scene_model(bytes).map(|scene| scene.model.revision())
                     })
                     .transpose()?
             } else {

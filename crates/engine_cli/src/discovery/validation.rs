@@ -16,11 +16,7 @@ impl DiscoveryRequest {
     }
 
     pub(crate) fn validate(&self) -> Result<(), CliError> {
-        if serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REQUEST_BYTES
-        {
+        if crate::store::json_byte_len(self)? > MAX_REQUEST_BYTES {
             return Err(limit_error("Discovery request exceeds 16 KiB"));
         }
         engine_core::canonical_hash(self)
@@ -51,6 +47,24 @@ impl DiscoveryRequest {
             } => {
                 validate_text(name, "name", 256, false)?;
                 validate_pointer(pointer)?;
+                if let Some(revision) = catalog_revision {
+                    validate_hash(revision)?;
+                }
+            }
+            Self::GetMany {
+                items,
+                catalog_revision,
+                ..
+            } => {
+                if !(1..=16).contains(&items.len()) {
+                    return Err(limit_error(
+                        "Batch discovery get_many requires between 1 and 16 items",
+                    ));
+                }
+                for item in items {
+                    validate_text(&item.name, "name", 256, false)?;
+                    validate_pointer(&item.pointer)?;
+                }
                 if let Some(revision) = catalog_revision {
                     validate_hash(revision)?;
                 }
@@ -134,6 +148,7 @@ pub(super) fn selection_hash(request: &DiscoveryRequest) -> Result<String, CliEr
     if let Some(fields) = selection.as_object_mut() {
         fields.remove("limit");
         fields.remove("cursor");
+        fields.remove("include_metadata");
     }
     engine_core::canonical_hash(&selection).map_err(crate::runtime_error)
 }
