@@ -26,6 +26,16 @@ pub struct DiscoveryCursor {
     pub offset: usize,
 }
 
+/// One item inside a batched `get_many` discovery request.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryGetItem {
+    pub kind: DiscoveryKind,
+    pub name: String,
+    #[serde(default)]
+    pub pointer: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DiscoveryRequest {
@@ -38,6 +48,8 @@ pub enum DiscoveryRequest {
         limit: usize,
         #[serde(default)]
         cursor: Option<DiscoveryCursor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
     },
     Get {
         kind: DiscoveryKind,
@@ -46,6 +58,15 @@ pub enum DiscoveryRequest {
         pointer: String,
         #[serde(default)]
         catalog_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
+    },
+    GetMany {
+        items: Vec<DiscoveryGetItem>,
+        #[serde(default)]
+        catalog_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
     },
 }
 

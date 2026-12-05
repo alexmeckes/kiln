@@ -2,9 +2,13 @@ use super::{DiscoveryKind, error};
 use crate::CliError;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Entry {
     pub kind: DiscoveryKind,
     pub name: String,
@@ -34,16 +38,86 @@ struct CatalogIdentity<'a> {
     entries: Vec<&'a Entry>,
 }
 
+fn static_operation_entries() -> Result<&'static [Entry], CliError> {
+    static OPERATIONS: OnceLock<Vec<Entry>> = OnceLock::new();
+    if let Some(cached) = OPERATIONS.get() {
+        return Ok(cached.as_slice());
+    }
+    let mut entries = BTreeMap::new();
+    for (name, descriptor) in crate::schema::operation_schemas() {
+        insert(
+            &mut entries,
+            DiscoveryKind::Operation,
+            &name,
+            descriptor,
+            None,
+        )?;
+    }
+    let built: Vec<Entry> = entries.into_values().collect();
+    Ok(OPERATIONS.get_or_init(|| built).as_slice())
+}
+
 impl Catalog {
-    pub fn observe() -> Result<Self, CliError> {
+    pub fn observe() -> Result<Arc<Self>, CliError> {
+        if !engine_runtime::has_application() {
+            static BUILTIN: OnceLock<Arc<Catalog>> = OnceLock::new();
+            if let Some(cached) = BUILTIN.get() {
+                return Ok(Arc::clone(cached));
+            }
+            let built = Arc::new(Self::observe_uncached()?);
+            return Ok(Arc::clone(BUILTIN.get_or_init(|| built)));
+        }
+        // Installed custom factories are trusted registration code, and tests may
+        // vary thread-local registrations between calls. Key the thread-local cache
+        // by exact (validation_catalog, runtime_catalog_revision) so repeated calls
+        // on an unchanged game binary skip rebuilding/hashing the full catalog while
+        // any dynamic registration change invalidates immediately.
+        let validation_catalog = crate::store::catalog_revision();
+        let runtime = engine_runtime::application_catalog_shared().map_err(crate::runtime_error)?;
+        let runtime_catalog_revision =
+            engine_core::canonical_hash(&*runtime).map_err(crate::runtime_error)?;
+        thread_local! {
+            static CUSTOM: RefCell<Option<Arc<Catalog>>> = const { RefCell::new(None) };
+        }
+        if let Some(cached) = CUSTOM.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|c| {
+                    c.validation_catalog == validation_catalog
+                        && c.runtime_catalog_revision == runtime_catalog_revision
+                })
+                .map(Arc::clone)
+        }) {
+            return Ok(cached);
+        }
+        let built = Arc::new(Self::from_runtime_and_static_operations(
+            validation_catalog,
+            runtime_catalog_revision,
+            (*runtime).clone(),
+        )?);
+        CUSTOM.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&built)));
+        Ok(built)
+    }
+
+    fn observe_uncached() -> Result<Self, CliError> {
         // Factories are trusted registration code. Catalog observation does not
         // construct a world, invoke game startup or scan authored documents.
-        let authoring =
-            engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
-        let runtime = engine_runtime::application_catalog().map_err(crate::runtime_error)?;
-        let validation_catalog = crate::store::digest(
-            &serde_json::to_vec(&authoring).map_err(crate::serialization_error)?,
-        );
+        let validation_catalog = crate::store::catalog_revision();
+        let runtime = engine_runtime::application_catalog_shared().map_err(crate::runtime_error)?;
+        let runtime_catalog_revision =
+            engine_core::canonical_hash(&*runtime).map_err(crate::runtime_error)?;
+        Self::from_runtime_and_static_operations(
+            validation_catalog,
+            runtime_catalog_revision,
+            (*runtime).clone(),
+        )
+    }
+
+    fn from_runtime_and_static_operations(
+        validation_catalog: String,
+        runtime_catalog_revision: String,
+        runtime: Value,
+    ) -> Result<Self, CliError> {
         let recipes = BTreeMap::from([
             (
                 engine_runtime::recipes::GAME_FLOW_RECIPE.to_owned(),
@@ -58,17 +132,23 @@ impl Catalog {
                 engine_runtime::recipes::interaction_recipe_descriptor(&runtime),
             ),
         ]);
-        Self::from_values(
+        let mut entries = BTreeMap::new();
+        for entry in static_operation_entries()? {
+            entries.insert((entry.kind, entry.name.clone()), entry.clone());
+        }
+        Self::build_with_entries(
             validation_catalog,
+            runtime_catalog_revision,
             runtime,
-            crate::schema::operation_schemas(),
+            entries,
             recipes,
         )
     }
 
+    #[cfg(test)]
     pub fn from_values(
         validation_catalog: String,
-        mut runtime: Value,
+        runtime: Value,
         operations: BTreeMap<String, Value>,
         recipes: BTreeMap<String, Value>,
     ) -> Result<Self, CliError> {
@@ -77,6 +157,31 @@ impl Catalog {
         let runtime_catalog_revision =
             engine_core::canonical_hash(&runtime).map_err(crate::runtime_error)?;
         let mut entries = BTreeMap::new();
+        for (name, descriptor) in operations {
+            insert(
+                &mut entries,
+                DiscoveryKind::Operation,
+                &name,
+                descriptor,
+                None,
+            )?;
+        }
+        Self::build_with_entries(
+            validation_catalog,
+            runtime_catalog_revision,
+            runtime,
+            entries,
+            recipes,
+        )
+    }
+
+    fn build_with_entries(
+        validation_catalog: String,
+        runtime_catalog_revision: String,
+        mut runtime: Value,
+        mut entries: BTreeMap<(DiscoveryKind, String), Entry>,
+        recipes: BTreeMap<String, Value>,
+    ) -> Result<Self, CliError> {
         for (kind, field) in [
             (DiscoveryKind::Component, "components"),
             (DiscoveryKind::Resource, "resources"),
@@ -119,15 +224,6 @@ impl Catalog {
                     .to_owned();
                 insert(&mut entries, kind, &name, descriptor, Some(index))?;
             }
-        }
-        for (name, descriptor) in operations {
-            insert(
-                &mut entries,
-                DiscoveryKind::Operation,
-                &name,
-                descriptor,
-                None,
-            )?;
         }
         for (name, descriptor) in recipes {
             insert(&mut entries, DiscoveryKind::Recipe, &name, descriptor, None)?;

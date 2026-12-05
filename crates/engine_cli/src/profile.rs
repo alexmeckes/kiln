@@ -141,9 +141,7 @@ impl ProfileRequest {
                 json!({"limits":limits(),"total_ticks":total_ticks}),
             ));
         }
-        let bytes = serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len();
+        let bytes = crate::store::json_byte_len(self)?;
         if bytes as u64 > crate::MAX_DOCUMENT_BYTES {
             return Err(CliError::new(
                 "profile_limit",
@@ -658,11 +656,9 @@ fn measure_run(
             ScenarioRuntime::Scene(simulation) => {
                 let receipt = simulation.engine().validation_receipt();
                 let full_passes = simulation.engine().presentation_receipt().full_passes;
-                let (result, profile) = simulation.engine_mut().step_profiled_with_options(
-                    input.clone(),
-                    &mut clock,
-                    options,
-                );
+                let (result, profile) = simulation
+                    .engine_mut()
+                    .step_profiled_with_options(input, &mut clock, options);
                 validation.observe(
                     (receipt.full_steps, receipt.partial_steps),
                     simulation.engine(),
@@ -682,7 +678,7 @@ fn measure_run(
                 result.map_err(Value::String)
             }
             ScenarioRuntime::Session(session) => {
-                measure_session_step(session, input.clone(), location, &mut clock, measurements)?
+                measure_session_step(session, input, location, &mut clock, measurements)?
             }
         };
         let admission = Instant::now();

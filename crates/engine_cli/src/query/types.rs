@@ -89,6 +89,8 @@ pub enum QueryRequest {
         limit: usize,
         #[serde(default)]
         cursor: Option<QueryCursor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
     },
     AssetConsumers {
         asset_id: String,
@@ -96,9 +98,13 @@ pub enum QueryRequest {
         limit: usize,
         #[serde(default)]
         cursor: Option<QueryCursor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
     },
     Guards {
         observation: ProjectObservation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_metadata: Option<bool>,
     },
 }
 

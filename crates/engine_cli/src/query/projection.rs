@@ -92,11 +92,21 @@ fn row(graph: &AssetGraph, address: &Address<'_>, fields: &[String]) -> Result<V
     Ok(result)
 }
 
-pub(super) fn envelope(observation: &ProjectObservation, matched_count: usize) -> Value {
-    json!({"format":"engine_project_query","version":1,"read_only":true,"observation":observation,
-        "rows":[],"next_cursor":null,"matched_count":matched_count,"coverage":coverage(),"limits":limits()})
+pub(super) fn envelope(
+    observation: &ProjectObservation,
+    matched_count: usize,
+    include_metadata: bool,
+) -> Value {
+    let mut value = json!({"format":"engine_project_query","version":1,"read_only":true,"observation":observation,
+        "rows":[],"next_cursor":null,"matched_count":matched_count});
+    if include_metadata {
+        value["coverage"] = coverage();
+        value["limits"] = limits();
+    }
+    value
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn page(
     graph: &AssetGraph,
     observation: &ProjectObservation,
@@ -105,8 +115,9 @@ pub(super) fn page(
     matches: &[Address<'_>],
     fields: &[String],
     limit: usize,
+    include_metadata: bool,
 ) -> Result<Value, CliError> {
-    let mut result = envelope(observation, matches.len());
+    let mut result = envelope(observation, matches.len(), include_metadata);
     for (accepted, address) in matches.iter().skip(offset).take(limit).enumerate() {
         let candidate = match row(graph, address, fields) {
             Ok(row) => row,

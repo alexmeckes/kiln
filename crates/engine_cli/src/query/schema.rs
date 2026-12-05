@@ -27,13 +27,14 @@ pub fn request_schema() -> Value {
         "components":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128},"description":"All-of registered component type names."},
         "predicates":{"type":"array","maxItems":16,"items":predicate,"description":"All predicates must match. Equality uses exact engine semantic numeric canonicalization; missing differs from null."}
     }});
+    let include_metadata = json!({"anyOf":[{"type":"boolean","default":true},{"type":"null"}],"description":"Include static coverage and limits metadata in the response; set false to omit prose."});
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{
             "operation":{"const":"entities"},"filter":filter,
-            "fields":{"type":"array","maxItems":32,"uniqueItems":true,"items":pointer},"limit":limit,"cursor":cursor}},
+            "fields":{"type":"array","maxItems":32,"uniqueItems":true,"items":pointer},"limit":limit,"cursor":cursor,"include_metadata":include_metadata.clone()}},
         {"type":"object","additionalProperties":false,"required":["operation","asset_id"],"properties":{
-            "operation":{"const":"asset_consumers"},"asset_id":hash,"limit":limit,"cursor":cursor}},
+            "operation":{"const":"asset_consumers"},"asset_id":hash,"limit":limit,"cursor":cursor,"include_metadata":include_metadata.clone()}},
         {"type":"object","additionalProperties":false,"required":["operation","observation"],"properties":{
-            "operation":{"const":"guards"},"observation":observation_schema()}}
+            "operation":{"const":"guards"},"observation":observation_schema(),"include_metadata":include_metadata}}
     ],"description":"Read-only bounded queries over every discovered authored scene and prefab. Recipes guard the inventory but do not supply entity rows. No startup, simulation stepping, project build or persistent index. Reuse the original observation for query-derived writes; guards rechecks it and returns the complete transaction read set."})
 }

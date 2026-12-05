@@ -23,7 +23,9 @@ pub(super) fn read_scene(project: &Project, path: &str) -> Result<Scene, CliErro
         .scene_path(path)
         .map_err(|error| invalid("scene", format!("{}: {}", error.code, error.message)))?;
     let _guard = project.observation_guard()?;
-    Ok(SceneStore::open_for_observation(&file)?.read_scene()?.model)
+    Ok(SceneStore::open_for_observation(&file)?
+        .read_scene_model()?
+        .model)
 }
 
 fn checkpoint_of(value: &Value, field: &str) -> Result<Checkpoint, CliError> {
