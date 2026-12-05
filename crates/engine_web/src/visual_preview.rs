@@ -13,12 +13,12 @@ impl WasmSimulation {
     pub(crate) fn visual_entities(
         &self,
         alpha: f32,
-    ) -> Result<Vec<engine_core::RenderEntity>, String> {
+    ) -> Result<std::borrow::Cow<'_, [engine_core::RenderEntity]>, String> {
         let mut entities = self
             .presentation
-            .entities(self.simulation().engine(), alpha)?;
+            .entities_cow(self.simulation().engine(), alpha)?;
         if let Some(preview) = self.active_visual_overrides() {
-            preview.apply_materials(self.simulation().engine(), &mut entities)?;
+            preview.apply_materials(self.simulation().engine(), entities.to_mut())?;
         }
         Ok(entities)
     }

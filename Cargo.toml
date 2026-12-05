@@ -55,6 +55,16 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
+# Size-focused release profile for Wasm web bundles. Keeps native `[profile.release]`
+# symbols/unwinding intact while stripping Wasm symbol/name overhead and enabling fat LTO.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
 # Keep useful backtrace locations without full variable/type debug information
 # in every statically linked integration-test executable. Test inherits dev.
 # Engine crates keep line tables; third-party dependencies get no debuginfo (see

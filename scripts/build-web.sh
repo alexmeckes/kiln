@@ -3,10 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 profile=release
-profile_flag=--release
+artifact_dir=wasm-release
+bindgen_flags=(--remove-name-section)
 if [[ "${1:-}" == "--dev" ]]; then
   profile=debug
-  profile_flag=
+  artifact_dir=debug
+  bindgen_flags=()
 elif [[ $# -gt 0 ]]; then
   echo "Usage: scripts/build-web.sh [--dev]" >&2
   exit 2
@@ -26,10 +28,27 @@ if [[ "$("$bindgen" --version)" != "wasm-bindgen 0.2.129" ]]; then
   exit 1
 fi
 
-if [[ -n "$profile_flag" ]]; then
-  cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl "$profile_flag"
+if [[ "$profile" == "release" ]]; then
+  cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl --profile wasm-release
 else
   cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl
 fi
-"$bindgen" "target/wasm32-unknown-unknown/$profile/engine_web.wasm" --target web --out-dir web/pkg
+target_dir="${CARGO_TARGET_DIR:-target}"
+"$bindgen" "$target_dir/wasm32-unknown-unknown/$artifact_dir/engine_web.wasm" --target web --out-dir web/pkg "${bindgen_flags[@]}"
+if [[ "$profile" == "release" ]] && command -v wasm-opt >/dev/null 2>&1; then
+  if wasm-opt -Os \
+    --enable-bulk-memory \
+    --enable-nontrapping-float-to-int \
+    --enable-sign-ext \
+    --enable-mutable-globals \
+    --enable-reference-types \
+    --enable-multivalue \
+    -o web/pkg/engine_web_bg.wasm.opt \
+    web/pkg/engine_web_bg.wasm; then
+    mv web/pkg/engine_web_bg.wasm.opt web/pkg/engine_web_bg.wasm
+  else
+    rm -f web/pkg/engine_web_bg.wasm.opt
+    echo "Warning: wasm-opt failed; keeping wasm-bindgen output." >&2
+  fi
+fi
 echo "Built web/pkg ($profile, WebGPU + WebGL2). Run: cargo engine serve --project . --port 4180 --web web"

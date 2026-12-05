@@ -360,6 +360,26 @@ impl WasmSimulation {
         self.simulation().engine().tick() as f64
     }
 
+    /// Zero-allocation cache key for steady-state UI layout memoization.
+    /// Returns `None` while visual overrides are active so preview edits always recompute.
+    pub fn ui_layout_cache_key(&self) -> Option<u64> {
+        if self.visual_overrides.is_some() {
+            return None;
+        }
+        let engine = self.simulation().engine();
+        let status = self.presentation.status();
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for word in [
+            engine.tick(),
+            status.snaps,
+            engine.world().presentation_epoch(),
+            engine.world().presentation_reset_epoch(),
+        ] {
+            h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
+        }
+        Some(h)
+    }
+
     pub fn catalog_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.simulation().catalog()).map_err(error)
     }
