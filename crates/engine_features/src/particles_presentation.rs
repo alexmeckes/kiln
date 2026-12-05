@@ -5,17 +5,15 @@ use std::collections::BTreeSet;
 
 pub fn particle_mesh_ids(world: &EngineWorld) -> Vec<String> {
     world
-        .query::<ParticleEmitter>()
-        .into_iter()
-        .filter_map(|id| world.get::<ParticleEmitter>(&id)?.mesh.clone())
+        .iter::<ParticleEmitter>()
+        .filter_map(|(_, source)| source.mesh.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
     let mut ids = BTreeSet::new();
-    for id in world.query::<ParticleEmitter>() {
-        let source = world.get::<ParticleEmitter>(&id).unwrap();
+    for (_, source) in world.iter::<ParticleEmitter>() {
         if let Some(texture) = &source.texture {
             ids.insert(texture.asset.clone());
         }
@@ -32,19 +30,44 @@ pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
 /// A read-only projection. It neither samples mutable RNG nor advances animation.
 /// Callers may sort the returned stable UUID/serial order for their render backend.
 pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstance>, String> {
-    let mut output = Vec::new();
-    for id in world.query::<ParticleEmitter>() {
-        let source = world.get::<ParticleEmitter>(&id).unwrap();
-        let Some(state) = world.get::<ParticleState>(&id) else {
+    let mut total = 0usize;
+    let mut has_any = false;
+    for (id, _) in world.iter::<ParticleEmitter>() {
+        has_any = true;
+        if let Some(state) = world.get::<ParticleState>(id) {
+            total += state.particles.len();
+        }
+    }
+    if !has_any {
+        return Ok(Vec::new());
+    }
+    let mut output = Vec::with_capacity(total);
+    for (id, source) in world.iter::<ParticleEmitter>() {
+        let Some(state) = world.get::<ParticleState>(id) else {
             continue;
         };
         let local_frame = if source.space == ParticleSpace::Local {
-            world.world_matrix(&id)?
+            Some(world.world_matrix(id)?)
         } else {
-            Mat4::IDENTITY
+            None
         };
+        let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
         for particle in &state.particles {
-            output.push(render_particle(&id, source, particle, local_frame)?);
+            let birth_mat = match cached_frame {
+                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                _ => {
+                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                    cached_frame = Some((&particle.birth_frame, mat));
+                    mat
+                }
+            };
+            output.push(render_particle_with_frame(
+                id,
+                source,
+                particle,
+                birth_mat,
+                local_frame,
+            )?);
         }
     }
     Ok(output)
@@ -56,51 +79,75 @@ pub(super) fn particle_position(
     particle: &Particle,
     local_frame: Mat4,
 ) -> Result<Vec3, String> {
-    if let Some(motion) = &particle.motion {
-        return Ok(Vec3::from_array(motion.position));
-    }
-    let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
-    let start = frame.transform_point3(sampling::position(source, particle.serial));
-    let velocity = frame.transform_vector3(sampling::velocity(source, particle.serial));
-    let time = particle.age_ticks as f32 / 60.;
-    let position = local_frame.transform_point3(
-        start + velocity * time + Vec3::from_array(source.acceleration) * (0.5 * time * time),
-    );
-    if !position.is_finite() || position.abs().max_element() > 10000000. {
-        return Err("Particle position exceeds finite presentation bounds".into());
-    }
-    Ok(position)
+    let birth_mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+    let local = (source.space == ParticleSpace::Local).then_some(local_frame);
+    particle_kinematics_with_frame(source, particle, birth_mat, local, false).map(|(pos, _)| pos)
 }
 
-/// Derivative of the same trajectory used for position, excluding motion of the
-/// emitter frame itself. Collision particles use their completed solver velocity.
-pub(super) fn particle_velocity(
+/// Fused position + optional velocity evaluation reusing a caller-cached birth matrix
+/// and skipping `Mat4::IDENTITY` multiplication in `ParticleSpace::World`.
+pub(super) fn particle_kinematics_with_frame(
     source: &ParticleEmitter,
     particle: &Particle,
-    local_frame: Mat4,
-) -> Result<[f32; 3], String> {
-    let velocity = if let Some(motion) = &particle.motion {
-        Vec3::from_array(motion.velocity)
-    } else {
-        let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
-        local_frame.transform_vector3(
-            frame.transform_vector3(sampling::velocity(source, particle.serial))
-                + Vec3::from_array(source.acceleration) * (particle.age_ticks as f32 / 60.),
-        )
-    };
-    if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
-        return Err("Particle velocity exceeds finite presentation bounds".into());
+    birth_mat: Mat4,
+    local_frame: Option<Mat4>,
+    need_velocity: bool,
+) -> Result<(Vec3, Option<[f32; 3]>), String> {
+    if let Some(motion) = &particle.motion {
+        let position = Vec3::from_array(motion.position);
+        let velocity = if need_velocity {
+            let v = Vec3::from_array(motion.velocity);
+            if !v.is_finite() || v.abs().max_element() > 10_000_000. {
+                return Err("Particle velocity exceeds finite presentation bounds".into());
+            }
+            Some(v.to_array())
+        } else {
+            None
+        };
+        return Ok((position, velocity));
     }
-    Ok(velocity.to_array())
+    let start = birth_mat.transform_point3(sampling::position(source, particle.serial));
+    let initial_velocity = birth_mat.transform_vector3(sampling::velocity(source, particle.serial));
+    let time = particle.age_ticks as f32 / 60.;
+    let accel = Vec3::from_array(source.acceleration);
+    let local_pos = start + initial_velocity * time + accel * (0.5 * time * time);
+    let position = match local_frame {
+        Some(frame) => frame.transform_point3(local_pos),
+        None => local_pos + Vec3::ZERO,
+    };
+    if !position.is_finite() || position.abs().max_element() > 10_000_000. {
+        return Err("Particle position exceeds finite presentation bounds".into());
+    }
+    let velocity = if need_velocity {
+        let local_vel = initial_velocity + accel * time;
+        let v = match local_frame {
+            Some(frame) => frame.transform_vector3(local_vel),
+            None => local_vel + Vec3::ZERO,
+        };
+        if !v.is_finite() || v.abs().max_element() > 10_000_000. {
+            return Err("Particle velocity exceeds finite presentation bounds".into());
+        }
+        Some(v.to_array())
+    } else {
+        None
+    };
+    Ok((position, velocity))
 }
 
-pub(super) fn render_particle(
+fn render_particle_with_frame(
     id: &str,
     source: &ParticleEmitter,
     particle: &Particle,
-    local_frame: Mat4,
+    birth_mat: Mat4,
+    local_frame: Option<Mat4>,
 ) -> Result<ParticleRenderInstance, String> {
-    let position = particle_position(source, particle, local_frame)?;
+    let (position, velocity) = particle_kinematics_with_frame(
+        source,
+        particle,
+        birth_mat,
+        local_frame,
+        source.billboard.is_some(),
+    )?;
     let time = particle.age_ticks as f32 / 60.;
     let phase = particle.age_ticks as f32 / particle.lifetime_ticks as f32;
     let size = size_at(&source.size, phase);
@@ -142,11 +189,7 @@ pub(super) fn render_particle(
         size,
         rotation,
         billboard: source.billboard.clone(),
-        velocity: source
-            .billboard
-            .as_ref()
-            .map(|_| particle_velocity(source, particle, local_frame))
-            .transpose()?,
+        velocity,
         color,
         uv_rect,
         texture: source.texture.as_ref().map(|t| t.asset.clone()),
