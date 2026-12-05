@@ -7,7 +7,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { loadNativeEvidence } from './native-verification-evidence.mjs';
+import { loadDeclaredTestEvidence, loadNativeEvidence } from './native-verification-evidence.mjs';
 import { planReplayBatches } from './replay-batches.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -484,6 +484,15 @@ async function main() {
       suite,
       nativeSha256: report.native_sha256,
     });
+    const declaredTests = loadDeclaredTestEvidence({
+      project,
+      build,
+      suite,
+      nativeSha256: report.native_sha256,
+      sources: evidence.sources,
+      path: options.get('test-evidence'),
+      digest: options.get('test-evidence-sha256'),
+    });
     report.native_reused = 0;
     report.native_executed = 0;
     const timeout = Number(options.get('timeout-ms') ?? 120000);
@@ -570,7 +579,7 @@ async function main() {
         }
         phase('native');
         const nativeStarted = performance.now();
-        const found = evidence.find(item, request);
+        const found = evidence.find(item, request) || declaredTests.find(item, request);
         const observed = found
           ? found.result
           : command(
@@ -663,6 +672,7 @@ async function main() {
       'At least one scenario must continue for an input frame after its checkpoint',
     );
     evidence.verifySources();
+    declaredTests.verifySources();
     report.passed = true;
   } catch (error) {
     report.error = String(error);

@@ -530,7 +530,11 @@ class Runner:
                      "--engine", args.engine, "--build", args.output / "build.json",
                      "--suite", args.output / "suite.json", "--output", args.output / "test",
                      "--timeout-ms", str(min(args.timeout, 3600) * 1000), *evidence_args], envelope=False)
-        tests = json.loads((args.output / "test/report.json").read_text())
+        test_bytes = (args.output / "test/report.json").read_bytes()
+        test_digest = json.loads((args.output / "test.json").read_text()).get("executed_evidence_sha256")
+        if test_digest is not None and hashlib.sha256(test_bytes).hexdigest() != test_digest:
+            raise Failure("test_evidence_invalid", "Declared test report differs from its producer digest")
+        tests = json.loads(test_bytes)
         self.report["tests"] = {"rust_tests": tests.get("rust_tests"),
                                 "cargo": tests.get("rust_test_output"),
                                 "native_reused": tests.get("native_reused"),
@@ -551,6 +555,13 @@ class Runner:
                 or not all(case.get("result", {}).get("passed") is True for case in tests.get("tests", []))):
             raise Failure("test_evidence_invalid", "Native test results must pass for every declared scenario in order")
         self.report["coverage"]["declared_tests"] = "passed"
+        # This digest came from the producer, before UI or parity checks can reuse any results.
+        # A warm test stage may consume early feedback only and emit no standalone evidence.
+        if tests.get("evidence_inputs") is not None:
+            if test_digest is None:
+                raise Failure("test_evidence_invalid", "Missing digest for executed native scenarios")
+            evidence_args = [*evidence_args, "--test-evidence", args.output / "test/report.json",
+                             "--test-evidence-sha256", test_digest]
         self.accepted("test")
         self.stable("before-ui", build, sources)
         ui_output = args.output / "ui"

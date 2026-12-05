@@ -25,6 +25,7 @@ async function main() {
     output = resolve(options.get('output'));
   mkdirSync(output);
   const report = { passed: false, tests: [], native_reused: 0, native_executed: 0 };
+  let reportDigest;
   try {
     const build = JSON.parse(readFileSync(options.get('build'))).result;
     const suite = JSON.parse(readFileSync(options.get('suite'))).result;
@@ -41,17 +42,19 @@ async function main() {
     report.build_id = build.build_id;
     report.suite_id = suite.suite_id;
     verifySuiteSources(project, suite);
+    const nativeSha256 = evidenceHash(readFileSync(confined(project, build.native)));
     const evidence = loadNativeEvidence({
       project,
       path: options.get('native-evidence'),
       digest: options.get('native-evidence-sha256'),
       build,
       suite,
-      nativeSha256: evidenceHash(readFileSync(confined(project, build.native))),
+      nativeSha256,
     });
+    const sources = evidence.sources;
     const timeout = Number(options.get('timeout-ms') ?? 120000);
     assert(Number.isInteger(timeout) && timeout > 0 && timeout <= 3600000, 'Invalid timeout');
-    function command(executable, args, name) {
+    function command(executable, args, name, receipt) {
       const result = spawnSync(executable, args, {
         cwd: project,
         encoding: 'utf8',
@@ -67,6 +70,7 @@ async function main() {
         maxBuffer: MAX_COMMAND_BYTES,
       });
       if (failure) throw new Error(failure.message);
+      if (receipt) receipt.result_sha256 = evidenceHash(result.stdout);
       const value = JSON.parse(result.stdout);
       assert.equal(value.ok, true, JSON.stringify(value.error));
       return value.result;
@@ -93,7 +97,7 @@ async function main() {
       assert.equal(evidenceHash(bytes), item.revision, 'Scenario source changed');
       const request = fullEvidenceRequest(JSON.parse(bytes));
       const found = evidence.find(item, request);
-      let result;
+      let result, executedEvidence;
       const started = performance.now();
       if (found) {
         result = found.result;
@@ -101,13 +105,22 @@ async function main() {
       } else {
         const name = `case-${i}`,
           path = join(output, name + '-request.json');
-        writeFileSync(path, JSON.stringify(request));
-        result = command(build.native, ['scenario', '--project', project, '--request', path], name);
+        const encoded = JSON.stringify(request);
+        writeFileSync(path, encoded);
+        if (sources) executedEvidence = { request_sha256: evidenceHash(encoded) };
+        result = command(
+          build.native,
+          ['scenario', '--project', project, '--request', path],
+          name,
+          executedEvidence,
+        );
         report.native_executed++;
       }
       assert.equal(result.passed, true, `Scenario failed: ${item.path}`);
       report.tests.push({
         path: item.path,
+        revision: item.revision,
+        executed_evidence: executedEvidence,
         result: { passed: true },
         native_reused: !!found,
         evidence: found?.evidence,
@@ -117,16 +130,32 @@ async function main() {
     report.test_timings_seconds.scenarios = (performance.now() - start) / 1000;
     verifySuiteSources(project, suite);
     evidence.verifySources();
+    if (sources && report.native_executed > 0) {
+      assert.equal(
+        evidenceHash(readFileSync(confined(project, build.native))),
+        nativeSha256,
+        'Selected native executable changed during tests',
+      );
+      report.evidence_inputs = {
+        manifest_revision: suite.manifest_revision,
+        source_hash: build.source_hash,
+        native_sha256: nativeSha256,
+        sources,
+      };
+    }
     report.passed = true;
   } catch (error) {
     report.error = String(error);
     process.exitCode = 1;
   } finally {
-    writeFileSync(join(output, 'report.json'), JSON.stringify(report));
+    const bytes = JSON.stringify(report);
+    writeFileSync(join(output, 'report.json'), bytes);
+    if (report.passed && report.evidence_inputs) reportDigest = evidenceHash(bytes);
   }
   console.log(
     JSON.stringify({
       passed: report.passed,
+      executed_evidence_sha256: reportDigest,
       report: join(output, 'report.json'),
       error: report.error,
     }),

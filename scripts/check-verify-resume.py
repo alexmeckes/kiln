@@ -310,10 +310,17 @@ else:
     elif command=='verify-ui.mjs':
         result={'passed':True,'policy':{'viewports':[[1280,720]]},'cases':[{'scene':'scene.json','viewport':[1280,720],'passed':True}]}
     elif command=='verify-simulation.mjs':
+        test_report = Path(a[a.index('--test-evidence') + 1])
+        assert hashlib.sha256(test_report.read_bytes()).hexdigest() == a[a.index('--test-evidence-sha256') + 1]
         if (root/'hang').exists(): time.sleep(30)
         result={'passed':True,'build_id':'a'*64,'suite_id':'suite','cases':[{'path':'case.json','passed':True}]}
     else: raise RuntimeError(command)
-    (out/'report.json').write_text(json.dumps(result));sys.exit(0)
+    if command=='verify-tests.mjs': result['evidence_inputs']={'source_hash':'source'}
+    written=out/'report.json'
+    written.write_text(json.dumps(result))
+    if command=='verify-tests.mjs':
+        print(json.dumps({'passed':True,'executed_evidence_sha256':hashlib.sha256(written.read_bytes()).hexdigest()}))
+    sys.exit(0)
 print(json.dumps({'ok':True,'result':result}))
 """)
             tool.chmod(0o755)

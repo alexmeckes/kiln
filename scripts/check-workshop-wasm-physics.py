@@ -59,8 +59,19 @@ def call(engine, project, output, stage, args, env):
 
 
 def state_digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                     allow_nan=False).encode()).hexdigest()
+    # The native batch can emit 1.0 where the test bridge emits 1. Normalize
+    # only exact integral floats. Keep booleans, strings and fractions distinct.
+    def normalize(item):
+        if isinstance(item, float) and item.is_integer():
+            return int(item)
+        if isinstance(item, list):
+            return [normalize(element) for element in item]
+        if isinstance(item, dict):
+            return {key: normalize(element) for key, element in item.items()}
+        return item
+
+    encoded = json.dumps(normalize(value), sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def compare_evidence(directory):
@@ -70,7 +81,14 @@ def compare_evidence(directory):
     native = json.loads((directory / 'native-feedback/report.json').read_text())
     receipts = {row['path']: row for row in native['cases']}
     for case in cases:
-        if case['native_reused']:
+        if case.get('native_evidence', {}).get('stage') == 'test':
+            # The selected executable was run during declared tests on an early-feedback miss.
+            index = case['index'] - 1
+            require(case['native_evidence']['file'] == f'case-{index}.json', 'Unexpected test evidence path')
+            raw = (directory / 'test' / f'case-{index}.json').read_bytes()
+            require(hashlib.sha256(raw).hexdigest() == case['native_evidence']['sha256'], 'Test evidence changed')
+            scenario = json.loads(raw)['result']
+        elif case['native_reused']:
             receipt = receipts[case['path']]
             batch = receipt['evidence']
             if batch not in batches:

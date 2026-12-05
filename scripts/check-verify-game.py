@@ -58,6 +58,10 @@ class FakeRunner(workflow.Runner):
         self.calls.append(name)
         self.stage = name
         if name == "test":
+            result = {"passed": True}
+            if self.fault == "test_report_digest":
+                result["executed_evidence_sha256"] = "0" * 64
+            (self.args.output / "test.json").write_text(json.dumps(result))
             if self.fault == "runner_log":
                 log = self.args.project / "test-results" / "proof" / "verify.log"
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -299,6 +303,13 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(workflow.Failure) as raised:
             workflow.inventory(many)
         self.assertEqual(raised.exception.evidence['code'], 'source_limit')
+
+    def test_changed_standalone_test_report_fails_before_parity(self):
+        runner = FakeRunner(self.args, "test_report_digest")
+        with self.assertRaises(workflow.Failure) as caught:
+            runner.run()
+        self.assertEqual(caught.exception.evidence["code"], "test_evidence_invalid")
+        self.assertNotIn("simulation", runner.calls)
 
     def test_iteration_rejects_failures_including_edits_during_simulation(self):
         self.args.mode = 'iteration'

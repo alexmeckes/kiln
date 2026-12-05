@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   loadNativeEvidence,
+  loadDeclaredTestEvidence,
   evidenceHash as hash,
   sourceInventory,
 } from './native-verification-evidence.mjs';
@@ -207,7 +208,7 @@ console.log(JSON.stringify({ok:true,result}));
     ];
     if (digest) args.push('--native-evidence', path, '--native-evidence-sha256', digest);
     const run = spawnSync(process.execPath, args, { encoding: 'utf8' });
-    return { run, report: JSON.parse(readFileSync(join(output, 'report.json'))) };
+    return { run, output, report: JSON.parse(readFileSync(join(output, 'report.json'))) };
   }
   let checked = verify(publish());
   assert.equal(checked.run.status, 0, checked.run.stdout + checked.run.stderr);
@@ -216,6 +217,7 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal(readFileSync(join(evidenceRoot, 'calls'), 'utf8'), 'test\n');
   checked = verify();
   assert.equal(checked.run.status, 0);
+  assert.equal(JSON.parse(checked.run.stdout).executed_evidence_sha256, undefined);
   assert.equal(checked.report.native_executed, 1);
   assert.equal(readFileSync(join(evidenceRoot, 'calls'), 'utf8'), 'test\ntest\nscenario\n');
   checked = verify(
@@ -227,6 +229,55 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal(checked.run.status, 0);
   assert.equal(checked.report.native_reused, 0);
   assert.equal(checked.report.native_executed, 1);
+  const pin = JSON.parse(checked.run.stdout).executed_evidence_sha256;
+  const testPath = join(checked.output, 'report.json');
+  function declared(overrides = {}) {
+    return loadDeclaredTestEvidence({
+      project: root,
+      path: testPath,
+      digest: pin,
+      build,
+      nativeSha256,
+      suite,
+      ...overrides,
+    });
+  }
+  const matched = declared().find(suite.cases[0], request);
+  assert.deepEqual(matched.result, native);
+  assert.equal(matched.evidence.stage, 'test');
+  assert.equal(matched.evidence.file, 'case-0.json');
+  assert.equal(declared().find(suite.cases[0], { ...request, checkpoint_at: 1 }), null);
+  assert.equal(declared({ nativeSha256: 'other' }).find(suite.cases[0], request), null);
+  assert.equal(
+    declared({ build: { ...build, build_id: 'other' } }).find(suite.cases[0], request),
+    null,
+  );
+  assert.equal(
+    declared({ build: { ...build, source_hash: 'other' } }).find(suite.cases[0], request),
+    null,
+  );
+  assert.throws(() => declared({ digest: '0'.repeat(64) }), /digest changed/);
+  assert.throws(() => declared({ suite: { ...suite, manifest_revision: 'other' } }));
+  assert.throws(() => declared({ suite: { ...suite, cases: [] } }));
+  const loaded = declared();
+  mkdirSync(join(root, 'test-results'));
+  writeFileSync(join(root, 'test-results', 'run.log'), 'active verification output');
+  loaded.verifySources();
+  writeFileSync(join(root, 'new.scene.json'), '{}');
+  assert.throws(() => loaded.verifySources(), /authored sources changed/);
+  assert.throws(() => declared(), /authored sources changed/);
+  rmSync(join(root, 'new.scene.json'));
+  for (const name of ['case-0-request.json', 'case-0.json']) {
+    const file = join(checked.output, name);
+    const original = readFileSync(file);
+    writeFileSync(file, '{}');
+    assert.throws(() => declared().find(suite.cases[0], request), /digest changed/);
+    rmSync(file);
+    symlinkSync(testPath, file);
+    assert.throws(() => declared().find(suite.cases[0], request), /ordinary bounded file/);
+    rmSync(file);
+    writeFileSync(file, original);
+  }
   digest = publish();
   const before = readFileSync(join(evidenceRoot, 'calls'), 'utf8');
   writeFileSync(join(evidenceRoot, 'result.json'), '{}');

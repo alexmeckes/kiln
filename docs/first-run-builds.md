@@ -386,6 +386,11 @@ and snapshot hashes across configurations. Check `passed` and `seconds_saved`
 in both reports before adopting the setting. Each proof cleans its compiler
 target after recording its size.
 
+Workshop HUD digests treat integral JSON spellings such as `1` and `1.0` as
+equal across the native batch and declared-test reports. Fractional differences
+remain visible. When comparing older runs, derive both HUD digests from their
+retained iteration evidence with the same helper version.
+
 On November 27, 2026, both run orders favored 3D-only on the same busy Mac.
 Measurements used the engine at `17b2f23a` and a separate private target for each run.
 
