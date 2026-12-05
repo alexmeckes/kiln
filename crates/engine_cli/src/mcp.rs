@@ -748,7 +748,7 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_apply",
-            "Persist an atomic guarded scene authoring transaction; stale revisions and invalid final scenes fail without mutation",
+            "Persist an atomic guarded scene authoring transaction (or pass params.dry_run:true to validate guards, operations, schemas and assets without writing); stale revisions and invalid final scenes fail without mutation",
             json!({"path":path,"request":apply_request_schema()}),
             vec!["path", "request"],
             false,
@@ -888,7 +888,7 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_ui_layout",
-            "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Optionally map virtual-control samples; does not write scenes or advance simulation.",
+            "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Pass entity_ids (<=256) or diagnostics_only:true to scope payloads while keeping revisions, diagnostics and input; does not write scenes or advance simulation.",
             json!({"request":crate::ui::request_schema()}),
             vec!["request"],
             true,

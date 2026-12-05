@@ -17,17 +17,21 @@ ENGINE="$PWD/target/debug/engine"
 PROJECT="$PWD/examples/workshop-game"
 SCENE=scenes/main.scene.json
 
-"$ENGINE" --compact build-status --project "$PROJECT"
-"$ENGINE" --compact test-suite --project "$PROJECT"
+# Single-call zero-build bootstrap (manifest, build status, scenes, test_suite, counts):
+"$ENGINE" --compact project --project "$PROJECT" --summary
+# Or inspect a specific scene without compiling:
 "$ENGINE" --compact inspect --source-only --summary --project "$PROJECT" "$SCENE"
 ```
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
 (before the subcommand), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
-for single-line JSON output. On `inspect`, pass `--summary` for guards plus a
+for single-line JSON output. `project --summary` (also MCP `engine_project {"summary":true}`
+and HTTP `GET /api/project?summary=true`) returns manifest metadata, `build`,
+`scenes`, `test_suite`, and asset/prefab counts in one zero-build call; use
+`build-status` or `test-suite` (MCP `engine_test_suite`, HTTP `GET /api/test-suite`)
+when you only need one slice. On `inspect`, pass `--summary` for guards plus a
 compact entity directory, or `--entity-id UUID` to filter specific entities. The
-three commands above inspect the project without compiling the game or running
-startup.
+commands above inspect the project without compiling the game or running startup.
 
 | Read this result | Use it for |
 | --- | --- |
@@ -65,7 +69,8 @@ Use the returned name and `catalog_revision` in an `operation:"get"` or batched
 on `discover` or `query` to omit static `limits`/`coverage` prose. Unknown
 declaration names in `discover` and unregistered component filters in `query`
 return deterministic near-match `suggestions` in error details. Use
-`kind:"operation"` for a command's request schema. A component descriptor may
+`kind:"operation"` for a command's request schema (including `feedback`,
+`feedback-batch`, and `prefab.<op>`). A component descriptor may
 describe fields in prose. Keep the original revision and cursor when paging.
 Legacy `schema` selects the custom application from its working directory.
 [Discovery requests and response shapes](discovery.md)
@@ -76,8 +81,11 @@ Legacy `schema` selects the custom application from its working directory.
   and ordered systems there. Run the scenario below for fast feedback.
 - **Scene or content edit:** inspect the scene or [query across documents](project-query.md).
   Use stable UUIDs. Prepare against the observed revision, catalog and complete
-  read set, including unchanged dependencies. Publish one scene with `apply` or
-  coordinated edits with `transact`. Both operations write to the project.
+  read set, including unchanged dependencies. Preflight a candidate with
+  `apply --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate
+  guards, operations, schemas and assets with zero disk writes, then publish one
+  scene with `apply` or coordinated edits with `transact`. Both non-dry-run
+  operations write to the project.
   [Runnable edit and undo example](agent-workflows.md#create-inspect-edit-verify-undo)
 - **Candidate requiring tests before publication:** run the declared suite against
   the prepared change, then publish the exact tested writes. Retry an uncertain
@@ -93,16 +101,19 @@ replace the request with a path from its declared suite.
 "$ENGINE" feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
 ```
 
-Read `result.passed` for the gameplay outcome. Native feedback checks the requested
-assertions and save continuation and leaves the selected browser build in place.
-For compact output, request `"response":{"mode":"compact","paths":["/tick","/fault"]}`
-and inspect `response.truncated`. Keep full output for exact replay.
+Read `result.passed` for the gameplay outcome (and `result.failure_summary` when
+failed). Native feedback checks the requested assertions and save continuation
+and leaves the selected browser build in place. For compact output, request
+`"response":{"mode":"compact","paths":["/tick","/fault"]}` and inspect
+`response.truncated`; in `feedback-batch`, pass `"compact_passing":true` to
+collapse passing cases while keeping full failure details. Keep full output for
+exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
 | Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web` (add `--scene "$SCENE"` to scope scenes or `--compact` to deduplicate per-stage remediations). Read `findings` and blocked coverage. [Diagnostics](project-doctor.md) |
-| Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
-| Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
+| Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) (with `"compact_passing":true`) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
+| Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Pass `entity_ids` (up to 256) or `diagnostics_only:true` on `ui-layout` / `ui_layout_batch` to scope resolved boxes while preserving revisions and diagnostics. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
 | What does the state look like? | Use [native feedback captures](native-feedback-capture.md) for a manifest game or [scene capture](scene-capture.md) for an engine-only fixture. |
 | Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
 | Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite). |

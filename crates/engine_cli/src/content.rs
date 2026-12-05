@@ -398,6 +398,7 @@ fn scene_plan(
                     document_id: loaded.document_id.clone(),
                     value: serde_json::to_value(next).map_err(crate::serialization_error)?,
                 }],
+                dry_run: false,
             },
         },
         metadata,

@@ -2,13 +2,18 @@
 use crate::{
     CliError,
     project::Project,
-    store::{LoadedScene, SceneStore},
+    store::{LoadedSceneModel, SceneStore},
     wire_value,
 };
 use engine_features::{UiInputSample, UiLayoutRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+pub const MAX_ENTITY_ID_FILTERS: usize = 256;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +26,23 @@ pub struct UiQueryRequest {
     pub scroll: BTreeMap<String, [f32; 2]>,
     #[serde(default)]
     pub input: Option<UiInputSample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diagnostics_only: bool,
+}
+
+impl UiQueryRequest {
+    pub(crate) fn validate(&self) -> Result<(), CliError> {
+        if self.entity_ids.len() > MAX_ENTITY_ID_FILTERS {
+            return Err(CliError::new(
+                "ui_query_limit",
+                "entity_ids may list at most 256 entities",
+                json!({"max_entity_ids": MAX_ENTITY_ID_FILTERS, "actual": self.entity_ids.len()}),
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub fn request_schema() -> Value {
@@ -29,7 +51,9 @@ pub fn request_schema() -> Value {
         "viewport":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":1,"maximum":32768}},
         "device":{"type":["object","null"],"description":"Optional UI raster facts: surface [device pixels], scale 0.5..8, pixel_k integer or null, align [device pixels]. Grid scenes use these facts; other scenes ignore them."},
         "scroll":{"type":"object","maxProperties":256,"description":"UI UUID to requested [x,y] scroll in CSS pixels; resolver clamps to content bounds"},
-        "input":{"type":["object","null"],"description":"Optional virtual-control sample: controls:[{entity:UUID,value:[right,up]}]; holds use [pressure,0]. At most ten samples."}
+        "input":{"type":["object","null"],"description":"Optional virtual-control sample: controls:[{entity:UUID,value:[right,up]}]; holds use [pressure,0]. At most ten samples."},
+        "entity_ids":{"type":"array","maxItems":MAX_ENTITY_ID_FILTERS,"items":{"type":"string"},"description":"Optional list of UI entity UUIDs to include in layout.elements; preserves full layout resolution, diagnostics, revisions, and input, plus missing_entity_ids"},
+        "diagnostics_only":{"type":"boolean","default":false,"description":"Omit resolved element boxes and focus_order; return revisions, layout.diagnostics, element_count, and input"}
     }})
 }
 
@@ -37,6 +61,7 @@ impl Project {
     /// Observes authored boxes and visibility without executing game startup.
     /// Live runtime UI is inspected through the equivalent Wasm query.
     pub fn ui_layout(&self, request: UiQueryRequest) -> Result<Value, CliError> {
+        request.validate()?;
         if let Some(result) =
             crate::toolchain::dispatch_read_only(self.root(), "ui_layout", wire_value(&request)?)
         {
@@ -57,11 +82,11 @@ struct AuthoredUiScene {
 
 impl AuthoredUiScene {
     fn read(project: &Project, path: &str) -> Result<Self, CliError> {
-        let LoadedScene {
+        let LoadedSceneModel {
             model,
             document_revision,
             ..
-        } = SceneStore::open_for_observation(&project.scene_path(path)?)?.read_scene()?;
+        } = SceneStore::open_for_observation(&project.scene_path(path)?)?.read_scene_model()?;
         Ok(Self {
             model,
             document_revision,
@@ -89,7 +114,8 @@ impl AuthoredUiScene {
             })?;
         // Match Wasm's Value projection: JSON numbers retain the exact f32
         // value promoted to f64, without mixing in shortest-f32 spellings.
-        let layout = serde_json::to_value(&report).map_err(crate::serialization_error)?;
+        let total_elements = report.elements.len();
+        let mut layout = serde_json::to_value(&report).map_err(crate::serialization_error)?;
         let mut result = json!({
             "path": request.scene,
             "scope": "authored_ui_without_startup",
@@ -98,6 +124,35 @@ impl AuthoredUiScene {
             "validation_catalog": catalog,
             "input": input
         });
+        if request.diagnostics_only {
+            if let Some(map) = layout.as_object_mut() {
+                map.remove("elements");
+                map.remove("focus_order");
+            }
+            if let Some(top) = result.as_object_mut() {
+                top.insert("diagnostics_only".into(), json!(true));
+                top.insert("element_count".into(), json!(total_elements));
+            }
+        } else if !request.entity_ids.is_empty() {
+            let mut seen = BTreeSet::new();
+            let mut missing_entity_ids = Vec::new();
+            for id in &request.entity_ids {
+                if seen.insert(id.as_str()) && !report.elements.contains_key(id) {
+                    missing_entity_ids.push(id.as_str());
+                }
+            }
+            if let Some(elements) = layout["elements"].as_object_mut() {
+                elements.retain(|id, _| seen.contains(id.as_str()));
+            }
+            let matched = layout["elements"]
+                .as_object()
+                .map_or(0, serde_json::Map::len);
+            if let Some(top) = result.as_object_mut() {
+                top.insert("element_count".into(), json!(total_elements));
+                top.insert("matched_element_count".into(), json!(matched));
+                top.insert("missing_entity_ids".into(), json!(missing_entity_ids));
+            }
+        }
         result["layout"] = layout;
         Ok(result)
     }
@@ -150,6 +205,9 @@ impl UiBatchRequest {
                 "Use 1..16 queries and at most 64 KiB per UI batch",
                 json!({"max_queries":MAX_BATCH_QUERIES,"max_request_bytes":MAX_BATCH_REQUEST_BYTES}),
             ));
+        }
+        for item in &self.queries {
+            item.query.validate()?;
         }
         Ok(())
     }
@@ -278,6 +336,8 @@ mod tests {
                     viewport: [390., 844.],
                     scroll: BTreeMap::new(),
                     input: None,
+                    entity_ids: Vec::new(),
+                    diagnostics_only: false,
                 },
                 document_revision: Some(revision),
             });

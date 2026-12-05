@@ -522,6 +522,9 @@ pub enum Command {
         project: Option<PathBuf>,
         #[arg(long, alias = "request-json")]
         request: PathBuf,
+        /// Validate guards, operations, schemas and assets without writing the scene or journal.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Create a new transaction restoring a transaction's previous bytes.
     Undo {
@@ -1268,8 +1271,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scene,
             project,
             request,
+            dry_run,
         } => {
-            let request = serde_json::from_slice(&read_request_bytes(
+            let mut request: store::ApplyRequest = serde_json::from_slice(&read_request_bytes(
                 &request,
                 MAX_DOCUMENT_BYTES,
             )?)
@@ -1284,9 +1288,15 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     }),
                 )
             })?;
+            if dry_run {
+                request.params.dry_run = true;
+            }
             match project {
                 Some(root) => {
                     project::Project::open(&root)?.apply(relative_scene_text(&scene)?, request)
+                }
+                None if request.params.dry_run => {
+                    SceneStore::open_for_observation(&scene)?.apply(request)
                 }
                 None => SceneStore::open(&scene)?.apply(request),
             }
