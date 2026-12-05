@@ -1,6 +1,6 @@
 use super::*;
 use engine_core::EngineWorld;
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use glam::Mat4;
 use serde::Deserialize;
 
@@ -436,7 +436,8 @@ pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let scene = context.scene();
     let mut errors = Vec::new();
     let mut capacity = 0u64;
     let mut count = 0;
@@ -466,7 +467,17 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     }
     if !sources.is_empty() {
         for (&id, source) in &sources {
-            if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
+            if let Some(state) = context.runtime_component::<ParticleState>(id, PARTICLE_STATE) {
+                if (source.trail.is_some() || state.trails.is_some())
+                    && let Err(error) = attached_trails::validate_source_state(source, state)
+                {
+                    errors.push(Diagnostic::new(
+                        "particle_trails",
+                        format!("/entities/{id}/components/{PARTICLE_STATE}"),
+                        error,
+                    ));
+                }
+            } else if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
                 && (source.trail.is_some() || value.get("trails").is_some_and(|v| !v.is_null()))
                 && let Ok(state) = ParticleState::deserialize(value)
                 && let Err(error) = attached_trails::validate_source_state(source, &state)
@@ -737,5 +748,96 @@ mod tests {
         state.particles[0].birth_frame[0][0] = 1.;
         state.elapsed_ticks = WIRE_SAFE_INT + 1;
         assert!(!particle_state_wire_eligible(&state));
+    }
+
+    #[test]
+    fn withheld_live_particle_state_still_reports_particle_trails_in_world_validate() {
+        use engine_core::{EngineBuilder, Transform};
+        use engine_model::{EntityDef, Scene};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        const EMITTER_ID: &str = "98000000-0000-4000-8000-000000000001";
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+
+        let present = BTreeSet::from([engine_model::TRANSFORM, PARTICLE_EMITTER, PARTICLE_STATE]);
+        let live = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        assert!(
+            live.contains(PARTICLE_STATE),
+            "ParticleState should be withheld from JSON projection during runtime validation"
+        );
+        assert!(
+            live.contains(engine_model::TRANSFORM),
+            "Transform should remain withheld alongside ParticleState"
+        );
+
+        let emitter = ParticleEmitter {
+            trail: Some(ParticleTrail::default()),
+            ..Default::default()
+        };
+        let valid_state = ParticleState {
+            source_hash: particle_source_hash(&emitter).unwrap(),
+            playing: true,
+            emitting: false,
+            generation: 0,
+            elapsed_ticks: 0,
+            emission_ticks: 0,
+            rate_remainder: 0,
+            next_serial: 0,
+            emitted: 0,
+            dropped: 0,
+            expired: 0,
+            sub_emitted: 0,
+            sub_dropped: 0,
+            particles: Vec::new(),
+            pending: Vec::new(),
+            trails: Some(ParticleTrails::default()),
+        };
+        let scene = Scene {
+            schema_version: 1,
+            id: "98000000-0000-4000-8000-000000000000".into(),
+            label: "Withheld particle state trail validation".into(),
+            entities: BTreeMap::from([(
+                EMITTER_ID.into(),
+                EntityDef {
+                    label: "Emitter".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_model::TRANSFORM.into(),
+                            serde_json::to_value(Transform::default()).unwrap(),
+                        ),
+                        (
+                            PARTICLE_EMITTER.into(),
+                            serde_json::to_value(&emitter).unwrap(),
+                        ),
+                        (
+                            PARTICLE_STATE.into(),
+                            serde_json::to_value(&valid_state).unwrap(),
+                        ),
+                    ]),
+                },
+            )]),
+        };
+        let engine = builder.build(scene, 0).unwrap();
+        // Valid live state passes raw EngineWorld::validate() with ParticleState withheld.
+        engine.world().validate().unwrap();
+
+        // Removing trails from live ParticleState while source.trail is Some must still be
+        // caught by raw EngineWorld::validate() (no restore validators installed) via
+        // ValidationContext::runtime_component.
+        let err = engine
+            .edited_candidate(|world| {
+                world.get_mut::<ParticleState>(EMITTER_ID).unwrap().trails = None;
+                Ok(())
+            })
+            .err()
+            .expect("Expected particle_trails diagnostic with withheld ParticleState");
+        assert!(
+            err.contains("particle_trails"),
+            "Expected particle_trails diagnostic, got: {err}"
+        );
     }
 }

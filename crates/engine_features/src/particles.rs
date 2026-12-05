@@ -376,6 +376,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.particles.scene@1", validation::validate_scene)?;
+        .register_context_scene_validator("engine.particles.scene@1", validation::validate_scene)?;
     Ok(())
 }

@@ -241,10 +241,10 @@ impl Scene {
         self.validate_registry_values(registry, Some(values))
     }
 
-    fn validate_registry_values(
-        &self,
-        registry: &ComponentRegistry,
-        live: Option<&RuntimeValidationValues<'_>>,
+    fn validate_registry_values<'a>(
+        &'a self,
+        registry: &'a ComponentRegistry,
+        live: Option<&'a RuntimeValidationValues<'a>>,
     ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         if self.schema_version != 1 {
@@ -264,7 +264,7 @@ impl Scene {
             ));
             return diagnostics;
         }
-        let mut context = ValidationContext::new_without_names(self, registry);
+        let mut context = ValidationContext::new_without_names(self, registry, live);
         let mut present_components: Vec<&str> = Vec::new();
         let mut live_cursor = 0usize;
         // Callbacks borrow the path only for this invocation; diagnostics own

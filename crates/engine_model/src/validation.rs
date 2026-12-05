@@ -59,6 +59,13 @@ impl<'world> RuntimeValidationValues<'world> {
         }
     }
 
+    pub(crate) fn get(&self, entity: &str, component: &str) -> Option<&dyn Any> {
+        self.values
+            .binary_search_by(|&(e, c, _)| (e, c).cmp(&(entity, component)))
+            .ok()
+            .map(|idx| self.values[idx].2)
+    }
+
     pub(crate) fn get_from(
         &self,
         cursor: &mut usize,
@@ -92,12 +99,13 @@ pub struct ValidationContext<'scene> {
     decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
     component_names: Vec<&'scene str>,
     shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
+    live: Option<&'scene RuntimeValidationValues<'scene>>,
 }
 
 impl<'scene> ValidationContext<'scene> {
     #[cfg(test)]
     pub(crate) fn new(scene: &'scene Scene, registry: &'scene ComponentRegistry) -> Self {
-        let mut context = Self::new_without_names(scene, registry);
+        let mut context = Self::new_without_names(scene, registry, None);
         let mut names: Vec<&'scene str> = Vec::new();
         for entity in scene.entities.values() {
             for kind in entity.components.keys() {
@@ -113,6 +121,7 @@ impl<'scene> ValidationContext<'scene> {
     pub(crate) fn new_without_names(
         scene: &'scene Scene,
         registry: &'scene ComponentRegistry,
+        live: Option<&'scene RuntimeValidationValues<'scene>>,
     ) -> Self {
         let shared = if registry.has_shared_decode {
             registry
@@ -140,6 +149,7 @@ impl<'scene> ValidationContext<'scene> {
             decoded: RefCell::new(BTreeMap::new()),
             shared: RefCell::new(shared),
             component_names: Vec::new(),
+            live,
         }
     }
 
@@ -153,6 +163,14 @@ impl<'scene> ValidationContext<'scene> {
 
     pub fn scene(&self) -> &'scene Scene {
         self.scene
+    }
+
+    /// Borrow a withheld live component directly during internal runtime validation
+    /// without JSON serialization or deserialization. Returns `None` during authored
+    /// JSON scene validation or when the component was materialized in `scene()`.
+    #[doc(hidden)]
+    pub fn runtime_component<T: Any>(&self, entity: &str, component: &str) -> Option<&T> {
+        self.live?.get(entity, component)?.downcast_ref::<T>()
     }
 
     /// Decode the exact authored entity/component value as `T`. The type is part
