@@ -50,6 +50,8 @@ pub mod http_workers;
 pub mod interaction_recipe;
 #[path = "material.rs"]
 pub mod material;
+#[path = "mcp_ergonomics.rs"]
+pub mod mcp_ergonomics;
 #[path = "mesh_lod.rs"]
 pub mod mesh_lod;
 #[path = "navigation.rs"]

@@ -17,6 +17,7 @@ pub struct Finding {
     pub expected: Value,
     pub actual: Value,
     pub details: Value,
+    #[serde(skip_serializing_if = "Value::is_null")]
     pub remediation: Value,
 }
 #[derive(Serialize)]
@@ -29,12 +30,29 @@ pub struct Report {
     pub ios_platform: Option<crate::export::IosPlatform>,
     pub coverage: BTreeMap<String, &'static str>,
     pub findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub remediations_by_stage: BTreeMap<String, Value>,
     pub truncated: bool,
     pub observations: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_checked: Vec<&'static str>,
+    #[serde(skip)]
+    compact: bool,
 }
 impl Report {
     pub(super) fn new(request: &super::DoctorRequest) -> Self {
+        let mut not_checked = vec![
+            "game startup and runtime-created content",
+            "composed world and uninstantiated prefab sources",
+            "GPU/audio devices, actual input and lifecycle",
+            "packaging, signing, tool versions and SDK usability",
+            "scenario execution and native/Wasm save parity",
+            "runtime-created audio residency and GPU capability admission",
+            "viewport layout, mobile input usability and paged residency",
+        ];
+        if !request.scenes.is_empty() {
+            not_checked.push("unselected authored scenes excluded by request.scenes filter");
+        }
         Self {
             passed: false,
             read_only: true,
@@ -45,17 +63,11 @@ impl Report {
                 .then(|| request.ios_platform.unwrap_or_default()),
             coverage: BTreeMap::new(),
             findings: vec![],
+            remediations_by_stage: BTreeMap::new(),
             truncated: false,
             observations: BTreeMap::new(),
-            not_checked: vec![
-                "game startup and runtime-created content",
-                "composed world and uninstantiated prefab sources",
-                "GPU/audio devices, actual input and lifecycle",
-                "packaging, signing, tool versions and SDK usability",
-                "scenario execution and native/Wasm save parity",
-                "runtime-created audio residency and GPU capability admission",
-                "viewport layout, mobile input usability and paged residency",
-            ],
+            not_checked,
+            compact: request.compact,
         }
     }
     pub(super) fn finish(mut self, root: &std::path::Path) -> Result<Value, CliError> {
@@ -71,6 +83,31 @@ impl Report {
         self.passed = !self.truncated
             && !self.coverage.values().any(|status| *status == "blocked")
             && !self.findings.iter().any(|f| f.severity == "error");
+        if self.compact {
+            for finding in &mut self.findings {
+                let Some(obj) = finding.remediation.as_object_mut() else {
+                    continue;
+                };
+                let mut shared = serde_json::Map::new();
+                if let Some(summary) = obj.remove("summary") {
+                    shared.insert("summary".into(), summary);
+                }
+                if let Some(guide) = obj.remove("guide") {
+                    shared.insert("guide".into(), guide);
+                }
+                if !shared.is_empty() {
+                    self.remediations_by_stage
+                        .entry(finding.stage.clone())
+                        .or_insert(Value::Object(shared));
+                }
+                if obj.is_empty() {
+                    finding.remediation = Value::Null;
+                }
+            }
+            if self.passed {
+                self.not_checked.clear();
+            }
+        }
         // Keep the full transport report bounded, including suite observations.
         // Never turn omitted evidence into a passing report.
         loop {

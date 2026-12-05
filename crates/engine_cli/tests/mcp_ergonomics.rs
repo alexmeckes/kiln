@@ -1,0 +1,396 @@
+use engine_cli::doctor::DoctorRequest;
+use engine_cli::mcp::{McpAdapter, compact_tool_definitions, tool_definitions};
+use engine_cli::project::Project;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const E1: &str = "11111111-1111-4111-8111-111111111111";
+const E2: &str = "22222222-2222-4222-8222-222222222222";
+const E3: &str = "33333333-3333-4333-8333-333333333333";
+
+fn write_scene(root: &Path, relative: &str, entities: Value) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let scene = json!({
+        "schema_version": 1,
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "label": relative,
+        "entities": entities
+    });
+    fs::write(path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+}
+
+fn sample_entities() -> Value {
+    json!({
+        E1: {
+            "label": "player",
+            "parent": null,
+            "components": {
+                "engine.transform3d@1": {"translation": [1.0, 2.0, 3.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}
+            }
+        },
+        E2: {
+            "label": "camera",
+            "parent": E1,
+            "components": {
+                "engine.transform3d@1": {"translation": [0.0, 5.0, 10.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}
+            }
+        }
+    })
+}
+
+fn init_mcp(adapter: &mut McpAdapter) -> Value {
+    let init = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"}
+        }))
+        .unwrap();
+    adapter.handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    init
+}
+
+#[test]
+fn mcp_compact_schemas_cuts_payload_and_preserves_discover_and_error_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let full = tool_definitions();
+    let compact = compact_tool_definitions();
+    assert_eq!(full.len(), compact.len());
+    let full_bytes = serde_json::to_vec(&full).unwrap().len();
+    let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+    assert!(
+        compact_bytes * 4 < full_bytes,
+        "expected compact schemas ({compact_bytes} B) to be <25% of full ({full_bytes} B)"
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    let init = init_mcp(&mut adapter);
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Compact tool schemas")
+    );
+    let listed = adapter
+        .handle(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let discover = tools
+        .iter()
+        .find(|t| t["name"] == "engine_discover")
+        .unwrap();
+    assert_eq!(
+        discover["inputSchema"]["properties"]["request"],
+        engine_cli::discovery::request_schema()
+    );
+    let tiles = tools.iter().find(|t| t["name"] == "engine_tiles").unwrap();
+    assert!(
+        tiles["inputSchema"]["properties"]["request"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("engine_discover")
+    );
+    let actions = tiles["inputSchema"]["properties"]["request"]["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(actions.iter().any(|v| v == "prepare"));
+
+    // Unknown arguments report both unknown_fields and allowed_fields.
+    let unknown = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "engine_inspect", "arguments": {"path": "scenes/main.scene.json", "bogus": 1}}
+        }))
+        .unwrap();
+    let err = &unknown["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "invalid_arguments");
+    assert_eq!(err["details"]["unknown_fields"], json!(["bogus"]));
+    let allowed = err["details"]["allowed_fields"].as_array().unwrap();
+    assert!(allowed.iter().any(|v| v == "summary"));
+    assert!(allowed.iter().any(|v| v == "entity_ids"));
+
+    // Missing required arguments report missing_fields.
+    let missing = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "engine_inspect", "arguments": {}}
+        }))
+        .unwrap();
+    let err = &missing["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "invalid_arguments");
+    assert_eq!(err["details"]["missing_fields"], json!(["path"]));
+
+    // Malformed nested request includes self-correcting discover hint.
+    let malformed = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "engine_tiles", "arguments": {"request": {"action": "not_real"}}}
+        }))
+        .unwrap();
+    let err = &malformed["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "serialization_error");
+    assert_eq!(
+        err["details"]["discover"],
+        json!({"operation": "get", "kind": "operation", "name": "tiles"})
+    );
+}
+
+#[test]
+fn cli_stdin_inline_json_and_compact_output_work_without_temp_files() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let request = r#"{"operation":"list","kind":"operation","search":"doctor","limit":5}"#;
+
+    // 1. Piped stdin via --request - with top-level --compact.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["--compact", "discover", "--project"])
+        .arg(dir.path())
+        .args(["--request", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .unwrap();
+    let stdin_out = child.wait_with_output().unwrap();
+    assert!(
+        stdin_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdin_out.stdout)
+    );
+    let stdin_text = String::from_utf8(stdin_out.stdout).unwrap();
+    assert_eq!(
+        stdin_text.trim_end().lines().count(),
+        1,
+        "expected single-line compact JSON"
+    );
+    let stdin_json: Value = serde_json::from_str(&stdin_text).unwrap();
+    assert_eq!(stdin_json["ok"], true);
+    assert!(
+        stdin_json["result"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "doctor")
+    );
+
+    // 2. Inline JSON via --request-json + global --compact-json.
+    let inline_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["discover", "--project"])
+        .arg(dir.path())
+        .args(["--request-json", request, "--compact-json"])
+        .output()
+        .unwrap();
+    assert!(inline_out.status.success());
+    let inline_text = String::from_utf8(inline_out.stdout).unwrap();
+    assert_eq!(inline_text.trim_end().lines().count(), 1);
+    let inline_json: Value = serde_json::from_str(&inline_text).unwrap();
+    assert_eq!(inline_json["result"]["rows"], stdin_json["result"]["rows"]);
+
+    // 3. ENGINE_CLI_COMPACT=1 env var produces single-line JSON.
+    let env_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .env("ENGINE_CLI_COMPACT", "1")
+        .args(["project", "--project"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(env_out.status.success());
+    let env_text = String::from_utf8(env_out.stdout).unwrap();
+    assert_eq!(env_text.trim_end().lines().count(), 1);
+
+    // 4. Malformed CLI request returns discover remediation hint.
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["--compact", "tiles", "--project"])
+        .arg(dir.path())
+        .args(["--request-json", r#"{"action":"invalid"}"#])
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+    let bad_json: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert_eq!(
+        bad_json["error"]["details"]["discover"],
+        json!({"operation": "get", "kind": "operation", "name": "tiles"})
+    );
+}
+
+#[test]
+fn inspect_summary_and_entity_ids_preserve_guards_across_cli_and_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let project = Project::open(dir.path()).unwrap();
+    let full = project.inspect_source("scenes/main.scene.json").unwrap();
+    let summary = project
+        .inspect_filtered("scenes/main.scene.json", true, true, &[])
+        .unwrap();
+    assert_eq!(summary["document_revision"], full["document_revision"]);
+    assert_eq!(summary["validation_catalog"], full["validation_catalog"]);
+    assert_eq!(summary["summary"], true);
+    assert_eq!(summary["entity_count"], 2);
+    assert_eq!(summary["matched_entity_count"], 2);
+    assert!(summary.get("scene").is_none());
+    let entities = summary["entities"].as_array().unwrap();
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[0]["id"], E1);
+    assert_eq!(entities[0]["label"], "player");
+    assert_eq!(entities[0]["components"], json!(["engine.transform3d@1"]));
+
+    // Filtered full entities report missing IDs cleanly.
+    let filtered = project
+        .inspect_filtered(
+            "scenes/main.scene.json",
+            true,
+            false,
+            &[E2.to_owned(), E3.to_owned()],
+        )
+        .unwrap();
+    assert_eq!(filtered["document_revision"], full["document_revision"]);
+    assert_eq!(filtered["entity_count"], 2);
+    assert_eq!(filtered["matched_entity_count"], 1);
+    assert_eq!(filtered["missing_entity_ids"], json!([E3]));
+    let kept = filtered["scene"]["entities"].as_object().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept.contains_key(E2));
+
+    // MCP engine_inspect supports summary + entity_ids.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+    let mcp = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_inspect",
+                "arguments": {
+                    "path": "scenes/main.scene.json",
+                    "source_only": true,
+                    "summary": true,
+                    "entity_ids": [E1]
+                }
+            }
+        }))
+        .unwrap();
+    let res = &mcp["result"]["structuredContent"]["result"];
+    assert_eq!(res["document_revision"], full["document_revision"]);
+    assert_eq!(res["matched_entity_count"], 1);
+    assert_eq!(res["entities"][0]["id"], E1);
+
+    // CLI inspect --summary --entity-id works end-to-end.
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args([
+            "--compact",
+            "inspect",
+            "scenes/main.scene.json",
+            "--project",
+        ])
+        .arg(dir.path())
+        .args(["--source-only", "--summary", "--entity-id", E2])
+        .output()
+        .unwrap();
+    assert!(cli_out.status.success());
+    let cli_json: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(
+        cli_json["result"]["document_revision"],
+        full["document_revision"]
+    );
+    assert_eq!(cli_json["result"]["entities"][0]["id"], E2);
+}
+
+#[test]
+fn doctor_scene_filter_and_compact_deduplication_preserve_honesty() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/good.scene.json", sample_entities());
+    fs::write(
+        dir.path().join("scenes/bad.scene.json"),
+        "{\"entities\":{},\"entities\":{}}",
+    )
+    .unwrap();
+
+    let project = Project::open(dir.path()).unwrap();
+
+    // Filtering to only the good scene passes and records unselected scenes in not_checked (non-compact).
+    let scoped = project
+        .doctor(DoctorRequest {
+            scenes: vec!["scenes/good.scene.json".into()],
+            ..DoctorRequest::default()
+        })
+        .unwrap();
+    assert_eq!(scoped["passed"], true);
+    assert_eq!(
+        scoped["observations"]["scenes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["scenes/good.scene.json"]
+    );
+    assert!(
+        scoped["not_checked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("request.scenes"))
+    );
+
+    // Compact passing report omits static not_checked prose.
+    let compact_pass = project
+        .doctor(DoctorRequest {
+            scenes: vec!["scenes/good.scene.json".into()],
+            compact: true,
+            ..DoctorRequest::default()
+        })
+        .unwrap();
+    assert_eq!(compact_pass["passed"], true);
+    assert!(compact_pass.get("not_checked").is_none());
+
+    // Compact failing report deduplicates summary/guide into remediations_by_stage.
+    let compact_fail = project
+        .doctor(DoctorRequest {
+            scenes: vec!["scenes/bad.scene.json".into()],
+            compact: true,
+            ..DoctorRequest::default()
+        })
+        .unwrap();
+    assert_eq!(compact_fail["passed"], false);
+    assert!(compact_fail["remediations_by_stage"]["scene_validation"]["summary"].is_string());
+    assert!(
+        compact_fail["findings"][0]["remediation"]
+            .get("summary")
+            .is_none()
+    );
+    assert!(compact_fail["not_checked"].is_array());
+
+    // CLI doctor --scene --compact works end-to-end.
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["--compact", "doctor", "--project"])
+        .arg(dir.path())
+        .args(["--scene", "scenes/good.scene.json", "--compact"])
+        .output()
+        .unwrap();
+    assert!(cli_out.status.success());
+    let cli_json: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(cli_json["result"]["passed"], true);
+    assert!(cli_json["result"].get("not_checked").is_none());
+}

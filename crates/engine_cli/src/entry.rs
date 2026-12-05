@@ -105,15 +105,44 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
     .then_some(operation)
 }
 
+#[derive(Debug, Parser)]
+#[command(
+    name = "engine",
+    version,
+    about = "Inspectable Rust game scenes and reproducible simulation"
+)]
+struct EntryCli {
+    /// Emit single-line compact JSON instead of pretty-printed JSON.
+    #[arg(long)]
+    compact: bool,
+    /// Emit single-line compact JSON instead of pretty-printed JSON (global).
+    #[arg(long = "compact-json", global = true)]
+    compact_json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+fn compact_env_enabled() -> bool {
+    std::env::var("ENGINE_CLI_COMPACT")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommandOutput {
     Pretty,
+    Compact,
     Worker,
     Streaming,
 }
 
 impl CommandOutput {
-    fn for_command(command: &Command) -> Self {
+    fn for_command(command: &Command, compact: bool) -> Self {
         match command {
             Command::Mcp { .. }
             | Command::FeedbackSession { .. }
@@ -123,6 +152,7 @@ impl CommandOutput {
             | Command::FeedbackWorker { .. }
             | Command::DebugWorker { .. }
             | Command::ChangeJobWorker { .. } => Self::Worker,
+            _ if compact => Self::Compact,
             _ => Self::Pretty,
         }
     }
@@ -150,10 +180,19 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
 }
 
 fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
-    let mut output = CommandOutput::Pretty;
+    let env_compact = compact_env_enabled();
+    let mut output = if env_compact {
+        CommandOutput::Compact
+    } else {
+        CommandOutput::Pretty
+    };
     let mut check_outcome = false;
-    let result = match Cli::try_parse() {
-        Ok(cli) => {
+    let result = match EntryCli::try_parse() {
+        Ok(parsed) => {
+            let compact = env_compact || parsed.compact || parsed.compact_json;
+            let cli = Cli {
+                command: parsed.command,
+            };
             check_outcome = matches!(
                 &cli.command,
                 Command::Doctor { .. }
@@ -164,7 +203,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::Verify(_)
                     | Command::VerifyPackage { .. }
             );
-            output = CommandOutput::for_command(&cli.command);
+            output = CommandOutput::for_command(&cli.command, compact);
             execute_with_application(cli, factory)
         }
         Err(error)
@@ -206,10 +245,10 @@ fn write_result(
         }
         Err(error) => (serde_json::json!({ "ok": false, "error": error }), false),
     };
-    // Stream large snapshots through a fixed buffer. Workers exchange compact
-    // JSON while commands shown to a user retain their indented output.
+    // Stream large snapshots through a fixed buffer. Workers and compact mode
+    // exchange single-line JSON while interactive runs retain indented output.
     let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout().lock());
-    let written = if output == CommandOutput::Worker {
+    let written = if matches!(output, CommandOutput::Worker | CommandOutput::Compact) {
         serde_json::to_writer(&mut stdout, &value)
     } else {
         serde_json::to_writer_pretty(&mut stdout, &value)
@@ -447,5 +486,89 @@ mod tests {
         .unwrap_err();
         assert_eq!(cause.code, "simulation_error");
         assert!(cause.message.contains("Fixture registration failed"));
+    }
+
+    #[test]
+    fn entry_cli_flags_have_no_clap_conflicts_and_parse_ergonomics() {
+        use clap::CommandFactory;
+        EntryCli::command().debug_assert();
+
+        let parsed = EntryCli::try_parse_from([
+            "engine",
+            "--compact",
+            "test",
+            "--project",
+            ".",
+            "--compact",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(
+            parsed.command,
+            Command::Test { compact: true, .. }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "engine",
+            "doctor",
+            "--project",
+            ".",
+            "--compact",
+            "--scene",
+            "a.scene.json,b.scene.json",
+            "--compact-json",
+        ])
+        .unwrap();
+        assert!(parsed.compact_json);
+        let Command::Doctor { options, .. } = parsed.command else {
+            panic!("expected doctor");
+        };
+        assert!(options.compact);
+        assert_eq!(options.scenes, vec!["a.scene.json", "b.scene.json"]);
+
+        let parsed = EntryCli::try_parse_from([
+            "engine",
+            "discover",
+            "--project",
+            ".",
+            "--request-json",
+            r#"{"operation":"list"}"#,
+        ])
+        .unwrap();
+        let Command::Discover { request, .. } = parsed.command else {
+            panic!("expected discover");
+        };
+        assert_eq!(request.to_str().unwrap(), r#"{"operation":"list"}"#);
+
+        let parsed =
+            EntryCli::try_parse_from(["engine", "mcp", "--project", ".", "--compact-schemas"])
+                .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Mcp {
+                compact_schemas: true,
+                ..
+            }
+        ));
+
+        let parsed = EntryCli::try_parse_from([
+            "engine",
+            "inspect",
+            "scenes/main.scene.json",
+            "--summary",
+            "--entity-id",
+            "e1,e2",
+        ])
+        .unwrap();
+        let Command::Inspect {
+            summary,
+            entity_ids,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected inspect");
+        };
+        assert!(summary);
+        assert_eq!(entity_ids, vec!["e1", "e2"]);
     }
 }

@@ -111,21 +111,21 @@ pub enum Command {
     Change {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Discover compact capability summaries or exact selected contracts without building.
     Discover {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Compile the native dev application for discovery, inspection, guarded UI batches or scene edits.
     NativeAuthoring {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     #[command(hide = true)]
@@ -137,147 +137,147 @@ pub enum Command {
     Query {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect dependencies, prepare tracked-source reimport, or publish a reviewed plan.
     AssetPipeline {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect, migrate or verify durable progress in an isolated current runtime.
     Progress {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect the platform-services contract, bindings and mock device of the selected application.
     Platform {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect or preview an isolated audio mixer without building or running game startup.
     Audio {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Discover registered behavior operations or prepare a guarded state machine.
     Behavior {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Discover typed sequence targets or prepare guarded isolated sequence candidates.
     Sequence {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect, prepare or preview named tile maps without building or writing.
     Tiles {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Prepare sprites from pixels, inspect or preview clips without game startup.
     Sprites {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect particles or preview a complete engine-only effect scene without game startup.
     Effects {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect, prepare or preview guarded trail history without game startup.
     Trails {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect, prepare or preview a guarded surface material without game startup.
     Material {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect imported geometry or prepare guarded 3D collision components.
     Collider {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect, prepare or query bounded static navigation without building or writing.
     Navigation {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect or prepare guarded XY navigation grids and clearance-aware routes.
     Navigation2d {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Resolve authored UI rectangles, clipping, focus and input diagnostics.
     UiLayout {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Resolve up to sixteen guarded authored UI observations in one call.
     UiLayoutBatch {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Apply, undo, inspect or recover one guarded group of authored scene edits.
     Transact {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect a world graph or resolve its pinned multi-scene bundle.
     World {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Inspect/prepare GLB characters, or prepare/validate local character, interaction and objective/game-flow recipes.
     Character {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Run a guarded isolated debugger operation described by engine schema.
     Debug {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     #[command(hide = true)]
@@ -304,6 +304,9 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, default_value = "web")]
         web: PathBuf,
+        /// Serve compact tool schemas (preserving full engine_discover) to cut LLM context overhead.
+        #[arg(long)]
+        compact_schemas: bool,
     },
     /// Discover scenes, imported assets, and supported project operations.
     Project {
@@ -376,7 +379,7 @@ pub enum Command {
         operation: String,
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: Option<PathBuf>,
     },
     /// Compile an independent application's native and browser runtimes.
@@ -434,6 +437,12 @@ pub enum Command {
         project: Option<PathBuf>,
         #[arg(long)]
         source_only: bool,
+        /// Omit full component payloads and return guards plus a compact entity directory.
+        #[arg(long)]
+        summary: bool,
+        /// Return only the specified entity UUIDs (repeatable or comma-separated).
+        #[arg(long = "entity-id", value_delimiter = ',')]
+        entity_ids: Vec<String>,
     },
     /// Run fixed-tick native simulation. Inputs are a JSON array of frames.
     Simulate {
@@ -451,14 +460,14 @@ pub enum Command {
     Scenario {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Compile only the native dev application and check scenarios; never publishes a paired build.
     Feedback {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
         /// Interpret --request as a batch of named scenarios.
         #[arg(long)]
@@ -492,7 +501,7 @@ pub enum Command {
     Profile {
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Apply a guarded project.apply request to exactly one scene file.
@@ -501,7 +510,7 @@ pub enum Command {
         /// Validate project assets and treat SCENE as a confined project-relative path.
         #[arg(long)]
         project: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, alias = "request-json")]
         request: PathBuf,
     },
     /// Create a new transaction restoring a transaction's previous bytes.
@@ -574,20 +583,22 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {
             project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
-                &read_bounded(&request, changes::MAX_REQUEST_BYTES as u64)?,
+                &read_request_bytes(&request, changes::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
         Command::Discover { project, request } => {
             project::Project::open(&project)?.discover(discovery::DiscoveryRequest::from_json(
-                &read_bounded(&request, discovery::MAX_REQUEST_BYTES as u64)?,
+                &read_request_bytes(&request, discovery::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
         Command::NativeAuthoring { project, request } => project::Project::open(&project)?
             .native_authoring(
-                toolchain::native_authoring::NativeAuthoringRequest::from_json(&read_bounded(
-                    &request,
-                    toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
-                )?)?,
+                toolchain::native_authoring::NativeAuthoringRequest::from_json(
+                    &read_request_bytes(
+                        &request,
+                        toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
+                    )?,
+                )?,
             ),
         Command::NativeAuthoringWorker { .. } => Err(CliError::new(
             "native_authoring_protocol",
@@ -595,21 +606,28 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             json!({}),
         )),
         Command::Query { project, request } => {
-            project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
-                &request,
-                query::MAX_REQUEST_BYTES as u64,
-            )?)?)
+            project::Project::open(&project)?.query(query::QueryRequest::from_json(
+                &read_request_bytes(&request, query::MAX_REQUEST_BYTES as u64)?,
+            )?)
         }
         Command::Transact { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|error| {
-                    CliError::new("invalid_transaction_request", error.to_string(), json!({}))
-                })?;
+            let request =
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|error| {
+                        request_deserialization_error(
+                            "invalid_transaction_request",
+                            "transact",
+                            error,
+                        )
+                    })?;
             project::Project::open(&project)?.transaction(request)
         }
         Command::Debug { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|e| CliError::new("invalid_debug_request", e.to_string(), json!({})))?;
+            let request =
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|e| {
+                        request_deserialization_error("invalid_debug_request", "debug", e)
+                    })?;
             project::Project::open(&project)?.debug(request)
         }
         Command::DebugWorker { parent_watch } => {
@@ -625,13 +643,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             generation,
         } => changes::run_job_worker(&project, &job_id, generation),
         Command::UiLayout { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
+            let request =
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|e| {
+                        request_deserialization_error("invalid_ui_request", "ui-layout", e)
+                    })?;
             project::Project::open(&project)?.ui_layout(request)
         }
         Command::UiLayoutBatch { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, 64 * 1024)?)
-                .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
+            let request = serde_json::from_slice(&read_request_bytes(&request, 64 * 1024)?)
+                .map_err(|e| {
+                    request_deserialization_error("invalid_ui_request", "ui-layout-batch", e)
+                })?;
             project::Project::open(&project)?.ui_layout_batch(request)
         }
         Command::Schema => schema::full_schema(),
@@ -815,8 +838,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             Ok(value)
         }
         Command::Scenario { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            let request =
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|error| {
+                        request_deserialization_error("invalid_request", "scenario", error)
+                    })?;
             project::Project::open(&project)?.scenario(request)
         }
         Command::Feedback {
@@ -833,7 +859,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                         .map_err(|error| CliError::new("invalid_request", error, json!({})))
                 })
                 .transpose()?;
-            let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
+            let bytes = read_request_bytes(&request, MAX_DOCUMENT_BYTES)?;
             if batch {
                 if captures.is_some() {
                     return Err(CliError::new(
@@ -844,17 +870,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 }
                 let mut request: toolchain::feedback::FeedbackBatchRequest =
                     serde_json::from_slice(&bytes).map_err(|error| {
-                        CliError::new("invalid_request", error.to_string(), json!({}))
+                        request_deserialization_error("invalid_request", "scenario", error)
                     })?;
                 request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
                 request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
-            let scenario = serde_json::from_slice(&bytes)
-                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            let scenario = serde_json::from_slice(&bytes).map_err(|error| {
+                request_deserialization_error("invalid_request", "scenario", error)
+            })?;
             let captures = captures
                 .map(|path| {
-                    serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?).map_err(
+                    serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?).map_err(
                         |error| CliError::new("invalid_request", error.to_string(), json!({})),
                     )
                 })
@@ -876,87 +903,101 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             ))
         }
         Command::Profile { project, request } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|error| {
-                    CliError::new("invalid_profile_request", error.to_string(), json!({
-                        "hint":"scenario.actions contains complete input frames, not bare action maps",
-                        "example":{"scenario":{"path":"scenes/main.scene.json","ticks":1,"actions":[{"actions":{"move_x":1.0}}]}}
-                    }))
-                })?;
+            let request =
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|error| {
+                        CliError::new(
+                            "invalid_profile_request",
+                            error.to_string(),
+                            json!({
+                                "operation": "profile",
+                                "discover": {"operation": "get", "kind": "operation", "name": "profile"},
+                                "hint": "scenario.actions contains complete input frames, not bare action maps",
+                                "example": {"scenario": {"path": "scenes/main.scene.json", "ticks": 1, "actions": [{"actions": {"move_x": 1.0}}]}}
+                            }),
+                        )
+                    })?;
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
         Command::AssetPipeline { project, request } => project::Project::open(&project)?
-            .asset_pipeline(asset_pipeline::AssetRequest::from_json(&read_bounded(
-                &request,
-                asset_pipeline::MAX_REQUEST_BYTES as u64,
-            )?)?),
+            .asset_pipeline(asset_pipeline::AssetRequest::from_json(
+                &read_request_bytes(&request, asset_pipeline::MAX_REQUEST_BYTES as u64)?,
+            )?),
         Command::Progress { project, request } => {
             project::Project::open(&project)?.progress(progress::ProgressRequest::from_json(
-                &read_bounded(&request, progress::MAX_REQUEST_BYTES as u64)?,
+                &read_request_bytes(&request, progress::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
         Command::Platform { project, request } => {
             project::Project::open(&project)?.platform(platform::PlatformRequest::from_json(
-                &read_bounded(&request, platform::MAX_REQUEST_BYTES as u64)
+                &read_request_bytes(&request, platform::MAX_REQUEST_BYTES as u64)
                     .map_err(platform::oversize)?,
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "audio", e))?,
         ),
         Command::Behavior { project, request } => project::Project::open(&project)?.behavior(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "behavior", e))?,
         ),
         Command::Sequence { project, request } => project::Project::open(&project)?.sequence(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "sequence", e))?,
         ),
         Command::Tiles { project, request } => project::Project::open(&project)?.tiles(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "tiles", e))?,
         ),
         Command::Sprites { project, request } => project::Project::open(&project)?.sprites(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "sprites", e))?,
         ),
         Command::Effects { project, request } => project::Project::open(&project)?.effects(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "effects", e))?,
         ),
         Command::Trails { project, request } => project::Project::open(&project)?.trails(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "trails", e))?,
         ),
         Command::Material { project, request } => project::Project::open(&project)?.material(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "material", e))?,
         ),
         Command::Collider { project, request } => project::Project::open(&project)?.collider(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "collider", e))?,
         ),
         Command::Navigation { project, request } => project::Project::open(&project)?.navigation(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?).map_err(
+                |e| request_deserialization_error("serialization_error", "navigation", e),
+            )?,
         ),
         Command::Navigation2d { project, request } => project::Project::open(&project)?
             .navigation2d(
-                serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                    .map_err(serialization_error)?,
+                serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|e| {
+                        request_deserialization_error("serialization_error", "navigation2d", e)
+                    })?,
             ),
         Command::Character { project, request } => project::Project::open(&project)?.character(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?).map_err(
+                |e| request_deserialization_error("serialization_error", "character", e),
+            )?,
         ),
         Command::World { project, request } => project::Project::open(&project)?.world(
-            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(serialization_error)?,
+            serde_json::from_slice(&read_request_bytes(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| request_deserialization_error("serialization_error", "world", e))?,
         ),
-        Command::Mcp { project, web } => {
-            mcp::run_stdio(&project, &web)?;
+        Command::Mcp {
+            project,
+            web,
+            compact_schemas,
+        } => {
+            mcp::run_stdio_with_options(&project, &web, compact_schemas)?;
             Ok(Value::Null)
         }
         Command::NetworkServe {
@@ -1006,8 +1047,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             request,
         } => {
             let args = match request {
-                Some(path) => serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?)
-                    .map_err(serialization_error)?,
+                Some(path) => {
+                    serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?)
+                        .map_err(serialization_error)?
+                }
                 None => json!({}),
             };
             project::Project::open(&project)?.prefab_operation(&operation, args)
@@ -1087,22 +1130,39 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scene,
             project: Some(root),
             source_only,
+            summary,
+            entity_ids,
         } => {
+            if entity_ids.len() > 256 {
+                return Err(CliError::new(
+                    "invalid_arguments",
+                    "entity-id may list at most 256 entities",
+                    json!({"maximum": 256, "actual": entity_ids.len()}),
+                ));
+            }
             let project = project::Project::open(&root)?;
             let path = scene.to_str().ok_or_else(|| {
                 CliError::new("invalid_path", "Scene path must be UTF-8", Value::Null)
             })?;
-            if source_only {
-                project.inspect_source(path)
-            } else {
-                project.inspect(path)
-            }
+            project.inspect_filtered(path, source_only, summary, &entity_ids)
         }
         Command::Inspect {
             scene,
             project: None,
             source_only,
-        } => inspect_scene(&scene, !source_only),
+            summary,
+            entity_ids,
+        } => {
+            if entity_ids.len() > 256 {
+                return Err(CliError::new(
+                    "invalid_arguments",
+                    "entity-id may list at most 256 entities",
+                    json!({"maximum": 256, "actual": entity_ids.len()}),
+                ));
+            }
+            let report = inspect_scene(&scene, !source_only)?;
+            Ok(project::project_inspection(report, summary, &entity_ids))
+        }
         Command::Simulate {
             scene,
             ticks,
@@ -1122,10 +1182,16 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 (store.scene_path().to_path_buf(), store.read_scene()?)
             };
             let frames: Vec<InputFrame> = match inputs {
-                Some(path) => serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?)
-                    .map_err(|error| {
-                        CliError::new("invalid_inputs", error.to_string(), json!({ "path": path }))
-                    })?,
+                Some(path) => {
+                    serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?)
+                        .map_err(|error| {
+                            CliError::new(
+                                "invalid_inputs",
+                                error.to_string(),
+                                json!({ "path": path }),
+                            )
+                        })?
+                }
                 None => Vec::new(),
             };
             if frames.len() > ticks as usize {
@@ -1181,14 +1247,21 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project,
             request,
         } => {
-            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
-                .map_err(|error| {
-                    CliError::new(
-                        "invalid_request",
-                        error.to_string(),
-                        json!({ "path": request }),
-                    )
-                })?;
+            let request = serde_json::from_slice(&read_request_bytes(
+                &request,
+                MAX_DOCUMENT_BYTES,
+            )?)
+            .map_err(|error| {
+                CliError::new(
+                    "invalid_request",
+                    error.to_string(),
+                    json!({
+                        "path": request,
+                        "operation": "apply",
+                        "discover": {"operation": "get", "kind": "operation", "name": "apply"}
+                    }),
+                )
+            })?;
             match project {
                 Some(root) => {
                     project::Project::open(&root)?.apply(relative_scene_text(&scene)?, request)
@@ -1275,6 +1348,68 @@ fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError>
         SceneInspection::read(&store, store.scene_path())?
     };
     Ok(inspection.finish(include_runtime))
+}
+
+fn read_request_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, CliError> {
+    if path == Path::new("-") {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| CliError::io(path, error))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(CliError::new(
+                "size_limit",
+                "Stdin request exceeds its maximum size",
+                json!({ "path": "-", "maximum": max_bytes }),
+            ));
+        }
+        return Ok(bytes);
+    }
+    if let Some(text) = path.to_str() {
+        let trimmed = text.trim_start();
+        if (trimmed.starts_with('{') || trimmed.starts_with('[')) && !path.exists() {
+            let bytes = text.as_bytes();
+            if bytes.len() as u64 > max_bytes {
+                return Err(CliError::new(
+                    "size_limit",
+                    "Inline JSON request exceeds its maximum size",
+                    json!({ "maximum": max_bytes }),
+                ));
+            }
+            return Ok(bytes.to_vec());
+        }
+    }
+    read_bounded(path, max_bytes)
+}
+
+pub(crate) fn request_deserialization_error(
+    code: &str,
+    operation: &str,
+    error: impl std::fmt::Display,
+) -> CliError {
+    request_deserialization_error_with_tool(code, operation, None, error)
+}
+
+pub(crate) fn request_deserialization_error_with_tool(
+    code: &str,
+    operation: &str,
+    tool: Option<&str>,
+    error: impl std::fmt::Display,
+) -> CliError {
+    let mut details = json!({
+        "operation": operation,
+        "discover": {
+            "operation": "get",
+            "kind": "operation",
+            "name": operation
+        }
+    });
+    if let Some(tool) = tool {
+        details["tool"] = json!(tool);
+    }
+    CliError::new(code, error.to_string(), details)
 }
 
 fn serialization_error(error: serde_json::Error) -> CliError {

@@ -52,7 +52,7 @@ pub fn request_schema() -> Value {
                         "description": "Private sample clock, independent of authored autoplay; never steps live gameplay"},
                     "document_revision": {"type": "string"},
                     "validation_catalog": {"type": "string"},
-                    "candidate": candidate_schema()
+                    "candidate": {"$ref": "#/oneOf/3/properties/candidate"}
                 }
             }
         ]
