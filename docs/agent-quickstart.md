@@ -17,13 +17,17 @@ ENGINE="$PWD/target/debug/engine"
 PROJECT="$PWD/examples/workshop-game"
 SCENE=scenes/main.scene.json
 
-"$ENGINE" build-status --project "$PROJECT"
-"$ENGINE" test-suite --project "$PROJECT"
-"$ENGINE" inspect --source-only --project "$PROJECT" "$SCENE"
+"$ENGINE" --compact build-status --project "$PROJECT"
+"$ENGINE" --compact test-suite --project "$PROJECT"
+"$ENGINE" --compact inspect --source-only --summary --project "$PROJECT" "$SCENE"
 ```
 
-Build a missing CLI with `cargo build -p engine_cli --locked -j2`. The three
-commands above inspect the project without compiling the game or running startup.
+Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
+(before the subcommand), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
+for single-line JSON output. On `inspect`, pass `--summary` for guards plus a
+compact entity directory, or `--entity-id UUID` to filter specific entities. The
+three commands above inspect the project without compiling the game or running
+startup.
 
 | Read this result | Use it for |
 | --- | --- |
@@ -45,10 +49,16 @@ example, a game using BigNum must register `enable_big_numbers()`. The following
 request searches the selected registry without running startup:
 
 ```sh
-mkdir -p "$PROJECT/.engine/scratch"
-printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' > "$PROJECT/.engine/scratch/discover.json"
-"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"
+printf '%s\n' '{"operation":"list","kind":"component","search":"sprite"}' | \
+  "$ENGINE" --compact discover --project "$PROJECT" --request -
+# Or pass inline JSON directly without a scratch file:
+"$ENGINE" --compact discover --project "$PROJECT" --request-json '{"operation":"list","kind":"component","search":"sprite"}'
 ```
+
+All `--request` commands accept a JSON file path, `-` for stdin, or inline JSON
+via `--request-json`. For MCP clients, launch `engine mcp --project "$PROJECT"
+--web web --compact-schemas` to keep the full `engine_discover` schema while
+shrinking the remaining tool schemas on `tools/list`.
 
 Use the returned name and `catalog_revision` in an `operation:"get"` request.
 Use `kind:"operation"` for a command's request schema. A component descriptor
@@ -86,7 +96,7 @@ and inspect `response.truncated`. Keep full output for exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
-| Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web`. Read `findings` and blocked coverage. [Diagnostics](project-doctor.md) |
+| Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web` (add `--scene "$SCENE"` to scope scenes or `--compact` to deduplicate per-stage remediations). Read `findings` and blocked coverage. [Diagnostics](project-doctor.md) |
 | Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
 | Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
 | What does the state look like? | Use [native feedback captures](native-feedback-capture.md) for a manifest game or [scene capture](scene-capture.md) for an engine-only fixture. |

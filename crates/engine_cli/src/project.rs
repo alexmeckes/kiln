@@ -74,6 +74,21 @@ impl Project {
         self.inspect_with_runtime(relative, true)
     }
 
+    pub fn inspect_filtered(
+        &self,
+        relative: &str,
+        source_only: bool,
+        summary: bool,
+        entity_ids: &[String],
+    ) -> Result<Value, CliError> {
+        let report = if source_only {
+            self.inspect_source(relative)?
+        } else {
+            self.inspect(relative)?
+        };
+        Ok(project_inspection(report, summary, entity_ids))
+    }
+
     // Both modes recover pending authored work and validate the selected game's
     // components. Only full inspection needs startup and the live runtime catalog.
     pub(crate) fn inspect_with_runtime(
@@ -1583,6 +1598,79 @@ mod payload_tests {
         assert_eq!(entry(WebShell::Dev), "player.html");
         assert_eq!(entry(WebShell::Ship), "ship/index.html");
     }
+}
+
+pub(crate) fn project_inspection(mut report: Value, summary: bool, entity_ids: &[String]) -> Value {
+    if !summary && entity_ids.is_empty() {
+        return report;
+    }
+    let filter: Option<BTreeSet<&str>> =
+        (!entity_ids.is_empty()).then(|| entity_ids.iter().map(String::as_str).collect());
+    let total_entities = report["scene"]["entities"]
+        .as_object()
+        .map_or(0, serde_json::Map::len);
+    let missing_entity_ids: Vec<String> = filter
+        .as_ref()
+        .map(|wanted| {
+            let existing = report["scene"]["entities"].as_object();
+            wanted
+                .iter()
+                .filter(|id| existing.is_none_or(|map| !map.contains_key(**id)))
+                .map(|id| (*id).to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if summary {
+        let mut summaries = Vec::new();
+        if let Some(entities) = report["scene"]["entities"].as_object() {
+            let mut ids: Vec<&String> = entities.keys().collect();
+            ids.sort();
+            for id in ids {
+                if let Some(wanted) = &filter
+                    && !wanted.contains(id.as_str())
+                {
+                    continue;
+                }
+                let entity = &entities[id];
+                let mut components: Vec<&str> = entity["components"]
+                    .as_object()
+                    .map(|map| map.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                components.sort_unstable();
+                summaries.push(json!({
+                    "id": id,
+                    "label": entity["label"],
+                    "parent": entity["parent"],
+                    "components": components,
+                }));
+            }
+        }
+        if let Some(map) = report.as_object_mut() {
+            map.remove("scene");
+            map.insert("summary".into(), json!(true));
+            map.insert("entity_count".into(), json!(total_entities));
+            map.insert("matched_entity_count".into(), json!(summaries.len()));
+            map.insert("entities".into(), Value::Array(summaries));
+            if filter.is_some() {
+                map.insert("missing_entity_ids".into(), json!(missing_entity_ids));
+            }
+        }
+        return report;
+    }
+    if let Some(wanted) = &filter
+        && let Some(entities) = report["scene"]["entities"].as_object_mut()
+    {
+        entities.retain(|id, _| wanted.contains(id.as_str()));
+    }
+    if let Some(map) = report.as_object_mut() {
+        let matched = map["scene"]["entities"]
+            .as_object()
+            .map_or(0, serde_json::Map::len);
+        map.insert("entity_count".into(), json!(total_entities));
+        map.insert("matched_entity_count".into(), json!(matched));
+        map.insert("missing_entity_ids".into(), json!(missing_entity_ids));
+    }
+    report
 }
 
 #[cfg(test)]

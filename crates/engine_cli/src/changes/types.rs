@@ -282,13 +282,13 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"const":"suite"}}}
     ],"description":"Prepare immutable scene/world changes, including all linked instances of an observed prefab source; compare fixed tests synchronously or through durable background jobs, and publish the exact passing candidate with original guards. No prefab-source, code or asset-blob writes."});
     // Both preparation forms use exactly the same fixed-case and suite contract.
-    let prepare = &schema["oneOf"][0]["properties"];
     let prefab = json!({"type":"object","additionalProperties":false,
         "required":["operation","request_id","observation","source"],
         "properties":{"operation":{"const":"prepare_prefab_rebase"},"request_id":id,
             "observation":crate::query::observation_schema(),
             "source":{"type":"string","minLength":1,"maxLength":1024,"pattern":"\\.prefab\\.json$"},
-            "cases":prepare["cases"],"suite":prepare["suite"]}});
+            "cases":{"$ref":"#/oneOf/0/properties/cases"},
+            "suite":{"$ref":"#/oneOf/0/properties/suite"}}});
     schema["oneOf"]
         .as_array_mut()
         .expect("request variants")

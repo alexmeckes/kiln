@@ -4,18 +4,54 @@ use crate::CliError;
 use crate::project::{Project, confined_path};
 use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+struct ToolRegistry {
+    definitions: Vec<Value>,
+    compact_definitions: Vec<Value>,
+    index: HashMap<String, usize>,
+}
+
+static TOOL_REGISTRY: OnceLock<ToolRegistry> = OnceLock::new();
+
+fn registry() -> &'static ToolRegistry {
+    TOOL_REGISTRY.get_or_init(|| {
+        let definitions = build_tool_definitions();
+        let compact_definitions = definitions.iter().map(compact_tool_definition).collect();
+        let index = definitions
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tool)| tool["name"].as_str().map(|name| (name.to_owned(), idx)))
+            .collect();
+        ToolRegistry {
+            definitions,
+            compact_definitions,
+            index,
+        }
+    })
+}
 
 pub struct McpAdapter {
     project: Project,
     web: PathBuf,
+    compact_schemas: bool,
     initialized: bool,
     ready: bool,
 }
 
 impl McpAdapter {
     pub fn new(project: &Path, web: &Path) -> Result<Self, CliError> {
+        Self::new_with_options(project, web, false)
+    }
+
+    pub fn new_with_options(
+        project: &Path,
+        web: &Path,
+        compact_schemas: bool,
+    ) -> Result<Self, CliError> {
         let project = Project::open(project)?;
         let web = if web.is_absolute() {
             web.to_path_buf()
@@ -25,6 +61,7 @@ impl McpAdapter {
         Ok(Self {
             project,
             web,
+            compact_schemas,
             initialized: false,
             ready: false,
         })
@@ -66,6 +103,11 @@ impl McpAdapter {
                     return Some(rpc_error(id, -32602, "protocolVersion is required"));
                 }
                 self.initialized = true;
+                let instructions = if self.compact_schemas {
+                    "Compact tool schemas are active: call engine_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand. Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+                } else {
+                    "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+                };
                 Ok(json!({
                     "protocolVersion": "2025-11-25",
                     "capabilities": {
@@ -77,7 +119,7 @@ impl McpAdapter {
                         "name": "rust-game-engine",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+                    "instructions": instructions
                 }))
             }
             "ping" => Ok(json!({})),
@@ -96,15 +138,20 @@ impl McpAdapter {
                         "This bounded tool list has no pagination cursor",
                     ));
                 }
-                Ok(json!({"tools":tool_definitions()}))
+                let tools = if self.compact_schemas {
+                    &registry().compact_definitions
+                } else {
+                    &registry().definitions
+                };
+                Ok(json!({"tools": tools}))
             }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Some(rpc_error(id, -32602, "Tool name is required"));
                 };
-                if !tool_definitions().iter().any(|tool| tool["name"] == name) {
+                let Some(&tool_index) = registry().index.get(name) else {
                     return Some(rpc_error(id, -32602, "Unknown tool"));
-                }
+                };
                 let arguments = params
                     .get("arguments")
                     .cloned()
@@ -112,7 +159,7 @@ impl McpAdapter {
                 if !arguments.is_object() {
                     return Some(rpc_error(id, -32602, "Tool arguments must be an object"));
                 }
-                let (content, is_error) = match self.call(name, arguments) {
+                let (content, is_error) = match self.call(name, tool_index, arguments) {
                     Ok(result) => (json!({"ok":true,"result":result}), false),
                     Err(error) => (json!({"ok":false,"error":error}), true),
                 };
@@ -128,36 +175,55 @@ impl McpAdapter {
         })
     }
 
-    fn call(&self, name: &str, args: Value) -> Result<Value, CliError> {
-        let definition = tool_definitions()
-            .into_iter()
-            .find(|tool| tool["name"] == name)
-            .expect("known tool");
+    fn call(&self, name: &str, tool_index: usize, args: Value) -> Result<Value, CliError> {
+        let definition = &registry().definitions[tool_index];
         let properties = definition["inputSchema"]["properties"]
             .as_object()
             .expect("tool properties");
-        if args
+        let mut unknown_fields: Vec<&str> = args
             .as_object()
             .expect("object arguments")
             .keys()
-            .any(|key| !properties.contains_key(key))
-        {
+            .filter(|key| !properties.contains_key(*key))
+            .map(String::as_str)
+            .collect();
+        if !unknown_fields.is_empty() {
+            unknown_fields.sort_unstable();
+            let mut allowed_fields: Vec<&str> = properties.keys().map(String::as_str).collect();
+            allowed_fields.sort_unstable();
             return Err(CliError::new(
                 "invalid_arguments",
-                "Tool arguments contain an unknown field",
-                json!({"tool":name}),
+                format!(
+                    "Tool arguments contain unknown field(s): {}",
+                    unknown_fields.join(", ")
+                ),
+                json!({
+                    "tool": name,
+                    "unknown_fields": unknown_fields,
+                    "allowed_fields": allowed_fields
+                }),
             ));
         }
-        if definition["inputSchema"]["required"]
+        let required = definition["inputSchema"]["required"]
             .as_array()
-            .expect("required fields")
+            .expect("required fields");
+        let missing_fields: Vec<&str> = required
             .iter()
-            .any(|field| args.get(field.as_str().unwrap()).is_none())
-        {
+            .filter_map(Value::as_str)
+            .filter(|field| args.get(*field).is_none())
+            .collect();
+        if !missing_fields.is_empty() {
             return Err(CliError::new(
                 "invalid_arguments",
-                "Required tool arguments are missing",
-                json!({"tool":name,"required":definition["inputSchema"]["required"]}),
+                format!(
+                    "Required tool argument(s) missing: {}",
+                    missing_fields.join(", ")
+                ),
+                json!({
+                    "tool": name,
+                    "required": required,
+                    "missing_fields": missing_fields
+                }),
             ));
         }
         let text = |field: &str| {
@@ -168,122 +234,124 @@ impl McpAdapter {
                     CliError::new(
                         "invalid_arguments",
                         format!("{field} must be a string"),
-                        json!({}),
+                        json!({"tool": name, "field": field}),
                     )
                 })
+        };
+        let req_err = |code: &str, op: &str, err: serde_json::Error| {
+            crate::request_deserialization_error_with_tool(code, op, Some(name), err)
         };
         match name {
             "engine_change" => self
                 .project
                 .change(crate::changes::ChangeRequest::from_json(
-                    &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                    &serde_json::to_vec(&args["request"])
+                        .map_err(|e| req_err("serialization_error", "change", e))?,
                 )?),
             "engine_discover" => {
                 self.project
                     .discover(crate::discovery::DiscoveryRequest::from_json(
                         &serde_json::to_vec(&args["request"])
-                            .map_err(crate::serialization_error)?,
+                            .map_err(|e| req_err("serialization_error", "discover", e))?,
                     )?)
             }
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
-                &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                &serde_json::to_vec(&args["request"])
+                    .map_err(|e| req_err("serialization_error", "query", e))?,
             )?),
             "engine_native_authoring" => self.project.native_authoring(
                 crate::toolchain::native_authoring::NativeAuthoringRequest::from_json(
-                    &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                    &serde_json::to_vec(&args["request"])
+                        .map_err(|e| req_err("serialization_error", "native-authoring", e))?,
                 )?,
             ),
             "engine_doctor" => self.project.doctor(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "doctor", e))?,
             ),
             "engine_ui_layout_batch" => self.project.ui_layout_batch(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "ui-layout-batch", e))?,
             ),
             "engine_ui_layout" => self.project.ui_layout(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "ui-layout", e))?,
             ),
             "engine_transact" => self.project.transaction(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "transact", e))?,
             ),
             "engine_world" => self.project.world(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "world", e))?,
             ),
             "engine_tiles" => self.project.tiles(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "tiles", e))?,
             ),
             "engine_asset_pipeline" => self.project.asset_pipeline(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "asset-pipeline", e))?,
             ),
             "engine_progress" => self.project.progress(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "progress", e))?,
             ),
             "engine_platform" => self.project.platform(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "platform", e))?,
             ),
             "engine_audio" => self.project.audio(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "audio", e))?,
             ),
             "engine_behavior" => self.project.behavior(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "behavior", e))?,
             ),
             "engine_sequence" => self.project.sequence(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "sequence", e))?,
             ),
             "engine_sprites" => self.project.sprites(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "sprites", e))?,
             ),
             "engine_effects" => self.project.effects(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "effects", e))?,
             ),
             "engine_trails" => self.project.trails(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "trails", e))?,
             ),
             "engine_material" => self.project.material(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "material", e))?,
             ),
             "engine_collider" => self.project.collider(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "collider", e))?,
             ),
             "engine_navigation" => self.project.navigation(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "navigation", e))?,
             ),
             "engine_navigation2d" => self.project.navigation2d(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "navigation2d", e))?,
             ),
             "engine_character" => self.project.character(
                 serde_json::from_value(args["request"].clone())
-                    .map_err(crate::serialization_error)?,
+                    .map_err(|e| req_err("serialization_error", "character", e))?,
             ),
             name if name.starts_with("engine_prefab_") => self
                 .project
                 .prefab_operation(name.trim_start_matches("engine_prefab_"), args),
-            "engine_debug" => {
-                self.project
-                    .debug(
-                        serde_json::from_value(args["request"].clone()).map_err(|e| {
-                            CliError::new("invalid_debug_request", e.to_string(), json!({}))
-                        })?,
-                    )
-            }
+            "engine_debug" => self.project.debug(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(|e| req_err("invalid_debug_request", "debug", e))?,
+            ),
             "engine_project" => self.project.describe(),
             "engine_schema" => self.project.schema(),
             "engine_build" => {
@@ -304,18 +372,40 @@ impl McpAdapter {
                     .transpose()
                     .map_err(crate::serialization_error)?
                     .unwrap_or(false);
-                if source_only {
-                    self.project.inspect_source(&text("path")?)
-                } else {
-                    self.project.inspect(&text("path")?)
+                let summary = args
+                    .get("summary")
+                    .cloned()
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                let entity_ids: Vec<String> = args
+                    .get("entity_ids")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or_default();
+                if entity_ids.len() > 256 {
+                    return Err(CliError::new(
+                        "invalid_arguments",
+                        "entity_ids may list at most 256 entities",
+                        json!({"tool": name, "maximum": 256, "actual": entity_ids.len()}),
+                    ));
                 }
+                self.project
+                    .inspect_filtered(&text("path")?, source_only, summary, &entity_ids)
             }
             "engine_apply" => self.project.apply(
                 &text("path")?,
                 serde_json::from_value(args.get("request").cloned().ok_or_else(|| {
-                    CliError::new("invalid_arguments", "request is required", json!({}))
+                    CliError::new(
+                        "invalid_arguments",
+                        "request is required",
+                        json!({"tool": name}),
+                    )
                 })?)
-                .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?,
+                .map_err(|e| req_err("invalid_arguments", "apply", e))?,
             ),
             "engine_undo" => self.project.undo(
                 &text("path")?,
@@ -329,27 +419,19 @@ impl McpAdapter {
             "engine_asset_import" => self.project.import_asset_path(&text("path")?),
             "engine_feedback_batch" => self.project.feedback_batch(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| {
-                        CliError::new("invalid_arguments", error.to_string(), json!({}))
-                    })?,
+                    .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
             ),
             "engine_feedback" => self.project.feedback(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| {
-                        CliError::new("invalid_arguments", error.to_string(), json!({}))
-                    })?,
+                    .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
             ),
             "engine_scenario" => self.project.scenario(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| {
-                        CliError::new("invalid_arguments", error.to_string(), json!({}))
-                    })?,
+                    .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
             ),
             "engine_profile" => self.project.profile(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| {
-                        CliError::new("invalid_arguments", error.to_string(), json!({}))
-                    })?,
+                    .map_err(|e| req_err("invalid_arguments", "profile", e))?,
             ),
             "engine_simulate" => {
                 let ticks = args
@@ -411,6 +493,124 @@ impl McpAdapter {
 }
 
 pub fn tool_definitions() -> Vec<Value> {
+    registry().definitions.clone()
+}
+
+pub fn compact_tool_definitions() -> Vec<Value> {
+    registry().compact_definitions.clone()
+}
+
+fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
+    Some(match tool_name {
+        "engine_change" => "change",
+        "engine_discover" => "discover",
+        "engine_query" => "query",
+        "engine_native_authoring" => "native-authoring",
+        "engine_doctor" => "doctor",
+        "engine_ui_layout_batch" => "ui-layout-batch",
+        "engine_ui_layout" => "ui-layout",
+        "engine_transact" => "transact",
+        "engine_world" => "world",
+        "engine_tiles" => "tiles",
+        "engine_asset_pipeline" => "asset-pipeline",
+        "engine_progress" => "progress",
+        "engine_platform" => "platform",
+        "engine_audio" => "audio",
+        "engine_behavior" => "behavior",
+        "engine_sequence" => "sequence",
+        "engine_sprites" => "sprites",
+        "engine_effects" => "effects",
+        "engine_trails" => "trails",
+        "engine_material" => "material",
+        "engine_collider" => "collider",
+        "engine_navigation" => "navigation",
+        "engine_navigation2d" => "navigation2d",
+        "engine_character" => "character",
+        "engine_debug" => "debug",
+        "engine_apply" => "apply",
+        "engine_scenario" | "engine_feedback" | "engine_feedback_batch" => "scenario",
+        "engine_profile" => "profile",
+        _ => return None,
+    })
+}
+
+fn extract_discriminators(schema: &Value) -> Option<(&'static str, Vec<Value>)> {
+    let variants = schema.get("oneOf").and_then(Value::as_array)?;
+    for key in ["operation", "action"] {
+        let mut values = Vec::new();
+        for variant in variants {
+            if let Some(tag) = variant
+                .get("properties")
+                .and_then(|props| props.get(key))
+                .and_then(|field| field.get("const"))
+                .and_then(Value::as_str)
+            {
+                let item = Value::String(tag.to_owned());
+                if !values.contains(&item) {
+                    values.push(item);
+                }
+            }
+        }
+        if !values.is_empty() {
+            return Some((key, values));
+        }
+    }
+    None
+}
+
+fn compact_tool_definition(tool: &Value) -> Value {
+    let name = tool["name"].as_str().unwrap_or("");
+    if name == "engine_discover" {
+        return tool.clone();
+    }
+    let mut compact = tool.clone();
+    if let Some(op) = discover_operation_name(name)
+        && let Some(request_schema) = tool["inputSchema"]["properties"].get("request")
+    {
+        let hint = format!(
+            "Compact schema. Call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the complete request contract."
+        );
+        let compact_request = if let Some((key, values)) = extract_discriminators(request_schema) {
+            json!({
+                "type": "object",
+                "required": [key],
+                "properties": {
+                    key: {"type": "string", "enum": values}
+                },
+                "description": hint
+            })
+        } else {
+            json!({
+                "type": "object",
+                "description": hint
+            })
+        };
+        compact["inputSchema"]["properties"]["request"] = compact_request;
+        return compact;
+    }
+    if name.starts_with("engine_prefab_")
+        && let Some(properties) = tool["inputSchema"]["properties"].as_object()
+    {
+        let mut slim_props = serde_json::Map::new();
+        for (key, value) in properties {
+            let mut prop = serde_json::Map::new();
+            if let Some(kind) = value.get("type") {
+                prop.insert("type".into(), kind.clone());
+            }
+            slim_props.insert(key.clone(), Value::Object(prop));
+        }
+        compact["inputSchema"] = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": slim_props,
+            "required": tool["inputSchema"]["required"].clone(),
+            "description": "Compact prefab schema. Call engine_schema for complete field contracts."
+        });
+    }
+    compact
+}
+
+fn build_tool_definitions() -> Vec<Value> {
     let path = json!({"type":"string","description":"Project-relative path; no absolute, parent, hidden, or symlink paths"});
     let definitions = [
         (
@@ -478,8 +678,13 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_inspect",
-            "Inspect a scene before editing; returns document_revision and complete content. source_only:true refuses build/recovery and never runs startup.",
-            json!({"path":path,"source_only":{"type":"boolean","default":false}}),
+            "Inspect a scene before editing; returns document_revision and complete content (or compact entity directory with summary:true / filtered entity_ids). source_only:true refuses build/recovery and never runs startup.",
+            json!({
+                "path": path,
+                "source_only": {"type": "boolean", "default": false},
+                "summary": {"type": "boolean", "default": false, "description": "Omit full component payloads and return guards plus a compact entity directory"},
+                "entity_ids": {"type": "array", "maxItems": 256, "items": {"type": "string"}, "description": "Optional list of entity UUIDs to include"}
+            }),
             vec!["path"],
             true,
         ),
@@ -792,7 +997,15 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
 }
 
 pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
-    let mut adapter = McpAdapter::new(project, web)?;
+    run_stdio_with_options(project, web, false)
+}
+
+pub fn run_stdio_with_options(
+    project: &Path,
+    web: &Path,
+    compact_schemas: bool,
+) -> Result<(), CliError> {
+    let mut adapter = McpAdapter::new_with_options(project, web, compact_schemas)?;
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let stdout = std::io::stdout();
