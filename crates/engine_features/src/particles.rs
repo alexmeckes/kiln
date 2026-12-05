@@ -370,6 +370,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Complete particle-age and emission-only schedule clocks, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.",
         "counters":"next_serial = emitted + dropped; emitted = expired + live; emission_ticks determines continuous rate_remainder and a source-derived automatic birth lower bound on next_serial; restart begins a new generation"
     }),validate_particle_state)?;
+    builder.enable_runtime_component_validation::<ParticleState>(
+        PARTICLE_STATE,
+        validation::particle_state_wire_eligible,
+    )?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.particles.scene@1", validation::validate_scene)?;

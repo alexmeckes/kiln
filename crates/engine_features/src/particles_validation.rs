@@ -2,6 +2,129 @@ use super::*;
 use engine_core::EngineWorld;
 use engine_model::{Diagnostic, Scene};
 use glam::Mat4;
+use serde::Deserialize;
+
+const WIRE_SAFE_INT: u64 = 9_007_199_254_740_991;
+const WIRE_SAFE_FLOAT: f64 = 9_007_199_254_740_991.0;
+
+#[inline]
+fn wire_f32(value: f32) -> bool {
+    value.is_finite() && f64::from(value).abs() <= WIRE_SAFE_FLOAT
+}
+
+#[inline]
+fn wire_frame(frame: &[[f32; 4]; 4]) -> bool {
+    frame.iter().flatten().all(|&value| wire_f32(value))
+}
+
+/// Wire-eligibility guard for live `ParticleState` validation: returns `true` only when
+/// JSON encoding cannot produce non-finite numbers or unsafe JS integers.
+pub(super) fn particle_state_wire_eligible(state: &ParticleState) -> bool {
+    let ParticleState {
+        source_hash: _,
+        playing: _,
+        emitting: _,
+        generation: _,
+        elapsed_ticks,
+        emission_ticks,
+        rate_remainder: _,
+        next_serial: _,
+        emitted,
+        dropped,
+        expired,
+        sub_emitted,
+        sub_dropped,
+        particles,
+        pending,
+        trails,
+    } = state;
+    if *elapsed_ticks > WIRE_SAFE_INT
+        || *emission_ticks > WIRE_SAFE_INT
+        || *emitted > WIRE_SAFE_INT
+        || *dropped > WIRE_SAFE_INT
+        || *expired > WIRE_SAFE_INT
+        || *sub_emitted > WIRE_SAFE_INT
+        || *sub_dropped > WIRE_SAFE_INT
+    {
+        return false;
+    }
+    let mut checked_frame: Option<&[[f32; 4]; 4]> = None;
+    for particle in particles {
+        let Particle {
+            serial: _,
+            born_tick,
+            born_elapsed_ticks,
+            age_ticks: _,
+            lifetime_ticks: _,
+            motion,
+            birth_frame,
+        } = particle;
+        if *born_tick > WIRE_SAFE_INT || *born_elapsed_ticks > WIRE_SAFE_INT {
+            return false;
+        }
+        if let Some(ParticleMotion {
+            position,
+            velocity,
+            hits: _,
+        }) = motion
+            && (!position.iter().all(|&v| wire_f32(v)) || !velocity.iter().all(|&v| wire_f32(v)))
+        {
+            return false;
+        }
+        if checked_frame != Some(birth_frame) {
+            if !wire_frame(birth_frame) {
+                return false;
+            }
+            checked_frame = Some(birth_frame);
+        }
+    }
+    for burst in pending {
+        let ParticleBurst {
+            count: _,
+            birth_frame,
+        } = burst;
+        if checked_frame != Some(birth_frame) {
+            if !wire_frame(birth_frame) {
+                return false;
+            }
+            checked_frame = Some(birth_frame);
+        }
+    }
+    if let Some(ParticleTrails {
+        dropped,
+        retired,
+        histories,
+    }) = trails
+    {
+        if *dropped > WIRE_SAFE_INT || *retired > WIRE_SAFE_INT {
+            return false;
+        }
+        for history in histories {
+            let ParticleTrailHistory {
+                particle_serial: _,
+                born_elapsed_ticks,
+                died_elapsed_ticks,
+                points,
+            } = history;
+            if *born_elapsed_ticks > WIRE_SAFE_INT
+                || died_elapsed_ticks.is_some_and(|tick| tick > WIRE_SAFE_INT)
+            {
+                return false;
+            }
+            for point in points {
+                let ParticleTrailPoint {
+                    age_ticks: _,
+                    strip_age_ticks: _,
+                    position,
+                } = point;
+                if !position.iter().all(|&v| wire_f32(v)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
 
 static PARTICLE_SOURCE_HASH_CACHE: crate::SourceHashCache<ParticleEmitter> =
     crate::SourceHashCache::new();
@@ -317,11 +440,14 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut capacity = 0u64;
     let mut count = 0;
+    let mut sources: std::collections::BTreeMap<&str, ParticleEmitter> =
+        std::collections::BTreeMap::new();
     for (id, entity) in &scene.entities {
         if let Some(value) = entity.components.get(PARTICLE_EMITTER) {
             count += 1;
-            if let Ok(source) = serde_json::from_value::<ParticleEmitter>(value.clone()) {
+            if let Ok(source) = ParticleEmitter::deserialize(value) {
                 capacity += u64::from(source.capacity);
+                sources.insert(id.as_str(), source);
             }
             if !entity.components.contains_key("engine.transform3d@1") {
                 errors.push(Diagnostic::new(
@@ -338,34 +464,25 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             ));
         }
     }
-    let sources: std::collections::BTreeMap<_, _> = scene
-        .entities
-        .iter()
-        .filter_map(|(id, e)| {
-            e.components
-                .get(PARTICLE_EMITTER)
-                .and_then(|v| serde_json::from_value::<ParticleEmitter>(v.clone()).ok())
-                .map(|s| (id.clone(), s))
-        })
-        .collect();
-    for (id, source) in &sources {
-        if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
-            && let Ok(state) = serde_json::from_value::<ParticleState>(value.clone())
-            && let Err(error) = attached_trails::validate_source_state(source, &state)
-        {
-            errors.push(Diagnostic::new(
-                "particle_trails",
-                format!("/entities/{id}/components/{PARTICLE_STATE}"),
-                error,
-            ));
+    if !sources.is_empty() {
+        for (&id, source) in &sources {
+            if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
+                && (source.trail.is_some() || value.get("trails").is_some_and(|v| !v.is_null()))
+                && let Ok(state) = ParticleState::deserialize(value)
+                && let Err(error) = attached_trails::validate_source_state(source, &state)
+            {
+                errors.push(Diagnostic::new(
+                    "particle_trails",
+                    format!("/entities/{id}/components/{PARTICLE_STATE}"),
+                    error,
+                ));
+            }
         }
-    }
-    let sources: std::collections::BTreeMap<&str, &ParticleEmitter> = sources
-        .iter()
-        .map(|(id, source)| (id.as_str(), source))
-        .collect();
-    if let Err(error) = validate_graph(&sources) {
-        errors.push(Diagnostic::new("particle_links", "/entities", error));
+        let source_refs: std::collections::BTreeMap<&str, &ParticleEmitter> =
+            sources.iter().map(|(&id, source)| (id, source)).collect();
+        if let Err(error) = validate_graph(&source_refs) {
+            errors.push(Diagnostic::new("particle_links", "/entities", error));
+        }
     }
     if count > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
         errors.push(Diagnostic::new(
@@ -377,11 +494,16 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     errors
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
-    let mut count = 0usize;
-    let mut capacity = 0u64;
+    let mut iter = world.iter::<ParticleEmitter>();
+    let Some((first_id, first_source)) = iter.next() else {
+        return Ok(());
+    };
+    let mut count = 1usize;
+    let mut capacity = u64::from(first_source.capacity);
     let mut sources: std::collections::BTreeMap<&str, &ParticleEmitter> =
         std::collections::BTreeMap::new();
-    for (id, source) in world.iter::<ParticleEmitter>() {
+    sources.insert(first_id, first_source);
+    for (id, source) in iter {
         count += 1;
         capacity += u64::from(source.capacity);
         sources.insert(id, source);
@@ -499,6 +621,7 @@ fn validate_emission_accounting(
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_population(world)?;
+    let world_tick = world.tick();
     for (id, state) in world.iter::<ParticleState>() {
         let source = world
             .get::<ParticleEmitter>(id)
@@ -507,39 +630,41 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         validate_particle_state(state)?;
         if !particle_source_hash_matches(source, &state.source_hash)?
             || state.particles.len() > source.capacity as usize
-            || state.elapsed_ticks > world.tick()
+            || state.elapsed_ticks > world_tick
         {
             return Err("Particle source, reserved capacity or clock disagrees with world".into());
         }
         validate_emission_accounting(source, state)?;
         attached_trails::validate_source_state(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
-            world.world_matrix(id)?
+            Some(world.world_matrix(id)?)
         } else {
-            Mat4::IDENTITY
+            None
         };
         if let Some(tails) = &state.trails {
             for history in &tails.histories {
                 for point in &history.points {
-                    let position =
-                        local_frame.transform_point3(glam::Vec3::from_array(point.position));
+                    let point_pos = glam::Vec3::from_array(point.position);
+                    let position = match local_frame {
+                        Some(frame) => frame.transform_point3(point_pos),
+                        None => point_pos,
+                    };
                     if !position.is_finite() || position.abs().max_element() > 10_000_000. {
                         return Err("Particle trail exceeds presentation bounds".into());
                     }
                 }
             }
         }
+        let need_velocity = source.billboard.is_some();
+        let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
         for particle in &state.particles {
             match (&source.collision, &particle.motion) {
                 (None, None) => {}
                 (Some(c), Some(m)) if m.hits < c.max_hits && m.hits <= particle.age_ticks => {
                     if particle.age_ticks == 0
-                        && Some(m.clone())
-                            != dynamics::birth_motion(
-                                source,
-                                particle.serial,
-                                particle.birth_frame,
-                            )?
+                        && dynamics::birth_motion(source, particle.serial, particle.birth_frame)?
+                            .as_ref()
+                            != Some(m)
                     {
                         return Err("Newborn particle motion disagrees with sampled birth".into());
                     }
@@ -547,18 +672,70 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 _ => return Err("Particle physical motion disagrees with source or age".into()),
             }
             if particle.lifetime_ticks != runtime::lifetime(source, particle.serial)
-                || particle.born_tick > world.tick()
-                || u64::from(particle.age_ticks) > world.tick() - particle.born_tick
+                || particle.born_tick > world_tick
+                || u64::from(particle.age_ticks) > world_tick - particle.born_tick
             {
                 return Err(
                     "Particle seed-derived lifetime or birth age disagrees with world".into(),
                 );
             }
-            presentation::particle_position(source, particle, local_frame)?;
-            if source.billboard.is_some() {
-                presentation::particle_velocity(source, particle, local_frame)?;
-            }
+            let birth_mat = match cached_frame {
+                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                _ => {
+                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                    cached_frame = Some((&particle.birth_frame, mat));
+                    mat
+                }
+            };
+            presentation::particle_kinematics_with_frame(
+                source,
+                particle,
+                birth_mat,
+                local_frame,
+                need_velocity,
+            )?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn particle_state_wire_eligible_rejects_non_finite_and_unsafe_integers() {
+        let mut state = ParticleState {
+            source_hash: "a".repeat(64),
+            playing: true,
+            emitting: false,
+            generation: 0,
+            elapsed_ticks: 10,
+            emission_ticks: 0,
+            rate_remainder: 0,
+            next_serial: 1,
+            emitted: 1,
+            dropped: 0,
+            expired: 0,
+            sub_emitted: 0,
+            sub_dropped: 0,
+            particles: vec![Particle {
+                serial: 0,
+                born_tick: 1,
+                born_elapsed_ticks: 1,
+                age_ticks: 9,
+                lifetime_ticks: 60,
+                motion: None,
+                birth_frame: Mat4::IDENTITY.to_cols_array_2d(),
+            }],
+            pending: Vec::new(),
+            trails: None,
+        };
+        assert!(particle_state_wire_eligible(&state));
+        state.particles[0].birth_frame[0][0] = f32::NAN;
+        assert!(!particle_state_wire_eligible(&state));
+        state.particles[0].birth_frame[0][0] = 1.;
+        state.elapsed_ticks = WIRE_SAFE_INT + 1;
+        assert!(!particle_state_wire_eligible(&state));
+    }
 }

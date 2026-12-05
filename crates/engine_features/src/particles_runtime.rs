@@ -198,6 +198,9 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if world.iter::<ParticleEmitter>().next().is_none() {
+        return Ok(());
+    }
     // Capacity is reserved by the complete authored population. An emitter cannot
     // steal another emitter's reservation; despawning it releases the reservation.
     validation::validate_population(world)?;
@@ -226,34 +229,95 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .filter(|n| *n <= engine_core::MAX_TICK)
                 .ok_or("Particle clock exhausted")?;
             let local_frame = if source.space == ParticleSpace::Local {
-                world.world_matrix(&id)?
+                Some(world.world_matrix(&id)?)
             } else {
-                Mat4::IDENTITY
+                None
             };
             attached_trails::expire(source, &mut state);
-            for particle in &mut state.particles {
-                particle.age_ticks += 1;
-                let collision = dynamics::advance(world, &id, source, particle)?;
-                let dead = particle.age_ticks >= particle.lifetime_ticks;
-                if collision || dead {
-                    let position =
-                        presentation::particle_position(source, particle, local_frame)?.to_array();
-                    for child in &source.sub_emitters {
-                        if (child.trigger == ParticleTrigger::Collision && collision)
-                            || (child.trigger == ParticleTrigger::Death && dead)
-                        {
-                            deliveries.push((id.clone(), child.clone(), position));
+            let has_collision = source.collision.is_some();
+            let has_sub_emitters = !source.sub_emitters.is_empty();
+            let mut any_expired = false;
+            if !has_collision && !has_sub_emitters {
+                for particle in &mut state.particles {
+                    particle.age_ticks += 1;
+                    if particle.age_ticks >= particle.lifetime_ticks {
+                        any_expired = true;
+                    }
+                }
+            } else if !has_collision {
+                let has_death_sub = source
+                    .sub_emitters
+                    .iter()
+                    .any(|child| child.trigger == ParticleTrigger::Death);
+                let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
+                for particle in &mut state.particles {
+                    particle.age_ticks += 1;
+                    if particle.age_ticks >= particle.lifetime_ticks {
+                        any_expired = true;
+                        if has_death_sub {
+                            let birth_mat = match cached_frame {
+                                Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                                _ => {
+                                    let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                                    cached_frame = Some((&particle.birth_frame, mat));
+                                    mat
+                                }
+                            };
+                            let (pos, _) = presentation::particle_kinematics_with_frame(
+                                source,
+                                particle,
+                                birth_mat,
+                                local_frame,
+                                false,
+                            )?;
+                            let position = pos.to_array();
+                            for child in &source.sub_emitters {
+                                if child.trigger == ParticleTrigger::Death {
+                                    deliveries.push((id.clone(), child.clone(), position));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for particle in &mut state.particles {
+                    particle.age_ticks += 1;
+                    let collision = dynamics::advance(world, &id, source, particle)?;
+                    let dead = particle.age_ticks >= particle.lifetime_ticks;
+                    if dead {
+                        any_expired = true;
+                    }
+                    if has_sub_emitters && (collision || dead) {
+                        let birth_mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                        let (pos, _) = presentation::particle_kinematics_with_frame(
+                            source,
+                            particle,
+                            birth_mat,
+                            local_frame,
+                            false,
+                        )?;
+                        let position = pos.to_array();
+                        for child in &source.sub_emitters {
+                            if (child.trigger == ParticleTrigger::Collision && collision)
+                                || (child.trigger == ParticleTrigger::Death && dead)
+                            {
+                                deliveries.push((id.clone(), child.clone(), position));
+                            }
                         }
                     }
                 }
             }
             attached_trails::sample_existing(source, &mut state)?;
-            let before = state.particles.len();
-            state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
-            state.expired += (before - state.particles.len()) as u64;
-            let pending = std::mem::take(&mut state.pending);
-            for burst in pending {
-                spawn(source, &mut state, burst, context.tick + 1)?;
+            if any_expired {
+                let before = state.particles.len();
+                state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
+                state.expired += (before - state.particles.len()) as u64;
+            }
+            if !state.pending.is_empty() {
+                let pending = std::mem::take(&mut state.pending);
+                for burst in pending {
+                    spawn(source, &mut state, burst, context.tick + 1)?;
+                }
             }
             if state.emitting {
                 // Explicit commands retain their captured frames and admit first.
