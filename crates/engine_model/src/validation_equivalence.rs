@@ -534,6 +534,35 @@ fn root_chains_branches_missing_parents_and_cycle_diagnostics_match() {
     );
 }
 #[test]
+fn every_four_entity_parent_graph_preserves_ordered_cycle_diagnostics() {
+    let ids = ["a", "b/2", "c~3", "d"];
+    let parents = [
+        None,
+        Some("missing"),
+        Some("a"),
+        Some("b/2"),
+        Some("c~3"),
+        Some("d"),
+    ];
+    let mut source = scene();
+    source.entities = ids.iter().map(|&id| (id.into(), entity(None))).collect();
+
+    for graph in 0..parents.len().pow(ids.len() as u32) {
+        let mut edges = graph;
+        for id in ids {
+            source.entities.get_mut(id).unwrap().parent =
+                parents[edges % parents.len()].map(str::to_owned);
+            edges /= parents.len();
+        }
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        reference_hierarchy(&source, &mut expected);
+        source.validate_hierarchy(&mut actual);
+        assert_eq!(actual, expected, "parent graph {graph}");
+    }
+}
+
+#[test]
 fn label_capacity_and_early_limit_control_flow_match() {
     let registry = registry(true);
     let mut source = scene();

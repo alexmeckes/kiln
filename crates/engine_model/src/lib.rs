@@ -434,51 +434,37 @@ impl Scene {
     }
 
     fn validate_hierarchy(&self, diagnostics: &mut Vec<Diagnostic>) {
-        // Iterative traversal avoids stack overflow even for a malformed deep scene.
-        let mut finished = std::collections::HashSet::<&str>::new();
-        let mut chain_vec = Vec::<&str>::new();
-        let mut chain_set = std::collections::HashSet::<&str>::new();
-        for (start, entity) in &self.entities {
-            if entity.parent.is_none() {
-                continue;
-            }
-            chain_vec.clear();
-            chain_set.clear();
-            let mut use_set = false;
-            let mut current = Some(start.as_str());
-            while let Some(id) = current {
-                if finished.contains(id) {
-                    break;
-                }
-                let duplicate = if use_set {
-                    !chain_set.insert(id)
-                } else if chain_vec.contains(&id) {
-                    true
-                } else {
-                    chain_vec.push(id);
-                    if chain_vec.len() == 16 {
-                        use_set = true;
-                        chain_set.extend(chain_vec.iter().copied());
+        use std::collections::hash_map::Entry;
+
+        // An entity has at most one parent. Reaching an earlier walk joins a
+        // completed chain. Revisiting this walk identifies its first repeated ID.
+        // Traversal order follows `self.entities` (BTreeMap), so diagnostics stay deterministic.
+        let mut visited = std::collections::HashMap::<&str, usize>::new();
+        for (walk, (start, entity)) in self.entities.iter().enumerate() {
+            let mut id = start.as_str();
+            let mut node = entity;
+            while let Some(parent) = node.parent.as_deref() {
+                match visited.entry(id) {
+                    Entry::Occupied(previous) => {
+                        if *previous.get() == walk {
+                            diagnostics.push(Diagnostic::new(
+                                "hierarchy_cycle",
+                                format!("/entities/{}/parent", pointer_segment(id)),
+                                "Entity parenting forms a cycle.",
+                            ));
+                        }
+                        break;
                     }
-                    false
-                };
-                if duplicate {
-                    diagnostics.push(Diagnostic::new(
-                        "hierarchy_cycle",
-                        format!("/entities/{}/parent", pointer_segment(id)),
-                        "Entity parenting forms a cycle.",
-                    ));
-                    break;
+                    Entry::Vacant(entry) => {
+                        entry.insert(walk);
+                    }
                 }
-                current = self
-                    .entities
-                    .get(id)
-                    .and_then(|entity| entity.parent.as_deref());
-            }
-            if use_set {
-                finished.extend(chain_set.drain());
-            } else {
-                finished.extend(chain_vec.iter().copied());
+                let Some(parent_entity) = self.entities.get(parent) else {
+                    // The membership check already diagnosed this missing parent.
+                    break;
+                };
+                id = parent;
+                node = parent_entity;
             }
         }
     }

@@ -1608,6 +1608,17 @@ rig/camera, sprite animation and entity-lifecycle fixtures check complete state 
 save continuation. Validation remains a material cost; broader active physics and
 behavior workloads and actual browser frame budgets remain useful next measurements.
 
+## Scene hierarchy validation
+
+To measure hierarchy validation, run
+`cargo run --locked -p engine_model --example hierarchy_validation_allocations`.
+The example keeps Workshop’s 61 entity IDs, labels and eight parent links and
+clears the components to isolate hierarchy work. On this native build, complete
+scene validation dropped from 21 allocations (3,700 requested bytes) to four
+(428 bytes). With the same entities arranged as a branching tree, it dropped
+from 73 allocations to 12. The example also checks a flat scene, a chain and a
+cycle. It measures allocator requests during validation and excludes frame timing.
+
 ## Presentation and hierarchy traversal — 2026-10-16
 
 A second pass resolves each presentation entity once for its component reads,
