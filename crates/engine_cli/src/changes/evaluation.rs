@@ -492,7 +492,7 @@ impl EvaluationEvidence {
     }
 
     pub(crate) fn summary(&self) -> Value {
-        json!({
+        let mut summary = json!({
             "passed":self.passed,
             "candidate_passed":self.passed,
             "cases":self.cases.iter().map(|case|json!({
@@ -506,7 +506,32 @@ impl EvaluationEvidence {
                     "coverage":case.comparison.coverage
                 }
             })).collect::<Vec<_>>()
-        })
+        });
+        if !self.passed {
+            let mut failures = Vec::new();
+            for case in &self.cases {
+                if case.candidate.passed || failures.len() >= 16 {
+                    continue;
+                }
+                let failed_assertions: Vec<_> = case
+                    .candidate
+                    .endpoint_assertions
+                    .iter()
+                    .filter(|assertion| assertion["passed"] != true)
+                    .take(4)
+                    .map(assertion_summary)
+                    .collect();
+                failures.push(json!({
+                    "case": case.name,
+                    "failure": case.candidate.failure.as_ref().map(compact_failure),
+                    "failed_assertions": failed_assertions,
+                }));
+            }
+            if !failures.is_empty() {
+                summary["failure_summary"] = Value::Array(failures);
+            }
+        }
+        summary
     }
 }
 

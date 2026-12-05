@@ -219,6 +219,113 @@ impl Project {
         }))
     }
 
+    /// Compact, strictly read-only project bootstrap summary: never compiles Cargo,
+    /// never runs startup, omits the static 60+ KiB capabilities schema dump, and
+    /// bundles build status, scenes (with entity counts), test suite, and counts.
+    pub fn describe_summary(&self) -> Result<Value, CliError> {
+        let _guard = self.observation_guard()?;
+        let mut files = Vec::new();
+        collect_files(&self.root, &self.root, &mut files, true)?;
+        let mut scenes = Vec::new();
+        let mut prefab_count = 0usize;
+        for path in files {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".prefab.json"))
+            {
+                prefab_count += 1;
+                continue;
+            }
+            if !is_scene_path(&path) {
+                continue;
+            }
+            if scenes.len() >= 256 {
+                return Err(CliError::new(
+                    "scene_limit",
+                    "Project discovery is limited to 256 scenes",
+                    json!({}),
+                ));
+            }
+            let name = relative_string(&self.root, &path)?;
+            let observed =
+                SceneStore::open_for_observation(&path).and_then(|store| store.read_source_scene());
+            match observed {
+                Ok(loaded) => {
+                    let entities = loaded.value["entities"].as_object();
+                    let entity_count = entities.map_or(0, serde_json::Map::len);
+                    let world_root = entities.is_some_and(|map| {
+                        map.values().any(|entity| {
+                            entity["components"].get(engine_features::WORLD).is_some()
+                        })
+                    });
+                    scenes.push(json!({
+                        "path": name,
+                        "valid": true,
+                        "world_root": world_root,
+                        "document_id": loaded.document_id,
+                        "label": loaded.value["label"],
+                        "document_revision": loaded.document_revision,
+                        "scene_revision": loaded.model.revision(),
+                        "entity_count": entity_count,
+                    }));
+                }
+                Err(error) => scenes.push(json!({"path": name, "valid": false, "error": error})),
+            }
+        }
+        let revision = digest(&serde_json::to_vec(&scenes).expect("scene list JSON"));
+        let has_manifest = crate::toolchain::has_manifest(&self.root);
+        let application = if has_manifest {
+            Some(crate::toolchain::manifest(&self.root)?.1)
+        } else {
+            None
+        };
+        let build = if has_manifest {
+            Some(crate::toolchain::status(&self.root)?)
+        } else {
+            None
+        };
+        let test_suite = if has_manifest {
+            Some(match self.verification_suite() {
+                Ok(suite) => {
+                    let cases: Vec<Value> = suite["cases"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|case| {
+                            json!({
+                                "name": case["name"],
+                                "path": case["path"],
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "case_count": suite["case_count"],
+                        "cases": cases,
+                    })
+                }
+                Err(error) => json!({"error": error}),
+            })
+        } else {
+            None
+        };
+        let asset_count = self.assets()?.len();
+        Ok(json!({
+            "summary": true,
+            "read_only": true,
+            "manifest": application,
+            "entry_scene": application.as_ref().map(|manifest| &manifest.entry_scene),
+            "build": build,
+            "project_id": digest(self.root.as_os_str().as_encoded_bytes()),
+            "name": self.root.file_name().unwrap_or_default().to_string_lossy(),
+            "project_revision": revision,
+            "scenes": scenes,
+            "test_suite": test_suite,
+            "asset_count": asset_count,
+            "prefab_count": prefab_count,
+        }))
+    }
+
     pub fn apply(&self, relative: &str, request: ApplyRequest) -> Result<Value, CliError> {
         if let Some(result) = crate::toolchain::dispatch(
             &self.root,

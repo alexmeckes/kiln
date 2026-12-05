@@ -88,6 +88,53 @@ fn contracts() -> Vec<OperationContract> {
         legacy_field: None,
         schema: discovery::request_schema,
     });
+    contracts.push(OperationContract {
+        name: "feedback",
+        legacy_field: None,
+        schema: crate::toolchain::feedback::request_schema,
+    });
+    contracts.push(OperationContract {
+        name: "feedback-batch",
+        legacy_field: None,
+        schema: crate::toolchain::feedback::batch_schema,
+    });
+    type SchemaBuilder = fn() -> Value;
+    let prefabs: [(&'static str, SchemaBuilder); 9] = [
+        ("prefab.list", || {
+            crate::content::prefab_operation_schema("list")
+        }),
+        ("prefab.inspect", || {
+            crate::content::prefab_operation_schema("inspect")
+        }),
+        ("prefab.prepare", || {
+            crate::content::prefab_operation_schema("prepare")
+        }),
+        ("prefab.preview", || {
+            crate::content::prefab_operation_schema("preview")
+        }),
+        ("prefab.put", || {
+            crate::content::prefab_operation_schema("put")
+        }),
+        ("prefab.capture", || {
+            crate::content::prefab_operation_schema("capture")
+        }),
+        ("prefab.instantiate", || {
+            crate::content::prefab_operation_schema("instantiate")
+        }),
+        ("prefab.rebase", || {
+            crate::content::prefab_operation_schema("rebase")
+        }),
+        ("prefab.set_parameters", || {
+            crate::content::prefab_operation_schema("set_parameters")
+        }),
+    ];
+    for (name, schema) in prefabs {
+        contracts.push(OperationContract {
+            name,
+            legacy_field: None,
+            schema,
+        });
+    }
     contracts
 }
 
@@ -149,6 +196,21 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "ui-layout" => "Resolve authored UI rectangles, clipping, focus and input observations.",
         "transact" => "Publish, inspect, recover or undo coordinated guarded project edits.",
         "discover" => "Search registered application contracts and read exact descriptor fields.",
+        "feedback" => {
+            "Compile native dev and run one deadline-supervised scenario with optional frame captures."
+        }
+        "feedback-batch" => {
+            "Compile native dev once and run 1-50 named scenarios under one worker deadline."
+        }
+        "prefab.list" => "List reusable prefab source files and their revisions.",
+        "prefab.inspect" => "Inspect a reusable prefab source document and its parameters.",
+        "prefab.prepare" => "Prepare a guarded prefab expansion without mutating scenes.",
+        "prefab.preview" => "Preview a prefab expansion and diagnostics in isolation.",
+        "prefab.put" => "Create or update a guarded prefab source file.",
+        "prefab.capture" => "Capture scene entities into a new reusable prefab source.",
+        "prefab.instantiate" => "Instantiate a prefab source into a guarded scene.",
+        "prefab.rebase" => "Rebase a linked prefab instance in one guarded scene.",
+        "prefab.set_parameters" => "Update guarded prefab instance parameter overrides.",
         "native-authoring" => {
             "Compile the native dev application for bounded discovery, source inspection and guarded scene edits."
         }

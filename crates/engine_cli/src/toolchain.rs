@@ -1481,7 +1481,21 @@ pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
     verify_current_status(root, status(root)?)
 }
 
+/// Verify a selected publication's provenance, inputs and native executable
+/// without hashing the ~48 MiB `web/` directory (for native-only read operations).
+fn observe_current_native_build(root: &Path) -> Result<Value, CliError> {
+    verify_current_status_inner(root, status(root)?, false)
+}
+
 fn verify_current_status(root: &Path, build: Value) -> Result<Value, CliError> {
+    verify_current_status_inner(root, build, true)
+}
+
+fn verify_current_status_inner(
+    root: &Path,
+    build: Value,
+    verify_web: bool,
+) -> Result<Value, CliError> {
     if build["status"] != "ready" || build["stale"] == true {
         let profile = selected_profile(&build).name();
         let remediation = json!({
@@ -1502,7 +1516,11 @@ fn verify_current_status(root: &Path, build: Value) -> Result<Value, CliError> {
             }),
         ));
     }
-    verified_build(root, &build)?;
+    if verify_web {
+        verified_build(root, &build)?;
+    } else {
+        verified_native_build(root, &build)?;
+    }
     Ok(build)
 }
 
@@ -1582,6 +1600,15 @@ fn dispatch_operation(
     if !has_manifest(root) {
         return None;
     }
+    // Inside a parent-verified `project-operation-worker`, the parent server has
+    // already verified freshness for this exact `(root, build_id, native)` before
+    // sending the request line; execute locally without re-hashing the project.
+    if operation_session::is_supervised_worker()
+        && operation != "export"
+        && engine_runtime::has_application()
+    {
+        return None;
+    }
     let current_executable = std::env::current_exe()
         .ok()
         .and_then(|p| fs::canonicalize(p).ok());
@@ -1598,7 +1625,14 @@ fn dispatch_operation(
     }
     let result = (|| {
         let build = match if read_only {
-            observe_current_build(root)
+            if matches!(
+                operation,
+                "export" | "dev_web_play" | "dev_web_play_package"
+            ) {
+                observe_current_build(root)
+            } else {
+                observe_current_native_build(root)
+            }
         } else if operation == "export" {
             production_build(root)
         } else {

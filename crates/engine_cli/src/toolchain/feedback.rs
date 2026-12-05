@@ -65,6 +65,9 @@ pub struct FeedbackBatchRequest {
     /// Validation policy of every case; see [`FeedbackRequest::validation`].
     #[serde(default, skip_serializing_if = "is_full")]
     pub validation: ValidationPolicy,
+    /// Collapse passing cases to `{id, outcome, elapsed_ms, tick, passed}` while retaining full evidence for failing cases.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_passing: bool,
 }
 
 impl FeedbackBatchRequest {
@@ -187,7 +190,8 @@ pub fn batch_schema() -> Value {
                 "id":{"type":"string","minLength":1,"maxLength":128},
                 "scenario":crate::scenario::request_schema()}}},
         "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000},
-        "validation":validation_schema()}})
+        "validation":validation_schema(),
+        "compact_passing":{"type":"boolean","default":false,"description":"Collapse passing batch cases to compact summaries while preserving full evidence for failing cases"}}})
 }
 
 #[derive(Deserialize, Serialize)]
@@ -222,6 +226,7 @@ pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliErro
         }],
         request.timeout_ms,
         false,
+        false,
         request.captures,
         request.validation,
     )
@@ -234,6 +239,7 @@ pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Val
         request.cases,
         request.timeout_ms,
         true,
+        request.compact_passing,
         vec![],
         request.validation,
     )
@@ -244,6 +250,7 @@ fn run_cases(
     cases: Vec<FeedbackCase>,
     timeout_ms: u64,
     batch: bool,
+    compact_passing: bool,
     captures: Vec<FeedbackCapture>,
     validation: ValidationPolicy,
 ) -> Result<Value, CliError> {
@@ -275,7 +282,7 @@ fn run_cases(
         super::guard_build_selection(project.root())?,
         purpose,
     )?;
-    execute_build(
+    let mut response = execute_build(
         &build.artifact,
         cases,
         ExecutionOptions {
@@ -286,7 +293,11 @@ fn run_cases(
         },
         started,
         None,
-    )
+    )?;
+    if batch && compact_passing {
+        response["cases"] = compact_passing_cases(&response["cases"]);
+    }
+    Ok(response)
 }
 
 struct ExecutionOptions {
@@ -416,6 +427,14 @@ fn execute_build(
     if let Some(id) = &build.publication_id {
         response["build_id"] = json!(id);
     }
+    if result["passed"] != true
+        && let Some(cases_array) = result["cases"].as_array()
+    {
+        let summary = collect_failure_summary(cases_array);
+        if !summary.is_empty() {
+            response["failure_summary"] = Value::Array(summary);
+        }
+    }
     if batch {
         response["cases"] = result["cases"].clone();
         response["case_count"] = json!(worker.cases.len());
@@ -427,6 +446,90 @@ fn execute_build(
         }
     }
     Ok(response)
+}
+
+const MAX_FAILURE_SUMMARY_ROWS: usize = 16;
+
+fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for case in cases {
+        if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
+            break;
+        }
+        let case_id = case["id"].as_str().unwrap_or("scenario");
+        if case["outcome"] == "error" {
+            rows.push(json!({
+                "case_id": case_id,
+                "kind": "error",
+                "code": case["error"]["code"],
+                "message": case["error"]["message"],
+            }));
+            continue;
+        }
+        let scenario = &case["result"];
+        if scenario["passed"] == true {
+            continue;
+        }
+        if !scenario["fault"].is_null() && rows.len() < MAX_FAILURE_SUMMARY_ROWS {
+            rows.push(json!({
+                "case_id": case_id,
+                "kind": "fault",
+                "fault": scenario["fault"],
+            }));
+        }
+        if let Some(assertions) = scenario["assertions"].as_array() {
+            for assertion in assertions {
+                if rows.len() >= MAX_FAILURE_SUMMARY_ROWS {
+                    break;
+                }
+                if assertion["passed"] != true {
+                    rows.push(json!({
+                        "case_id": case_id,
+                        "kind": "assertion",
+                        "path": assertion["path"],
+                        "op": assertion["op"],
+                        "expected": assertion["expected"],
+                        "actual": assertion["actual"],
+                    }));
+                }
+            }
+        }
+        if let Some(save) = scenario.get("save_continuation")
+            && save["passed"] == false
+            && rows.len() < MAX_FAILURE_SUMMARY_ROWS
+        {
+            rows.push(json!({
+                "case_id": case_id,
+                "kind": "save_continuation",
+                "save_continuation": save,
+            }));
+        }
+    }
+    rows
+}
+
+fn compact_passing_cases(cases: &Value) -> Value {
+    let Some(items) = cases.as_array() else {
+        return cases.clone();
+    };
+    Value::Array(
+        items
+            .iter()
+            .map(|case| {
+                if case["outcome"] == "passed" {
+                    json!({
+                        "id": case["id"],
+                        "outcome": "passed",
+                        "passed": true,
+                        "elapsed_ms": case["elapsed_ms"],
+                        "tick": case["result"]["tick"],
+                    })
+                } else {
+                    case.clone()
+                }
+            })
+            .collect(),
+    )
 }
 
 fn verify_executables(
@@ -748,6 +851,7 @@ mod tests {
                 }],
                 timeout_ms: 1000,
                 validation: ValidationPolicy::Full,
+                compact_passing: false,
             },
         )
         .unwrap_err();
@@ -799,6 +903,7 @@ mod tests {
             }],
             timeout_ms: 1_800_000,
             validation: ValidationPolicy::Full,
+            compact_passing: false,
         }
         .validate()
         .unwrap();
@@ -929,6 +1034,7 @@ mod tests {
                         cases,
                         timeout_ms: 1000,
                         validation: ValidationPolicy::Full,
+                        compact_passing: false,
                     }
                 )
                 .is_err()
@@ -939,6 +1045,7 @@ mod tests {
             cases: vec![valid],
             timeout_ms: 1000,
             validation: ValidationPolicy::Full,
+            compact_passing: false,
         })
         .unwrap();
         unknown["unrecognized"] = json!(true);
@@ -1171,6 +1278,7 @@ mod tests {
                     }],
                     timeout_ms: 1000,
                     validation: policy,
+                    compact_passing: false,
                 },
             )
             .unwrap_err();
@@ -1213,5 +1321,53 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(crate::execute(cli).unwrap_err().code, "invalid_request");
+    }
+
+    #[test]
+    fn failure_summary_and_compact_passing_summarize_without_dropping_failures() {
+        let cases = vec![
+            json!({
+                "id": "pass_case",
+                "outcome": "passed",
+                "elapsed_ms": 1.25,
+                "result": {"passed": true, "tick": 12, "snapshot": {"huge": [1, 2, 3]}}
+            }),
+            json!({
+                "id": "assert_fail",
+                "outcome": "failed",
+                "elapsed_ms": 2.5,
+                "result": {
+                    "passed": false,
+                    "tick": 10,
+                    "fault": null,
+                    "assertions": [
+                        {"passed": true, "path": "/tick", "op": "eq", "expected": 10, "actual": 10},
+                        {"passed": false, "path": "/score", "op": "eq", "expected": 5, "actual": 2}
+                    ]
+                }
+            }),
+            json!({
+                "id": "err_case",
+                "outcome": "error",
+                "elapsed_ms": 0.5,
+                "error": {"code": "invalid_scene", "message": "boom"}
+            }),
+        ];
+        let summary = collect_failure_summary(&cases);
+        assert_eq!(summary.len(), 2);
+        assert_eq!(summary[0]["case_id"], "assert_fail");
+        assert_eq!(summary[0]["kind"], "assertion");
+        assert_eq!(summary[0]["path"], "/score");
+        assert_eq!(summary[1]["case_id"], "err_case");
+        assert_eq!(summary[1]["kind"], "error");
+        assert_eq!(summary[1]["code"], "invalid_scene");
+
+        let compacted = compact_passing_cases(&Value::Array(cases));
+        assert_eq!(compacted[0]["id"], "pass_case");
+        assert_eq!(compacted[0]["tick"], 12);
+        assert!(compacted[0].get("result").is_none());
+        assert_eq!(compacted[1]["id"], "assert_fail");
+        assert!(compacted[1]["result"]["assertions"].is_array());
+        assert_eq!(compacted[2]["error"]["code"], "invalid_scene");
     }
 }
