@@ -116,6 +116,19 @@ try {
       assert.deepEqual(names, variant.metrics.idle_callbacks[0]);
     }
   }
+  if (tweens) {
+    for (const [variant, label] of [
+      [full.metrics, 'features.combined'],
+      [focused.metrics, 'features.tweens'],
+    ]) {
+      assert.equal(variant.idle_restore_validators.length, 4);
+      for (const names of variant.idle_restore_validators) {
+        assert.deepEqual(names, variant.idle_restore_validators[0]);
+        assert.equal(names.filter((name) => name === label).length, 1);
+      }
+    }
+    assert(baseline.idle_restore_validators.every((names) => !names.includes('features.tweens')));
+  }
   for (const metric of [
     'components',
     'resources',

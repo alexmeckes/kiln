@@ -1,7 +1,7 @@
 //! Extend the existing UI-controls fixture; no game factory or device callbacks.
 use super::{builder, id, observe, scene};
 use engine_core::{
-    Engine, EngineBuilder, InputState,
+    Engine, EngineBuilder, InputState, ProfileOptions,
     scopes::OwnershipScopesPlugin,
     time::{PausePolicy, TimeDomain, TimePlugin},
 };
@@ -88,15 +88,48 @@ fn boundary(
 
 fn metrics(e: &mut Engine) -> Result<Value, String> {
     let mut names = Vec::new();
+    let mut validator_names = Vec::new();
     for _ in 0..4 {
         let mut ordinary = e.restored_candidate(e.checkpoint()?)?;
-        let (result, trace) = e.step_traced(InputState::default());
+        // A constant host clock makes actual callback attempts observable on both targets.
+        let (result, profile) = e.step_profiled_with_options(
+            InputState::default(),
+            &mut || 0.,
+            ProfileOptions {
+                restore_validators: true,
+                world_validation_stages: true,
+            },
+        );
         result?;
         ordinary.step(InputState::default())?;
         if e.checkpoint()? != ordinary.checkpoint()? {
-            return Err("Tracing changed idle state".into());
+            return Err("Profiling changed idle state".into());
         }
-        names.push(trace.into_iter().map(|row| row.system).collect::<Vec<_>>());
+        if !profile.clock_valid || profile.restore_validators.len() != e.restore_validator_count() {
+            return Err("Incomplete idle restore validator profile".into());
+        }
+        if !profile
+            .world_validation_stages
+            .iter()
+            .map(|s| (s.name.as_str(), s.duration_ms))
+            .eq(["invariants", "projection", "model", "resources"].map(|name| (name, 0.)))
+        {
+            return Err("Incomplete idle world validation profile".into());
+        }
+        names.push(
+            profile
+                .systems
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>(),
+        );
+        validator_names.push(
+            profile
+                .restore_validators
+                .into_iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>(),
+        );
     }
     let catalog = e.catalog();
     Ok(json!({
@@ -104,6 +137,7 @@ fn metrics(e: &mut Engine) -> Result<Value, String> {
         "resources":catalog["resources"].as_object().unwrap().len(),
         "systems":catalog["systems"].as_array().unwrap().len(),
         "idle_callbacks":names,
+        "idle_restore_validators":validator_names,
         "idle_checkpoint_bytes":serde_json::to_vec(&e.checkpoint()?).map_err(|e|e.to_string())?.len(),
     }))
 }

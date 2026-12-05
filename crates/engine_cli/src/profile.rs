@@ -10,7 +10,8 @@ use crate::scenario::{
 };
 use crate::{CliError, project::Project};
 use engine_core::{
-    Engine, ForcedValidation, InputState, PresentationMode, TickProfile, ValidationPolicy,
+    Engine, ForcedValidation, InputState, PresentationMode, ProfileOptions, TickProfile,
+    ValidationPolicy,
 };
 use engine_runtime::profile_stats::{Statistics, statistics};
 use engine_runtime::session::WorldSession;
@@ -38,6 +39,12 @@ pub struct ProfileRequest {
     pub warmup_runs: u32,
     #[serde(default = "default_samples")]
     pub max_samples: usize,
+    /// Include nested samples for restore validators actually reached by measured ticks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_validators: bool,
+    /// Time the stages reached inside each complete world validation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub world_validation_stages: bool,
     /// Validation policy of the measured runs (`docs/validation-policy.md`): `"full"`
     /// (default; omitted from the request digest) or `{"periodic": N}`, N in 1..=600.
     /// The unprofiled reference and warmups always run Full, so `exact_snapshot_replay`
@@ -174,6 +181,8 @@ pub fn request_schema() -> Value {
             "runs": {"type":"integer","minimum":1,"maximum":10,"default":default_runs()},
             "warmup_runs": {"type":"integer","minimum":0,"maximum":3,"default":default_warmup()},
             "max_samples": {"type":"integer","minimum":0,"maximum":MAX_SAMPLES,"default":default_samples()},
+            "world_validation_stages": {"type":"boolean","default":false,"description":"Time the invariants, projection, model and resource stages reached during full world validation."},
+            "restore_validators": {"type":"boolean","default":false,"description":"Time each attempted complete-world invariant within the restore validation phase."},
             "validation": {
                 "description": "Validation policy of the measured runs; the reference and warmups run full. Periodic requires a scene scenario.",
                 "default": "full",
@@ -351,6 +360,7 @@ struct SampleLocation {
     run: u32,
     input_index: u32,
     max_samples: usize,
+    options: ProfileOptions,
 }
 #[derive(Serialize)]
 struct SlowTick {
@@ -401,6 +411,22 @@ impl Measurements {
         self.add("tick.total".into(), tick.total_ms)?;
         for phase in &tick.phases {
             self.add(format!("phase.{}", phase.name), phase.duration_ms)?;
+        }
+        for stage in &tick.world_validation_stages {
+            self.add(
+                format!("world_validation.{}", stage.name),
+                stage.duration_ms,
+            )?;
+        }
+        for validator in &tick.restore_validators {
+            // A session's scenes can install different validators at the same index.
+            let key = match scene_id.as_ref() {
+                Some(scene) if validator.name.starts_with('#') => {
+                    format!("restore_validator.{scene}.{}", validator.name)
+                }
+                _ => format!("restore_validator.{}", validator.name),
+            };
+            self.add(key, validator.duration_ms)?;
         }
         for system in &tick.systems {
             self.add(format!("system.{}", system.name), system.duration_ms)?;
@@ -507,6 +533,19 @@ fn executable_digest() -> Result<String, CliError> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+// Bound the per-tick detail vector before invoking the active scene. Aggregation
+// applies the ordinary shared limits across all scenes, systems and phases.
+fn check_validator_series(engine: &Engine, options: ProfileOptions) -> Result<(), CliError> {
+    if options.restore_validators && engine.restore_validator_count() > MAX_SERIES {
+        return Err(CliError::new(
+            "profile_limit",
+            "Restore validator details exceed the series limit",
+            limits(),
+        ));
+    }
+    Ok(())
+}
+
 /// Observe the existing session step and shared scenario activation rule. The
 /// epoch advances on preparation success or failure, but not on unrelated tick
 /// faults. This identifies events even when a clock reports zero duration.
@@ -518,7 +557,8 @@ fn measure_session_step(
     measurements: &mut Measurements,
 ) -> Result<Result<(), Value>, CliError> {
     let epoch_before = session.status().epoch;
-    let (result, profile) = session.step_profiled(input, clock);
+    check_validator_series(session.active().engine(), location.options)?;
+    let (result, profile) = session.step_profiled_with_options(input, clock, location.options);
     let status_after = session.status();
     measurements.clock_valid &= profile.clock_valid;
     measurements.add("session.step_total".into(), profile.total_ms)?;
@@ -584,7 +624,12 @@ fn measure_run(
 ) -> Result<Value, CliError> {
     let initialization = Instant::now();
     let mut run = prepared.start()?;
+    let options = ProfileOptions {
+        restore_validators: request.restore_validators,
+        world_validation_stages: request.world_validation_stages,
+    };
     if let ScenarioRuntime::Scene(simulation) = &mut run.runtime {
+        check_validator_series(simulation.engine(), options)?;
         simulation
             .engine_mut()
             .set_validation_policy(request.validation)
@@ -607,14 +652,17 @@ fn measure_run(
             run: run_index,
             input_index: input_index as u32,
             max_samples: request.max_samples,
+            options,
         };
         let result = match &mut run.runtime {
             ScenarioRuntime::Scene(simulation) => {
                 let receipt = simulation.engine().validation_receipt();
                 let full_passes = simulation.engine().presentation_receipt().full_passes;
-                let (result, profile) = simulation
-                    .engine_mut()
-                    .step_profiled(input.clone(), &mut clock);
+                let (result, profile) = simulation.engine_mut().step_profiled_with_options(
+                    input.clone(),
+                    &mut clock,
+                    options,
+                );
                 validation.observe(
                     (receipt.full_steps, receipt.partial_steps),
                     simulation.engine(),
@@ -781,6 +829,16 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
             "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
         },
     });
+    if request.world_validation_stages {
+        report["measurement_contract"]["world_validation_sampling"] = json!(
+            "world_validation.* measures stages actually reached inside phase.world_validation. Partial ticks produce no child samples. A fault includes the failing stage."
+        );
+    }
+    if request.restore_validators {
+        report["measurement_contract"]["restore_validator_sampling"] = json!(
+            "Each restore_validator.* series samples only attempted callbacks, including failures and zero-duration events. phase.restore_validation includes these nested samples. Anonymous #N labels identify a registration index and are scoped to the active scene in session reports."
+        );
+    }
     report["outside_measurements"]["report_generation_ms"] = json!(elapsed(report_start));
     report["outside_measurements"]["operation_ms_until_report_serialization"] =
         json!(elapsed(setup));
@@ -800,6 +858,33 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anonymous_validator_indices_stay_with_their_scene_after_a_transition() {
+        let tick = TickProfile {
+            clock_valid: true,
+            restore_validators: ["#2", "game.shared"]
+                .into_iter()
+                .map(|name| engine_core::ProfileSample {
+                    name: name.into(),
+                    duration_ms: 1.,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut measurements = Measurements::new();
+        for scene in ["a", "b"] {
+            measurements
+                .tick(&tick, 0, 0, Some(scene.into()), Some(0), 0)
+                .unwrap();
+        }
+        assert_eq!(measurements.series["restore_validator.a.#2"], [1.]);
+        assert_eq!(measurements.series["restore_validator.b.#2"], [1.]);
+        assert_eq!(
+            measurements.series["restore_validator.game.shared"],
+            [1., 1.]
+        );
+    }
 
     #[test]
     fn zero_duration_preparation_is_an_event_without_counting_idle_steps() {
@@ -850,6 +935,10 @@ mod tests {
                     run: 0,
                     input_index: input_index as u32,
                     max_samples: 0,
+                    options: ProfileOptions {
+                        restore_validators: true,
+                        world_validation_stages: true,
+                    },
                 },
                 &mut || 0.,
                 &mut measurements,
@@ -858,6 +947,12 @@ mod tests {
             .unwrap();
         }
         assert!(measurements.clock_valid);
+        assert!(
+            measurements
+                .series
+                .contains_key("restore_validator.features.combined")
+        );
+        assert_eq!(measurements.series["world_validation.model"], [0., 0.]);
         assert_eq!(measurements.transition_events.prepare.attempted, 1);
         assert_eq!(measurements.transition_events.prepare.succeeded, 1);
         assert_eq!(measurements.transition_events.activation.attempted, 1);

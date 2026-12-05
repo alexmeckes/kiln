@@ -23,6 +23,87 @@ fn profile(project: &Project, request: Value) -> Value {
 }
 
 #[test]
+fn restore_validator_details_are_opt_in_and_replay_the_same_snapshot() {
+    // A selected game can install the tween invariant without the full feature bundle.
+    engine_runtime::install_application(|| {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::PropertyTargetsPlugin)?;
+        builder.add_plugin(engine_features::TweenPlugin)?;
+        Ok(builder)
+    })
+    .unwrap();
+    let (_directory, project) = fixture();
+    let mut body = request(2);
+    let plain = profile(&project, body.clone());
+    body["restore_validators"] = json!(false);
+    let explicit_default: ProfileRequest = serde_json::from_value(body.clone()).unwrap();
+    assert!(
+        serde_json::to_value(explicit_default)
+            .unwrap()
+            .get("restore_validators")
+            .is_none()
+    );
+    assert!(
+        plain["timings"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with("restore_validator."))
+    );
+
+    body["restore_validators"] = json!(true);
+    let detailed = profile(&project, body);
+    assert_eq!(detailed["passed"], true);
+    assert_eq!(detailed["reference"], plain["reference"]);
+    assert_eq!(detailed["validation"]["exact_snapshot_replay"], true);
+    assert_ne!(
+        detailed["identity"]["request_digest"],
+        plain["identity"]["request_digest"]
+    );
+    assert_eq!(
+        detailed["timings"]["restore_validator.features.tweens"]["count"],
+        4
+    );
+}
+
+#[test]
+fn world_validation_stage_counts_follow_the_requested_policy() {
+    let (_directory, project) = fixture();
+    let mut body = request(6);
+    let plain = profile(&project, body.clone());
+    body["world_validation_stages"] = json!(false);
+    let default = profile(&project, body.clone());
+    assert_eq!(
+        default["identity"]["request_digest"],
+        plain["identity"]["request_digest"]
+    );
+    assert!(default["timings"].get("world_validation.model").is_none());
+    body["world_validation_stages"] = json!(true);
+    let full = profile(&project, body.clone());
+    assert_ne!(
+        full["identity"]["request_digest"],
+        plain["identity"]["request_digest"]
+    );
+    body["validation"] = json!({"periodic": 3});
+    let partial = profile(&project, body);
+    let count = partial["timings"]["world_validation.model"]["count"]
+        .as_u64()
+        .unwrap();
+    assert!((1..12).contains(&count));
+    for (report, samples) in [(&full, 12), (&partial, count)] {
+        assert_eq!(report["reference"], plain["reference"]);
+        assert_eq!(report["passed"], true);
+        assert_eq!(report["timings"]["phase.world_validation"]["count"], 12);
+        for stage in ["invariants", "projection", "model", "resources"] {
+            assert_eq!(
+                report["timings"][format!("world_validation.{stage}")]["count"],
+                samples
+            );
+        }
+    }
+}
+
+#[test]
 fn profiling_accepts_compact_preferences_without_weakening_full_checks() {
     let (_directory, project) = fixture();
     let mut body = request(2);

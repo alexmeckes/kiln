@@ -64,6 +64,107 @@ fn profiling_preserves_every_snapshot_checkpoint_and_restored_step() {
 }
 
 #[test]
+fn world_stages_only_sample_work_reached_by_full_validation() {
+    use engine_core::{ProfileOptions, ValidationPolicy};
+    let options = ProfileOptions {
+        world_validation_stages: true,
+        ..Default::default()
+    };
+    let mut measured = engine();
+    let mut plain = engine();
+    let mut now = 0.;
+    let mut clock = || {
+        now += 1.;
+        now
+    };
+    let (result, tick) =
+        measured.step_profiled_with_options(InputState::default(), &mut clock, options);
+    result.unwrap();
+    assert!(
+        tick.world_validation_stages
+            .iter()
+            .map(|s| (s.name.as_str(), s.duration_ms))
+            .eq(["invariants", "projection", "model", "resources"].map(|name| (name, 1.)))
+    );
+    let parent = tick
+        .phases
+        .iter()
+        .find(|s| s.name == "world_validation")
+        .unwrap();
+    assert_eq!(parent.duration_ms, 9.);
+    assert!(tick.restore_validators.is_empty());
+    let (result, plain_tick) = plain.step_profiled(InputState::default(), &mut clock);
+    result.unwrap();
+    assert!(
+        serde_json::to_value(plain_tick)
+            .unwrap()
+            .get("world_validation_stages")
+            .is_none()
+    );
+    assert_eq!(plain.checkpoint().unwrap(), measured.checkpoint().unwrap());
+    measured
+        .set_validation_policy(ValidationPolicy::Periodic { every: 5 })
+        .unwrap();
+    let mut saw_partial = false;
+    for _ in 0..5 {
+        let (result, tick) =
+            measured.step_profiled_with_options(InputState::default(), &mut clock, options);
+        result.unwrap();
+        if tick.world_validation_stages.is_empty() {
+            assert_eq!(
+                tick.phases
+                    .iter()
+                    .find(|s| s.name == "world_validation")
+                    .unwrap()
+                    .duration_ms,
+                0.
+            );
+            saw_partial = true;
+            break;
+        }
+    }
+    assert!(saw_partial);
+}
+
+#[test]
+fn world_validation_fault_keeps_its_stage_prefix_and_original_error() {
+    use engine_core::ProfileOptions;
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(motion::MotionPlugin).unwrap();
+    builder
+        .add_system(
+            SystemDescriptor::new("fixture.bad_velocity").after("a_motion.measure"),
+            |world, _| {
+                let id = world.query::<motion::Velocity>().pop().unwrap();
+                world.get_mut::<motion::Velocity>(&id).unwrap().per_second[0] = 101.;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let source = motion::scene(&builder).unwrap();
+    let mut original = builder.clone().build(source.clone(), 17).unwrap();
+    let mut measured = builder.build(source, 17).unwrap();
+    let expected = original.step(InputState::default()).unwrap_err();
+    let (result, tick) = measured.step_profiled_with_options(
+        InputState::default(),
+        &mut || 0.,
+        ProfileOptions {
+            world_validation_stages: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(result.unwrap_err(), expected);
+    assert_eq!(tick.failed_phase.as_deref(), Some("world_validation"));
+    assert_eq!(tick.tick_after, 0);
+    assert!(
+        tick.world_validation_stages
+            .iter()
+            .map(|s| (s.name.as_str(), s.duration_ms))
+            .eq(["invariants", "projection", "model"].map(|name| (name, 0.)))
+    );
+}
+
+#[test]
 fn invalid_input_and_system_fault_report_attempts_without_advancing_twice() {
     let mut runtime = engine();
     let before = runtime.snapshot().unwrap();

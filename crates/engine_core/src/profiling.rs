@@ -4,7 +4,16 @@
 //! `Instant`, browser callers use `Performance.now`. Keeping the clock at this
 //! boundary avoids a platform-dependent clock or browser dependency in gameplay.
 
+use crate::{EngineWorld, WorldValidator};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Optional child timings. Ordinary profiles read the clock only at phase and system boundaries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProfileOptions {
+    pub restore_validators: bool,
+    pub world_validation_stages: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProfileSample {
@@ -21,6 +30,12 @@ pub struct TickProfile {
     pub phases: Vec<ProfileSample>,
     /// Monotonic elapsed time around each callback, including preemption or blocking.
     pub systems: Vec<ProfileSample>,
+    /// Actual callback executions nested inside the restore_validation phase, in registration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_validators: Vec<ProfileSample>,
+    /// Stages reached within a full world-validation phase, in execution order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_validation_stages: Vec<ProfileSample>,
     pub fault: Option<String>,
     pub failed_phase: Option<String>,
     /// Invalid/nonmonotonic clock readings invalidate timing, never gameplay.
@@ -73,15 +88,21 @@ pub(crate) struct TickProfiler<'a> {
     clock: ProfileClock<'a>,
     start: f64,
     report: TickProfile,
+    options: ProfileOptions,
 }
 
 impl<'a> TickProfiler<'a> {
-    pub(crate) fn new(tick: u64, now_ms: &'a mut dyn FnMut() -> f64) -> Self {
+    pub(crate) fn new(
+        tick: u64,
+        now_ms: &'a mut dyn FnMut() -> f64,
+        options: ProfileOptions,
+    ) -> Self {
         let mut clock = ProfileClock::new(now_ms);
         let start = clock.now_ms();
         Self {
             clock,
             start,
+            options,
             report: TickProfile {
                 tick_before: tick,
                 ..Default::default()
@@ -106,6 +127,61 @@ pub(crate) fn observe_phase<T>(
     observe(profiler, SampleKind::Phase, name, operation)
 }
 
+pub(crate) fn observe_world_validation(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    world: &EngineWorld,
+) -> Result<(), String> {
+    observe_nested(profiler, SampleKind::Phase, "world_validation", |parent| {
+        world.validate_stages(parent.filter(|p| p.options.world_validation_stages))
+    })
+}
+
+pub(crate) fn observe_world_stage<T>(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    name: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    observe(profiler, SampleKind::WorldStage, name, operation)
+}
+
+/// Detailed profiles time each attempted callback once. The outer phase uses the
+/// same clock as its children and includes their instrumentation overhead.
+pub(crate) fn observe_restore_validation(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    validators: &[WorldValidator],
+    names: &BTreeMap<usize, &'static str>,
+    world: &EngineWorld,
+) -> Result<(), String> {
+    if !profiler
+        .as_ref()
+        .is_some_and(|p| p.options.restore_validators)
+    {
+        return observe_phase(profiler, "restore_validation", || {
+            validators.iter().try_for_each(|validate| validate(world))
+        });
+    }
+    observe_nested(
+        profiler,
+        SampleKind::Phase,
+        "restore_validation",
+        |parent| {
+            let mut parent = parent;
+            for (index, validate) in validators.iter().enumerate() {
+                let fallback;
+                let name = match names.get(&index) {
+                    Some(name) => *name,
+                    None => {
+                        fallback = format!("#{index}");
+                        &fallback
+                    }
+                };
+                observe(&mut parent, SampleKind::Validator, name, || validate(world))?;
+            }
+            Ok(())
+        },
+    )
+}
+
 /// A validation phase the policy skipped this step (`docs/validation-policy.md`): recorded
 /// as 0 ms, so each phase series keeps one sample per profiled step.
 pub(crate) fn skip_phase(profiler: &mut Option<&mut TickProfiler<'_>>, name: &str) {
@@ -128,6 +204,8 @@ pub(crate) fn observe_system<T>(
 enum SampleKind {
     Phase,
     System,
+    Validator,
+    WorldStage,
 }
 
 /// Both instrumented and ordinary stepping call the same operation exactly once.
@@ -137,16 +215,27 @@ fn observe<T>(
     name: &str,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
+    observe_nested(profiler, kind, name, |_| operation())
+}
+
+fn observe_nested<T>(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    kind: SampleKind,
+    name: &str,
+    operation: impl FnOnce(Option<&mut TickProfiler<'_>>) -> Result<T, String>,
+) -> Result<T, String> {
     let Some(profiler) = profiler else {
-        return operation();
+        return operation(None);
     };
     let start = profiler.clock.now_ms();
-    let result = operation();
+    let result = operation(Some(profiler));
     let duration_ms = profiler.clock.elapsed_ms(start);
     if result.is_err() {
         profiler.report.failed_phase = Some(name.to_owned());
     }
     let samples = match kind {
+        SampleKind::WorldStage => &mut profiler.report.world_validation_stages,
+        SampleKind::Validator => &mut profiler.report.restore_validators,
         SampleKind::System => &mut profiler.report.systems,
         SampleKind::Phase => &mut profiler.report.phases,
     };

@@ -61,7 +61,7 @@ impl Plugin for InputPlugin {
         builder.add_plugin(InputTypesPlugin)?;
         builder.add_startup_system(SystemDescriptor::new("input.validate"), validate)?;
         builder.add_reconcile_system(SystemDescriptor::new("input.reconcile"), validate)?;
-        builder.add_restore_validator(input::validate_actions);
+        builder.add_named_restore_validator("features.input", input::validate_actions)?;
         Ok(())
     }
 }

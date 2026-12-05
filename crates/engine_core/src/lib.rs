@@ -112,7 +112,7 @@ pub use system_watch::{
 mod skin;
 mod sprite_skin2d;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
-pub use profiling::{ProfileSample, TickProfile};
+pub use profiling::{ProfileOptions, ProfileSample, TickProfile};
 pub use skin::{RenderSkin, Skin};
 pub use sprite_skin2d::{
     MAX_SPRITE_SKIN_TRIANGLES, MAX_SPRITE_SKIN_VERTICES, RenderSpriteSkin2d, SPRITE_SKIN2D,
@@ -545,6 +545,7 @@ pub struct EngineBuilder {
     startup: Vec<RegisteredSystem>,
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
+    restore_validator_names: BTreeMap<usize, &'static str>,
     // Host configuration like the validation policy: never catalog identity (EI-004).
     validation_watermarks: Vec<(String, ValidationWatermark)>,
 }
@@ -584,6 +585,7 @@ impl EngineBuilder {
             startup: vec![],
             reconcile: vec![],
             restore_validators: vec![],
+            restore_validator_names: BTreeMap::new(),
             validation_watermarks: vec![],
         };
         out.register_resource(
@@ -1095,6 +1097,32 @@ impl EngineBuilder {
         self.restore_validators.push(validator);
         self
     }
+    /// Register the same invariant with a stable name for opt-in diagnostic timings.
+    /// Labels are unique within the application and never enter the catalog or a save.
+    pub fn add_named_restore_validator(
+        &mut self,
+        name: &'static str,
+        validator: WorldValidator,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err("Invalid restore validator name".into());
+        }
+        if self
+            .restore_validator_names
+            .values()
+            .any(|registered| *registered == name)
+        {
+            return Err(format!("Duplicate restore validator name: {name}"));
+        }
+        self.restore_validator_names
+            .insert(self.restore_validators.len(), name);
+        Ok(self.add_restore_validator(validator))
+    }
     /// Register an outbound-state watermark (at most 4, unique names). Under
     /// `ValidationPolicy::Periodic`, a step on which any watermark differs from its
     /// value at the end of the previous step runs complete-world validation before it
@@ -1163,6 +1191,7 @@ impl EngineBuilder {
         self.startup.clear();
         self.reconcile.clear();
         self.restore_validators.clear();
+        self.restore_validator_names.clear();
         self
     }
     pub fn model_registry(&self) -> &ComponentRegistry {
@@ -1297,6 +1326,7 @@ impl EngineBuilder {
             systems,
             reconcile,
             restore_validators: self.restore_validators,
+            restore_validator_names: Arc::new(self.restore_validator_names),
             catalog,
             fingerprint,
             source_revision: scene.revision(),
@@ -2312,12 +2342,22 @@ impl EngineWorld {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_lifecycle()?;
-        jobs::validate_world(self)?;
-        spatial_overlaps::validate_world(self)?;
-        swept_triggers::validate_world(self)?;
-        self.validate_relationships()?;
-        self.validate_change_tracking()?;
+        self.validate_stages(None)
+    }
+
+    fn validate_stages(
+        &self,
+        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
+    ) -> Result<(), String> {
+        use profiling::observe_world_stage;
+        observe_world_stage(&mut profiler, "invariants", || {
+            self.validate_lifecycle()?;
+            jobs::validate_world(self)?;
+            spatial_overlaps::validate_world(self)?;
+            swept_triggers::validate_world(self)?;
+            self.validate_relationships()?;
+            self.validate_change_tracking()
+        })?;
         let mut present_codecs = Vec::new();
         let mut present = BTreeSet::new();
         for (name, binding) in &self.registry.components {
@@ -2335,7 +2375,7 @@ impl EngineWorld {
             }
         }
         let live_names = self.registry.model.runtime_validation_components(&present);
-        let mut validated_direct = false;
+        let mut direct_codecs_opt = None;
         if !self.registry.model.has_active_scene_validators(&present)
             && live_names.len() == present.len()
         {
@@ -2355,34 +2395,58 @@ impl EngineWorld {
                     break;
                 }
             }
-            if all_live && self.validate_direct_live(&direct_codecs)?.is_some() {
-                validated_direct = true;
+            if all_live {
+                direct_codecs_opt = Some(direct_codecs);
             }
         }
-        if !validated_direct {
-            let live_components = (!live_names.is_empty()).then_some(live_names);
-            let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
-            let scene = scene.expect("Materialized validation projection");
-            let errors = {
-                #[cfg(all(test, not(target_arch = "wasm32")))]
-                let _staging_phase = entity_lifecycle::staging_bench::enter(
-                    entity_lifecycle::staging_bench::Phase::ModelValidation,
-                );
-                if live.is_empty() {
-                    scene.validate_with_registry(&self.registry.model)
-                } else {
-                    scene.validate_runtime_projection(&self.registry.model, &live)
+        let projected = observe_world_stage(&mut profiler, "projection", || {
+            if direct_codecs_opt.is_some() {
+                Ok(None)
+            } else {
+                let live_components = (!live_names.is_empty()).then_some(live_names);
+                let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+                Ok(Some((
+                    scene.expect("Materialized validation projection"),
+                    live,
+                )))
+            }
+        })?;
+        observe_world_stage(&mut profiler, "model", || {
+            if let Some(direct_codecs) = direct_codecs_opt.as_deref()
+                && self.validate_direct_live(direct_codecs)?.is_some()
+            {
+                return Ok(());
+            }
+            let (scene, live) = match projected {
+                Some(pair) => pair,
+                None => {
+                    let live_components = (!live_names.is_empty()).then_some(live_names);
+                    let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+                    (scene.expect("Materialized validation projection"), live)
                 }
             };
-            if !errors.is_empty() {
-                return Err(serde_json::to_string(&errors).unwrap());
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            let errors = if live.is_empty() {
+                scene.validate_with_registry(&self.registry.model)
+            } else {
+                scene.validate_runtime_projection(&self.registry.model, &live)
+            };
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(serde_json::to_string(&errors).unwrap())
             }
-        }
-        for (name, b) in &self.registry.resources {
-            (b.validate)(self.resources[name].as_ref())
-                .map_err(|e| format!("Resource {name}: {e}"))?;
-        }
-        Ok(())
+        })?;
+        observe_world_stage(&mut profiler, "resources", || {
+            for (name, binding) in &self.registry.resources {
+                (binding.validate)(self.resources[name].as_ref())
+                    .map_err(|e| format!("Resource {name}: {e}"))?;
+            }
+            Ok(())
+        })
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
         self.cached_world_matrix(id)
@@ -2539,6 +2603,7 @@ pub struct Engine {
     systems: Vec<RegisteredSystem>,
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
+    restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
     catalog: Value,
     fingerprint: String,
     source_revision: String,
@@ -2781,7 +2846,17 @@ impl Engine {
         input: InputState,
         now_ms: &mut dyn FnMut() -> f64,
     ) -> (Result<(), String>, TickProfile) {
-        let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms);
+        self.step_profiled_with_options(input, now_ms, ProfileOptions::default())
+    }
+
+    /// Profile a single step with optional child timings on the same host clock.
+    pub fn step_profiled_with_options(
+        &mut self,
+        input: InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+        options: ProfileOptions,
+    ) -> (Result<(), String>, TickProfile) {
+        let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms, options);
         let result = self.step_inner(input, None, Some(&mut profiler), None);
         let report = profiler.finish(self.tick(), &result);
         (result, report)
@@ -2940,9 +3015,7 @@ impl Engine {
             if periodic {
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
-            if let Err(error) = profiling::observe_phase(&mut profiler, "world_validation", || {
-                self.world.validate()
-            }) {
+            if let Err(error) = profiling::observe_world_validation(&mut profiler, &self.world) {
                 self.fault = Some(error.clone());
                 return Err(error);
             }
@@ -2964,12 +3037,12 @@ impl Engine {
             self.world.tick += 1;
         }
         if full.is_some() {
-            let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
-                for validate in &self.restore_validators {
-                    validate(&self.world)?;
-                }
-                Ok(())
-            });
+            let restored = profiling::observe_restore_validation(
+                &mut profiler,
+                &self.restore_validators,
+                &self.restore_validator_names,
+                &self.world,
+            );
             if let Err(error) = restored {
                 self.fault = Some(error.clone());
                 return Err(error);
@@ -3128,6 +3201,7 @@ impl Engine {
             systems: self.systems.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
+            restore_validator_names: self.restore_validator_names.clone(),
             catalog: self.catalog.clone(),
             fingerprint: self.fingerprint.clone(),
             source_revision: self.source_revision.clone(),

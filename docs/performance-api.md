@@ -37,6 +37,24 @@ The operation pins scene bytes or the complete world bundle once, releases coope
 
 There is always one unprofiled reference execution. Warmups are uninstrumented and excluded from timing distributions. Measured executions use native monotonic `Instant` readings supplied to the engine's opt-in profiling API. Every warmup and measured final **complete authoritative snapshot and fault** must equal the reference exactly. Timing data never participates in snapshots, checkpoint hashes, or gameplay decisions.
 
+Set `"world_validation_stages": true` when `phase.world_validation` dominates a profile.
+The `timings` object reports four stages in execution order.
+
+| Series | Work measured |
+| --- | --- |
+| `world_validation.invariants` | Lifecycle, jobs, overlaps, swept triggers, relationships and change tracking |
+| `world_validation.projection` | Selecting eligible live values and encoding the scene for validation |
+| `world_validation.model` | Checking the projected scene against its registered component and scene validators |
+| `world_validation.resources` | Running the registered resource validators |
+
+Each full validation contributes a sample for every stage it reaches, including a failing stage.
+Partial ticks contribute zero to the parent phase and no samples to these four series.
+The parent includes the four stages, clock reads and disposal of temporary validation data.
+
+Set `"restore_validators": true` to break down `phase.restore_validation` in a scene or world session. Look under `timings` for `restore_validator.<name>`. For example, `restore_validator.features.tweens` measures the focused tween plugin’s complete-world check. The full feature bundle groups several invariants in `restore_validator.features.combined`. Each child measures one registered callback. An unlabelled callback uses its zero-based registration index, such as `restore_validator.#3`. In a session the key includes the active scene UUID, so a different scene’s callback at the same index gets its own series. Compare index labels across reports only for the same factory and registration order.
+
+The parent duration includes its children and the cost of reading the clock. Skipped validation contributes no child samples. A failing callback contributes one sample and ends that pass. Reference and warmup runs contribute no timings. To give a game-owned callback a name that survives registration-order changes, use `builder.add_named_restore_validator("game.inventory", validate_inventory)?`.
+
 ## Read the result
 
 Transport `ok: true` means a report was produced. Check **`result.passed`** separately. It requires passing scenario assertions, exact reference replay, valid clocks, and unchanged observed source/build identity. A failed gameplay assertion or deterministic runtime fault returns a report with `passed: false`, preserving attempted timing work and the fault. Admission/size/staleness errors use the normal structured error envelope.

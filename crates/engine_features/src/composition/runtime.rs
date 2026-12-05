@@ -270,7 +270,7 @@ impl Plugin for FeaturesPlugin {
             reconcile,
         )?;
         builder.add_plugin(behavior::BehaviorPlugin)?;
-        builder.add_restore_validator(validate_world);
+        builder.add_named_restore_validator("features.combined", validate_world)?;
         Ok(())
     }
 }
