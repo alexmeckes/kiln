@@ -13,10 +13,13 @@ def main():
     if '--crate-name' not in args or 'WORKSHOP_COMPILER_LOG' not in os.environ:
         os.execvp(compiler, [compiler, *args])
 
-    start = time.monotonic()
+    # Older macOS Python versions give monotonic() a per-process origin. POSIX
+    # CLOCK_MONOTONIC lets the report align separate rustc processes.
+    start = time.clock_gettime(time.CLOCK_MONOTONIC)
     # Cargo passes inheritable jobserver descriptors to rustc. A timing wrapper
     # must preserve them just as the direct exec path above does.
     status = subprocess.call([compiler, *args], close_fds=False)
+    end = time.clock_gettime(time.CLOCK_MONOTONIC)
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     crate = args[args.index('--crate-name') + 1]
     # Cargo runs multiple rustc children at once. Emit each small record in one
@@ -25,7 +28,8 @@ def main():
         'crate': crate,
         'package': os.environ.get('CARGO_PKG_NAME', crate),
         'target': args[args.index('--target') + 1] if '--target' in args else 'host',
-        'wall_seconds': time.monotonic() - start,
+        'compiler_start': start,
+        'wall_seconds': end - start,
         'cpu_seconds': usage.ru_utime + usage.ru_stime,
         'optimization': [a for a in args if a.startswith('opt-level=')] or ['rustc default (0)'],
         'codegen_units': [a for a in args if a.startswith('codegen-units=')],

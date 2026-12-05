@@ -123,9 +123,32 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
         'authored_bytes_written': len(data), 'request_bytes': request.stat().st_size,
         'result_bytes': len(completed.stdout), 'capture_bytes_written': png.stat().st_size if receipt else 0,
         'pixel_sha256': receipt['pixel_sha256'] if receipt else None,
+        'scenario_sha256': hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest(),
         'state_hash': scenario['state_hash'], 'simulation': result['identities']['simulation'],
         'source_hash': result['source_hash'], 'native_sha256': result['native_sha256'],
     }
+
+
+def inspect_after_feedback(engine, project, out, label, row, environment, started):
+    request = out / (label + '-inspect-request.json')
+    request.write_text(json.dumps({'operation': 'inspect', 'path': str(SCENE)}))
+    inspect_started = time.perf_counter()
+    command = [engine, 'native-authoring', '--project', project, '--request', request]
+    completed = run_owned(command, 5400, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={**environment, 'WORKSHOP_CARGO_LOG': str(out / (label + '-inspect-cargo.log'))})
+    finished = time.perf_counter()
+    result_path = out / (label + '-inspect-result.json')
+    result_path.write_bytes(completed.stdout)
+    (out / (label + '-inspect.log')).write_bytes(completed.stderr)
+    envelope = json.loads(completed.stdout)
+    require(completed.returncode == 0 and envelope['ok'], f'Inspection failed: see {result_path}')
+    result = envelope['result']
+    context = result['context']
+    require(context['source_hash'] == row['source_hash'] and context['identities']['simulation'] == row['simulation'],
+            f'{label} inspected a different build from gameplay feedback')
+    row.update(feedback_seconds=row['seconds'], inspect_seconds=finished - inspect_started,
+               seconds=finished - started, inspect_native_sha256=context['native_sha256'],
+               inspect_result_sha256=hashlib.sha256(json.dumps(result['result'], sort_keys=True).encode()).hexdigest())
 
 
 def restore(project, originals, last_written):
@@ -159,9 +182,11 @@ def main():
     parser.add_argument('--owned-project', type=Path, help='Reuse a disposable Workshop copy instead of creating one')
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--compare-engine', type=Path,
-                        help='Alternate a previous coordinator on identical scene or HUD edits and worker bytes')
+                        help='Alternate coordinators on matched edits and compare complete scenario and save results')
     parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
+    parser.add_argument('--inspect-after-rust', action='store_true',
+                        help='Time the Rust edit through native feedback and a guarded scene inspection')
     parser.add_argument('--require-publication', action='store_true',
                         help='Require the current CLI to reuse a dev publication for every scene or HUD edit, including warmup')
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
@@ -175,12 +200,13 @@ def main():
             'Use a disposable project outside the source fixture')
     require(not out.is_relative_to(project), 'Keep evidence outside the project')
     require(len(args.cases) == len(set(args.cases)), 'Select each case once')
+    if args.inspect_after_rust:
+        require(args.cases == ['rust'], 'Use --inspect-after-rust with --cases rust')
     if args.require_publication:
         require('rust' not in args.cases and args.owned_project,
                 'Publication reuse needs --owned-project and --cases scene and/or hud')
     if args.compare_engine:
-        require('rust' not in args.cases and not args.baseline,
-                'Use --compare-engine with --cases scene and/or hud on a single current SDK')
+        require(not args.baseline, 'Use --compare-engine on one current SDK')
     require_build_space(out.parent)
     out.mkdir(parents=True)
     if not args.owned_project:
@@ -221,7 +247,15 @@ def main():
                     if args.compare_engine:
                         restore(project, originals, last_written)
                     name = label if arm == 'current' else f'{label}-previous'
+                    if args.compare_engine and kind == 'rust':
+                        # Both arms must compile a genuine change, even when the
+                        # preceding arm just measured the same Focus duration.
+                        measure(engine, project, out, kind, variant + 32, name + '-reset',
+                                originals, last_written, environment)
+                    started = time.perf_counter()
                     row = measure(engine, project, out, kind, variant, name, originals, last_written, environment)
+                    if args.inspect_after_rust:
+                        inspect_after_feedback(engine, project, out, name, row, environment, started)
                     if args.require_publication and arm == 'current':
                         require(row['build_route'] == 'publication' and row['compiled_artifacts'] == 0,
                                 f'{label} did not reuse the published native worker; inspect {name}-result.json')
@@ -233,7 +267,12 @@ def main():
                         pair.append(row)
                     print(name, round(row['seconds'], 3), flush=True)
                 if len(pair) == 2:
-                    for key in ('native_sha256', 'source_hash', 'simulation', 'state_hash', 'pixel_sha256'):
+                    keys = ['source_hash', 'simulation', 'scenario_sha256', 'pixel_sha256']
+                    if kind != 'rust' or args.inspect_after_rust:
+                        keys.append('native_sha256')
+                    if args.inspect_after_rust:
+                        keys.append('inspect_result_sha256')
+                    for key in keys:
                         require(pair[0][key] == pair[1][key], f'{label} coordinators disagree on {key}')
             verify_samples(kind, samples, args.baseline)
             case['median_seconds'] = statistics.median(row['seconds'] for row in samples)
@@ -248,7 +287,8 @@ def main():
                 case['met_latency_target'] = case['median_seconds'] < target
             restore(project, originals, last_written)
         if args.check_invalidation:
-            report['invalidation'] = verify_invalidation(args.engine.resolve(), project, out, environment, run_owned)
+            report['invalidation'] = verify_invalidation(
+                args.engine.resolve(), project, out, environment, run_owned, check_direct=True)
         report['passed'] = True
     finally:
         try:

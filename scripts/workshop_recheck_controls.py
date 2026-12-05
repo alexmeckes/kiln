@@ -10,11 +10,17 @@ import tempfile
 from threading import Event
 
 
-def replace_executable(project, gate, label, cleanup):
+def launched_path(project, gate, expected_name):
     launched = Path((gate / 'worker-path').read_text())
-    if launched.name != '.engine-feedback-worker' or not launched.resolve(strict=True).is_relative_to(
+    if launched.name != expected_name or not launched.resolve(strict=True).is_relative_to(
             (project / '.engine/target').resolve(strict=True)):
-        raise RuntimeError(f'Expected a verified Workshop worker link, got {launched}')
+        raise RuntimeError(f'Expected a private Workshop {expected_name}, got {launched}')
+    return launched
+
+
+def replace_executable(project, gate, label, cleanup):
+    name = 'engine_project' if label == 'direct-executable' else '.engine-feedback-worker'
+    launched = launched_path(project, gate, name)
     path = launched.with_name('engine_project') if label == 'cargo-executable' else launched
     if path.is_symlink() or not path.is_file():
         raise RuntimeError(f'Unexpected Workshop executable: {path}')
@@ -34,7 +40,8 @@ def replace_executable(project, gate, label, cleanup):
     cleanup.callback(restore_executable)
 
 
-def verify_invalidation(engine, project, output, environment, run_owned, *, check_timeout=False):
+def verify_invalidation(engine, project, output, environment, run_owned, *, check_timeout=False,
+                        check_direct=False):
     source = project / 'game/src/lib.rs'
     original = source.read_bytes()
     start = b'fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {'
@@ -66,6 +73,11 @@ def verify_invalidation(engine, project, output, environment, run_owned, *, chec
         try:
             executable_controls = ['cargo-executable', 'launch-link'] if sys.platform == 'darwin' else []
             labels = ['unchanged', *executable_controls, 'source', 'dependency']
+            if check_direct and sys.platform == 'darwin':
+                # The instrumented source produces a new binary. Both rejected
+                # requests precede the success that remembers a warm launch link.
+                labels = ['direct-source', 'direct-executable', *labels]
+                executable_controls.append('direct-executable')
             if check_timeout:
                 labels.append('timeout')
             for label in labels:
@@ -86,14 +98,17 @@ def verify_invalidation(engine, project, output, environment, run_owned, *, chec
                             if label in executable_controls:
                                 replace_executable(project, gate, label, cleanup)
                                 return
-                            path = source if label == 'source' else dependency
-                            before = instrumented if label == 'source' else b'one'
-                            replacement = instrumented.replace(b'b"ready"', b'b"other"') if label == 'source' else b'two'
+                            if label == 'direct-source':
+                                launched_path(project, gate, 'engine_project')
+                            edits_source = label in ('source', 'direct-source')
+                            path = source if edits_source else dependency
+                            before = instrumented if edits_source else b'one'
+                            replacement = instrumented.replace(b'b"ready"', b'b"other"') if edits_source else b'two'
                             if path.read_bytes() != before or before == replacement or len(before) != len(replacement):
                                 raise RuntimeError(f'Unexpected input to {label} invalidation')
                             info = path.stat()
                             path.write_bytes(replacement)
-                            if label == 'source':
+                            if edits_source:
                                 expected_source = replacement
                             os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
                         finally:
@@ -127,7 +142,7 @@ def verify_invalidation(engine, project, output, environment, run_owned, *, chec
                 if not passed:
                     raise RuntimeError(f'Unexpected {label} outcome; inspect {gate}')
                 outcomes[label] = 'passed' if label == 'unchanged' else expected_code
-                if label == 'source':
+                if label in ('source', 'direct-source'):
                     if source.read_bytes() != expected_source:
                         raise RuntimeError('Concurrent edit to Workshop source')
                     source.write_bytes(instrumented)

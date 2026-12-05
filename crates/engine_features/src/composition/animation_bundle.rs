@@ -1,0 +1,142 @@
+//! Composition of the authored keyframe player for independent applications.
+use super::schema::descriptor;
+use crate::{
+    ANIMATION, ANIMATION_STATE, AnimationClip, AnimationPlugin, AnimationProperty, AnimationState,
+    AnimationTypesPlugin, animation, validate_animation, validate_animation_state,
+};
+use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
+use engine_model::{Diagnostic, EntityDef};
+use serde_json::json;
+
+pub(super) struct AnimationSelection;
+
+impl Plugin for AnimationTypesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        if builder.model_registry().contains(ANIMATION)
+            || builder.model_registry().contains(ANIMATION_STATE)
+        {
+            return Err("Animation clips already provided; install the full bundle or focused animation once".into());
+        }
+        register_types(builder)?;
+        let before = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
+        builder.model_registry_mut().register_scene_validator(
+            "engine.animation.targets@1",
+            |scene| {
+                let mut diagnostics = Vec::new();
+                for (id, entity) in &scene.entities {
+                    if entity.components.contains_key(ANIMATION) {
+                        validate_targets(
+                            entity,
+                            &format!("/entities/{id}/components"),
+                            &mut diagnostics,
+                        );
+                    }
+                }
+                diagnostics
+            },
+        )?;
+        // Only clip payloads are decoded. Target keys are inspected for presence.
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(
+                &before,
+                &[ANIMATION.to_owned()].into(),
+                &Default::default(),
+            )?;
+        builder.register_extension(
+            "engine.animation.composition@1",
+            json!({
+                "provides":[ANIMATION, ANIMATION_STATE],
+                "runtime_plugin":"AnimationPlugin",
+            }),
+            AnimationSelection,
+        )?;
+        Ok(())
+    }
+}
+
+impl Plugin for AnimationPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        builder.add_plugin(AnimationTypesPlugin)?;
+        builder.add_startup_system(
+            SystemDescriptor::new("animation.initialize"),
+            animation::initialize,
+        )?;
+        let physics = builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "physics.step")
+            });
+        install_system(builder, physics)?;
+        builder.add_reconcile_system(
+            SystemDescriptor::new("animation.reconcile"),
+            animation::initialize,
+        )?;
+        builder.add_restore_validator(animation::validate_world);
+        Ok(())
+    }
+}
+
+pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<AnimationClip>(
+        ANIMATION,
+        descriptor(ANIMATION),
+        validate_animation,
+    )?;
+    builder.register_component::<AnimationState>(
+        ANIMATION_STATE,
+        descriptor(ANIMATION_STATE),
+        validate_animation_state,
+    )?;
+    Ok(())
+}
+
+pub(super) fn install_system(builder: &mut EngineBuilder, physics: bool) -> Result<(), String> {
+    let mut animation = SystemDescriptor::new("features.animation")
+        .reads(ANIMATION)
+        .writes(ANIMATION_STATE)
+        .writes("engine.transform3d@1")
+        .writes("engine.material@1");
+    if physics {
+        animation = animation.before("physics.step");
+    }
+    builder.add_system(animation, animation::update)?;
+    Ok(())
+}
+
+pub(super) fn validate_targets(entity: &EntityDef, path: &str, errors: &mut Vec<Diagnostic>) {
+    if let Some(value) = entity.components.get(ANIMATION)
+        && let Ok(clip) = serde_json::from_value::<AnimationClip>(value.clone())
+    {
+        for track in clip.tracks {
+            let valid = match track.property {
+                AnimationProperty::Translation
+                | AnimationProperty::Rotation
+                | AnimationProperty::Scale => {
+                    entity.components.contains_key("engine.transform3d@1")
+                }
+                AnimationProperty::Color => {
+                    entity.components.contains_key("engine.material@1")
+                        || entity.components.contains_key("engine.shape@1")
+                }
+                AnimationProperty::Roughness | AnimationProperty::Metallic => {
+                    entity.components.contains_key("engine.material@1")
+                }
+            };
+            if !valid {
+                errors.push(Diagnostic::new(
+                    "animation_dependency",
+                    path,
+                    format!(
+                        "Animation property {:?} lacks its target component",
+                        track.property
+                    ),
+                ));
+            }
+        }
+    }
+}

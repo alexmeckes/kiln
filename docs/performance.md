@@ -1,5 +1,27 @@
 # Web packaging and performance evidence
 
+## Authored animation sampling
+
+A public seek on a dense translation track used to copy every keyframe. The
+player now borrows the clip to sample its tracks. Its temporary values scale
+with the number of tracks sampled. The tick system also skips paused clips
+before reading their tracks and copies marker names only when they fire.
+
+In a native debug run, 64 seeks on the same linear motion produced these
+allocation counts. The counter covers the public seek and sampled pose lookup.
+Setup, checkpoint creation and world validation happen outside that interval.
+
+| Authored keys | Previous calls | Current calls | Previous bytes requested | Current bytes requested |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 704 | 512 | 52,736 | 47,104 |
+| 2,048 | 131,648 | 512 | 5,814,272 | 47,104 |
+
+Run `cargo run --locked -j2 -p engine_features --example animation_sampling_allocations`.
+The check verifies every sampled translation and requires identical allocation
+counts and bytes for the sparse and dense versions. Use the existing
+[animation fixture](feature-bundles.md#authored-keyframe-animation) to check
+native/Wasm playback and checkpoint continuation.
+
 ## Returning large test reports
 
 Workshop's 12-case `engine test` took **9.17 s** with buffered JSON output,

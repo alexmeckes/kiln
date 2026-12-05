@@ -36,14 +36,6 @@ impl Plugin for FeaturesPlugin {
         let physics = builder.catalog()["systems"]
             .as_array()
             .is_some_and(|s| s.iter().any(|s| s["name"] == "physics.step"));
-        let mut animation = SystemDescriptor::new("features.animation")
-            .reads(ANIMATION)
-            .writes(ANIMATION_STATE)
-            .writes("engine.transform3d@1")
-            .writes("engine.material@1");
-        if physics {
-            animation = animation.before("physics.step");
-        }
         builder.add_system(
             SystemDescriptor::new("features.paths")
                 .reads(SPATIAL_PATH)
@@ -63,7 +55,7 @@ impl Plugin for FeaturesPlugin {
                 .writes("engine.transform3d@1"),
             paths::transform::update,
         )?;
-        builder.add_system(animation, animation::update)?;
+        super::animation_bundle::install_system(builder, physics)?;
         let mut sequencing = SystemDescriptor::new("features.sequence")
             .before("features.animation")
             .before("features.follow_camera")

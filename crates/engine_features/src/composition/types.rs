@@ -1,5 +1,4 @@
 //! Assemble domain registrations and cross-component validation, without ticking.
-use super::schema::descriptor;
 use crate::*;
 use engine_core::{EngineBuilder, Plugin};
 use engine_model::{Diagnostic, Scene};
@@ -40,16 +39,7 @@ impl Plugin for FeaturesTypesPlugin {
         world_archive::register(builder)?;
         world_layer_archive::register(builder)?;
         scene_layers::register(builder)?;
-        builder.register_component::<AnimationClip>(
-            ANIMATION,
-            descriptor(ANIMATION),
-            validate_animation,
-        )?;
-        builder.register_component::<AnimationState>(
-            ANIMATION_STATE,
-            descriptor(ANIMATION_STATE),
-            validate_animation_state,
-        )?;
+        super::animation_bundle::register_types(builder)?;
         super::ui_bundle::register_types(builder)?;
         super::audio_bundle::register_sources(builder)?;
         super::input_bundle::register_types(builder)?;
@@ -158,36 +148,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let (mut ui_count, mut audio_count, mut maps) = (0, 0, 0);
     for (id, entity) in &scene.entities {
         let path = format!("/entities/{id}/components");
-        if let Some(value) = entity.components.get(ANIMATION)
-            && let Ok(clip) = serde_json::from_value::<AnimationClip>(value.clone())
-        {
-            for track in clip.tracks {
-                let valid = match track.property {
-                    AnimationProperty::Translation
-                    | AnimationProperty::Rotation
-                    | AnimationProperty::Scale => {
-                        entity.components.contains_key("engine.transform3d@1")
-                    }
-                    AnimationProperty::Color => {
-                        entity.components.contains_key("engine.material@1")
-                            || entity.components.contains_key("engine.shape@1")
-                    }
-                    AnimationProperty::Roughness | AnimationProperty::Metallic => {
-                        entity.components.contains_key("engine.material@1")
-                    }
-                };
-                if !valid {
-                    errors.push(Diagnostic::new(
-                        "animation_dependency",
-                        &path,
-                        format!(
-                            "Animation property {:?} lacks its target component",
-                            track.property
-                        ),
-                    ));
-                }
-            }
-        }
+        super::animation_bundle::validate_targets(entity, &path, &mut errors);
         if let Some(value) = entity.components.get(PREFAB_INSTANCE)
             && value.get("instance_id").and_then(Value::as_str) != Some(id)
         {

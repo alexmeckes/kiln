@@ -135,10 +135,19 @@ pub(super) fn prepare_with_guard(
         &graph,
         super::cache_seed::SeedTargets::Host,
     );
-    drop(graph);
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
+    let example = compact_example(&graph, purpose);
+    if let Some(name) = example {
+        arguments.extend([
+            "--example",
+            name,
+            "--features",
+            "engine_project_native/engine-feedback-worker",
+        ]);
+    }
+    drop(graph);
     if purpose == NativeUse::Capture {
         arguments.extend(["--features", "engine_cli/native-capture"]);
     }
@@ -155,7 +164,12 @@ pub(super) fn prepare_with_guard(
     let ((), (native, executable_hash)) = independent_reads(
         || sources.verify(),
         || {
-            let native = artifact_path(&root, artifacts.native.clone(), "native")?;
+            let output = match example {
+                Some("engine_authoring") => &artifacts.authoring_example,
+                Some(_) => &artifacts.feedback_example,
+                None => &artifacts.native,
+            };
+            let native = artifact_path(&root, output.clone(), "native")?;
             let hash = file_digest(&native)?;
             Ok((native, hash))
         },
@@ -183,6 +197,40 @@ struct PublishedNative {
     id: String,
     path: PathBuf,
     sha256: String,
+}
+
+/// A gated example leaves the normal binary, default features and publication
+/// intact. Cargo includes dev dependencies in example builds, so use the normal
+/// wrapper if the example could introduce another dependency or feature.
+pub(super) fn compact_example(graph: &Value, purpose: NativeUse) -> Option<&'static str> {
+    let name = match purpose {
+        NativeUse::Feedback | NativeUse::Capture => "engine_project",
+        NativeUse::Authoring => "engine_authoring",
+        NativeUse::Play(_) => return None,
+    };
+    let packages = graph["packages"].as_array()?;
+    let members = graph["workspace_members"].as_array()?;
+    packages
+        .iter()
+        .any(|package| {
+            package["name"] == "engine_project_native"
+                && members.contains(&package["id"])
+                && package["features"]["engine-feedback-worker"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && package["dependencies"]
+                    .as_array()
+                    .is_some_and(|deps| deps.iter().all(|dep| dep["kind"] != "dev"))
+                && package["targets"].as_array().is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target["name"] == name
+                            && target["kind"] == json!(["example"])
+                            && target["crate_types"] == json!(["bin"])
+                            && target["required-features"] == json!(["engine-feedback-worker"])
+                    })
+                })
+        })
+        .then_some(name)
 }
 
 fn published_native(
@@ -320,4 +368,56 @@ pub(super) fn independent_reads<A, B: Send>(
         });
         Ok((primary?, secondary??))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_feedback_requires_the_workspace_wrappers_empty_feature_and_gated_example() {
+        let graph = json!({
+            "workspace_members": ["wrapper"],
+            "packages": [{
+                "id": "wrapper", "name": "engine_project_native", "dependencies": [],
+                "features": {"engine-feedback-worker": []},
+                "targets": [{"name": "engine_project", "kind": ["example"], "crate_types": ["bin"],
+                             "required-features": ["engine-feedback-worker"]}]
+            }]
+        });
+        assert_eq!(
+            compact_example(&graph, NativeUse::Feedback),
+            Some("engine_project")
+        );
+        assert_eq!(compact_example(&graph, NativeUse::Authoring), None);
+        let mut authoring = graph.clone();
+        authoring["packages"][0]["targets"][0]["name"] = json!("engine_authoring");
+        assert_eq!(
+            compact_example(&authoring, NativeUse::Authoring),
+            Some("engine_authoring")
+        );
+        assert_eq!(compact_example(&authoring, NativeUse::Feedback), None);
+        assert_eq!(
+            compact_example(&authoring, NativeUse::Play(BuildProfile::Dev)),
+            None
+        );
+        for (pointer, value) in [
+            ("/workspace_members", json!([])),
+            ("/packages/0/targets", json!([])),
+            ("/packages/0/targets/0/required-features", json!([])),
+            (
+                "/packages/0/features/engine-feedback-worker",
+                json!(["game/extra"]),
+            ),
+            ("/packages/0/dependencies", json!([{"kind":"dev"}])),
+        ] {
+            let mut other = graph.clone();
+            *other.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(
+                compact_example(&other, NativeUse::Feedback),
+                None,
+                "{pointer}"
+            );
+        }
+    }
 }

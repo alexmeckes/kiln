@@ -105,6 +105,45 @@ into a fresh target and returned the same assertions and observed state.
 The private targets used 3.58 and 3.60 GB and were removed between runs.
 Whole-request timings include other compiler work and changing host load.
 
+### Smaller native executables for gameplay iteration
+
+On macOS, a Workshop gameplay-code edit took 2.18 s median across seven runs.
+Cargo accounted for 689 ms, including about 205 ms in the linker. Launching
+the new worker, checking its inputs and running the scenario took 1.11 s.
+The worker now verifies source and executable bytes concurrently when launching
+directly from Cargo. In ten alternating pairs on the same Mac, the median fell
+from 2.095 s to 2.037 s for the complete edit. All ten pairs used identical
+executables and returned identical gameplay and save results. The checks still
+run before admission and before the worker reports success.
+
+If you can give up native symbol names for this development profile, add the
+following table to the game's workspace `Cargo.toml`:
+
+```toml
+[profile.dev.package.engine_project_native]
+strip = "symbols"
+```
+
+The setting applies to the native dev wrapper. Removing symbol names makes
+native backtraces and profiler output harder to interpret. Changing the
+workspace manifest also changes the build identity used for exact checkpoints.
+
+On one shared Mac, stripping Workshop’s full native wrapper reduced it from 76.0 MB to
+58.1 MB. Across nine alternating pairs of real Focus-duration edits, median
+edit-to-feedback time fell from 2.27 s to 2.06 s. Eight pairs were faster.
+Both variants compiled two Rust artifacts per edit and passed the same gameplay
+and save-continuation assertions. The stripped profile also passed all 13
+native/Wasm replay cases and produced a byte-identical reference HUD screenshot.
+The two first builds took 278 s and 291 s.
+To repeat the check, run the command below on each disposable Workshop copy.
+Use separate output directories and compare the warm samples separately from the
+first feedback request.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --owned-project PATH \
+  --cases rust --samples 9 --output NEW_DIRECTORY
+```
+
 ### Where the cold native build spends time
 
 On the Workshop fixture, the largest cold compiler costs were `engine_features`
@@ -150,6 +189,60 @@ Game-only Rust edits took 4.48s on both sides of the optimization-level
 comparison. The starter retains level 1 and the engine's existing dev codegen
 setting. Use `--compare features-codegen` or `--compare features-opt` to repeat
 each pair. Compare within a row: host load varied between runs.
+
+### Measure the 3D physics wrapper
+
+Run the same cold native comparison in both orders. Each arm starts with an empty
+private target and the starter's dev settings. The candidate lowers only
+`engine_physics` to level 0. The profiler verifies that Rapier and Parry still
+compile at level 1. The run includes all declared scenarios, save continuations,
+the 1,000-tick completion case and a gameplay code edit.
+
+```sh
+trial=$(mktemp -d)
+python3 scripts/check-workshop-cold-profile.py --compare physics-opt --output "$trial/candidate-first"
+python3 scripts/check-workshop-cold-profile.py --compare physics-opt --baseline-first --output "$trial/baseline-first"
+```
+
+Read `first_seconds` for the wait from launching native feedback through its
+first gameplay assertion. `compiler_overlap.unoverlapped_rustc_seconds` counts
+wall seconds during which a package had the only active recorded compiler.
+The compiler timeline includes linking done by rustc. Cargo build scripts and
+the browser's startup run outside these intervals. Cargo can start downstream
+compilation as soon as crate metadata is ready, so use the paired end-to-end
+times to judge how much a change saves.
+
+On an Apple Silicon Mac with two Cargo jobs, both run orders showed the same
+tradeoff. Lowering the 3D wrapper's optimization saved about 21 seconds on the
+first assertion and slowed the gameplay scenario by 14–16%. The starter keeps
+level 1. Times below are level 1 → level 0 within each pair.
+
+| Workshop measurement | Level 0 tested first | Level 1 tested first |
+| --- | ---: | ---: |
+| First native gameplay assertion | 244.8 → 223.7 s | 245.0 → 224.7 s |
+| Compiler CPU spent on `engine_physics` | 44.6 → 7.3 s | 43.6 → 7.3 s |
+| 1,000 ticks including checkpoint continuation, median of three | 1.23 → 1.42 s | 1.26 → 1.44 s |
+| Next gameplay code edit through its assertion | 2.04 → 2.42 s | 2.13 → 2.15 s |
+
+All four builds passed the same 13 native cases. Ten included save continuation.
+
+To measure what the player sees, add `--first-frame` to either comparison with a
+new output directory. This starts `engine play --target web --profile dev` on
+each fresh fixture. `command_to_first_frame_ms` ends when the standalone WebGL
+player reports its first submitted frame. `ready_ms` ends when the local server
+announces its URL. The browser is already running when timing starts. The probe
+then plays a delivery with keyboard input, saves, restarts, reloads the page and
+checks the restored game. This route requires the pinned wasm-bindgen binary,
+Wasm toolchain and Chromium used by the browser checks.
+
+One instrumented cold browser launch per configuration on the same Mac measured
+454.6 s to the first frame at level 1 and 417.9 s at level 0. With level 1,
+Wasm Cargo took 228 s and native Cargo took 222 s. The server-ready event to
+first frame took 0.68 s. The largest compiler CPU cost on both targets was
+`engine_features`, at 102.5 CPU-seconds on native and 79.9 on Wasm.
+Both configurations passed all 13 native/Wasm replays and produced identical
+final snapshot hashes across configurations. Registry dependencies were already
+installed, and the machine was shared during these measurements.
 
 ### Test a subsystem boundary on Workshop
 

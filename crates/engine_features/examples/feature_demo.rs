@@ -86,8 +86,12 @@ fn pointer_conformance() -> Result<serde_json::Value, String> {
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_feature_demo() -> String {
-    let execute = || -> Result<serde_json::Value, String> {
-        let mut builder = demo::builder()?;
+    let execute = |focused: bool| -> Result<serde_json::Value, String> {
+        let mut builder = if focused {
+            demo::builder_with_animation(true)?
+        } else {
+            demo::builder()?
+        };
         builder.register_resource(
             "fixture.random@1",
             RandomHud {
@@ -132,7 +136,14 @@ pub fn run_feature_demo() -> String {
         let mut run = builder.build(scene, 17)?;
         run.advance(3, InputState::default())?;
         run.step(demo::input("pause"))?;
+        let paused = run.checkpoint()?;
         run.step(demo::input("seek"))?;
+        let sought = run.snapshot()?;
+        run.restore(paused)?;
+        run.step(demo::input("seek"))?;
+        if run.snapshot()? != sought {
+            return Err("Seeking from a restored paused clip differs".into());
+        }
         run.step(demo::input("play"))?;
         run.step(demo::input("score"))?;
         let checkpoint = run.checkpoint()?;
@@ -147,7 +158,21 @@ pub fn run_feature_demo() -> String {
             serde_json::json!({"catalog":run.catalog(),"snapshot":expected,"checkpoint":run.checkpoint()?,"checkpoint_roundtrip":true,"pointer_conformance":pointer_conformance()?}),
         )
     };
-    match execute() {
+    let compare = || -> Result<serde_json::Value, String> {
+        let mut full = execute(false)?;
+        let focused = execute(true)?;
+        for field in ["scene", "events"] {
+            let original = full["snapshot"]
+                .get(field)
+                .ok_or_else(|| format!("Missing snapshot {field}"))?;
+            if focused["snapshot"].get(field) != Some(original) {
+                return Err(format!("Focused feature playback differs in {field}"));
+            }
+        }
+        full["focused"] = focused;
+        Ok(full)
+    };
+    match compare() {
         Ok(result) => serde_json::json!({"ok":true,"result":result}).to_string(),
         Err(error) => serde_json::json!({"ok":false,"error":error}).to_string(),
     }

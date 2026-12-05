@@ -36,6 +36,65 @@ For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md
 to a single request. This opts into the shared native offscreen renderer and UI
 painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
+## Smaller workers for Rust gameplay edits
+
+Workshop and new projects created by `engine new PATH --template game` link a smaller native executable for private `feedback` and
+`feedback-session` builds. After a gameplay edit, the linker and the OS have
+less code to process before the scenario can run. The coordinator still
+prefers a verified dev publication when one matches. Authoring, play and
+publication use the full application binary.
+
+To enable this in an existing project, add this target to the native wrapper's `Cargo.toml`. If the
+wrapper already has a `[features]` table, add the empty feature to that table.
+
+```toml
+[features]
+engine-feedback-worker = []
+
+[[example]]
+name = "engine_project"
+path = "src/feedback.rs"
+required-features = ["engine-feedback-worker"]
+```
+
+In `app_native/src/feedback.rs`, pass the same factory as the full native
+wrapper. Both one-shot and session workers use the ordinary supervised
+startup, scenario, capture and checkpoint paths.
+
+```rust
+fn main() {
+    engine_cli::feedback_entry_with_application(game::application);
+}
+```
+
+The CLI discovers the target from locked Cargo metadata. It uses the full
+wrapper when the target is absent, the marker feature enables other features,
+or the wrapper declares dev dependencies. Cargo includes dev dependencies
+when building examples.
+
+On one Mac, nine matched Workshop Focus-duration edits took 2.166 s median
+with the full wrapper and 1.917 s with the compact worker. All nine pairs
+compiled two Rust artifacts per edit and returned identical gameplay and save
+continuation results. These measurements cover edits after the first build.
+
+With the starter Cargo profile, the same nine Workshop edits took 2.669 s
+median with the full wrapper and 2.113 s with the compact worker. All nine
+pairs were faster. Two cold comparisons compiled 244 artifacts each time.
+The compact and full workers took 257 s and 241 s in the first comparison,
+then 244 s and 286 s when the run order was reversed. The cold runs showed
+no consistent winner on this shared machine.
+
+To compare the compact and full workers, use a coordinator that predates
+compact worker selection for `PREVIOUS_CLI`. The helper alternates the two
+coordinators on the same disposable Workshop project. It compiles a neutral
+edit before each timed edit and compares the complete scenario and save
+continuation for identical inputs.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases rust --samples 9 \
+  --compare-engine PREVIOUS_CLI --output NEW_DIRECTORY
+```
+
 ## Check successive scene edits
 
 Start `engine feedback-session --project ROOT` and keep its stdin and stdout pipes
@@ -45,6 +104,13 @@ open. After writing each scene edit, send one JSON line containing a
 ```json
 {"scenario":{"path":"scenes/main.scene.json","ticks":1,"checkpoint_at":0,"assertions":[{"path":"/tick","op":"eq","value":1}],"response":{"mode":"compact","paths":["/tick"]}},"timeout_ms":10000}
 ```
+
+For repeated HUD or scene screenshots, include a `captures` array in the
+request line and choose fresh PNG paths for every edit. Each request creates
+its own offscreen renderer and a fresh simulation. The first capture after
+CPU-only admission checks for a capture-capable dev publication or builds the
+GPU worker. Subsequent CPU or screenshot requests can reuse that worker.
+See [capture boundaries and output paths](native-feedback-capture.md).
 
 Check `ok` and `result.passed` on **each reply**. A failed gameplay assertion
 has `ok: true` and `result.passed: false`. The first request admits a current
@@ -60,7 +126,7 @@ The coordinator and worker each recheck their own build inputs. A change detecte
 during execution rejects the result. The worker has a per-request deadline and
 dies when the coordinator disappears. Trusted game code can retain Rust globals
 in that process. Use the one-shot command for games that need fresh process
-globals on every edit, and for GPU captures.
+globals on every edit.
 
 The worker releases the project lock while the game factory reports its compiled
 identities. An edit that finishes during the first check can enter the scenario
@@ -196,7 +262,9 @@ verdicts matched. A fresh project still requires a first build.
 
 Add `--check-invalidation` to change Rust or a literal dependency
 after startup admission while preserving file size and timestamp. On macOS it
-also replaces Cargo's executable and the launch link in separate live runs. Each
+also checks a freshly compiled worker before a warm launch link exists. It edits
+its source and replaces its executable in separate runs, then checks replacements
+of both Cargo's executable and the launch link after a successful warmup. Each
 mutation must reject the result. The check restores the inputs and removes its
 private project cache.
 
@@ -261,6 +329,14 @@ catalogs took only 7 ms per probe. Reading both IDs from one factory registratio
 also avoids registering the whole game a second time. End-to-end scene feedback
 fell from 2.25 s to 2.06 s on the shared Mac, with eight of 12 edits faster.
 Every pair returned the same state hash and compiled zero Rust artifacts.
+
+For one-shot feedback from a retained dev build, the worker checks source bytes
+and its executable concurrently at admission and again before returning. On one
+Mac, ten alternating Workshop scene edits measured 714 ms versus 641 ms median.
+Ten HUD edits through Metal screenshot delivery measured 823 ms versus 740 ms.
+Both coordinators launched the same worker binary. All 20 pairs produced identical
+scenario and save results, and the HUD PNGs matched byte for byte. Replacing
+the executable or changing the game source during a run still rejected its result.
 
 To isolate the next delay, five instrumented coordinator runs timed the source
 inventory and executable reads separately. The three inventories together took

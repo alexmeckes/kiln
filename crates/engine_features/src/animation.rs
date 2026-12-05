@@ -201,18 +201,23 @@ pub fn sample_animation(world: &mut EngineWorld, id: &str) -> Result<(), String>
     ensure_state(world, id)?;
     let clip = world
         .get::<AnimationClip>(id)
-        .ok_or("Entity has no animation")?
-        .clone();
-    let state = world
+        .ok_or("Entity has no animation")?;
+    let position = world
         .get::<AnimationState>(id)
         .ok_or("Entity has no animation playback state")?
-        .clone();
-    if state.position_ticks > clip.duration_ticks {
+        .position_ticks;
+    if position > clip.duration_ticks {
         return Err("Animation position exceeds clip duration".into());
     }
-    for track in &clip.tracks {
-        let value = sample(track, state.position_ticks);
-        match track.property {
+    // Finish borrowing the source before writing targets. Only the sampled
+    // values cross this boundary, regardless of the authored keyframe count.
+    let samples: Vec<_> = clip
+        .tracks
+        .iter()
+        .map(|track| (track.property, sample(track, position)))
+        .collect();
+    for (property, value) in samples {
+        match property {
             AnimationProperty::Translation => {
                 world
                     .get_mut::<Transform>(id)
@@ -260,15 +265,15 @@ pub fn sample_animation(world: &mut EngineWorld, id: &str) -> Result<(), String>
 }
 pub fn play_animation(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
-    let clip = world
+    let duration = world
         .get::<AnimationClip>(id)
         .ok_or("Entity has no animation")?
-        .clone();
+        .duration_ticks;
     let mut state = world
         .get::<AnimationState>(id)
         .ok_or("Missing playback state")?
         .clone();
-    if state.position_ticks == clip.duration_ticks {
+    if state.position_ticks == duration {
         state.position_ticks = 0;
     }
     state.playing = true;
@@ -315,7 +320,6 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         if ensure_state(world, &id)? {
             sample_animation(world, &id)?;
         }
-        let clip = world.get::<AnimationClip>(&id).unwrap().clone();
         let mut state = world
             .get::<AnimationState>(&id)
             .ok_or("Missing animation playback state")?
@@ -323,34 +327,41 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
+        let clip = world.get::<AnimationClip>(&id).unwrap();
+        let duration = clip.duration_ticks;
         let old = state.position_ticks;
         let next = old + 1;
-        let wrapped = clip.looped && next >= clip.duration_ticks;
+        let wrapped = clip.looped && next >= duration;
         if wrapped {
-            state.position_ticks = next % clip.duration_ticks;
+            state.position_ticks = next % duration;
             state.cycles = state
                 .cycles
                 .checked_add(1)
                 .ok_or("Animation cycle counter overflow")?;
         } else {
-            state.position_ticks = next.min(clip.duration_ticks);
-            if next >= clip.duration_ticks {
+            state.position_ticks = next.min(duration);
+            if next >= duration {
                 state.playing = false;
             }
         }
         let position = state.position_ticks;
+        let crossed_markers: Vec<_> = clip
+            .markers
+            .iter()
+            .filter(|marker| {
+                (marker.tick > old && marker.tick <= next.min(duration))
+                    || (wrapped && marker.tick <= position)
+            })
+            .map(|marker| marker.name.clone())
+            .collect();
         world.insert(&id, state)?;
         sample_animation(world, &id)?;
-        for marker in &clip.markers {
-            if (marker.tick > old && marker.tick <= next.min(clip.duration_ticks))
-                || (wrapped && marker.tick <= position)
-            {
-                world.emit("animation.marker", &id, None, &marker.name);
-            }
+        for name in crossed_markers {
+            world.emit("animation.marker", &id, None, &name);
         }
         if wrapped {
             world.emit("animation.looped", &id, None, "Animation loop completed");
-        } else if next >= clip.duration_ticks {
+        } else if next >= duration {
             world.emit(
                 "animation.finished",
                 &id,

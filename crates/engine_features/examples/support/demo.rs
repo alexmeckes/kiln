@@ -28,6 +28,10 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     Ok(())
 }
 pub fn builder() -> Result<EngineBuilder, String> {
+    builder_with_animation(false)
+}
+
+pub fn builder_with_animation(focused: bool) -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     for action in ["pause", "seek", "play", "score"] {
         builder.register_action(action, "Feature demo control", 0., 1.)?;
@@ -46,7 +50,14 @@ pub fn builder() -> Result<EngineBuilder, String> {
             .before("features.ui"),
         controls,
     )?;
-    builder.add_plugin(FeaturesPlugin)?;
+    if focused {
+        builder.add_plugin(AnimationPlugin)?;
+        builder.add_plugin(AudioPlugin)?;
+        builder.add_plugin(UiPlugin)?;
+        builder.add_plugin(InputPlugin)?;
+    } else {
+        builder.add_plugin(FeaturesPlugin)?;
+    }
     Ok(builder)
 }
 pub fn scene(builder: &EngineBuilder, looped: bool) -> Result<Scene, String> {
