@@ -237,7 +237,10 @@ impl Plugin for Physics2dTypesPlugin {
         lighting::register(builder)?;
         builder
             .model_registry_mut()
-            .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
+            .register_context_scene_validator(
+                "engine.physics2d.scene@1",
+                validation::validate_scene,
+            )?;
         // Declare exact per-validator payload reads and presence triggers for every
         // built-in 2D physics scene validator (preserving the 3 core physics-helper
         // validators' existing fine-grained declarations).
@@ -264,17 +267,12 @@ impl Plugin for Physics2dTypesPlugin {
             )],
             Some(&[COLLIDER_OCCLUDER2D]),
         )?;
+        // `engine.physics2d.navigation@1` borrows withheld live `NavigationAgent2d` and
+        // `TopDownController2d` via `ValidationContext::runtime_component`.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics2d.navigation@1",
             &[],
-            &[(
-                &[NAVIGATION_AGENT2D],
-                &[
-                    NAVIGATION_AGENT2D,
-                    engine_features::GRID_MAP,
-                    TOP_DOWN_CONTROLLER2D,
-                ],
-            )],
+            &[(&[NAVIGATION_AGENT2D], &[engine_features::GRID_MAP])],
             Some(&[NAVIGATION_AGENT2D]),
         )?;
         registry.declare_builtin_scene_validator_reads(
@@ -305,25 +303,18 @@ impl Plugin for Physics2dTypesPlugin {
             )],
             Some(&[PLATFORMER_GRAPH2D, PLATFORMER_AGENT2D]),
         )?;
+        // `engine.physics2d.scene@1` borrows withheld live `Transform`, `Collider2d`,
+        // `RigidBody2d`, `TopDownController2d`, and `TopDownMotor2d` via
+        // `ValidationContext::runtime_component`; only remaining non-live payloads
+        // are declared when present.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics2d.scene@1",
             &[],
             &[
                 (&[TILE_COLLIDER2D], &[TILE_COLLIDER2D]),
-                (
-                    &[RIGID_BODY2D],
-                    &[
-                        "engine.animation@1",
-                        engine_model::TRANSFORM,
-                        COLLIDER2D,
-                        RIGID_BODY2D,
-                        TILE_COLLIDER2D,
-                        TOP_DOWN_CONTROLLER2D,
-                        TOP_DOWN_MOTOR2D,
-                        CHARACTER_PLATFORM2D,
-                        CHARACTER_CONTROLLER2D,
-                    ],
-                ),
+                (&["engine.animation@1"], &["engine.animation@1"]),
+                (&[CHARACTER_PLATFORM2D], &[CHARACTER_PLATFORM2D]),
+                (&[CHARACTER_CONTROLLER2D], &[CHARACTER_CONTROLLER2D]),
             ],
             Some(&[
                 RIGID_BODY2D,
@@ -1503,5 +1494,145 @@ mod checked_encoder_tests {
             encode_navigation_agent_state2d_checked(&unsafe_state, NAVIGATION_AGENT_STATE2D)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn live_physics2d_validators_withhold_json_and_still_catch_authority_and_nav_errors() {
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_plugin(engine_features::FeaturesTypesPlugin)
+            .unwrap();
+        builder.add_plugin(Physics2dTypesPlugin).unwrap();
+        let present = BTreeSet::from([
+            engine_model::TRANSFORM,
+            RIGID_BODY2D,
+            COLLIDER2D,
+            TOP_DOWN_CONTROLLER2D,
+            TOP_DOWN_MOTOR2D,
+            NAVIGATION_AGENT2D,
+            NAVIGATION_AGENT_STATE2D,
+        ]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        for name in present {
+            assert!(
+                withheld.contains(name),
+                "{name} should be withheld from JSON projection during live validation"
+            );
+        }
+
+        let grid_id = "10000000-0000-4000-8000-000000000001";
+        let actor_id = "10000000-0000-4000-8000-000000000002";
+        let scene = engine_model::Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000000".into(),
+            label: "Withheld 2D physics".into(),
+            entities: std::collections::BTreeMap::from([
+                (
+                    grid_id.into(),
+                    engine_model::EntityDef {
+                        label: "Grid".into(),
+                        parent: None,
+                        components: std::collections::BTreeMap::from([
+                            (
+                                engine_features::GRID_MAP.into(),
+                                serde_json::json!(engine_features::GridMap {
+                                    width: 4,
+                                    height: 4,
+                                    costs: vec![1; 16],
+                                }),
+                            ),
+                            (
+                                engine_features::NAVIGATION_GRID2D.into(),
+                                serde_json::json!(engine_features::NavigationGrid2d {
+                                    origin: [0.0, 0.0],
+                                    cell_size: [1.0, 1.0],
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    actor_id.into(),
+                    engine_model::EntityDef {
+                        label: "Actor".into(),
+                        parent: None,
+                        components: std::collections::BTreeMap::from([
+                            (
+                                engine_model::TRANSFORM.into(),
+                                serde_json::json!(engine_core::Transform {
+                                    translation: [1.5, 1.5, 0.0],
+                                    scale: [0.5, 0.5, 1.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                RIGID_BODY2D.into(),
+                                serde_json::json!(RigidBody2d {
+                                    kind: BodyKind2d::Kinematic,
+                                    lock_rotation: true,
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                COLLIDER2D.into(),
+                                serde_json::json!(Collider2d {
+                                    shape: ColliderShape2d::Circle,
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                TOP_DOWN_CONTROLLER2D.into(),
+                                serde_json::json!(TopDownController2d {
+                                    max_speed: 6.0,
+                                    skin_width: 0.02,
+                                    max_slide_iterations: 4,
+                                }),
+                            ),
+                            (
+                                TOP_DOWN_MOTOR2D.into(),
+                                serde_json::json!(TopDownMotor2d::default()),
+                            ),
+                            (
+                                NAVIGATION_AGENT2D.into(),
+                                serde_json::json!(NavigationAgent2d {
+                                    grid: grid_id.into(),
+                                    speed: 3.0,
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+        let engine = builder.build(scene, 0).unwrap();
+
+        // Non-circle top-down collider must still fail physics2d_authority while live-withheld.
+        let err = engine
+            .edited_candidate(|world| {
+                world.insert(
+                    actor_id,
+                    Collider2d {
+                        shape: ColliderShape2d::Box,
+                        ..Default::default()
+                    },
+                )
+            })
+            .err()
+            .expect("box collider with top-down controller must fail physics2d_authority");
+        assert!(err.contains("physics2d_authority"), "{err}");
+
+        // Navigation agent speed exceeding controller max_speed must still fail navigation2d_motor.
+        let err = engine
+            .edited_candidate(|world| {
+                let mut agent = world.get::<NavigationAgent2d>(actor_id).unwrap().clone();
+                agent.speed = 9.0;
+                world.insert(actor_id, agent)
+            })
+            .err()
+            .expect("speed > max_speed must fail navigation2d_motor");
+        assert!(err.contains("navigation2d_motor"), "{err}");
     }
 }

@@ -143,14 +143,36 @@ pub(super) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
         }
         if entity.components.contains_key(SPRITE_ANIMATION_STATE) {
             let result = (|| {
-                let source = context
-                    .decode::<SpriteAnimation>(id, SPRITE_ANIMATION)?
-                    .ok_or("Sprite state requires an animation source")?;
-                let state = context
-                    .decode::<SpriteAnimationState>(id, SPRITE_ANIMATION_STATE)?
-                    .ok_or("Sprite state is missing")?;
-                let hash = source_memo.hash(&source)?;
-                validate_pair_hash(&source, &state, hash)
+                let live_source =
+                    context.runtime_component::<SpriteAnimation>(id, SPRITE_ANIMATION);
+                let decoded_source = if live_source.is_none() {
+                    Some(
+                        context
+                            .decode::<SpriteAnimation>(id, SPRITE_ANIMATION)?
+                            .ok_or("Sprite state requires an animation source")?,
+                    )
+                } else {
+                    None
+                };
+                let source = live_source
+                    .or(decoded_source.as_deref())
+                    .expect("Resolved animation source");
+                let live_state =
+                    context.runtime_component::<SpriteAnimationState>(id, SPRITE_ANIMATION_STATE);
+                let decoded_state = if live_state.is_none() {
+                    Some(
+                        context
+                            .decode::<SpriteAnimationState>(id, SPRITE_ANIMATION_STATE)?
+                            .ok_or("Sprite state is missing")?,
+                    )
+                } else {
+                    None
+                };
+                let state = live_state
+                    .or(decoded_state.as_deref())
+                    .expect("Resolved animation state");
+                let hash = source_memo.hash(source)?;
+                validate_pair_hash(source, state, hash)
             })();
             if let Err(error) = result {
                 errors.push(Diagnostic::new(

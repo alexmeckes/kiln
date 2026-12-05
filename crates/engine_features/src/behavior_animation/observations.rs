@@ -414,24 +414,30 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             if !entity.components.contains_key(ANIMATION_OBSERVATIONS) {
                 return None;
             }
-            // Reuse the component validator's immutable decode; producer membership
-            // still belongs to this entity even when another entity has identical data.
-            let result = context
-                .decode::<AnimationObservations>(id, ANIMATION_OBSERVATIONS)
-                .and_then(|value| {
-                    let value = value.expect("The authored component exists");
-                    for producer in value.streams.keys() {
-                        let required = match producer {
-                            AnimationProducer::Sprite => crate::SPRITE_ANIMATION,
-                            AnimationProducer::Rig => crate::RIG,
-                            AnimationProducer::Controller => crate::ANIMATION_CONTROLLER,
-                        };
-                        if !entity.components.contains_key(required) {
-                            return Err("Animation observation producer is missing".into());
-                        }
+            let check = |value: &AnimationObservations| -> Result<(), String> {
+                for producer in value.streams.keys() {
+                    let required = match producer {
+                        AnimationProducer::Sprite => crate::SPRITE_ANIMATION,
+                        AnimationProducer::Rig => crate::RIG,
+                        AnimationProducer::Controller => crate::ANIMATION_CONTROLLER,
+                    };
+                    if !entity.components.contains_key(required) {
+                        return Err("Animation observation producer is missing".into());
                     }
-                    Ok(())
-                });
+                }
+                Ok(())
+            };
+            // Borrow withheld live observations directly during runtime validation;
+            // reuse the component validator's immutable decode for authored JSON.
+            let result = if let Some(live) =
+                context.runtime_component::<AnimationObservations>(id, ANIMATION_OBSERVATIONS)
+            {
+                check(live)
+            } else {
+                context
+                    .decode::<AnimationObservations>(id, ANIMATION_OBSERVATIONS)
+                    .and_then(|value| check(&value.expect("The authored component exists")))
+            };
             result.err().map(|error| {
                 Diagnostic::new(
                     "animation_observations",

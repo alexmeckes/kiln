@@ -1,8 +1,9 @@
 use crate::{COLLIDER2D, Collider2d, MAX_BODIES2D, RIGID_BODY2D, geometry};
 use engine_core::Transform;
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, Scene, ValidationContext};
 use glam::{Mat4, Quat, Vec3};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 const TRANSFORM: &str = "engine.transform3d@1";
@@ -10,8 +11,18 @@ const PHYSICAL: [&str; 3] = [RIGID_BODY2D, "engine.rigid_body@1", "engine.body@1
 
 /// Cross-component checks are registered with the model, so authoring and every
 /// runtime validation call enforce the same ownership contract. Built-in types
-/// decode the immutable JSON directly; each check still runs independently.
+/// borrow withheld live components directly during internal runtime validation
+/// and decode immutable JSON directly otherwise.
+pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    scene_inner(context.scene(), Some(context))
+}
+
+#[cfg(test)]
 pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
+    scene_inner(scene, None)
+}
+
+fn scene_inner(scene: &Scene, context: Option<&ValidationContext<'_>>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let count = scene
         .entities
@@ -132,29 +143,51 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                     return Err("2D bodies cannot have physical ancestors or physical 3D descendants; use nonphysical anchors".into());
                 }
                 if is_2d && let Some(value) = ancestor.components.get(TRANSFORM) {
-                    let transform = Transform::deserialize(value).map_err(|e| e.to_string())?;
+                    let transform = if let Some(live) = context
+                        .and_then(|ctx| ctx.runtime_component::<Transform>(parent_id, TRANSFORM))
+                    {
+                        Cow::Borrowed(live)
+                    } else {
+                        Cow::Owned(Transform::deserialize(value).map_err(|e| e.to_string())?)
+                    };
                     geometry::validate_transform(&transform)?;
-                    ancestry.push(transform);
+                    ancestry.push(transform.into_owned());
                 }
                 parent = ancestor.parent.as_deref();
             }
             if !is_2d {
                 return Ok(());
             }
-            let local = Transform::deserialize(
-                entity
-                    .components
-                    .get(TRANSFORM)
-                    .ok_or("2D body requires transform")?,
-            )
-            .map_err(|e| e.to_string())?;
-            let collider = Collider2d::deserialize(
-                entity
-                    .components
-                    .get(COLLIDER2D)
-                    .ok_or("2D body requires collider")?,
-            )
-            .map_err(|e| e.to_string())?;
+            let local = if let Some(live) =
+                context.and_then(|ctx| ctx.runtime_component::<Transform>(id, TRANSFORM))
+            {
+                Cow::Borrowed(live)
+            } else {
+                Cow::Owned(
+                    Transform::deserialize(
+                        entity
+                            .components
+                            .get(TRANSFORM)
+                            .ok_or("2D body requires transform")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            };
+            let collider = if let Some(live) =
+                context.and_then(|ctx| ctx.runtime_component::<Collider2d>(id, COLLIDER2D))
+            {
+                Cow::Borrowed(live)
+            } else {
+                Cow::Owned(
+                    Collider2d::deserialize(
+                        entity
+                            .components
+                            .get(COLLIDER2D)
+                            .ok_or("2D body requires collider")?,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            };
             let mut matrix = Mat4::IDENTITY;
             for transform in ancestry.iter().rev() {
                 matrix *= Mat4::from_scale_rotation_translation(
@@ -169,35 +202,65 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 entity.parent.as_ref().map(|_| matrix.to_cols_array_2d()),
             )?;
             geometry::validate_shape(&collider, &pose)?;
-            let body = crate::RigidBody2d::deserialize(&entity.components[RIGID_BODY2D])
-                .map_err(|e| e.to_string())?;
+            let body = if let Some(live) = context
+                .and_then(|ctx| ctx.runtime_component::<crate::RigidBody2d>(id, RIGID_BODY2D))
+            {
+                Cow::Borrowed(live)
+            } else {
+                Cow::Owned(
+                    crate::RigidBody2d::deserialize(&entity.components[RIGID_BODY2D])
+                        .map_err(|e| e.to_string())?,
+                )
+            };
             if let Some(value) = entity.components.get(crate::TILE_COLLIDER2D) {
                 let tile = crate::TileCollider2d::deserialize(value).map_err(|e| e.to_string())?;
                 crate::tiles::validate_geometry(&tile, &body, &collider, &pose)?;
             }
             let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
             let motor = entity.components.get(crate::CHARACTER_MOTOR2D);
-            let top_down: Option<crate::TopDownController2d> = entity
-                .components
-                .get(crate::TOP_DOWN_CONTROLLER2D)
-                .map(crate::TopDownController2d::deserialize)
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let top_down_motor: Option<crate::TopDownMotor2d> = entity
-                .components
-                .get(crate::TOP_DOWN_MOTOR2D)
-                .map(crate::TopDownMotor2d::deserialize)
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            crate::top_down::validate_membership(
-                &top_down,
-                &top_down_motor,
+            let top_down: Option<Cow<'_, crate::TopDownController2d>> =
+                if let Some(value) = entity.components.get(crate::TOP_DOWN_CONTROLLER2D) {
+                    if let Some(live) = context.and_then(|ctx| {
+                        ctx.runtime_component::<crate::TopDownController2d>(
+                            id,
+                            crate::TOP_DOWN_CONTROLLER2D,
+                        )
+                    }) {
+                        Some(Cow::Borrowed(live))
+                    } else {
+                        Some(Cow::Owned(
+                            crate::TopDownController2d::deserialize(value)
+                                .map_err(|error| error.to_string())?,
+                        ))
+                    }
+                } else {
+                    None
+                };
+            let has_top_down_motor = if let Some(value) =
+                entity.components.get(crate::TOP_DOWN_MOTOR2D)
+            {
+                if context
+                    .and_then(|ctx| {
+                        ctx.runtime_component::<crate::TopDownMotor2d>(id, crate::TOP_DOWN_MOTOR2D)
+                    })
+                    .is_none()
+                {
+                    let _ = crate::TopDownMotor2d::deserialize(value)
+                        .map_err(|error| error.to_string())?;
+                }
+                true
+            } else {
+                false
+            };
+            crate::top_down::validate_membership_flags(
+                top_down.is_some(),
+                has_top_down_motor,
                 character.is_some()
                     || motor.is_some()
                     || entity.components.contains_key(crate::CHARACTER_PLATFORM2D)
                     || entity.components.contains_key(crate::TILE_COLLIDER2D),
             )?;
-            if let Some(config) = &top_down {
+            if let Some(config) = top_down.as_deref() {
                 crate::top_down::validate_geometry(config, &body, &collider, &pose)?;
                 if entity.components.contains_key(crate::NAVIGATION_AGENT2D) {
                     engine_features::validate_navigation_profile2d(

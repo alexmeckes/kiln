@@ -374,6 +374,60 @@ pub(super) fn scene_pose(scene: &engine_model::Scene, id: &str) -> Option<Transf
     .ok()
 }
 
+fn scene_pose_context<'a>(
+    context: &'a engine_model::ValidationContext<'_>,
+    id: &str,
+) -> Option<std::borrow::Cow<'a, Transform>> {
+    let scene = context.scene();
+    let entity = scene.entities.get(id)?;
+    let local =
+        if let Some(live) = context.runtime_component::<Transform>(id, engine_model::TRANSFORM) {
+            std::borrow::Cow::Borrowed(live)
+        } else {
+            std::borrow::Cow::Owned(
+                Transform::deserialize(entity.components.get(engine_model::TRANSFORM)?).ok()?,
+            )
+        };
+    let Some(mut parent) = entity.parent.as_deref() else {
+        return Some(local);
+    };
+    let mut ancestry = Vec::new();
+    let mut visited = BTreeSet::new();
+    loop {
+        if !visited.insert(parent) {
+            return None;
+        }
+        let ancestor = scene.entities.get(parent)?;
+        let transform = if let Some(live) =
+            context.runtime_component::<Transform>(parent, engine_model::TRANSFORM)
+        {
+            live.clone()
+        } else {
+            ancestor
+                .components
+                .get(engine_model::TRANSFORM)
+                .and_then(|value| Transform::deserialize(value).ok())
+                .unwrap_or_default()
+        };
+        ancestry.push(transform);
+        match ancestor.parent.as_deref() {
+            Some(next) => parent = next,
+            None => break,
+        }
+    }
+    let mut matrix = glam::Mat4::IDENTITY;
+    for transform in ancestry.iter().rev() {
+        matrix *= glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::from_array(transform.scale),
+            glam::Quat::from_array(transform.rotation),
+            glam::Vec3::from_array(transform.translation),
+        );
+    }
+    physical_world_transform(&local, Some(matrix.to_cols_array_2d()))
+        .ok()
+        .map(std::borrow::Cow::Owned)
+}
+
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     convex::register(builder)?;
     builder.register_component::<TriMeshCollider>(TRIMESH_COLLIDER, json!({
@@ -385,30 +439,41 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         },
         "scene_budget":{"vertices":MAX_WORLD_VERTICES,"triangles":MAX_WORLD_TRIANGLES}
     }), validate_mesh)?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.physics.geometry@1",
-        |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.physics.geometry@1", |context| {
+            let scene = context.scene();
             let mut errors = Vec::new();
             let (mut vertices, mut triangles, mut points) = (0, 0, 0);
             for (id, entity) in &scene.entities {
-                let Some(body) = entity
-                    .components
-                    .get(RIGID_BODY)
-                    .and_then(|v| serde_json::from_value::<RigidBody>(v.clone()).ok())
-                else {
+                let Some(body_value) = entity.components.get(RIGID_BODY) else {
                     continue;
                 };
-                let Some(collider) = entity
-                    .components
-                    .get(COLLIDER)
-                    .and_then(|v| serde_json::from_value::<Collider>(v.clone()).ok())
-                else {
+                let body =
+                    if let Some(live) = context.runtime_component::<RigidBody>(id, RIGID_BODY) {
+                        std::borrow::Cow::Borrowed(live)
+                    } else {
+                        let Ok(decoded) = RigidBody::deserialize(body_value) else {
+                            continue;
+                        };
+                        std::borrow::Cow::Owned(decoded)
+                    };
+                let Some(collider_value) = entity.components.get(COLLIDER) else {
                     continue;
                 };
+                let collider =
+                    if let Some(live) = context.runtime_component::<Collider>(id, COLLIDER) {
+                        std::borrow::Cow::Borrowed(live)
+                    } else {
+                        let Ok(decoded) = Collider::deserialize(collider_value) else {
+                            continue;
+                        };
+                        std::borrow::Cow::Owned(decoded)
+                    };
                 let mesh = entity
                     .components
                     .get(TRIMESH_COLLIDER)
-                    .and_then(|v| serde_json::from_value::<TriMeshCollider>(v.clone()).ok());
+                    .and_then(|v| TriMeshCollider::deserialize(v).ok());
                 if let Some(mesh) = &mesh {
                     vertices += mesh.vertices.len();
                     triangles += mesh.triangles.len();
@@ -416,13 +481,13 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 let convex = entity
                     .components
                     .get(CONVEX_COLLIDER)
-                    .and_then(|v| serde_json::from_value::<ConvexCollider>(v.clone()).ok());
+                    .and_then(|v| ConvexCollider::deserialize(v).ok());
                 let compound = entity
                     .components
                     .get(COMPOUND_COLLIDER)
-                    .and_then(|v| serde_json::from_value::<CompoundCollider>(v.clone()).ok());
+                    .and_then(|v| CompoundCollider::deserialize(v).ok());
                 points += convex::point_count(convex.as_ref(), compound.as_ref());
-                if let Some(pose) = scene_pose(scene, id)
+                if let Some(pose) = scene_pose_context(context, id)
                     && let Err(message) = validate_shape(
                         &body,
                         &collider,
@@ -433,10 +498,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                         entity
                             .components
                             .get(engine_model::TERRAIN)
-                            .and_then(|v| {
-                                serde_json::from_value::<engine_model::TerrainDefinition>(v.clone())
-                                    .ok()
-                            })
+                            .and_then(|v| engine_model::TerrainDefinition::deserialize(v).ok())
                             .as_ref(),
                     )
                 {
@@ -455,8 +517,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 ));
             }
             errors
-        },
-    )?;
+        })?;
     Ok(())
 }
 
