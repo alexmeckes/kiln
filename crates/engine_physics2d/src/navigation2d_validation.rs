@@ -3,7 +3,8 @@
 use super::*;
 use crate::{TopDownIntentMode2d, TopDownMotor2d};
 use engine_features::{GridMap, NavigationGrid2d, NavigationRouteStatus2d};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, Scene, ValidationContext};
+use std::borrow::Cow;
 
 #[inline]
 fn is_lower_hex(b: u8) -> bool {
@@ -185,7 +186,16 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
     }
     Ok(())
 }
+pub(super) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    scene_inner(context.scene(), Some(context))
+}
+
+#[cfg(test)]
 pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
+    scene_inner(scene, None)
+}
+
+fn scene_inner(scene: &Scene, context: Option<&ValidationContext<'_>>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut count = 0;
     // Followers often share a grid. Reuse only its built-in typed decode in
@@ -198,8 +208,15 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             continue;
         };
         count += 1;
-        let Ok(agent) = NavigationAgent2d::deserialize(value) else {
-            continue;
+        let agent = if let Some(live) = context
+            .and_then(|ctx| ctx.runtime_component::<NavigationAgent2d>(id, NAVIGATION_AGENT2D))
+        {
+            Cow::Borrowed(live)
+        } else {
+            let Ok(agent) = NavigationAgent2d::deserialize(value) else {
+                continue;
+            };
+            Cow::Owned(agent)
         };
         let grid = scene.entities.get(&agent.grid);
         if !maps.contains_key(&agent.grid) {
@@ -222,12 +239,18 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 "Navigation2D requires an existing framed GridMap and in-bounds excluded cells",
             ));
         }
-        if entity
-            .components
-            .get(crate::TOP_DOWN_CONTROLLER2D)
-            .and_then(|v| TopDownController2d::deserialize(v).ok())
-            .is_none_or(|controller| agent.speed > controller.max_speed)
-        {
+        let controller_ok = if let Some(live) = context.and_then(|ctx| {
+            ctx.runtime_component::<TopDownController2d>(id, crate::TOP_DOWN_CONTROLLER2D)
+        }) {
+            agent.speed <= live.max_speed
+        } else {
+            entity
+                .components
+                .get(crate::TOP_DOWN_CONTROLLER2D)
+                .and_then(|v| TopDownController2d::deserialize(v).ok())
+                .is_some_and(|controller| agent.speed <= controller.max_speed)
+        };
+        if !controller_ok {
             errors.push(Diagnostic::new(
                 "navigation2d_motor",
                 format!("/entities/{id}/components/{NAVIGATION_AGENT2D}"),

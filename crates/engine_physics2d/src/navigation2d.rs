@@ -216,7 +216,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.physics2d.navigation@1", validation::scene)?;
+        .register_context_scene_validator(
+            "engine.physics2d.navigation@1",
+            validation::validate_scene,
+        )?;
     Ok(())
 }
 

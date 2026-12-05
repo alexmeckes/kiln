@@ -72,22 +72,143 @@ fn feature_payload_replacing_an_existing_raw_descriptor_is_still_a_read() {
     let mut builder = EngineBuilder::new();
     builder
         .model_registry_mut()
-        .register_raw(SPRITE_ANIMATION, json!({}), |_, _| Vec::new())
+        .register_raw(GRID_MAP, json!({}), |_, _| Vec::new())
         .unwrap();
     builder.add_plugin(FeaturesTypesPlugin).unwrap();
     builder
         .model_registry_mut()
-        .enable_runtime_component_validation::<SpriteAnimation>(SPRITE_ANIMATION)
+        .enable_runtime_component_validation::<GridMap>(GRID_MAP)
         .unwrap();
-    // Without SpriteAnimationState, sprite_animation.scene@1 only checks key presence.
-    assert_eq!(
-        omitted(&builder, &[SPRITE_ANIMATION]),
-        BTreeSet::from([SPRITE_ANIMATION.into()])
+    // Both engine.grid.scene@1 and engine.navigation_grid2d.scene@1 read GRID_MAP JSON.
+    assert!(!omitted(&builder, &[GRID_MAP, NAVIGATION_GRID2D]).contains(GRID_MAP));
+}
+
+#[test]
+fn sprite_animation_and_observations_are_withheld_while_catching_scene_errors() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesTypesPlugin).unwrap();
+    let withheld = omitted(
+        &builder,
+        &[
+            SPRITE_ANIMATION,
+            SPRITE_ANIMATION_STATE,
+            ANIMATION_OBSERVATIONS,
+        ],
     );
-    // With SpriteAnimationState present, sprite_animation.scene@1 decodes SPRITE_ANIMATION.
-    assert!(
-        !omitted(&builder, &[SPRITE_ANIMATION, SPRITE_ANIMATION_STATE]).contains(SPRITE_ANIMATION)
-    );
+    assert!(withheld.contains(SPRITE_ANIMATION));
+    assert!(withheld.contains(SPRITE_ANIMATION_STATE));
+    assert!(withheld.contains(ANIMATION_OBSERVATIONS));
+
+    // Verify raw EngineWorld::validate() catches mismatched SpriteAnimationState
+    // and missing AnimationObservations producers even while both payloads are withheld.
+    let entity_id = "10000000-0000-4000-8000-000000000001";
+    let valid_anim = SpriteAnimation {
+        frames: std::collections::BTreeMap::from([(
+            "idle0".into(),
+            SpriteAnimationFrame {
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                pivot: [0.5, 0.5],
+                size: None,
+                flip_x: false,
+                flip_y: false,
+            },
+        )]),
+        clips: std::collections::BTreeMap::from([(
+            "idle".into(),
+            SpriteAnimationClip {
+                frames: vec![SpriteAnimationStep {
+                    frame: "idle0".into(),
+                    duration_ticks: 4,
+                    marker: None,
+                }],
+                looped: true,
+            },
+        )]),
+        initial_clip: "idle".into(),
+        autoplay: true,
+    };
+    let valid_hash = sprite_animation_source_hash(&valid_anim).unwrap();
+    let scene = engine_model::Scene {
+        schema_version: 1,
+        id: "10000000-0000-4000-8000-000000000000".into(),
+        label: "Withheld validation".into(),
+        entities: std::collections::BTreeMap::from([(
+            entity_id.into(),
+            engine_model::EntityDef {
+                label: "Actor".into(),
+                parent: None,
+                components: std::collections::BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!(engine_core::Transform::default()),
+                    ),
+                    (
+                        "engine.sprite@1".into(),
+                        json!(engine_core::Sprite {
+                            texture: "0".repeat(64),
+                            ..Default::default()
+                        }),
+                    ),
+                    (SPRITE_ANIMATION.into(), json!(valid_anim)),
+                    (
+                        SPRITE_ANIMATION_STATE.into(),
+                        json!(SpriteAnimationState {
+                            source_hash: valid_hash.clone(),
+                            clip: "idle".into(),
+                            position_ticks: 0,
+                            cycles: 0,
+                            playing: true,
+                            flip_x: false,
+                            flip_y: false,
+                        }),
+                    ),
+                ]),
+            },
+        )]),
+    };
+    let engine = builder.build(scene, 0).unwrap();
+    // Corrupt SpriteAnimationState clip to a non-existent clip on a live candidate.
+    let err = engine
+        .edited_candidate(|world| {
+            world.insert(
+                entity_id,
+                SpriteAnimationState {
+                    source_hash: valid_hash.clone(),
+                    clip: "missing_clip".into(),
+                    position_ticks: 0,
+                    cycles: 0,
+                    playing: true,
+                    flip_x: false,
+                    flip_y: false,
+                },
+            )
+        })
+        .err()
+        .expect("missing clip must fail live sprite_animation_state check");
+    assert!(err.contains("sprite_animation_state"), "{err}");
+
+    // Insert AnimationObservations naming AnimationProducer::Rig without a Rig component.
+    let err = engine
+        .edited_candidate(|world| {
+            world.insert(
+                entity_id,
+                AnimationObservations {
+                    streams: std::collections::BTreeMap::from([(
+                        AnimationProducer::Rig,
+                        AnimationObservationStream {
+                            source_hash: valid_hash.clone(),
+                            frames: vec![AnimationObservationFrame {
+                                tick: 0,
+                                occurrences: vec![],
+                            }],
+                        },
+                    )]),
+                },
+            )
+        })
+        .err()
+        .expect("missing Rig producer must fail live animation_observations check");
+    assert!(err.contains("animation_observations"), "{err}");
 }
 
 #[test]

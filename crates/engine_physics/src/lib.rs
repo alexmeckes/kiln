@@ -729,23 +729,28 @@ impl Plugin for PhysicsTypesPlugin {
         grounding::register_types(builder)?;
         navigation::register(builder)?;
         joints::register(builder)?;
-        builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
+        builder.model_registry_mut().register_context_scene_validator("engine.physics.scene@1",|context|{
+            let scene = context.scene();
             let mut diagnostics=Vec::new();
             let count=scene.entities.values().filter(|e|e.components.contains_key(RIGID_BODY)).count();
             if count>MAX_BODIES{diagnostics.push(engine_model::Diagnostic{code:"physics_capacity".into(),path:"/entities".into(),message:format!("At most {MAX_BODIES} rigid bodies are supported")});}
             for(id,e)in &scene.entities {
                 if !e.components.contains_key(RIGID_BODY) { continue; }
-                let mut parent=e.parent.as_deref();
-                let mut visited=BTreeSet::new();
-                let mut transforms=Vec::new();
-                while let Some(parent_id)=parent {
-                    if !visited.insert(parent_id) {break;}
-                    let Some(ancestor)=scene.entities.get(parent_id) else {break;};
-                    if ancestor.components.contains_key(RIGID_BODY) {diagnostics.push(engine_model::Diagnostic::new("physics_parent",format!("/entities/{id}/parent"),"A physical body cannot descend from another physical body; use a nonphysical prefab anchor"));break;}
-                    if let Some(value)=ancestor.components.get("engine.transform3d@1") && let Ok(transform)=serde_json::from_value::<Transform>(value.clone()){transforms.push(transform);}
-                    parent=ancestor.parent.as_deref();
-                }
-                if e.parent.is_some(){
+                if let Some(mut parent_id) = e.parent.as_deref() {
+                    let mut visited=BTreeSet::new();
+                    let mut transforms=Vec::new();
+                    loop {
+                        if !visited.insert(parent_id) {break;}
+                        let Some(ancestor)=scene.entities.get(parent_id) else {break;};
+                        if ancestor.components.contains_key(RIGID_BODY) {diagnostics.push(engine_model::Diagnostic::new("physics_parent",format!("/entities/{id}/parent"),"A physical body cannot descend from another physical body; use a nonphysical prefab anchor"));break;}
+                        if let Some(live) = context.runtime_component::<Transform>(parent_id, engine_model::TRANSFORM) {
+                            transforms.push(live.clone());
+                        } else if let Some(value)=ancestor.components.get(engine_model::TRANSFORM) && let Ok(transform)=Transform::deserialize(value){transforms.push(transform);}
+                        match ancestor.parent.as_deref() {
+                            Some(next) => parent_id = next,
+                            None => break,
+                        }
+                    }
                     let mut matrix=glam::Mat4::IDENTITY;
                     for transform in transforms.iter().rev(){matrix*=glam::Mat4::from_scale_rotation_translation(glam::Vec3::from_array(transform.scale),glam::Quat::from_array(transform.rotation),glam::Vec3::from_array(transform.translation));}
                     if let Err(message)=validate_parent_matrix(matrix){diagnostics.push(engine_model::Diagnostic::new("physics_parent_transform",format!("/entities/{id}/parent"),message));}
@@ -788,21 +793,17 @@ impl Plugin for PhysicsTypesPlugin {
             )],
             Some(&[CHARACTER_MOTION]),
         )?;
+        // `engine.physics.geometry@1` borrows withheld live `RigidBody`, `Collider`,
+        // and `Transform` via `ValidationContext::runtime_component`.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics.geometry@1",
             &[],
-            &[(
-                &[RIGID_BODY],
-                &[
-                    RIGID_BODY,
-                    COLLIDER,
-                    TRIMESH_COLLIDER,
-                    CONVEX_COLLIDER,
-                    COMPOUND_COLLIDER,
-                    engine_model::TERRAIN,
-                    engine_model::TRANSFORM,
-                ],
-            )],
+            &[
+                (&[TRIMESH_COLLIDER], &[TRIMESH_COLLIDER]),
+                (&[CONVEX_COLLIDER], &[CONVEX_COLLIDER]),
+                (&[COMPOUND_COLLIDER], &[COMPOUND_COLLIDER]),
+                (&[engine_model::TERRAIN], &[engine_model::TERRAIN]),
+            ],
             Some(&[RIGID_BODY]),
         )?;
         registry.declare_builtin_scene_validator_reads(
@@ -827,10 +828,12 @@ impl Plugin for PhysicsTypesPlugin {
             &[(&[PHYSICS_JOINT], &[PHYSICS_JOINT, RIGID_BODY])],
             Some(&[PHYSICS_JOINT]),
         )?;
+        // `engine.physics.scene@1` borrows withheld live ancestor `Transform`
+        // via `ValidationContext::runtime_component`.
         registry.declare_builtin_scene_validator_reads(
             "engine.physics.scene@1",
             &[],
-            &[(&[RIGID_BODY], &[engine_model::TRANSFORM])],
+            &[],
             Some(&[RIGID_BODY]),
         )?;
         registry.declare_builtin_scene_validator_reads(
@@ -2388,5 +2391,73 @@ mod tests {
                 .expect("shape proof updated after removing mass override");
             assert_eq!(verified.local_com.to_array(), [0.0, 0.0, 0.0]);
         }
+    }
+    #[test]
+    fn live_physics3d_validators_withhold_json_and_still_catch_geometry_and_parent_errors() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsTypesPlugin).unwrap();
+        let present = BTreeSet::from([engine_model::TRANSFORM, RIGID_BODY, COLLIDER]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        assert_eq!(
+            withheld,
+            BTreeSet::from([
+                engine_model::TRANSFORM.into(),
+                RIGID_BODY.into(),
+                COLLIDER.into(),
+            ])
+        );
+
+        let anchor_id = "10000000-0000-4000-8000-000000000099";
+        let mut scene = scene();
+        scene.entities.insert(
+            anchor_id.into(),
+            EntityDef {
+                label: "Anchor".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    engine_model::TRANSFORM.into(),
+                    json!(Transform::default()),
+                )]),
+            },
+        );
+        scene.entities.get_mut(BALL).unwrap().parent = Some(anchor_id.into());
+        let engine = builder.build(scene, 0).unwrap();
+
+        // Non-uniform capsule scale must still be rejected by engine.physics.geometry@1
+        // while Transform, RigidBody, and Collider are all live-withheld.
+        let err = engine
+            .edited_candidate(|world| {
+                world.insert(
+                    BALL,
+                    Collider {
+                        shape: "capsule".into(),
+                        sensor: false,
+                    },
+                )?;
+                let mut t = world.get::<Transform>(BALL).unwrap().clone();
+                t.scale = [1.0, 2.0, 1.5];
+                world.insert(BALL, t)
+            })
+            .err()
+            .expect("invalid capsule scale must fail live physics_geometry check");
+        assert!(err.contains("physics_geometry"), "{err}");
+
+        // Non-uniform parent scale must still be rejected by engine.physics.scene@1
+        // while ancestor Transform is live-withheld.
+        let err = engine
+            .edited_candidate(|world| {
+                world.insert(
+                    anchor_id,
+                    Transform {
+                        scale: [2.0, 1.0, 1.0],
+                        ..Default::default()
+                    },
+                )
+            })
+            .err()
+            .expect("non-uniform parent scale must fail live physics_parent_transform check");
+        assert!(err.contains("physics_parent_transform"), "{err}");
     }
 }

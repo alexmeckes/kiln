@@ -255,16 +255,13 @@ pub(crate) fn declare_feature_scene_validator_reads(
         )],
         Some(&[crate::navigation2d::NAVIGATION_GRID2D]),
     )?;
+    // `engine.sprite_animation.scene@1` and `engine.animation_observations.scene@1`
+    // borrow withheld live components via `ValidationContext::runtime_component`
+    // (falling back to JSON decode for authored or wire-ineligible values).
     registry.declare_builtin_scene_validator_reads(
         "engine.sprite_animation.scene@1",
         &[],
-        &[(
-            &[crate::sprite_animation::SPRITE_ANIMATION_STATE],
-            &[
-                crate::sprite_animation::SPRITE_ANIMATION,
-                crate::sprite_animation::SPRITE_ANIMATION_STATE,
-            ],
-        )],
+        &[],
         Some(&[
             crate::sprite_animation::SPRITE_ANIMATION,
             crate::sprite_animation::SPRITE_ANIMATION_STATE,
@@ -273,10 +270,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
     registry.declare_builtin_scene_validator_reads(
         "engine.animation_observations.scene@1",
         &[],
-        &[(
-            &[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS],
-            &[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS],
-        )],
+        &[],
         Some(&[crate::behavior_animation::observations::ANIMATION_OBSERVATIONS]),
     )?;
     registry.declare_builtin_scene_validator_reads(
