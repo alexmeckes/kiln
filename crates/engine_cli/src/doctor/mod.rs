@@ -167,14 +167,14 @@ impl Project {
                 ));
             }
             observed.insert(relative.clone(), digest(&bytes));
-            let loaded = match SceneStore::open_for_observation(&path).and_then(|s| s.read_scene())
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    report.error("scene_validation", Some(relative), error);
-                    continue;
-                }
-            };
+            let loaded =
+                match SceneStore::open_for_observation(&path).and_then(|s| s.read_scene_model()) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        report.error("scene_validation", Some(relative), error);
+                        continue;
+                    }
+                };
             report.passed_stage("scene_validation");
             if let Err(error) = self.validate_assets_with(&loaded.model, asset_bytes) {
                 report.error("assets", Some(relative), error);

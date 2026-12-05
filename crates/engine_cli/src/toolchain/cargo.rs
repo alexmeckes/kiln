@@ -783,9 +783,12 @@ mod tests {
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic["level"] == "error"
                 && diagnostic["spans"].as_array().is_some_and(|spans| {
-                    spans
-                        .iter()
-                        .any(|span| span["file_name"] == "src/lib.rs" && span["line_start"] == 1)
+                    spans.iter().any(|span| {
+                        span["file_name"]
+                            .as_str()
+                            .is_some_and(|name| name.replace('\\', "/") == "src/lib.rs")
+                            && span["line_start"] == 1
+                    })
                 })
         }));
     }

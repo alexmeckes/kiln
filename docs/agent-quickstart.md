@@ -60,9 +60,13 @@ via `--request-json`. For MCP clients, launch `engine mcp --project "$PROJECT"
 --web web --compact-schemas` to keep the full `engine_discover` schema while
 shrinking the remaining tool schemas on `tools/list`.
 
-Use the returned name and `catalog_revision` in an `operation:"get"` request.
-Use `kind:"operation"` for a command's request schema. A component descriptor
-may describe fields in prose. Keep the original revision and cursor when paging.
+Use the returned name and `catalog_revision` in an `operation:"get"` or batched
+`operation:"get_many"` (1–16 items) request, and pass `"include_metadata":false`
+on `discover` or `query` to omit static `limits`/`coverage` prose. Unknown
+declaration names in `discover` and unregistered component filters in `query`
+return deterministic near-match `suggestions` in error details. Use
+`kind:"operation"` for a command's request schema. A component descriptor may
+describe fields in prose. Keep the original revision and cursor when paging.
 Legacy `schema` selects the custom application from its working directory.
 [Discovery requests and response shapes](discovery.md)
 
