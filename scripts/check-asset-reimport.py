@@ -238,6 +238,38 @@ class Harness:
         require(snapshot_files(self.project) == before, "Retry changed authored files or asset blobs")
         return first
 
+    def refresh_after_reimport(self, build, receipt, request, prepared):
+        status = self.call("build-status", "--project", self.project)
+        require(status["build_id"] == build["build_id"], "Selected build changed during reimport")
+        if status["stale"] is False:
+            return build
+
+        # A Rust include can make an authored scene a real compiler input.
+        # Rebuild only when every invalidation is a scene write in this receipt.
+        invalidation = status["invalidation"]
+        written = {f"project/{doc['path']}": (doc["before_revision"], doc["after_revision"])
+                   for doc in receipt["documents"] if doc["write"] and doc["path"].endswith(".scene.json")}
+        changes = invalidation["changed_inputs"]
+        require(changes and not invalidation["truncated"] and invalidation["total_changed"] == len(changes)
+                and invalidation["previous_input_index_available"] and invalidation["previous_configuration_available"]
+                and not invalidation["environment_or_policy_changed"]
+                and all(not change["path_truncated"] and written.get(change["path"]) == (change["before"], change["after"])
+                        for change in changes), "Unexpected compiled input changed during reimport")
+
+        retry = {"operation": "apply", "request_id": receipt["request_id"], "request": request,
+                 "preparation_hash": prepared["preparation_hash"]}
+        before = snapshot_files(self.project)
+        self.request("asset-pipeline", {**retry, "preparation_hash": "0" * 64}, failure="request_id_conflict")
+        self.request("asset-pipeline", {**retry, "request_id": "uncommitted-" + receipt["request_id"]},
+                     failure="build_not_fresh")
+        require(before == snapshot_files(self.project), "Rejected stale requests changed project content")
+        rebuilt = self.call("build", "--project", self.project, "--profile", "dev")
+        require(rebuilt["build_id"] != build["build_id"] and rebuilt["source_hash"] == status["current_source_hash"],
+                "Rebuild did not publish the observed post-reimport inputs")
+        self.report.setdefault("embedded_scene_rebuilds", []).append({
+            "previous": build["build_id"], "current": rebuilt["build_id"], "changes": changes})
+        return rebuilt
+
     def clone(self):
         require(self.output != self.source and self.source not in self.output.parents and self.output not in self.source.parents,
                 "Evidence must not replace or be nested inside the original game")
@@ -445,7 +477,9 @@ class Harness:
                        "source_hash": current["source"]["hash"]}
             require(request["source_hash"] == new_asset, "Source changed between independent recipe plans")
             prepared = self.prepare(request)
-            self.report["reimport_receipts"][recipe_path] = self.apply_twice(request, prepared, f"publish-reviewed-reimport-{index + 1}")
+            receipt = self.apply_twice(request, prepared, f"publish-reviewed-reimport-{index + 1}")
+            self.report["reimport_receipts"][recipe_path] = receipt
+            build = self.refresh_after_reimport(build, receipt, request, prepared)
             after_graph = self.readonly("inspect", path=recipe_path)
             require(after_graph["recipe"]["asset_id"] == new_asset, "Recipe did not advance to reviewed source")
         after = scenes_from_graph(self.project, after_graph)
@@ -473,7 +507,7 @@ class Harness:
 
         status = self.call("build-status", "--project", self.project)
         require(status["status"] == "ready" and status["stale"] is False and status["build_id"] == build["build_id"],
-                "SDK changed during proof or authored content unexpectedly invalidated compiled code")
+                "Selected build must match the reviewed inputs before campaign verification")
         scenario = json.loads((self.project / "tests/campaign.scenario.json").read_text())
         native = self.request("scenario", scenario)
         require(native["passed"] is True, "Public native campaign assertions failed")

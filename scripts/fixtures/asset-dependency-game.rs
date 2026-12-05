@@ -49,6 +49,10 @@ pub fn application() -> Result<EngineBuilder, String> {
         option_env!("ENGINE_PROJECT_BUILD_ID")
             .ok_or("Build this fixture through its engine.toml project")?,
     )?;
+    builder.set_authoring_identity(
+        option_env!("ENGINE_PROJECT_AUTHORING_ID")
+            .ok_or("Build this fixture through its engine.toml project")?,
+    )?;
     Ok(builder)
 }
 

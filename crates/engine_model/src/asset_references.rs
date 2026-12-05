@@ -355,11 +355,10 @@ fn resolve(
     Ok(())
 }
 
-fn push_child_pointer(path: &mut String, key: &str) -> Result<usize, Diagnostic> {
-    let saved = path.len();
+fn push_segment(path: &mut String, key: &str) -> Result<(), Diagnostic> {
     // Check the raw key before allocating its escaped form. An untrusted map
     // key may itself be much larger than the complete allowed result pointer.
-    if saved + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    if path.len() + 1 + key.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
             path.as_str(),
@@ -367,16 +366,17 @@ fn push_child_pointer(path: &mut String, key: &str) -> Result<usize, Diagnostic>
         ));
     }
     let escaped = pointer_segment(key);
-    if saved + 1 + escaped.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+    if path.len() + 1 + escaped.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
             path.as_str(),
             "Escaped asset reference pointer exceeds 1024 bytes.",
         ));
     }
+    path.reserve(1 + escaped.len());
     path.push('/');
     path.push_str(&escaped);
-    Ok(saved)
+    Ok(())
 }
 
 fn shape(path: &str, expected: &str) -> Diagnostic {
@@ -440,22 +440,31 @@ fn walk(
         }
         return Ok(());
     };
+    let parent_len = path.len();
     match segment {
         AssetPathSegment::Field { name, optional } => {
-            let fields = value
-                .as_object()
-                .ok_or_else(|| shape(path.as_str(), "an object"))?;
-            let saved = push_child_pointer(path, name)?;
-            let result = match fields.get(name) {
-                None | Some(Value::Null) if *optional => Ok(()),
-                None => Err(Diagnostic::new(
+            let fields = value.as_object().ok_or_else(|| shape(path, "an object"))?;
+            let field = fields.get(name);
+            if *optional && field.is_none_or(Value::is_null) {
+                // Escaping a byte can at most double its size. A path that might
+                // reach the limit must retain the precise pointer error,
+                // including for absent optional fields under dynamic map keys.
+                if path.len() + 1 + 2 * name.len() > MAX_ASSET_REFERENCE_POINTER_BYTES {
+                    push_segment(path, name)?;
+                    path.truncate(parent_len);
+                }
+                return Ok(());
+            }
+            push_segment(path, name)?;
+            let child = field.ok_or_else(|| {
+                Diagnostic::new(
                     "asset_reference_missing",
                     path.as_str(),
                     "Required declared asset reference field is missing.",
-                )),
-                Some(value) => walk(component, kind, rest, value, path, budget, references),
-            };
-            path.truncate(saved);
+                )
+            })?;
+            let result = walk(component, kind, rest, child, path, budget, references);
+            path.truncate(parent_len);
             result?;
         }
         AssetPathSegment::ArrayItems { max_items } => {
@@ -470,7 +479,6 @@ fn walk(
                 ));
             }
             for (index, value) in values.iter().enumerate() {
-                let saved = path.len();
                 let mut digits = [0u8; 20];
                 let mut n = index;
                 let mut pos = digits.len();
@@ -483,9 +491,9 @@ fn walk(
                     }
                 }
                 let index_str = std::str::from_utf8(&digits[pos..]).expect("ASCII decimal digits");
-                push_child_pointer(path, index_str)?;
+                push_segment(path, index_str)?;
                 let result = walk(component, kind, rest, value, path, budget, references);
-                path.truncate(saved);
+                path.truncate(parent_len);
                 result?;
             }
         }
@@ -505,9 +513,9 @@ fn walk(
             let mut entries: Vec<_> = values.iter().collect();
             entries.sort_by_key(|(key, _)| *key);
             for (key, value) in entries {
-                let saved = push_child_pointer(path, key)?;
+                push_segment(path, key)?;
                 let result = walk(component, kind, rest, value, path, budget, references);
-                path.truncate(saved);
+                path.truncate(parent_len);
                 result?;
             }
         }

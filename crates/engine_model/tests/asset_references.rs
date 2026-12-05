@@ -461,3 +461,37 @@ fn validation_only_walk_matches_collected_errors_and_shared_entity_limits() {
         assert_eq!(expected.is_empty(), count == 2048);
     }
 }
+
+#[test]
+fn absent_optional_fields_still_obey_concrete_pointer_limits() {
+    let registry = registry(vec![declaration(
+        AssetKind::Texture,
+        vec![Path::object_values(1), Path::optional_field("~/")],
+    )]);
+    for leaf in [json!({}), json!({"~/":null})] {
+        for (parent_len, message) in [
+            (1019, None),
+            (
+                1020,
+                Some("Escaped asset reference pointer exceeds 1024 bytes."),
+            ),
+            (
+                1022,
+                Some("Concrete asset reference pointer exceeds 1024 bytes."),
+            ),
+        ] {
+            let key = "x".repeat(parent_len - 1);
+            let value = Value::Object(serde_json::Map::from_iter([(key.clone(), leaf.clone())]));
+            let result = registry.component_asset_references(COMPONENT, &value);
+            if let Some(message) = message {
+                let errors = result.unwrap_err();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].code, "asset_reference_limit");
+                assert_eq!(errors[0].path, format!("/{key}"));
+                assert_eq!(errors[0].message, message);
+            } else {
+                assert!(result.unwrap().is_empty());
+            }
+        }
+    }
+}

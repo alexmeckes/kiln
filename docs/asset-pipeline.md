@@ -46,6 +46,10 @@ the preparation hash still guard their respective inputs. After a confirmed stal
 rejection, query again and review the bindings; do not blindly refresh the guard.
 An exact committed retry returns its historical receipt before checking the new
 inventory, so keep the original request and observation for uncertain retries.
+When a committed edit changes a scene embedded in Rust, the selected build goes
+stale. Retrying the same apply can still read its committed receipt. Reusing that
+ID with different inputs returns `request_id_conflict`. Review the changed inputs
+and rebuild before inspecting, preparing, or applying a new edit.
 
 Initial adoption requires an already imported immutable asset, a stable recipe
 UUID and explicit bindings. Use the actual source hash and reference addresses

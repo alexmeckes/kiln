@@ -156,6 +156,16 @@ impl Project {
         journal::replay_context(self, request_id, context_digest)
     }
 
+    /// Look up a completed operation without acquiring write authority or recovering a decision.
+    pub(crate) fn committed_transaction_replay(
+        &self,
+        request_id: &str,
+        context_digest: &str,
+    ) -> Result<Option<Value>, CliError> {
+        let _guard = self.observation_guard()?;
+        journal::replay_context(self, request_id, context_digest)
+    }
+
     /// Acquire before any content/scene lock; never hold across application dispatch.
     pub fn authored_guard(&self) -> Result<ProjectGuard, CliError> {
         ProjectGuard::acquire(self, true)

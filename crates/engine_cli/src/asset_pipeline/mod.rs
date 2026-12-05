@@ -56,14 +56,28 @@ impl Project {
                 limits(),
             ));
         }
-        // All modes require the same current compiled validators. Preparation
-        // and inspection cannot trigger a build or recover an authored decision.
+        // Dispatch before taking a project guard. A receipt for a completed
+        // edit can outlive the build that admitted it (e.g. an embedded scene).
         if let Some(result) = crate::toolchain::dispatch_read_only(
             self.root(),
             "asset_pipeline",
             wire_value(&request)?,
         ) {
-            return result;
+            return match (result, &request) {
+                (
+                    Err(error),
+                    AssetRequest::Apply {
+                        request_id,
+                        request,
+                        preparation_hash,
+                    },
+                ) if error.code == "build_not_fresh" => {
+                    let context = apply_context(request, preparation_hash)?;
+                    self.committed_transaction_replay(request_id, &context)?
+                        .ok_or(error)
+                }
+                (result, _) => result,
+            };
         }
         let result = self.asset_pipeline_local(request)?;
         if serde_json::to_vec(&result)
@@ -127,10 +141,7 @@ impl Project {
                 request,
                 preparation_hash,
             } => {
-                let context = engine_core::canonical_hash(
-                    &json!({"request":request,"preparation_hash":preparation_hash}),
-                )
-                .map_err(crate::runtime_error)?;
+                let context = apply_context(&request, &preparation_hash)?;
                 let _guard = self.authored_guard()?;
                 if let Some(receipt) = self.transaction_replay(&request_id, &context)? {
                     return Ok(receipt);
@@ -168,4 +179,9 @@ impl Project {
             }
         }
     }
+}
+
+fn apply_context(request: &PreparationRequest, preparation_hash: &str) -> Result<String, CliError> {
+    engine_core::canonical_hash(&json!({"request":request,"preparation_hash":preparation_hash}))
+        .map_err(crate::runtime_error)
 }

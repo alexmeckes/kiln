@@ -168,3 +168,23 @@ browser rendering remains a separate check. The earlier
 [asset-pipeline acceptance record](asset-pipeline-acceptance.json) is historical:
 its Tactics proof required a separate game-configuration repair before this
 declaration contract existed. That evidence is not relabelled as a new run.
+
+## Optional selectors in material validation
+
+An absent or null optional field ends that selector. The resolver checks the concrete JSON pointer limit even when the field is absent. For short paths it can establish that the escaped pointer fits without allocating it. Present fields still produce the complete escaped pointer for diagnostics and collected references.
+
+Run `cargo run --locked -p engine_model --example material_asset_allocations` to check the empty-field allocation bound and measure the current Workshop materials. Across the 28 authored materials in the measured fixture, validation went from 309 allocations to 3 and reference collection from 313 to 7. These counts include collecting one result per material. The example also exercises explicit null, textured and invalid inputs.
+
+## Nested selectors in UI styles
+
+Validation and dependency collection reuse one buffer for the concrete JSON
+pointer while traversing a component. Each collected reference retains its own
+escaped field path. To measure both operations against Workshop’s three authored
+UI styles and its theme, run
+`cargo run --locked -p engine_features --example ui_asset_selector_allocations`.
+
+On a native build, checking the three authored styles used 13 allocations
+(342 requested bytes), down from 58 (888 bytes). Collecting their references
+used four allocations, down from 49. With a face texture on each style, the
+resolver returned all three paths and used 22 allocations, down from 79.
+The example also checks null and invalid faces.
