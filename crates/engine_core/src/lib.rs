@@ -2393,12 +2393,12 @@ impl EngineWorld {
                 direct_codecs_opt = Some(direct_codecs);
             }
         }
+        let live_components = (!live_names.is_empty()).then_some(&live_names);
         let projected = observe_world_stage(&mut profiler, "projection", || {
             if direct_codecs_opt.is_some() {
                 Ok(None)
             } else {
-                let live_components = (!live_names.is_empty()).then_some(live_names);
-                let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+                let (scene, live) = self.scene_projection::<true>(live_components)?;
                 Ok(Some((
                     scene.expect("Materialized validation projection"),
                     live,
@@ -2414,8 +2414,7 @@ impl EngineWorld {
             let (scene, live) = match projected {
                 Some(pair) => pair,
                 None => {
-                    let live_components = (!live_names.is_empty()).then_some(live_names);
-                    let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+                    let (scene, live) = self.scene_projection::<true>(live_components)?;
                     (scene.expect("Materialized validation projection"), live)
                 }
             };
