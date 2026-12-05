@@ -5,7 +5,6 @@ use engine_core::{EngineBuilder, EngineWorld, TickContext};
 use engine_model::{Diagnostic, Scene};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub const FOLLOW_CAMERA: &str = "engine.follow_camera@1";
 pub const FOLLOW_CAMERA_STATE: &str = "engine.follow_camera_state@1";
@@ -191,7 +190,8 @@ pub fn validate_follow_camera_state(state: &FollowCameraState) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<FollowCamera>(FOLLOW_CAMERA, json!({
+    let mut follow_camera = engine_model::parse_static_json(
+        r#"{
         "entity_references":["/target","/obstruction/exclude"],
         "description":"One enabled authored camera across 2D/follow cameras. World-space offset, fixed-tick smoothing and action-driven orbit. Yaw zero at +Z, positive toward +X; positive pitch upward. Optional obstruction requires PhysicsCameraPlugin. Missing target after initialization holds its last view.",
         "fields": {
@@ -206,7 +206,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "orbit_speed":{"type":"number","minimum":0.001,"maximum":1,"default":0.04,"units":"radians per fixed tick"},
             "yaw_action":{"type":"string_or_null","default":null},
             "pitch_action":{"type":"string_or_null","default":null},
-            "fov_y":{"type":"number","minimum":0.1,"maximum":3,"default":std::f32::consts::FRAC_PI_4},
+            "fov_y":{"type":"number","minimum":0.1,"maximum":3,"default":0},
             "projection":{"enum":["perspective","orthographic"],"default":"perspective"},
             "ortho_height":{"type":"number","minimum":0.1,"maximum":4000,"default":22,"units":"vertical world extent"},
             "near":{"type":"number","minimum":0.001,"maximum":100,"default":0.05},
@@ -214,25 +214,51 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "enabled":{"type":"boolean","default":true},
             "obstruction":{"type":"object_or_null","default":null,"fields":{"radius":"sphere radius 0.001..10","margin":"clearance0..10","min_distance":"0.001..distance","exclude":"up to64 collider UUIDs"}}
         }
-    }), validate_follow_camera)?;
-    builder.register_component::<FollowCameraState>(FOLLOW_CAMERA_STATE, json!({
-        "scope":"runtime","requires":[FOLLOW_CAMERA],
+    }"#,
+    );
+    follow_camera["fields"]["fov_y"]["default"] = std::f32::consts::FRAC_PI_4.into();
+    builder.register_component::<FollowCamera>(
+        FOLLOW_CAMERA,
+        follow_camera,
+        validate_follow_camera,
+    )?;
+    let mut follow_camera_state = engine_model::parse_static_json(
+        r#"{
+        "scope":"runtime","requires":["engine.follow_camera@1"],
         "description":"Saved smoothed look-at point and orbit angles. Missing state is initialized from the live target on startup, next update or view query; queries do not mutate the world. Disabled cameras retain their state.",
         "fields": {
             "target_position":{"type":"number_array","length":3,"minimum":-100000000,"maximum":100000000},
-            "yaw":{"type":"number","minimum":-std::f32::consts::PI,"maximum":std::f32::consts::PI},
+            "yaw":{"type":"number","minimum":0,"maximum":0},
             "pitch":{"type":"number","minimum":-1.5,"maximum":1.5}
         }
-    }), validate_follow_camera_state)?;
-    builder.register_component::<CameraObstructionState>(CAMERA_OBSTRUCTION_STATE, json!({
-        "scope":"runtime","requires":[FOLLOW_CAMERA],
-        "description":"Physics-resolved distance after a sphere sweep. minimum_limited reports a blocked target/minimum placement; this is not camera depenetration.",
-        "fields":{"distance":{"type":"number","minimum":0.001,"maximum":500},"hit":{"type":"string_or_null"},"minimum_limited":{"type":"boolean"}}
-    }), |state| {
-        if !state.distance.is_finite() || !(0.001..=500.).contains(&state.distance) || state.hit.as_ref().is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) {
-            Err("Invalid resolved camera obstruction state".into())
-        } else { Ok(()) }
-    })?;
+    }"#,
+    );
+    follow_camera_state["fields"]["yaw"]["minimum"] = (-std::f32::consts::PI).into();
+    follow_camera_state["fields"]["yaw"]["maximum"] = std::f32::consts::PI.into();
+    builder.register_component::<FollowCameraState>(
+        FOLLOW_CAMERA_STATE,
+        follow_camera_state,
+        validate_follow_camera_state,
+    )?;
+    builder.register_component::<CameraObstructionState>(
+        CAMERA_OBSTRUCTION_STATE,
+        engine_model::parse_static_json(
+            r#"{"scope":"runtime","requires":["engine.follow_camera@1"],"description":"Physics-resolved distance after a sphere sweep. minimum_limited reports a blocked target/minimum placement; this is not camera depenetration.","fields":{"distance":{"type":"number","minimum":0.001,"maximum":500},"hit":{"type":"string_or_null"},"minimum_limited":{"type":"boolean"}}}"#,
+        ),
+        |state| {
+            if !state.distance.is_finite()
+                || !(0.001..=500.).contains(&state.distance)
+                || state
+                    .hit
+                    .as_ref()
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+            {
+                Err("Invalid resolved camera obstruction state".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.follow_camera.scene@1", validate_scene)?;

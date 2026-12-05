@@ -4,7 +4,6 @@ use crate::{CHARACTER_CONTROLLER2D, COLLIDER2D, RIGID_BODY2D, RigidBody2d};
 use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub const PHYSICS_JOINT2D: &str = "engine.physics_joint2d@1";
 pub const JOINT_STATE2D: &str = "engine.physics_joint_state2d@1";
@@ -342,46 +341,52 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 }
 
 fn frame_schema() -> serde_json::Value {
-    json!({"type":"object", "default":{"translation":[0,0],"rotation":0},
-        "fields": {"translation":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000},
-        "rotation":{"type":"number","minimum":-std::f32::consts::PI,"maximum":std::f32::consts::PI,"description":"Body-local radians about Z; independent of collider scale."}}})
+    let mut frame = engine_model::parse_static_json(
+        r#"{"type":"object","default":{"translation":[0,0],"rotation":0},"fields":{"translation":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000},"rotation":{"type":"number","minimum":0,"maximum":0,"description":"Body-local radians about Z; independent of collider scale."}}}"#,
+    );
+    frame["fields"]["rotation"]["minimum"] = (-std::f32::consts::PI).into();
+    frame["fields"]["rotation"]["maximum"] = std::f32::consts::PI.into();
+    frame
 }
 fn motor_schema() -> serde_json::Value {
-    json!({"type":"object_or_null", "default":null,
-        "description":"Force-based PD; zero stiffness selects velocity control. At least one gain positive; position target inside limits when stiffness positive.",
-        "fields": {
-            "target_position":{"type":"number","description":"Hinge radians within +/-pi, slider metres within +/-1000."},
-            "target_velocity":{"type":"number","minimum":-1000,"maximum":1000},
-            "stiffness":{"type":"number","minimum":0,"maximum":100000},
-            "damping":{"type":"number","minimum":0,"maximum":100000},
-            "max_force":{"type":"number","minimum":0,"maximum":1000000}}})
+    engine_model::parse_static_json(
+        r#"{"type":"object_or_null","default":null,"description":"Force-based PD; zero stiffness selects velocity control. At least one gain positive; position target inside limits when stiffness positive.","fields":{"target_position":{"type":"number","description":"Hinge radians within +/-pi, slider metres within +/-1000."},"target_velocity":{"type":"number","minimum":-1000,"maximum":1000},"stiffness":{"type":"number","minimum":0,"maximum":100000},"damping":{"type":"number","minimum":0,"maximum":100000},"max_force":{"type":"number","minimum":0,"maximum":1000000}}}"#,
+    )
 }
 fn joint_schema() -> serde_json::Value {
-    json!({
+    const _: () = assert!(MAX_PHYSICS_JOINTS2D == 1024);
+    let mut joint = engine_model::parse_static_json(
+        r#"{
         "description":"2D impulse joint on a separate entity. At least one dynamic endpoint; no characters. Frames in body-local metres, unaffected by scale. Hinge turns about Z; slider moves on frame A +X; spring controls anchor distance and leaves rotation free.",
-        "entity_references":["/body_a","/body_b"], "limits":{"max_joints":MAX_PHYSICS_JOINTS2D},
+        "entity_references":["/body_a","/body_b"], "limits":{"max_joints":1024},
         "lifecycle":"Schedule edits/removals before physics2d.step. New joints on existing bodies may be added later with no JointState2d; pending admission is checkpointed.",
         "fields":{
             "kind":{"type":"string","enum":["fixed","revolute","prismatic","rope","spring"]},
             "body_a":{"type":"string","format":"uuid"},"body_b":{"type":"string","format":"uuid"},
-            "local_frame_a":frame_schema(),"local_frame_b":frame_schema(),
+            "local_frame_a":null,"local_frame_b":null,
             "enabled":{"type":"boolean","default":true},"contacts_enabled":{"type":"boolean","default":false},
             "limits":{"type":"number_array_or_null","length":2,"default":null,"description":"Hinge ordered radians within +/-pi; slider ordered metres within +/-1000. Fixed and spring joints reject limits."},
             "rope":{"type":"object_or_null","default":null,"fields":{"max_length":{"type":"number","minimum":0.001,"maximum":1000}},"description":"Required only for rope joints; slack until maximum anchor separation."},
             "break_threshold":{"type":"object_or_null","default":null,"fields":{"linear_impulse":{"type":"number","minimum":0.000001,"maximum":1000000},"angular_impulse":{"type":"number","minimum":0.000001,"maximum":1000000}},"description":"Latch broken after a completed solver tick reaches either threshold; repair_joint explicitly rearms."},
-            "motor":motor_schema(),
+            "motor":null,
             "spring":{"type":"object_or_null","default":null,"description":"Required only for spring joints; soft distance spring, not a hard rope limit.","fields":{
                 "rest_length":{"type":"number","minimum":0.001,"maximum":1000},
                 "stiffness":{"type":"number","minimum":0.001,"maximum":100000},
                 "damping":{"type":"number","minimum":0,"maximum":100000},
                 "max_force":{"type":"number","minimum":0,"maximum":1000000}}}
         }
-    })
+    }"#,
+    );
+    let frame = frame_schema();
+    joint["fields"]["local_frame_a"] = frame.clone();
+    joint["fields"]["local_frame_b"] = frame;
+    joint["fields"]["motor"] = motor_schema();
+    joint
 }
 fn status_schema() -> serde_json::Value {
-    json!({"scope":"runtime","requires":[PHYSICS_JOINT2D],
-        "description":"Completed solver observation; impulse norms use per-axis peak row loads across substeps, including bias. Breaks latch until repair_joint. Hinge principal relative radians (not turns); slider signed metres; spring distance metres. Velocity is derivative of position. Fixed position/velocity are null. Anchor error is distance (hinge/fixed), transverse separation (slider), absolute rest-length error (spring); does not measure angular error or force.",
-        "fields":{"position":{"type":"number_or_null"},"velocity":{"type":"number_or_null"},"anchor_error":{"type":"number","minimum":0},"enabled":{"type":"boolean"},"broken":{"type":"boolean"},"linear_impulse":{"type":"number","minimum":0},"angular_impulse":{"type":"number","minimum":0}}})
+    engine_model::parse_static_json(
+        r#"{"scope":"runtime","requires":["engine.physics_joint2d@1"],"description":"Completed solver observation; impulse norms use per-axis peak row loads across substeps, including bias. Breaks latch until repair_joint. Hinge principal relative radians (not turns); slider signed metres; spring distance metres. Velocity is derivative of position. Fixed position/velocity are null. Anchor error is distance (hinge/fixed), transverse separation (slider), absolute rest-length error (spring); does not measure angular error or force.","fields":{"position":{"type":"number_or_null"},"velocity":{"type":"number_or_null"},"anchor_error":{"type":"number","minimum":0},"enabled":{"type":"boolean"},"broken":{"type":"boolean"},"linear_impulse":{"type":"number","minimum":0},"angular_impulse":{"type":"number","minimum":0}}}"#,
+    )
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<PhysicsJoint2d>(

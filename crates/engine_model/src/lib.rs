@@ -116,6 +116,16 @@ pub fn parse_unique_json(source: &str, maximum_bytes: usize) -> Result<Value, St
         .map_err(|error| error.to_string())
 }
 
+/// Parse a compile-time static JSON descriptor into a `serde_json::Value`.
+///
+/// Kept `#[inline(never)]` so schema/capability sites emit a single call plus
+/// compact static string data instead of hundreds of `serde_json::json!` map
+/// and array construction instructions.
+#[inline(never)]
+pub fn parse_static_json(raw: &str) -> Value {
+    serde_json::from_str(raw).expect("valid static schema json")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {

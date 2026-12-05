@@ -3,7 +3,6 @@
 use engine_core::{Component, EngineBuilder};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[path = "particles_trails.rs"]
 pub(crate) mod attached_trails;
@@ -307,22 +306,32 @@ pub struct ParticleRenderInstance {
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<ParticleEmitter>(PARTICLE_EMITTER, json!({
+    const _: () = assert!(MAX_PARTICLE_EMITTERS == 64);
+    const _: () = assert!(MAX_PARTICLES_PER_EMITTER == 2048);
+    const _: () = assert!(MAX_WORLD_PARTICLES == 8192);
+    const _: () = assert!(MAX_PARTICLE_BURSTS == 32);
+    const _: () = assert!(MAX_PARTICLE_TIMED_BURSTS == 32);
+    const _: () = assert!(MAX_PARTICLE_BURST_PERIOD == 3600);
+    const _: () = assert!(MAX_PARTICLE_LIFETIME == 3600);
+    builder.register_component::<ParticleEmitter>(
+        PARTICLE_EMITTER,
+        engine_model::parse_static_json(
+            r#"{
         "description":"Pooled fixed-tick effects; read-only render projection. Spawn distributions are emitter-local. World acceleration uses world axes. Size is world metres.",
         "requires":["engine.transform3d@1"],
         "entity_references":["/sub_emitters/*/target"],
-        "limits":{"emitters":MAX_PARTICLE_EMITTERS,"capacity_per_emitter":MAX_PARTICLES_PER_EMITTER,"sum_capacities":MAX_WORLD_PARTICLES,"pending_bursts":MAX_PARTICLE_BURSTS},
+        "limits":{"emitters":64,"capacity_per_emitter":2048,"sum_capacities":8192,"pending_bursts":32},
         "fields": {
-            "capacity":{"type":"integer","minimum":1,"maximum":MAX_PARTICLES_PER_EMITTER,"default":256},
-            "seed":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":1},
+            "capacity":{"type":"integer","minimum":1,"maximum":2048,"default":256},
+            "seed":{"type":"integer","minimum":0,"maximum":4294967295,"default":1},
             "autoplay":{"type":"boolean","default":false},
             "space":{"enum":["local","world"],"default":"world"},
             "dimension":{"enum":["xy","billboard"],"default":"billboard"},
             "rate_per_second":{"type":"integer","minimum":0,"maximum":12000,"default":0},
-            "burst":{"type":"integer","minimum":0,"maximum":MAX_WORLD_PARTICLES,"default":0},
-            "timed_bursts":{"type":"array","max_length":MAX_PARTICLE_TIMED_BURSTS,"default":[],"items":{"tick":"strictly increasing 0..3599 emitting updates","count":"1..8192"},"sum_counts_maximum":MAX_WORLD_PARTICLES},
-            "burst_period_ticks":{"type":"integer_or_null","minimum":1,"maximum":MAX_PARTICLE_BURST_PERIOD,"default":null,"description":"Repeat timed bursts; must exceed the last scheduled tick. Null plays once per restart."},
-            "lifetime_ticks":{"type":"integer_array","length":2,"minimum":1,"maximum":MAX_PARTICLE_LIFETIME},
+            "burst":{"type":"integer","minimum":0,"maximum":8192,"default":0},
+            "timed_bursts":{"type":"array","max_length":32,"default":[],"items":{"tick":"strictly increasing 0..3599 emitting updates","count":"1..8192"},"sum_counts_maximum":8192},
+            "burst_period_ticks":{"type":"integer_or_null","minimum":1,"maximum":3600,"default":null,"description":"Repeat timed bursts; must exceed the last scheduled tick. Null plays once per restart."},
+            "lifetime_ticks":{"type":"integer_array","length":2,"minimum":1,"maximum":3600},
             "shape":{"tag":"kind","default":{"kind":"box"},"variants":{"box":"uses position_min/max","disk":{"inner_radius":"0..1000","outer_radius":"inner_radius..1000","plane":"local XY","distribution":"uniform area"},"sphere":{"inner_radius":"0..1000","outer_radius":"inner_radius..1000","distribution":"uniform volume"}},"description":"Disk and sphere require default position_min/max; equal radii produce a ring or spherical surface."},
             "position_min":{"type":"number_array","length":3},"position_max":{"type":"number_array","length":3},
             "velocity_shape":{"tag":"kind","default":{"kind":"box"},"variants":{"box":"uses velocity_min/max","cone":{"axis":"components -1..1, length at least 0.001, normalized at sampling","half_angle_radians":"0..pi","speed":"ordered 0..100 range"}},"description":"Cone requires default velocity_min/max and samples uniform solid angle independently of the position shape."},
@@ -341,7 +350,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "blend":{"enum":["alpha","additive"],"default":"alpha"},
             "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":0}
         }
-    }),validate_particle_emitter)?;
+    }"#,
+        ),
+        validate_particle_emitter,
+    )?;
     builder.register_component_asset_references(
         PARTICLE_EMITTER,
         vec![
@@ -365,11 +377,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             ),
         ],
     )?;
-    builder.register_component::<ParticleState>(PARTICLE_STATE,json!({
-        "scope":"runtime","requires":[PARTICLE_EMITTER],
-        "description":"Complete particle-age and emission-only schedule clocks, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.",
-        "counters":"next_serial = emitted + dropped; emitted = expired + live; emission_ticks determines continuous rate_remainder and a source-derived automatic birth lower bound on next_serial; restart begins a new generation"
-    }),validate_particle_state)?;
+    builder.register_component::<ParticleState>(
+        PARTICLE_STATE,
+        engine_model::parse_static_json(
+            r#"{"scope":"runtime","requires":["engine.particle_emitter@1"],"description":"Complete particle-age and emission-only schedule clocks, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.","counters":"next_serial = emitted + dropped; emitted = expired + live; emission_ticks determines continuous rate_remainder and a source-derived automatic birth lower bound on next_serial; restart begins a new generation"}"#,
+        ),
+        validate_particle_state,
+    )?;
     builder.enable_runtime_component_validation::<ParticleState>(
         PARTICLE_STATE,
         validation::particle_state_wire_eligible,

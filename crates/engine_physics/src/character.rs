@@ -773,22 +773,34 @@ pub(super) fn step(
 }
 
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<CharacterController>(CHARACTER_CONTROLLER, json!({
-        "requires":["engine.transform3d@1",RIGID_BODY,COLLIDER,CHARACTER_MOTOR],
+    const _: () = assert!(MAX_CHARACTERS == 128);
+    let mut controller = engine_model::parse_static_json(
+        r#"{
+        "requires":["engine.transform3d@1","engine.rigid_body@1","engine.collider@1","engine.character_motor@1"],
         "description":"Kinematic capsule with explicit optional gravity frame (world Y by default), swept collision, walkable slopes, fixed-obstacle autostep, gravity and ground snap. All distances use world meters.",
         "fields":{
             "max_speed":{"type":"number","minimum":0,"maximum":100,"default":12},
             "jump_speed":{"type":"number","minimum":0,"maximum":100,"default":7},
             "gravity":{"type":"number","minimum":0.01,"maximum":100,"default":20},
             "max_fall_speed":{"type":"number","minimum":0.01,"maximum":100,"default":50},
-            "max_slope_angle":{"type":"number","minimum":0,"maximum":1.5,"default":std::f32::consts::FRAC_PI_4},
+            "max_slope_angle":{"type":"number","minimum":0,"maximum":1.5,"default":0},
             "step_height":{"type":"number","minimum":0,"maximum":2,"default":0.3},
             "ground_snap":{"type":"number","minimum":0,"maximum":2,"default":0.15},
             "skin_width":{"type":"number","minimum":0.001,"maximum":0.2,"default":0.02}
-        }, "scene_limit":MAX_CHARACTERS
-    }), validate_controller)?;
-    builder.register_component::<CharacterMotor>(CHARACTER_MOTOR, json!({
-        "requires":[CHARACTER_CONTROLLER],
+        }, "scene_limit":128
+    }"#,
+    );
+    controller["fields"]["max_slope_angle"]["default"] = std::f32::consts::FRAC_PI_4.into();
+    builder.register_component::<CharacterController>(
+        CHARACTER_CONTROLLER,
+        controller,
+        validate_controller,
+    )?;
+    builder.register_component::<CharacterMotor>(
+        CHARACTER_MOTOR,
+        engine_model::parse_static_json(
+            r#"{
+        "requires":["engine.character_controller@1"],
         "entity_references":["/support","/blocked_platform","/pushed_by"],
         "description":"Games write desired_velocity [frame X,Z; world X,Z without CharacterFrame] and jump before physics.step. Jump is consumed once; button-edge policy belongs to the game. With CharacterMotion present desired_velocity must be zero. Remaining fields are checkpointed physics output. Grounded means walkable support, not a steep wall.",
         "fields":{
@@ -805,7 +817,10 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "carry_blocked":"boolean",
             "applied_velocity":{"type":"number_array","length":3,"minimum":-1000,"maximum":1000,"default":[0,0,0]}
         }
-    }), validate_motor)?;
+    }"#,
+        ),
+        validate_motor,
+    )?;
     builder.model_registry_mut().register_scene_validator(
         "engine.physics.characters@1",
         |scene| {

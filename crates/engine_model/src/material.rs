@@ -1,7 +1,6 @@
 //! Bounded 3D material and local-light authoring contracts, independent of GPU APIs.
 use crate::{ComponentRegistry, Diagnostic};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -610,11 +609,12 @@ fn number_in(value: &serde_json::Value, low: f64, high: f64) -> bool {
 }
 
 pub(crate) fn register(registry: &mut ComponentRegistry) {
-    registry.register_raw("engine.material@1", json!({
+    let mut material = crate::parse_static_json(
+        r#"{
         "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
             "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
-            "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply","row_index"],"default":"none","description":"multiply tints the ramp colour by the base color; row_index (palette atlas only) takes the row from the base-color texture's red byte per texel, replacing row and parts."},"parts":{"type":"object","optional":true,"max_properties":16,"description":"GLB material name (1..64 bytes) to atlas row 0..255 for a mesh with an authored material; replaces row on a matching primitive. Omitted when empty.","additional_properties":{"type":"integer","minimum":0,"maximum":255}},"glint":{"type":"object_or_null","optional":true,"description":"Blinn highlight light_scale*lum(sun)*max(N.H,0)^shininess*shadow; at or above threshold the linear RGB color replaces the ramp colour.","fields":{"threshold":{"type":"number","exclusive_minimum":0,"maximum":64},"color":{"type":"number_array","length":3,"minimum":0,"maximum":1},"shininess":{"type":"number","minimum":1,"maximum":1024}}},"dither":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Fraction of each band's width below its upper boundary dithered on the internal 4x4 Bayer grid; 0 disables."}}},
+            "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":0},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply","row_index"],"default":"none","description":"multiply tints the ramp colour by the base color; row_index (palette atlas only) takes the row from the base-color texture's red byte per texel, replacing row and parts."},"parts":{"type":"object","optional":true,"max_properties":16,"description":"GLB material name (1..64 bytes) to atlas row 0..255 for a mesh with an authored material; replaces row on a matching primitive. Omitted when empty.","additional_properties":{"type":"integer","minimum":0,"maximum":255}},"glint":{"type":"object_or_null","optional":true,"description":"Blinn highlight light_scale*lum(sun)*max(N.H,0)^shininess*shadow; at or above threshold the linear RGB color replaces the ramp colour.","fields":{"threshold":{"type":"number","exclusive_minimum":0,"maximum":64},"color":{"type":"number_array","length":3,"minimum":0,"maximum":1},"shininess":{"type":"number","minimum":1,"maximum":1024}}},"dither":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Fraction of each band's width below its upper boundary dithered on the internal 4x4 Bayer grid; 0 disables."}}},
             "outline":{"type":"object_or_null","optional":true,"description":"Optional silhouette style; null/omitted disables. Opaque/mask sources only; blend retains dormant style. RGB is linear; width is each view's internal pixels; strength (when present) replaces color. Renderer admits at most 512 active eligible outlined entity/style owners, including offscreen sources; inactive/blend/nonmesh/outline_ids:none sources do not count.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"width":{"type":"integer","minimum":1,"maximum":4,"default":1},"strength":{"type":"number_or_null","optional":true,"minimum":0,"maximum":1,"description":"Replaces the flat color: edge pixels are the scene linear color times strength (DstColor x Src blend; 0 black, 1 unchanged). Absent keeps the flat color."},"crease":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Additive linear level of interior crease lines on convex edges between pixels of one owner. Applies only in pixel mode with render_pipeline.pixel.outlines.enabled; 0 draws none."}}},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
@@ -633,8 +633,14 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "occlusion_strength":{"type":"number","minimum":0,"maximum":1,"default":1},
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
-    }), validate_material).expect("unique material registration");
-    registry.register::<LightDefinition>("engine.light@1", json!({
+    }"#,
+    );
+    material["fields"]["toon"]["fields"]["light_scale"]["default"] = toon_light_scale().into();
+    registry
+        .register_raw("engine.material@1", material, validate_material)
+        .expect("unique material registration");
+    let mut light = crate::parse_static_json(
+        r#"{
         "requires":["engine.transform3d@1"],
         "description":"Point/spot/rect light with optional shadow maps. Rectangles emit along -Z using four fixed quadrature samples. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
         "fields":{
@@ -642,13 +648,20 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "intensity":{"type":"number","minimum":0,"maximum":100000},
             "range":{"type":"number","minimum":0.01,"maximum":10000},
-            "inner_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":0},
-            "outer_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":std::f32::consts::FRAC_PI_4},
+            "inner_cone":{"type":"number","minimum":0,"maximum":0,"default":0},
+            "outer_cone":{"type":"number","minimum":0,"maximum":0,"default":0},
             "area_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100,"default":[1,1]},
             "enabled":{"type":"boolean","default":true},
             "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one, rect four. Shadowed spot outer_cone must be 0.01..1.55."}
         }
-    }), LightDefinition::validate).expect("unique light registration");
+    }"#,
+    );
+    light["fields"]["inner_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
+    light["fields"]["outer_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
+    light["fields"]["outer_cone"]["default"] = std::f32::consts::FRAC_PI_4.into();
+    registry
+        .register::<LightDefinition>("engine.light@1", light, LightDefinition::validate)
+        .expect("unique light registration");
     registry
         .register_scene_validator("engine.light.capacity@1", |scene| {
             let active =

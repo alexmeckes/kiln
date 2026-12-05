@@ -422,9 +422,24 @@ pub(crate) fn register(registry: &mut crate::ComponentRegistry) {
     use crate::{
         AssetKind, AssetPathSegment as Path, AssetReferenceDeclaration as Reference, Diagnostic,
     };
-    use serde_json::json;
-    registry.register::<InstanceSet>(INSTANCE_SET,json!({"requires":["engine.transform3d@1"],"fields":{"mesh":{"type":"asset","kind":"mesh"},"mesh_node":{"type":"integer","minimum":0},"table":{"type":"asset","kind":"instance_table"},"visible":{"type":"array","length":2,"items":"u32","sum_maximum":65536},"shadows":{"enum":["cast","receive_only","none"],"default":"receive_only"},"outline_ids":{"enum":["instance","entity","none"],"default":"instance"}},"limits":{"sets":32,"instances":65536},"state_class":"A; table S; GPU buffers D"}),InstanceSet::validate).expect("unique instance set");
-    registry.register::<InstanceBurst>(INSTANCE_BURST,json!({"requires":["engine.transform3d@1"],"fields":{"mesh":{"type":"asset","kind":"mesh"},"mesh_node":{"type":"integer","minimum":0},"max_live":{"type":"integer","minimum":1,"maximum":1024},"surface":{"kind":["plane","dome"],"center":"finite float3 within +/-10000","radius":[0.01,100],"height":[0,100],"exponent":[0.25,8]},"bursts":{"type":"array","max_items":32,"items":{"start_tick":{"type":"integer","minimum":0,"maximum":9007199254740991u64},"seed":"u32","count":[1,256],"origin":"finite float3 within +/-10000","target":{"center":"finite float3 within +/-10000","radius":[0,100]},"flight_ticks":[1,600],"settle_ticks":[0,600],"end_ticks":{"range":[0,120],"default":20},"apex":[0,100],"bounces":[0,4],"restitution":[0,1],"spin":[0,64],"palette_row":[0,255],"end":["sink","fade","hold"],"total_ticks_maximum":600}}},"limits":{"scene_live_instances":1024},"state_class":"A; evaluated transforms D"}),InstanceBurst::validate).expect("unique instance burst");
+    registry
+        .register::<InstanceSet>(
+            INSTANCE_SET,
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"fields":{"mesh":{"type":"asset","kind":"mesh"},"mesh_node":{"type":"integer","minimum":0},"table":{"type":"asset","kind":"instance_table"},"visible":{"type":"array","length":2,"items":"u32","sum_maximum":65536},"shadows":{"enum":["cast","receive_only","none"],"default":"receive_only"},"outline_ids":{"enum":["instance","entity","none"],"default":"instance"}},"limits":{"sets":32,"instances":65536},"state_class":"A; table S; GPU buffers D"}"#,
+            ),
+            InstanceSet::validate,
+        )
+        .expect("unique instance set");
+    registry
+        .register::<InstanceBurst>(
+            INSTANCE_BURST,
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"fields":{"mesh":{"type":"asset","kind":"mesh"},"mesh_node":{"type":"integer","minimum":0},"max_live":{"type":"integer","minimum":1,"maximum":1024},"surface":{"kind":["plane","dome"],"center":"finite float3 within +/-10000","radius":[0.01,100],"height":[0,100],"exponent":[0.25,8]},"bursts":{"type":"array","max_items":32,"items":{"start_tick":{"type":"integer","minimum":0,"maximum":9007199254740991},"seed":"u32","count":[1,256],"origin":"finite float3 within +/-10000","target":{"center":"finite float3 within +/-10000","radius":[0,100]},"flight_ticks":[1,600],"settle_ticks":[0,600],"end_ticks":{"range":[0,120],"default":20},"apex":[0,100],"bounces":[0,4],"restitution":[0,1],"spin":[0,64],"palette_row":[0,255],"end":["sink","fade","hold"],"total_ticks_maximum":600}}},"limits":{"scene_live_instances":1024},"state_class":"A; evaluated transforms D"}"#,
+            ),
+            InstanceBurst::validate,
+        )
+        .expect("unique instance burst");
     registry
         .register_component_asset_references(
             INSTANCE_SET,

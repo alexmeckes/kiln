@@ -1,6 +1,5 @@
 use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub const RIGID_BODY2D: &str = "engine.rigid_body2d@1";
 pub const COLLIDER2D: &str = "engine.collider2d@1";
@@ -151,8 +150,13 @@ pub(crate) fn validate_settings(settings: &Physics2dSettings) -> Result<(), Stri
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<RigidBody2d>(RIGID_BODY2D, json!({
-        "requires":["engine.transform3d@1",COLLIDER2D],
+    const _: () = assert!(MAX_POLYGON_VERTICES2D == 32);
+    const _: () = assert!(MAX_COLLIDER_PARTS2D == 16);
+    builder.register_component::<RigidBody2d>(
+        RIGID_BODY2D,
+        engine_model::parse_static_json(
+            r#"{
+        "requires":["engine.transform3d@1","engine.collider2d@1"],
         "description":"Dedicated XY physics. Write velocities/pose before physics2d.step; read solved velocities afterward. Z is presentation depth. No nested physical authority or transform animation.",
         "fields":{
             "kind":{"type":"string","enum":["dynamic","fixed","kinematic"],"default":"dynamic"},
@@ -162,20 +166,30 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "gravity_scale":{"type":"number","minimum":-10,"maximum":10,"default":1},
             "lock_rotation":{"type":"boolean","default":false}
         }
-    }), validate_body)?;
-    builder.register_component::<Collider2d>(COLLIDER2D, json!({
-        "requires":["engine.transform3d@1",RIGID_BODY2D],
+    }"#,
+        ),
+        validate_body,
+    )?;
+    let mut collider = engine_model::parse_static_json(
+        r#"{
+        "requires":["engine.transform3d@1","engine.rigid_body2d@1"],
         "description":"One primitive, strictly convex CCW polygon, or authored-order compound. Primitive transform XY scale is full size; polygon points and compound parts are local units multiplied by scale. Compound requires equal XY scale. No automatic hull, winding repair or concave decomposition. All parts share material/sensor/masks.",
         "fields":{
             "shape":{"type":"string","enum":["box","circle","capsule","polygon","compound"],"default":"box"},
-            "vertices":{"type":"array","max_items":MAX_POLYGON_VERTICES2D,"items":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000},"description":"Polygon only: 3..32 counter-clockwise strictly convex points, edges at least 0.001 local and world units; empty otherwise."},
-            "parts":{"type":"array","max_items":MAX_COLLIDER_PARTS2D,"items":{"type":"object","fields":{"shape":crate::geometry::convex_shape_schema(),"translation":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]},"rotation":{"type":"number","minimum":-std::f32::consts::TAU,"maximum":std::f32::consts::TAU,"default":0}}},"description":"Compound only: 1..16 convex children in stable authored order. No nested compounds. Local and world extents bounded within +/-1000."},
+            "vertices":{"type":"array","max_items":32,"items":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000},"description":"Polygon only: 3..32 counter-clockwise strictly convex points, edges at least 0.001 local and world units; empty otherwise."},
+            "parts":{"type":"array","max_items":16,"items":{"type":"object","fields":{"shape":null,"translation":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]},"rotation":{"type":"number","minimum":0,"maximum":0,"default":0}}},"description":"Compound only: 1..16 convex children in stable authored order. No nested compounds. Local and world extents bounded within +/-1000."},
             "sensor":{"type":"boolean","default":false},
             "friction":{"type":"number","minimum":0,"maximum":10,"default":0.6},
             "restitution":{"type":"number","minimum":0,"maximum":1,"default":0},
-            "memberships":{"type":"integer","minimum":0,"maximum":4294967295u32,"default":4294967295u32},
-            "filter":{"type":"integer","minimum":0,"maximum":4294967295u32,"default":4294967295u32}
+            "memberships":{"type":"integer","minimum":0,"maximum":4294967295,"default":4294967295},
+            "filter":{"type":"integer","minimum":0,"maximum":4294967295,"default":4294967295}
         }
-    }), validate_collider)?;
+    }"#,
+    );
+    let part_fields = &mut collider["fields"]["parts"]["items"]["fields"];
+    part_fields["shape"] = crate::geometry::convex_shape_schema();
+    part_fields["rotation"]["minimum"] = (-std::f32::consts::TAU).into();
+    part_fields["rotation"]["maximum"] = std::f32::consts::TAU.into();
+    builder.register_component::<Collider2d>(COLLIDER2D, collider, validate_collider)?;
     Ok(())
 }
