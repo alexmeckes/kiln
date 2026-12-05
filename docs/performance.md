@@ -2821,54 +2821,64 @@ These native dev measurements cover authoring validation. All 20 cases kept
 identical diagnostics, including their order. Both unanimated controls kept
 their original allocation counts and bytes.
 
-## Round 3 & Round 4 runtime, live-borrowing validation, Wasm size and agent-loop passes — 2026-12-05
+## Round 3, Round 4 & Wave 5 runtime, live-borrowing validation, Wasm size and agent-loop passes — 2026-12-05
 
-Following the merge of PRs `#121`–`#147`, two additional optimization rounds (`09c0b7f3`..`297ff521`)
-eliminated remaining validation, physics, particle, render, Wasm bundle size, and agent-loop bottlenecks:
+Following the merge of PRs `#121`–`#147`, three additional optimization waves (`09c0b7f3`..`63a36fce`)
+eliminated remaining validation, physics, particle, UI, render, Wasm bundle size, and agent-loop bottlenecks:
 
-- **Live-borrowing scene validation & core staging (`a97c00c7`, `d463e43d`, `2cfd8fb2`, `07e154c6`)**:
+- **Live-borrowing scene validation & core staging (`a97c00c7`, `d463e43d`, `2cfd8fb2`, `07e154c6`, `ab63c1c9`, `a7615e15`)**:
   fine-grained `declare_builtin_scene_validator_reads_with_blockers` across all 42 feature, 11 3D physics,
-  and 6 2D physics scene validators; `ValidationContext::runtime_component::<T>` allowing `engine.particles.scene@1`,
-  `engine.sprite_animation.scene@1`, `engine.animation_observations.scene@1`, `engine.physics2d.scene@1`,
-  `engine.physics2d.navigation@1`, `engine.physics.scene@1`, and `engine.physics.geometry@1` to borrow withheld
-  live components with zero JSON serialization/deserialization and zero diagnostic caveats; `Entity`-keyed
-  `Hierarchy` caches; single-pass `Engine::checkpoint()` (`validate_and_scene()`); direct live ECS cloning in
-  `edited_candidate_with_resources` and `prepare_entity_batch`; and single-pass `CheckedComponentEncoder`
-  implementations for hot 2D physics and feature components.
-- **Particles & 3D physics (`d463e43d`, `2cfd8fb2`, `ad03ebe1`)**: cached `birth_frame` `Mat4`,
-  `ParticleSpace::World` identity-multiply bypass, fused billboard kinematics, hoisted collision/sub-emitter
-  update loops; 3D `ShapeProof` caching `expected_mass_properties` + `collider_shape` + `scale_bits`,
-  lazy borrowed `reverse` map in `step()`, O(1) optional-reconciler short-circuits, and single-lookup `EntityView`.
-- **Render, Wasm bundle size & browser steady-state (`df4ed575`, `e9fff480`)**: `[profile.wasm-release]`
+  6 2D physics, and 7 UI scene validators (eliminating the global HUD `&all_reads` cliff); `ValidationContext::runtime_component::<T>`
+  with cursor-hinted O(1) `get_hinted` allowing `engine.particles.scene@1`, `engine.sprite_animation.scene@1`,
+  `engine.animation_observations.scene@1`, `engine.physics2d.scene@1`, `engine.physics2d.navigation@1`,
+  `engine.physics.scene@1`, `engine.physics.geometry@1`, and `engine.ui_layout.scene@1` to borrow withheld live
+  components with zero JSON round-trips and zero diagnostic caveats; live asset-ref validation on `Sprite`;
+  `Entity`-keyed `Hierarchy` caches; single-pass `Engine::checkpoint()` (`validate_and_scene()`); direct live ECS
+  cloning in `edited_candidate_with_resources` and `prepare_entity_batch`; single-pass `CheckedComponentEncoder`
+  implementations for hot 2D physics and feature components; and `EntityView::generation()` fast-pathing `0`
+  when `EntityLifecycle::generations` is empty.
+- **Particles, sprite animation & 2D/3D physics (`d463e43d`, `2cfd8fb2`, `ad03ebe1`, `a7615e15`)**: cached
+  `birth_frame` `Mat4`, `ParticleSpace::World` identity-multiply bypass, fused billboard kinematics, hoisted
+  collision/sub-emitter update loops; pure 1-entry `SpriteAnimation` source-hash memo, stack-struct `frame_events`,
+  and in-place `get_mut` sprite playback updates; lazy `pairs_match` reverse map + `EntityView` in 2D physics/nav2d;
+  3D `ShapeProof` caching `expected_mass_properties` + `collider_shape` + `scale_bits`, lazy borrowed `reverse` map
+  in `step()`, O(1) optional-reconciler short-circuits, and single-lookup `EntityView`.
+- **Render, Wasm bundle size & browser steady-state (`df4ed575`, `e9fff480`, `ab63c1c9`)**: `[profile.wasm-release]`
   (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`),
   `wasm-bindgen --remove-name-section`, and `parse_static_json` replacing the 14 largest `serde_json::json!`
-  schema/capability blocks (`engine_web_bg.wasm`: `48,719,244 B` / `46.46 MiB` → `27,666,471 B` / `26.38 MiB`,
-  `-43.2%`, with 0-byte catalog and `capabilities_json()` diffs); zero-alloc `material_program::parameter_values()`
-  and `resolve_parameters_validated()`, pooled `ViewContainers`, `AssetMap` slot free-list, `skin_pool`/`morph_pool`
-  trim, zero-clone `PresentationHistory::entities_cow`, and steady-state `GameHostUi` layout memoization.
-- **Agent-loop ergonomics & latency (`09c0b7f3`, `7e896314`, `8430c594`, `86719398`, `e8a0ae81`, `5aa4aab9`)**:
+  schema/capability blocks (WebGPU + WebGL2 `engine_web_bg.wasm`: `48,719,244 B` / `46.46 MiB` → `28,999,121 B` /
+  `27.66 MiB`, `-40.5%`, verified live in Chromium 153 WebGL2 with `check-ship-shell.mjs` and
+  `check-ship-persistence.mjs`, 0-byte catalog and `capabilities_json()` diffs); zero-alloc
+  `material_program::parameter_values()` and `resolve_parameters_validated()`, pooled `ViewContainers`, `AssetMap`
+  slot free-list, `skin_pool`/`morph_pool` trim, zero-clone `PresentationHistory::entities_cow`, steady-state
+  `GameHostUi` layout memoization, zero-reflow 0-viewport UI checks, sparse `observe_device`, interpolated-frame
+  `snapshot` reuse, and epoch-gated mesh streaming checks.
+- **Agent-loop ergonomics & latency (`09c0b7f3`, `7e896314`, `8430c594`, `86719398`, `e8a0ae81`, `5aa4aab9`, `c0dc0f2e`, `3f0828cf`)**:
   `mcp --compact-schemas` (`262,903 B` → `29,325 B`, `-88.8%`) + `OnceLock` schema cache; supervised warm
-  `OperationSession` worker with `observe_current_native_build` (eliminating per-call cold process spawn and
-  ~96 MB `web/` re-hashing on native read-only calls); verified historical-publication lookup in `.engine/builds/*/`;
-  `OnceLock` catalog/revision/discovery caches; single-parse `load_scene_model`; zero-build `engine project --summary`;
+  `OperationSession` + persistent single/batch `feedback::session::Session` worker with `observe_current_native_build`
+  (eliminating per-call cold spawns, redundant `cargo metadata --locked`, and ~96 MB `web/` re-hashing on native
+  read-only calls); verified historical-publication lookup in `.engine/builds/*/`; `OnceLock` catalog/revision/discovery
+  caches; single-parse `load_scene_model`; zero-build `engine project --summary`; preflight `apply --dry-run`;
   `--request -` / `--request-json`, `--compact`, `discover get_many` + near-match `suggestions`, `inspect --summary`,
-  `doctor --scene --compact`, and failure-first `failure_summary` + `compact_passing`.
+  scoped `ui_layout` (`entity_ids` / `diagnostics_only`), `doctor --scene --compact`, failure-first `failure_summary`
+  + `compact_passing`, and Windows UTF-8 / process-tree verification parity.
 
 Method: sequential quiet-CPU `--release` runs on one Windows x86_64 host comparing original baseline
-`7511dd0a` against Round 3 (`454bd6ea`) and Round 4 (`297ff521`). Every benchmark preserved exact
-state/checkpoint/oracle/pixel SHA-256 digests (0 mismatches across all checks).
+`7511dd0a` against Round 2 (`f0131000`) and Round 3–Wave 5 (`454bd6ea`/`63a36fce`). Every benchmark
+preserved exact state/checkpoint/oracle/pixel SHA-256 digests (0 mismatches across all checks).
 
-| Benchmark (release, Windows x86_64) | Metric | Baseline (`7511dd0a`) | Round 2 (`f0131000`) | Final (`454bd6ea`/`297ff521`) | Total Delta |
+| Benchmark (release, Windows x86_64) | Metric | Baseline (`7511dd0a`) | Round 2 (`f0131000`) | Final (`454bd6ea`/`63a36fce`) | Total Delta |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `canonical_hash_bench` (`nested`) | median / alloc calls | `0.963 ms` / `6,338` | `0.336 ms` / `20` | `0.334 ms` / `20` | `-65.3%` / `-99.7%` |
 | `runtime_hotpaths_bench` (`1000`) | `complete_tick` / `checkpoint` | `7.357` / `15.278 ms` | `3.690` / `6.547 ms` | `0.529` / `3.734 ms` | `-92.8%` / `-75.6%` |
 | `runtime_hotpaths_bench` (`1000_hierarchy`) | `complete_tick` / `edited_candidate` | `9.598` / `92.338 ms` | `6.542` / `53.088 ms` | `0.912` / `16.127 ms` | `-90.5%` / `-82.5%` |
 | `particles_bench` (8,192 particles, 120 ticks) | `update` median / p95 | `76.595` / `89.057 ms` | `45.368` / `61.523 ms` | `1.172` / `1.704 ms` | `-98.5%` / `-98.1%` |
-| `ui_text_tick_bench` (`text_319` / `fonts_319`) | median | `4.17` / `2.52 ms` | `1.84` / `1.19 ms` | `1.81` / `1.15 ms` | `-56.6%` / `-54.4%` |
-| `composition_scaling_bench` (64 actors) | all ticks / alloc calls / bytes | `724.1 ms` / `2.96M` / `330 MB` | `362.0 ms` / `1.05M` / `165 MB` | `198.7 ms` / `536K` / `109 MB` | `-72.6%` / `-81.9%` / `-66.8%` |
-| `composition_validation_bench` (64 actors) | `world_validation` / alloc calls | `3.588 ms` / `12,609` | `2.098 ms` / `11,828` | `0.732 ms` / `2,047` | `-79.6%` / `-83.8%` |
-| `body_scaling_bench` (`dynamic 512` / `dynamic 2048`) | tick median | `10.574` / `44.777 ms` | `4.248` / `28.520 ms` | `1.593` / `9.031 ms` | `-84.9%` / `-79.8%` |
-| `body_scaling_bench` (`fixed 2048`) | tick median / p95 | `44.364` / `49.437 ms` | `25.570` / `28.520 ms` | `9.151` / `10.934 ms` | `-79.4%` / `-77.9%` |
+| `ui_text_tick_bench` (`text_319` / `fonts_319`) | median | `4.17` / `2.52 ms` | `1.84` / `1.19 ms` | `1.40` / `0.96 ms` | `-66.4%` / `-61.9%` |
+| `composition_scaling_bench` (64 actors) | all ticks / alloc calls / bytes | `724.1 ms` / `2.96M` / `330 MB` | `362.0 ms` / `1.05M` / `165 MB` | `196.2 ms` / `340K` / `82.5 MB` | `-72.9%` / `-88.5%` / `-75.0%` |
+| `composition_validation_bench` (64 actors) | `world_validation` / alloc calls | `3.588 ms` / `12,609` | `2.098 ms` / `11,828` | `0.570 ms` / `981` | `-84.1%` / `-92.2%` |
+| `composition_validation_bench` (64 actors) | `restore_validation` / alloc calls | `1.249 ms` / `10,054` | `0.366 ms` / `1,835` | `0.265 ms` / `1,478` | `-78.8%` / `-85.3%` |
+| `body_scaling_bench` (`dynamic 512` / `fixed 2048`) | tick median | `10.574` / `44.364 ms` | `4.248` / `25.570 ms` | `1.377` / `6.292 ms` | `-87.0%` / `-85.8%` |
+| `body_scaling_bench` (`dynamic 2048`) | tick median / p95 | `44.777` / `52.599 ms` | `28.520` / `32.4 ms` | `9.409` / `13.913 ms` | `-79.0%` / `-73.5%` |
 | `render_hotpath_bench` (`animated_effects`) | submit / alloc calls / bytes | `1.484 ms` / `738` / `568 KB` | `0.498 ms` / `408` / `87 KB` | `0.534 ms` / `344` / `86 KB` | `-64.0%` / `-53.4%` / `-84.8%` |
 | `render_hotpath_bench` (`animated_multiview`) | submit / alloc calls / bytes | `3.055 ms` / `1,514` / `1.22 MB` | `1.143 ms` / `684` / `189 KB` | `1.190 ms` / `620` / `189 KB` | `-61.0%` / `-59.0%` / `-84.6%` |
-| `engine_web_bg.wasm` (`wasm-release`) | uncompressed bytes | `48,719,244 B` (`46.46 MiB`) | `48,719,244 B` (`46.46 MiB`) | `27,666,471 B` (`26.38 MiB`) | `-43.2%` (`-21.05 MB`) |
+| `engine_web_bg.wasm` (`wasm-release`, WebGPU+WebGL2) | uncompressed bytes | `48,719,244 B` (`46.46 MiB`) | `48,719,244 B` (`46.46 MiB`) | `28,999,121 B` (`27.66 MiB`) | `-40.5%` (`-19.72 MB`) |
