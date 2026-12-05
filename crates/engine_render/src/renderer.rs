@@ -461,6 +461,81 @@ struct ScenePipelines {
 mod ui_views;
 
 type GroupKey = (Geometry, MaterialKey, Option<usize>);
+type TransparentPending<'a> = (
+    f32,
+    (
+        Geometry,
+        MaterialKey,
+        Option<usize>,
+        Instance,
+        &'a str,
+        usize,
+    ),
+);
+
+fn fill_quad_batches<'a>(
+    quads: &[sprites::Quad<'a>],
+    offset: u32,
+    out: &mut Vec<sprites::QuadBatch<'a>>,
+) {
+    for (index, quad) in quads.iter().enumerate() {
+        let pos = offset + index as u32;
+        if let Some(last) = out.last_mut()
+            && last.texture == quad.texture
+            && last.linear == quad.linear
+            && last.additive == quad.additive
+            && last.surface == quad.surface
+            && last.normal_texture == quad.normal_texture
+        {
+            last.end = pos + 1;
+            continue;
+        }
+        out.push(sprites::QuadBatch {
+            texture: quad.texture,
+            surface: quad.surface,
+            normal_texture: quad.normal_texture,
+            linear: quad.linear,
+            additive: quad.additive,
+            start: pos,
+            end: pos + 1,
+        });
+    }
+}
+
+fn fill_xy_draws<'a>(
+    quads: &[sprites::Quad<'a>],
+    chunks: &[trails::Chunk<'a>],
+    out: &mut Vec<trails::XyDraw<'a>>,
+) {
+    if !chunks
+        .iter()
+        .any(|chunk| chunk.dimension == engine_features::TrailDimension::Xy)
+    {
+        for (index, quad) in quads.iter().enumerate() {
+            if let Some(trails::XyDraw::Quads(last)) = out.last_mut()
+                && last.texture == quad.texture
+                && last.linear == quad.linear
+                && last.additive == quad.additive
+                && last.surface == quad.surface
+                && last.normal_texture == quad.normal_texture
+            {
+                last.end = index as u32 + 1;
+                continue;
+            }
+            out.push(trails::XyDraw::Quads(sprites::QuadBatch {
+                texture: quad.texture,
+                surface: quad.surface,
+                normal_texture: quad.normal_texture,
+                linear: quad.linear,
+                additive: quad.additive,
+                start: index as u32,
+                end: index as u32 + 1,
+            }));
+        }
+        return;
+    }
+    out.extend(trails::xy_draws(quads, chunks));
+}
 
 #[derive(Default)]
 struct ViewContainers {
@@ -482,6 +557,9 @@ struct ViewContainers {
     lines: Vec<LineVertex>,
     hidden_emitters: Vec<&'static str>,
     effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
+    xy_draws: Vec<trails::XyDraw<'static>>,
+    cutout_batches: Vec<sprites::QuadBatch<'static>>,
+    transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
 }
@@ -555,6 +633,21 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.transparent_draws = Vec::new();
+        }
+        if self.xy_draws.capacity() * std::mem::size_of::<trails::XyDraw<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.xy_draws = Vec::new();
+        }
+        if self.cutout_batches.capacity() * std::mem::size_of::<sprites::QuadBatch<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.cutout_batches = Vec::new();
+        }
+        if self.transparent.capacity() * std::mem::size_of::<TransparentPending<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent = Vec::new();
         }
     }
 }
@@ -2644,6 +2737,8 @@ impl SceneRenderer {
             return Err(error("Invalid content-addressed asset reference"));
         }
         self.materials.clear();
+        self.skin_pool.clear();
+        self.morph_pool.clear();
         let mut programs = self.programs.borrow_mut();
         programs.epoch = programs.epoch.wrapping_add(1);
         // Pending reservations remain until their owned futures settle, even after cancellation.
@@ -3709,7 +3804,7 @@ impl SceneRenderer {
         }
         let values = program
             .source
-            .resolve_parameters(&surface.parameters)
+            .resolve_parameters_validated(&surface.parameters)
             .map_err(|diagnostics| {
                 error(serde_json::to_string(&diagnostics).unwrap_or_default())
             })?;
@@ -6073,24 +6168,28 @@ impl SceneRenderer {
                 return Err(error(format!("Quad texture {texture} is not loaded")));
             }
         }
-        let xy_draws = trails::xy_draws(&sprite_quads[..blend_count], &trail_frame.chunks);
-        let cutout_batches: Vec<_> = sprites::batches(&sprite_quads[blend_count..])
-            .into_iter()
-            .map(|batch| sprites::QuadBatch {
-                start: batch.start + blend_count as u32,
-                end: batch.end + blend_count as u32,
-                ..batch
-            })
-            .collect();
-        let sprite_batches: Vec<_> = xy_draws
-            .iter()
-            .filter_map(|draw| match draw {
-                trails::XyDraw::Quads(batch) => Some(*batch),
-                trails::XyDraw::Trail(_) => None,
-            })
-            .collect();
+        let mut xy_draws: BorrowedVecLease<'_, trails::XyDraw<'static>, trails::XyDraw<'_>> =
+            BorrowedVecLease::new(&mut staging.containers.xy_draws);
+        fill_xy_draws(
+            &sprite_quads[..blend_count],
+            &trail_frame.chunks,
+            &mut xy_draws,
+        );
+        let mut cutout_batches: BorrowedVecLease<
+            '_,
+            sprites::QuadBatch<'static>,
+            sprites::QuadBatch<'_>,
+        > = BorrowedVecLease::new(&mut staging.containers.cutout_batches);
+        fill_quad_batches(
+            &sprite_quads[blend_count..],
+            blend_count as u32,
+            &mut cutout_batches,
+        );
         self.sprite_count = sprite_quads.len() as u32;
-        self.sprite_batch_count = sprite_batches.len() as u32;
+        self.sprite_batch_count = xy_draws
+            .iter()
+            .filter(|draw| matches!(draw, trails::XyDraw::Quads(_)))
+            .count() as u32;
         if sprite_quads.len() > self.sprite_capacity {
             self.sprite_capacity = sprite_quads.len().next_power_of_two();
             self.sprite_buffer = sprites_gpu::instance_buffer(&self.device, self.sprite_capacity);
@@ -6110,7 +6209,6 @@ impl SceneRenderer {
         let group_keys = &mut staging.containers.group_keys;
         let group_lists = &mut staging.containers.group_lists;
         let mut last_group: Option<(GroupKey, usize)> = None;
-        let mut transparent = Vec::new();
         let mut admitted_instances = 0;
         let view_direction =
             (self.effective_camera().target - self.effective_camera().eye()).normalize();
@@ -6137,6 +6235,11 @@ impl SceneRenderer {
                 && e.mesh_lod.is_some())
             .then(|| self.mesh_level_selection(e))
         });
+        let mut transparent: BorrowedVecLease<
+            '_,
+            TransparentPending<'static>,
+            TransparentPending<'_>,
+        > = BorrowedVecLease::new(&mut staging.containers.transparent);
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
         for (e, fade) in selected_meshes
@@ -6473,6 +6576,15 @@ impl SceneRenderer {
         #[cfg(feature = "allocation-tracing")]
         work.stage(3);
         self.morph_uploads = morph_uploads;
+        if self.morph_pool.len() > morph_uploads {
+            let excess_bytes: usize = self.morph_pool[morph_uploads..]
+                .iter()
+                .map(|(capacity, _)| *capacity)
+                .sum();
+            if excess_bytes > 4 * 1024 * 1024 || self.morph_pool.len() > morph_uploads.max(16) {
+                self.morph_pool.truncate(morph_uploads);
+            }
+        }
         let instances = &mut staging.uploads.meshes;
         let batches = &mut staging.containers.batches;
         let group_order = &mut staging.containers.group_order;
@@ -6512,7 +6624,7 @@ impl SceneRenderer {
             particles::TransparentEntry<'static>,
             particles::TransparentEntry<'_>,
         > = BorrowedVecLease::new(&mut staging.containers.transparent_order);
-        for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
+        for (depth, (geometry, material, skin, instance, entity, index)) in transparent.drain(..) {
             transparent_order.push(particles::TransparentEntry {
                 depth,
                 entity,
@@ -6687,7 +6799,7 @@ impl SceneRenderer {
             Ok(idx)
         };
         let xy_materials = &mut staging.containers.xy_materials;
-        for draw in &xy_draws {
+        for draw in xy_draws.iter() {
             let idx = match draw {
                 trails::XyDraw::Quads(batch) => {
                     resolve_sprite_material(batch.surface, batch.normal_texture)?
@@ -6697,7 +6809,7 @@ impl SceneRenderer {
             xy_materials.push(idx);
         }
         let cutout_materials = &mut staging.containers.cutout_materials;
-        for batch in &cutout_batches {
+        for batch in cutout_batches.iter() {
             cutout_materials.push(resolve_sprite_material(
                 batch.surface,
                 batch.normal_texture,
@@ -6821,7 +6933,7 @@ impl SceneRenderer {
             lighting2d.counts[0] as usize,
         ];
         let lines = &mut staging.containers.lines;
-        let grid_count = self.fill_editor_lines(entities, lines);
+        let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
         // This legacy bound applies only to editor grid/selection controls.
         // Explicit runtime diagnostics are admitted separately and never truncated.
         if lines.len() > 4096 {
@@ -7276,7 +7388,7 @@ impl SceneRenderer {
                     );
                 }
             }
-            for (draw, &material_index) in xy_draws.into_iter().zip(xy_materials.iter()) {
+            for (draw, &material_index) in xy_draws.drain(..).zip(xy_materials.iter()) {
                 let material = &sprite_materials[material_index];
                 let material_slot = sprite_material_slots[material_index];
                 let trails::XyDraw::Quads(batch) = draw else {
@@ -7409,7 +7521,12 @@ impl SceneRenderer {
         self.queue.submit([encoder.finish()]);
         Ok(())
     }
-    fn fill_editor_lines(&self, entities: &[RenderEntity], lines: &mut Vec<LineVertex>) -> u32 {
+    fn fill_editor_lines(
+        &self,
+        entities: &[RenderEntity],
+        exclude_view_textures: bool,
+        lines: &mut Vec<LineVertex>,
+    ) -> u32 {
         lines.clear();
         if self.grid {
             let height = if self.camera.perspective {
@@ -7472,7 +7589,11 @@ impl SceneRenderer {
             }
         }
         let grid_count = lines.len() as u32;
-        if let Some(entity) = entities.iter().find(|e| e.id == self.selected && e.active) {
+        if let Some(entity) = entities.iter().find(|e| {
+            e.id == self.selected
+                && e.active
+                && !(exclude_view_textures && e.view_texture.is_some())
+        }) {
             if let Some((min, max)) = self.bounds(entity) {
                 let points = corners(min, max).map(|p| entity_matrix(entity).transform_point3(p));
                 for (a, b) in [

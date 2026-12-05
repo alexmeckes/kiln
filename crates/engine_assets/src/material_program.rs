@@ -228,6 +228,14 @@ impl MaterialProgram {
         overrides: &BTreeMap<String, Value>,
     ) -> MaterialProgramResult<[[f32; 4]; 16]> {
         self.validate_contract()?;
+        self.resolve_parameters_validated(overrides)
+    }
+    /// Resolve parameter overrides for a program whose contract has already been
+    /// admitted (e.g. compiled and cached by `SceneRenderer`).
+    pub fn resolve_parameters_validated(
+        &self,
+        overrides: &BTreeMap<String, Value>,
+    ) -> MaterialProgramResult<[[f32; 4]; 16]> {
         let mut errors = Vec::new();
         if overrides.len() > MAX_PROGRAM_PARAMETERS {
             errors.push(MaterialProgramDiagnostic::new(
@@ -353,21 +361,55 @@ fn identifier(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 fn parameter_values(kind: ProgramParameterKind, value: &Value) -> Option<[f32; 4]> {
-    let values: Vec<_> = if kind == ProgramParameterKind::Float {
-        vec![value]
+    let values: &[Value] = if kind == ProgramParameterKind::Float {
+        std::slice::from_ref(value)
     } else {
-        value.as_array()?.iter().collect()
+        value.as_array()?.as_slice()
     };
     if values.len() != kind.width() {
         return None;
     }
     let mut result = [0.; 4];
-    for (i, value) in values.into_iter().enumerate() {
+    for (dst, value) in result.iter_mut().zip(values) {
         let number = value.as_f64()?;
         if !number.is_finite() || number.abs() > 10000. {
             return None;
         }
-        result[i] = number as f32;
+        *dst = number as f32;
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resolve_parameters_validated_matches_resolve_parameters() {
+        let source = json!({
+            "format": MATERIAL_PROGRAM_FORMAT,
+            "version": 1,
+            "parameters": {
+                "amount": { "type": "float", "default": 0.25 },
+                "tint": { "type": "vec3", "default": [1.0, 0.5, 0.25] }
+            },
+            "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"
+        })
+        .to_string();
+        let program = MaterialProgram::parse(source.as_bytes()).unwrap();
+        let valid = BTreeMap::from([("amount".into(), json!(0.75))]);
+        assert_eq!(
+            program.resolve_parameters_validated(&valid),
+            program.resolve_parameters(&valid)
+        );
+        let invalid = BTreeMap::from([
+            ("amount".into(), json!([1.0, 2.0])),
+            ("unknown".into(), json!(1.0)),
+        ]);
+        assert_eq!(
+            program.resolve_parameters_validated(&invalid),
+            program.resolve_parameters(&invalid)
+        );
+    }
 }

@@ -139,6 +139,7 @@ export class GameHostUi {
     this.scroll = {};
     this.report = emptyReport();
     this.lastReportJson = null;
+    this.lastLayoutKey = null;
     this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
@@ -249,6 +250,7 @@ export class GameHostUi {
     this.scroll = {};
     this.report = emptyReport();
     this.lastReportJson = null;
+    this.lastLayoutKey = null;
     this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
@@ -337,14 +339,35 @@ export class GameHostUi {
       });
     }
     const previousLifetimes = this.report.routing?.lifetimes;
-    const reportJson = !hasUi
-      ? ''
-      : simulation.ui_layout_projected
-        ? simulation.ui_layout_projected(request, JSON.stringify(projections))
-        : simulation.ui_layout(request);
-    this.lastChanged = this.lastReportJson !== null && reportJson !== this.lastReportJson;
-    this.lastReportJson = reportJson;
-    this.report = !hasUi ? emptyReport() : JSON.parse(reportJson);
+    const projectionsJson = hasUi && simulation.ui_layout_projected ? JSON.stringify(projections) : '';
+    const cacheKey =
+      hasUi && typeof simulation.ui_layout_cache_key === 'function'
+        ? simulation.ui_layout_cache_key()
+        : undefined;
+    if (
+      hasUi &&
+      cacheKey !== undefined &&
+      this.lastReportJson !== null &&
+      this.lastLayoutKey !== null &&
+      this.lastLayoutKey.key === cacheKey &&
+      this.lastLayoutKey.request === request &&
+      this.lastLayoutKey.projections === projectionsJson
+    ) {
+      this.lastChanged = false;
+    } else {
+      const reportJson = !hasUi
+        ? ''
+        : simulation.ui_layout_projected
+          ? simulation.ui_layout_projected(request, projectionsJson)
+          : simulation.ui_layout(request);
+      this.lastChanged = this.lastReportJson !== null && reportJson !== this.lastReportJson;
+      this.lastReportJson = reportJson;
+      this.report = !hasUi ? emptyReport() : JSON.parse(reportJson);
+      this.lastLayoutKey =
+        hasUi && cacheKey !== undefined
+          ? { key: cacheKey, request, projections: projectionsJson }
+          : null;
+    }
     if (
       this.dragDrainTick !== null &&
       this.dragQueue.length === 0 &&

@@ -10,6 +10,9 @@ pub struct ArenaRenderer {
     renderer: SceneRenderer,
     last_interpolation_alpha: f32,
     ui_view_owner: Option<(std::sync::Arc<()>, String)>,
+    particle_scratch: Vec<engine_features::ParticleRenderInstance>,
+    trail_scratch: Vec<engine_features::TrailRenderStrip>,
+    particle_mesh_scratch: Vec<String>,
 }
 
 #[wasm_bindgen]
@@ -23,6 +26,9 @@ impl ArenaRenderer {
             renderer: SceneRenderer::create(canvas, backend).await?,
             last_interpolation_alpha: 1.,
             ui_view_owner: None,
+            particle_scratch: Vec::new(),
+            trail_scratch: Vec::new(),
+            particle_mesh_scratch: Vec::new(),
         })
     }
 
@@ -368,9 +374,13 @@ impl ArenaRenderer {
         if camera.is_some() {
             return Ok(self.renderer.set_scene_camera(&[], camera));
         }
+        let current = engine.presentation_ref();
+        if !current.iter().any(|e| e.active && e.camera2d.is_some()) {
+            return Ok(self.renderer.set_scene_camera(current, None));
+        }
         let entities = simulation
             .presentation
-            .entities(engine, alpha)
+            .entities_cow(engine, alpha)
             .map_err(error)?;
         Ok(self.renderer.set_scene_camera(&entities, None))
     }
@@ -470,41 +480,38 @@ impl ArenaRenderer {
             return true;
         }
         let world = engine.world();
-        for id in world.query::<engine_features::particles::ParticleEmitter>() {
-            if let Some(source) = world.get::<engine_features::particles::ParticleEmitter>(&id)
-                && (source.mesh.as_deref().is_some_and(|asset| {
-                    !self
-                        .renderer
-                        .has_render_asset("mesh", asset)
-                        .unwrap_or(false)
-                }) || source.texture.as_ref().is_some_and(|t| {
-                    !self
-                        .renderer
-                        .has_render_asset("texture", &t.asset)
-                        .unwrap_or(false)
-                }) || source
-                    .trail
-                    .as_ref()
-                    .and_then(|t| t.texture.as_deref())
-                    .is_some_and(|asset| {
-                        !self
-                            .renderer
-                            .has_render_asset("texture", asset)
-                            .unwrap_or(false)
-                    }))
-            {
-                return true;
-            }
-        }
-        for id in world.query::<engine_features::trails::TrailEmitter>() {
-            if let Some(source) = world.get::<engine_features::trails::TrailEmitter>(&id)
-                && source.texture.as_deref().is_some_and(|asset| {
+        for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
+            if source.mesh.as_deref().is_some_and(|asset| {
+                !self
+                    .renderer
+                    .has_render_asset("mesh", asset)
+                    .unwrap_or(false)
+            }) || source.texture.as_ref().is_some_and(|t| {
+                !self
+                    .renderer
+                    .has_render_asset("texture", &t.asset)
+                    .unwrap_or(false)
+            }) || source
+                .trail
+                .as_ref()
+                .and_then(|t| t.texture.as_deref())
+                .is_some_and(|asset| {
                     !self
                         .renderer
                         .has_render_asset("texture", asset)
                         .unwrap_or(false)
                 })
             {
+                return true;
+            }
+        }
+        for (_, source) in world.iter::<engine_features::trails::TrailEmitter>() {
+            if source.texture.as_deref().is_some_and(|asset| {
+                !self
+                    .renderer
+                    .has_render_asset("texture", asset)
+                    .unwrap_or(false)
+            }) {
                 return true;
             }
         }
@@ -516,7 +523,7 @@ impl ArenaRenderer {
         if !nx.is_finite() || !ny.is_finite() {
             return String::new();
         }
-        let Ok(entities) = simulation.presentation.entities(
+        let Ok(entities) = simulation.presentation.entities_cow(
             simulation.simulation().engine(),
             self.last_interpolation_alpha,
         ) else {
@@ -534,7 +541,7 @@ impl ArenaRenderer {
     ) -> Result<String, JsValue> {
         let entities = simulation
             .presentation
-            .entities(
+            .entities_cow(
                 simulation.simulation().engine(),
                 self.last_interpolation_alpha,
             )
@@ -553,7 +560,7 @@ impl ArenaRenderer {
         }
         let entities = simulation
             .presentation
-            .entities(
+            .entities_cow(
                 simulation.simulation().engine(),
                 self.last_interpolation_alpha,
             )
@@ -641,19 +648,19 @@ impl ArenaRenderer {
         self.renderer.set_presentation_tick(engine.tick(), 0.)?;
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
-        self.renderer
-            .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
-        let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
-        let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
+        self.validate_and_extract_effects(engine.world())?;
         if simulation.active_visual_overrides().is_some() {
             let entities = simulation.visual_entities(1.).map_err(error)?;
-            self.renderer
-                .draw_entities_with_trails(&entities, &particles, &trails)?;
+            self.renderer.draw_entities_with_trails(
+                &entities,
+                &self.particle_scratch,
+                &self.trail_scratch,
+            )?;
         } else {
             self.renderer.draw_entities_with_trails(
                 engine.presentation_ref(),
-                &particles,
-                &trails,
+                &self.particle_scratch,
+                &self.trail_scratch,
             )?;
         }
         self.last_interpolation_alpha = 1.;
@@ -676,12 +683,12 @@ impl ArenaRenderer {
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation.visual_entities(alpha).map_err(error)?;
-        self.renderer
-            .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
-        let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
-        let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
-        self.renderer
-            .draw_entities_with_trails(&entities, &particles, &trails)?;
+        self.validate_and_extract_effects(engine.world())?;
+        self.renderer.draw_entities_with_trails(
+            &entities,
+            &self.particle_scratch,
+            &self.trail_scratch,
+        )?;
         self.last_interpolation_alpha = alpha;
         Ok(())
     }
@@ -698,6 +705,57 @@ fn effect_texture_ids(world: &engine_core::EngineWorld) -> Vec<String> {
 }
 
 impl ArenaRenderer {
+    fn validate_and_extract_effects(
+        &mut self,
+        world: &engine_core::EngineWorld,
+    ) -> Result<(), JsValue> {
+        self.particle_mesh_scratch.clear();
+        let mut has_emitters = false;
+        let mut has_trails = false;
+        for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
+            has_emitters = true;
+            if let Some(mesh) = &source.mesh {
+                self.particle_mesh_scratch.push(mesh.clone());
+            }
+            if source.trail.is_some() {
+                has_trails = true;
+            }
+        }
+        if !self.particle_mesh_scratch.is_empty() {
+            self.particle_mesh_scratch.sort();
+            self.particle_mesh_scratch.dedup();
+            self.renderer
+                .validate_particle_mesh_assets(&self.particle_mesh_scratch)?;
+        }
+        self.particle_scratch.clear();
+        if has_emitters
+            && world
+                .iter::<engine_features::particles::ParticleState>()
+                .any(|(_, state)| !state.particles.is_empty())
+        {
+            self.particle_scratch
+                .extend(engine_features::extract_particles(world).map_err(error)?);
+        }
+        if !has_trails {
+            has_trails = world
+                .iter::<engine_features::trails::TrailEmitter>()
+                .next()
+                .is_some()
+                || world
+                    .iter::<engine_features::trails::TrailState>()
+                    .next()
+                    .is_some()
+                || world
+                    .iter::<engine_features::particles::ParticleState>()
+                    .any(|(_, state)| state.trails.is_some());
+        }
+        self.trail_scratch.clear();
+        if has_trails {
+            self.trail_scratch
+                .extend(engine_features::extract_trails(world).map_err(error)?);
+        }
+        Ok(())
+    }
     fn owns_ui_views(&self, simulation: &WasmSimulation) -> bool {
         self.ui_view_owner.as_ref().is_some_and(|(owner, scene)| {
             std::sync::Arc::ptr_eq(owner, &simulation.page_owner)

@@ -108,6 +108,7 @@ impl CurvedKind {
 pub(super) struct AssetMap<K, V> {
     index: BTreeMap<String, K>,
     slots: Vec<Option<(String, V)>>,
+    free: Vec<u32>,
     len: usize,
 }
 
@@ -122,6 +123,7 @@ impl<K, V> AssetMap<K, V> {
         Self {
             index: BTreeMap::new(),
             slots: Vec::new(),
+            free: Vec::new(),
             len: 0,
         }
     }
@@ -140,6 +142,7 @@ impl<K, V> AssetMap<K, V> {
     pub fn clear(&mut self) {
         self.index.clear();
         self.slots.clear();
+        self.free.clear();
         self.len = 0;
     }
 }
@@ -150,9 +153,16 @@ impl<K: Handle, V> AssetMap<K, V> {
             self.slots[id.index()] = Some((key, value));
             return id;
         }
-        let id = K::from_index(self.slots.len());
-        self.index.insert(key.clone(), id);
-        self.slots.push(Some((key, value)));
+        let id = if let Some(slot) = self.free.pop() {
+            let id = K::from_index(slot as usize);
+            self.slots[id.index()] = Some((key.clone(), value));
+            id
+        } else {
+            let id = K::from_index(self.slots.len());
+            self.slots.push(Some((key.clone(), value)));
+            id
+        };
+        self.index.insert(key, id);
         self.len += 1;
         id
     }
@@ -162,11 +172,15 @@ impl<K: Handle, V> AssetMap<K, V> {
         let value = self.slots[id.index()].take().map(|(_, value)| value);
         if self.len == 0 {
             self.slots.clear();
+            self.free.clear();
+        } else {
+            self.free.push(id.index() as u32);
         }
         value
     }
     pub fn retain(&mut self, mut predicate: impl FnMut(&String, &mut V) -> bool) {
         let slots = &mut self.slots;
+        let free = &mut self.free;
         let len = &mut self.len;
         self.index.retain(|key, id| {
             let slot = &mut slots[id.index()];
@@ -175,12 +189,14 @@ impl<K: Handle, V> AssetMap<K, V> {
                 .is_some_and(|(_, value)| predicate(key, value));
             if !keep {
                 *slot = None;
+                free.push(id.index() as u32);
                 *len -= 1;
             }
             keep
         });
         if self.len == 0 {
             self.slots.clear();
+            self.free.clear();
         }
     }
     #[inline]
@@ -252,6 +268,25 @@ mod tests {
         assert_eq!(map.by_id(c), &3);
         map.clear();
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn asset_map_reuses_freed_slots_without_tombstone_growth() {
+        let mut map: AssetMap<TextureId, u32> = AssetMap::new();
+        let keep = map.insert("keep".into(), 0);
+        for round in 0..32u32 {
+            let key = format!("temp-{round}");
+            let id = map.insert(key.clone(), round);
+            assert!(id.index() <= 1, "freed slot should be reused");
+            assert_eq!(map.remove(&key), Some(round));
+        }
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.slots.len(), 2);
+        assert_eq!(map.by_id(keep), &0);
+        map.retain(|_, _| false);
+        assert!(map.is_empty());
+        assert!(map.slots.is_empty());
+        assert!(map.free.is_empty());
     }
 
     #[test]

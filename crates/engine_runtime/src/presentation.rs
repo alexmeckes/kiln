@@ -446,8 +446,22 @@ impl PresentationHistory {
         interpolate_matrices(&sampled, &sampled, 0.)
     }
     pub fn entities(&self, engine: &Engine, alpha: f32) -> Result<Vec<RenderEntity>, String> {
+        self.entities_cow(engine, alpha)
+            .map(std::borrow::Cow::into_owned)
+    }
+    /// Borrow the engine's current presentation slice without cloning whenever no
+    /// interpolation bracket or network remote history is active for this `alpha`.
+    pub fn entities_cow<'a>(
+        &self,
+        engine: &'a Engine,
+        alpha: f32,
+    ) -> Result<std::borrow::Cow<'a, [RenderEntity]>, String> {
+        checked_alpha(alpha)?;
+        if self.pair(engine, alpha).is_none() && self.network.is_none() {
+            return Ok(std::borrow::Cow::Borrowed(engine.presentation_ref()));
+        }
         self.sample(engine, alpha, false)
-            .map(|sample| sample.entities)
+            .map(|sample| std::borrow::Cow::Owned(sample.entities))
     }
     pub fn sample(
         &self,
@@ -1585,6 +1599,14 @@ mod tests {
                 assert_eq!(x(CHILD), x(A) + 1.);
             }
             assert!(history.entities(&engine, f32::NAN).is_err());
+            assert!(matches!(
+                history.entities_cow(&engine, 1.0).unwrap(),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            assert_eq!(
+                history.entities_cow(&engine, 0.5).unwrap().as_ref(),
+                sampled.as_slice()
+            );
             assert_eq!(engine.checkpoint().unwrap(), before);
         }
     }
