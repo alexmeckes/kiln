@@ -72,6 +72,8 @@ impl VerifyTarget {
     }
 }
 
+const DEFAULT_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
     #[arg(long, default_value = ".")]
@@ -103,7 +105,7 @@ pub struct VerifyArgs {
     /// Defaults to both browser backends for web, native for macOS.
     #[arg(long, value_parser = ["both", "webgl", "webgl2", "webgpu", "auto", "native"])]
     pub backend: Option<String>,
-    #[arg(long, default_value = "python3")]
+    #[arg(long, default_value = DEFAULT_PYTHON)]
     pub python: String,
     #[arg(long, default_value = "node")]
     pub node: String,

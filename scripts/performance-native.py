@@ -10,10 +10,11 @@ import math
 import os
 from pathlib import Path
 import platform
+import queue
 import statistics
-import selectors
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -42,6 +43,18 @@ def measure_mcp(engine, project, query, samples):
     )
     next_id = 0
 
+    lines = queue.Queue()
+
+    def _reader():
+        try:
+            for line in process.stdout:
+                lines.put(line)
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+
     def rpc(method, params):
         nonlocal next_id
         next_id += 1
@@ -50,10 +63,11 @@ def measure_mcp(engine, project, query, samples):
             'jsonrpc': '2.0', 'id': next_id, 'method': method, 'params': params,
         }) + '\n')
         process.stdin.flush()
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            assert selector.select(60), 'MCP performance response timed out'
-        line = process.stdout.readline()
+        try:
+            line = lines.get(timeout=60)
+        except queue.Empty as error:
+            raise AssertionError('MCP performance response timed out') from error
+        assert line is not None, 'MCP stdout closed before response'
         elapsed = (time.perf_counter_ns() - start) / 1e6
         response = json.loads(line)
         assert response.get('id') == next_id and 'error' not in response, response
@@ -101,7 +115,7 @@ def main():
     args = parser.parse_args()
     assert 3 <= args.samples <= 50 and 0 <= args.ticks <= 100000
     project = args.project.resolve()
-    engine = ROOT / 'target/debug/engine'
+    engine = ROOT / ('target/debug/engine.exe' if os.name == 'nt' else 'target/debug/engine')
 
     def command(*arguments):
         start = time.perf_counter_ns()

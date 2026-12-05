@@ -797,28 +797,58 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     let reusable = verified_build(&root, &previous)
         .ok()
         .filter(|_| previous["provenance"]["format_version"] == 2);
-    drop(verifying);
-    if previous["status"] == "ready"
+    let historical = if previous["status"] == "ready"
         && previous["source_hash"] == observed.inputs.source_hash
         && reusable.is_some()
     {
+        None
+    } else {
+        find_historical_publication(
+            &root,
+            profile,
+            &observed.inputs,
+            previous["build_id"].as_str(),
+        )
+    };
+    drop(verifying);
+    if let Some(matched) = if previous["status"] == "ready"
+        && previous["source_hash"] == observed.inputs.source_hash
+        && reusable.is_some()
+    {
+        Some((previous.clone(), false))
+    } else {
+        historical.map(|status| (status, true))
+    } {
+        let (candidate, from_history) = matched;
         // Payload verification may race a source edit. Read every input again
         // against the original dependency resolution before reusing the bundle.
         observed.verify()?;
-        let mut current = refresh_status_from_inputs(&root, previous, &observed.inputs)?;
+        let mut current = refresh_status_from_inputs(&root, candidate, &observed.inputs)?;
         current["artifact_actions"] = json!({"native":"reused","wasm":"reused","web":"reused"});
         current["build_reused"] = json!(true);
         current["successful_build_timings_ms"] =
             json!({"native_cargo":0,"wasm_cargo":0,"bindgen_and_staging":0});
         // Stored Cargo reports describe the original compile, not this reuse.
         current["cargo_output"] = json!({"native":null,"wasm":null});
-        current["build_cache_seed"] =
-            json!({"status":"not_needed","reason":"verified_publication_reused"});
+        let (seed_reason, plan_reason) = if from_history {
+            (
+                "verified_historical_publication_reused",
+                "unchanged_inputs_and_verified_historical_payloads",
+            )
+        } else {
+            (
+                "verified_publication_reused",
+                "unchanged_inputs_and_verified_payloads",
+            )
+        };
+        current["build_cache_seed"] = json!({"status":"not_needed","reason":seed_reason});
         emit(
             json!({"phase":"build_plan","profile":profile,"status":"reused",
-            "reason":["unchanged_inputs_and_verified_payloads"],"artifact_actions":current["artifact_actions"]}),
+            "reason":[plan_reason],"artifact_actions":current["artifact_actions"]}),
         );
-        if select {
+        if from_history {
+            save_profile_status(&root, profile, &current, select)?;
+        } else if select {
             save_status(&root, &current)?;
         }
         return Ok(current);
@@ -899,7 +929,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     let _bindgen_progress = PhaseProgress::start("package_bindgen");
                     if compile_wasm {
                         let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
-                        bindgen_package(&manifest, &wasm, &web)?;
+                        bindgen_package(&manifest, &wasm, &web, profile)?;
                     } else {
                         publication::copy_package(
                             &reusable
@@ -1109,11 +1139,25 @@ fn publication_identity(
     digest(&serde_json::to_vec(&fields).expect("publication identity JSON"))
 }
 
-fn bindgen_package(manifest: &Manifest, wasm: &Path, web: &Path) -> Result<(), CliError> {
+fn bindgen_args(profile: BuildProfile) -> Vec<&'static str> {
+    let mut args = vec!["--target", "web", "--out-name", "engine_web"];
+    if profile == BuildProfile::Release {
+        args.push("--remove-name-section");
+    }
+    args.push("--out-dir");
+    args
+}
+
+fn bindgen_package(
+    manifest: &Manifest,
+    wasm: &Path,
+    web: &Path,
+    profile: BuildProfile,
+) -> Result<(), CliError> {
     let bindgen = prerequisites::check_bindgen(manifest)?;
     let output = Process::new(&bindgen)
         .arg(wasm)
-        .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
+        .args(bindgen_args(profile))
         .arg(web.join("pkg"))
         .output()
         .map_err(|error| CliError::new("bindgen_failed", error.to_string(), json!({})))?;
@@ -1147,6 +1191,21 @@ fn verify_bridge(web: &Path) -> Result<(), CliError> {
 }
 
 fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
+    verified_build_inner(root, status, true)
+}
+
+/// Verify provenance, input index, publication identity and the native
+/// executable SHA-256 without hashing the browser Wasm/web tree. Use only on
+/// native-only routes (`NativeUse::Feedback`/`Authoring`/`Capture`).
+fn verified_native_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
+    verified_build_inner(root, status, false)
+}
+
+fn verified_build_inner(
+    root: &Path,
+    status: &Value,
+    verify_web: bool,
+) -> Result<PathBuf, CliError> {
     let root = fs::canonicalize(root).map_err(|error| CliError::io(root, error))?;
     let id = status["build_id"]
         .as_str()
@@ -1200,20 +1259,27 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
     };
     let native = || verify_payload("native", base.join(executable_name("engine_project")));
     if status["provenance"]["format_version"] == 2 {
-        // The complete browser scan covers Wasm. It can run alongside the
-        // native digest, with native errors retaining their original priority.
-        native_build::independent_reads(native, || verify_publication(&base, status, id))?;
+        // The metadata/browser scan can run alongside the native digest, with
+        // native errors retaining their original priority.
+        native_build::independent_reads(native, || {
+            if verify_web {
+                verify_publication(&base, status, id)
+            } else {
+                verify_publication_metadata(&base, status, id)
+            }
+        })?;
     } else {
         native()?;
-        verify_payload("wasm", base.join("web/pkg/engine_web_bg.wasm"))?;
+        if verify_web {
+            verify_payload("wasm", base.join("web/pkg/engine_web_bg.wasm"))?;
+        }
     }
     Ok(base)
 }
 
-/// Compatibility and reuse rely on the complete immutable publication, not
-/// merely its two executables. Verify the input index and executing Studio stamp
-/// against the same content address before any bytes can be reused.
-fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliError> {
+/// Verify `provenance.json`, `inputs.json`, `identities`, `input_hash`, and the
+/// content-addressed `publication_identity` binding.
+fn verify_publication_metadata(base: &Path, status: &Value, id: &str) -> Result<(), CliError> {
     let corrupt = || {
         CliError::new(
             "build_corrupt",
@@ -1247,15 +1313,6 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
                 })
             })
         })
-    {
-        return Err(corrupt());
-    }
-    let web = base.join("web");
-    let hashes = publication::observe_web(&web, Some(id))?;
-    if provenance["payloads"]["web"] != hashes.payload
-        || provenance["web_source_hash"] != hashes.source
-        || hashes.wasm.as_deref() != provenance["payloads"]["wasm"].as_str()
-        || hashes.wasm.is_none()
         || publication_identity(
             &inputs.source_hash,
             &input_hash,
@@ -1272,6 +1329,122 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         return Err(corrupt());
     }
     Ok(())
+}
+
+/// Compatibility and reuse rely on the complete immutable publication, not
+/// merely its two executables. Verify the input index and executing Studio stamp
+/// against the same content address before any bytes can be reused.
+fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliError> {
+    verify_publication_metadata(base, status, id)?;
+    let provenance = &status["provenance"];
+    let web = base.join("web");
+    let hashes = publication::observe_web(&web, Some(id))?;
+    if provenance["payloads"]["web"] != hashes.payload
+        || provenance["web_source_hash"] != hashes.source
+        || hashes.wasm.as_deref() != provenance["payloads"]["wasm"].as_str()
+        || hashes.wasm.is_none()
+    {
+        return Err(CliError::new(
+            "build_corrupt",
+            "Published bundle differs from its provenance",
+            json!({"build_id":id}),
+        ));
+    }
+    Ok(())
+}
+
+const MAX_HISTORICAL_BUILD_SCAN: usize = 256;
+
+/// Scan `.engine/builds/*/` for a previously published, verified format-v2
+/// bundle matching `(profile, source_hash, identities)` so rollbacks and branch
+/// switches reuse intact publications without recompiling.
+fn find_historical_publication(
+    root: &Path,
+    profile: BuildProfile,
+    inputs: &identity::BuildInputs,
+    skip_id: Option<&str>,
+) -> Option<Value> {
+    find_historical_publication_inner(root, profile, inputs, skip_id, true, false).map(|(s, _)| s)
+}
+
+fn find_historical_native_publication(
+    root: &Path,
+    profile: BuildProfile,
+    inputs: &identity::BuildInputs,
+    skip_id: Option<&str>,
+    require_capture: bool,
+) -> Option<(Value, PathBuf)> {
+    find_historical_publication_inner(root, profile, inputs, skip_id, false, require_capture)
+}
+
+fn find_historical_publication_inner(
+    root: &Path,
+    profile: BuildProfile,
+    inputs: &identity::BuildInputs,
+    skip_id: Option<&str>,
+    verify_web: bool,
+    require_capture: bool,
+) -> Option<(Value, PathBuf)> {
+    if !inputs.boundary.fallback_reasons.is_empty() {
+        return None;
+    }
+    let root = fs::canonicalize(root).ok()?;
+    let builds_dir = root.join(".engine/builds");
+    let entries = fs::read_dir(&builds_dir).ok()?;
+    let mut ids = Vec::new();
+    for entry in entries.flatten().take(MAX_HISTORICAL_BUILD_SCAN) {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() {
+            continue;
+        }
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if id.len() == 64
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && skip_id != Some(id.as_str())
+        {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    let expected_identities = serde_json::to_value(&inputs.identities).ok()?;
+    for id in ids {
+        let base = builds_dir.join(&id);
+        let Ok(bytes) = read_bounded(&base.join("provenance.json"), MAX_SOURCE_BYTES) else {
+            continue;
+        };
+        let Ok(provenance) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if provenance["format_version"] != 2
+            || provenance["build_id"].as_str() != Some(id.as_str())
+            || selected_profile(&provenance) != profile
+            || provenance["source_hash"].as_str() != Some(inputs.source_hash.as_str())
+            || provenance["identities"] != expected_identities
+            || provenance["bindgen"].as_str() != Some(BINDGEN_VERSION)
+            || (require_capture && provenance["native_capture"] != true)
+        {
+            continue;
+        }
+        let candidate = json!({
+            "status": "ready",
+            "profile": profile,
+            "build_id": id,
+            "source_hash": inputs.source_hash,
+            "identities": expected_identities,
+            "diagnostics": [],
+            "native": base.join(executable_name("engine_project")),
+            "web": base.join("web"),
+            "provenance": provenance,
+        });
+        if let Ok(verified_dir) = verified_build_inner(&root, &candidate, verify_web) {
+            return Some((candidate, verified_dir));
+        }
+    }
+    None
 }
 
 /// Read the atomically selected immutable bundle, including the last good bundle
@@ -1309,10 +1482,23 @@ pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
 
 fn verify_current_status(root: &Path, build: Value) -> Result<Value, CliError> {
     if build["status"] != "ready" || build["stale"] == true {
+        let profile = selected_profile(&build).name();
+        let remediation = json!({
+            "command": ["engine", "build", "--project", root, "--profile", profile],
+            "mcp_tool": "engine_build",
+            "note": "Run an explicit build to refresh the selected application before retrying this read-only operation."
+        });
         return Err(CliError::new(
             "build_not_fresh",
             "This read-only operation requires a fresh selected build; run engine build explicitly first",
-            json!({"status":build["status"],"stale":build["stale"],"invalidation":build["invalidation"],"rebuild_plan":build["rebuild_plan"],"build_settings":build["build_settings"]}),
+            json!({
+                "status": build["status"],
+                "stale": build["stale"],
+                "invalidation": build["invalidation"],
+                "rebuild_plan": build["rebuild_plan"],
+                "build_settings": build["build_settings"],
+                "remediation": remediation,
+            }),
         ));
     }
     verified_build(root, &build)?;
@@ -2702,6 +2888,136 @@ mod tests {
         assert_eq!(
             verified_build(relative, &value).unwrap_err().code,
             "build_corrupt"
+        );
+    }
+
+    #[test]
+    fn bindgen_release_strips_name_section_and_dev_retains_it() {
+        assert!(bindgen_args(BuildProfile::Release).contains(&"--remove-name-section"));
+        assert!(!bindgen_args(BuildProfile::Dev).contains(&"--remove-name-section"));
+    }
+
+    #[test]
+    fn build_not_fresh_includes_structured_remediation() {
+        let root = Path::new("game-root");
+        let stale = json!({
+            "status": "stale",
+            "profile": "dev",
+            "stale": true,
+            "invalidation": {},
+            "rebuild_plan": {},
+            "build_settings": {}
+        });
+        let error = verify_current_status(root, stale).unwrap_err();
+        assert_eq!(error.code, "build_not_fresh");
+        assert_eq!(
+            error.details["remediation"]["command"],
+            json!(["engine", "build", "--project", root, "--profile", "dev"])
+        );
+        assert_eq!(error.details["remediation"]["mcp_tool"], "engine_build");
+    }
+
+    #[test]
+    fn verified_native_build_and_historical_lookup_verify_without_web_hashing() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temporary.path()).unwrap();
+        let stage = root.join("stage");
+        fs::create_dir_all(stage.join("web/pkg")).unwrap();
+        fs::write(
+            stage.join("web/app.js"),
+            "const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID\n",
+        )
+        .unwrap();
+        fs::write(stage.join("web/pkg/engine_web.js"), "bridge").unwrap();
+        fs::write(stage.join("web/pkg/engine_web_bg.wasm"), "wasm").unwrap();
+        fs::write(stage.join(executable_name("engine_project")), "native").unwrap();
+        let hash = digest(b"historical-source");
+        let identities = identity::Identities {
+            simulation: hash.clone(),
+            authoring: hash.clone(),
+            presentation: hash.clone(),
+            editor: hash.clone(),
+            native: hash.clone(),
+            wasm: hash.clone(),
+        };
+        let inputs = identity::BuildInputs {
+            format_version: 2,
+            source_hash: hash.clone(),
+            identities: identities.clone(),
+            files: BTreeMap::new(),
+            boundary: identity::BoundaryEvidence::default(),
+            configuration: BTreeMap::new(),
+            build_settings: BuildSettings::default(),
+        };
+        let input_bytes = serde_json::to_vec(&inputs).unwrap();
+        fs::write(stage.join("inputs.json"), &input_bytes).unwrap();
+        let web_source_hash = publication::web_hash(&stage.join("web"), None).unwrap();
+        let id = publication_identity(
+            &hash,
+            &digest(&input_bytes),
+            &digest(b"native"),
+            &digest(b"wasm"),
+            &web_source_hash,
+            false,
+        );
+        publication::stamp_studio(&stage.join("web"), &id).unwrap();
+        let provenance = json!({
+            "format_version": 2,
+            "build_id": id,
+            "profile": "dev",
+            "source_hash": hash,
+            "identities": identities,
+            "input_hash": digest(&input_bytes),
+            "web_source_hash": web_source_hash,
+            "bindgen": BINDGEN_VERSION,
+            "payloads": {
+                "native": digest(b"native"),
+                "wasm": digest(b"wasm"),
+                "web": publication::web_hash(&stage.join("web"), None).unwrap()
+            }
+        });
+        fs::write(
+            stage.join("provenance.json"),
+            serde_json::to_vec(&provenance).unwrap(),
+        )
+        .unwrap();
+        let bundle = root.join(".engine/builds").join(&id);
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::rename(&stage, &bundle).unwrap();
+
+        // Full historical lookup finds the intact dev bundle and rejects release/capture mismatches.
+        let found = find_historical_publication(&root, BuildProfile::Dev, &inputs, None).unwrap();
+        assert_eq!(found["build_id"], id);
+        assert!(find_historical_publication(&root, BuildProfile::Release, &inputs, None).is_none());
+        assert!(
+            find_historical_native_publication(&root, BuildProfile::Dev, &inputs, None, true)
+                .is_none()
+        );
+        let (_, native_dir) =
+            find_historical_native_publication(&root, BuildProfile::Dev, &inputs, None, false)
+                .unwrap();
+        assert_eq!(native_dir, bundle);
+
+        // Tampering web/ breaks full verified_build & full historical lookup, while
+        // verified_native_build still validates native/provenance/inputs/publication_identity.
+        let wasm_path = bundle.join("web/pkg/engine_web_bg.wasm");
+        let original_wasm = fs::read(&wasm_path).unwrap();
+        fs::write(&wasm_path, b"corrupt-wasm").unwrap();
+        assert!(verified_build(&root, &found).is_err());
+        assert!(find_historical_publication(&root, BuildProfile::Dev, &inputs, None).is_none());
+        assert_eq!(verified_native_build(&root, &found).unwrap(), bundle);
+        fs::write(&wasm_path, original_wasm).unwrap();
+
+        // Tampering native binary or inputs.json is rejected by verified_native_build.
+        let native_path = bundle.join(executable_name("engine_project"));
+        fs::write(&native_path, b"tampered-native").unwrap();
+        assert_eq!(
+            verified_native_build(&root, &found).unwrap_err().code,
+            "build_corrupt"
+        );
+        assert!(
+            find_historical_native_publication(&root, BuildProfile::Dev, &inputs, None, false)
+                .is_none()
         );
     }
 }

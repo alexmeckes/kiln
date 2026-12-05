@@ -686,7 +686,11 @@ def main():
     parser.add_argument("--mode", choices=["full", "iteration"], default="full",
                         help="Iteration checks dev build/tests/UI/parity/saves; full also exports and checks the selected player")
     parser.add_argument("--target", choices=["web", "macos"], default="web")
-    parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
+    parser.add_argument(
+        "--engine",
+        type=Path,
+        default=ROOT / ("target/debug/engine.exe" if os.name == "nt" else "target/debug/engine"),
+    )
     parser.add_argument("--node", default="node")
     parser.add_argument("--backend", choices=["both", "webgl", "webgl2", "webgpu", "auto", "native"])
     parser.add_argument("--browser-check", type=Path, help="Trusted ESM file exporting async check({page, backend, output})")

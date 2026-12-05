@@ -150,27 +150,70 @@ def plan_cleanup(project, *, clear_cache=True, keep_builds=2, legacy_desktop_fix
             if any((Path(folder) / name).is_mount() for name in dirs):
                 raise ValueError(f'Nested mount in generated artifacts: {path}')
         size = allocated_bytes(path)
-        report['remove'].append({'path': str(path.relative_to(project)), 'allocated_bytes': size})
+        report['remove'].append({'path': path.relative_to(project).as_posix(), 'allocated_bytes': size})
         report['estimated_reclaim_bytes'] += size
     return report
+
+
+def _require_idle_windows(project):
+    """Fail closed if any generated artifact under .engine/ is held open by another process."""
+    import ctypes
+    from ctypes import wintypes
+
+    GENERIC_READ = 0x80000000
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+    ERROR_SHARING_VIOLATION = 32
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    engine = Path(project) / '.engine'
+    for relative in ('target', 'desktop-target', 'builds'):
+        root = engine / relative
+        if not root.is_dir() or root.is_symlink():
+            continue
+        for folder, _, files in os.walk(root, followlinks=False):
+            for name in files:
+                path = Path(folder) / name
+                if path.is_symlink():
+                    continue
+                handle = create_file(str(path), GENERIC_READ, 0, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+                if handle == INVALID_HANDLE_VALUE:
+                    error = ctypes.get_last_error()
+                    if error == ERROR_SHARING_VIOLATION:
+                        raise RuntimeError(f'Project artifact is in use: {path}; stop running processes first')
+                else:
+                    close_handle(handle)
 
 
 def require_idle(project):
     executable = shutil.which('lsof')
     if executable is None:
+        if os.name == 'nt':
+            _require_idle_windows(project)
+            return
         raise RuntimeError('Cleanup requires lsof to check for live users; dry-run remains available')
     result = subprocess.run([executable, '-nP', '-Fpn'], capture_output=True, text=True, timeout=30)
     if result.returncode not in (0, 1) or not result.stdout.strip():
         raise RuntimeError('Cannot establish open-file inventory; no cleanup performed')
     pid = None
     busy = set()
-    project = str(project)
+    project_prefix = str(project).replace('\\', '/')
     for line in result.stdout.splitlines():
         if line.startswith('p') and line[1:].isdigit():
             pid = int(line[1:])
         elif line.startswith('n') and pid != os.getpid():
-            name = line[1:]
-            if name == project or name.startswith(project + '/.engine/'):
+            name = line[1:].replace('\\', '/')
+            if name == project_prefix or name.startswith(project_prefix + '/.engine/'):
                 busy.add(pid)
     if busy:
         raise RuntimeError(f'Project artifacts are in use by processes {sorted(busy)}; stop them first')
@@ -178,20 +221,37 @@ def require_idle(project):
 
 @contextlib.contextmanager
 def project_locks(project):
-    if os.name != 'posix':
-        raise RuntimeError('Applying offline cleanup currently requires POSIX flock; dry-run is portable')
-    import fcntl
     with contextlib.ExitStack() as stack:
         for name in ('verification.lock', 'build.lock', 'desktop-build.lock', 'project.lock'):
             path = project / '.engine' / name
             if path.is_symlink():
                 raise ValueError(f'Lock must not be a symlink: {path}')
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-            stream = stack.enter_context(os.fdopen(fd, 'r+'))
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError(f'Project busy: {name}') from error
+            if os.name == 'posix':
+                import fcntl
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+                stream = stack.enter_context(os.fdopen(fd, 'r+'))
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f'Project busy: {name}') from error
+            else:
+                import msvcrt
+                stream = stack.enter_context(path.open('a+b'))
+                if stream.tell() == 0:
+                    stream.write(b'0')
+                    stream.flush()
+                stream.seek(0)
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as error:
+                    raise RuntimeError(f'Project busy: {name}') from error
+                def _unlock(s=stream):
+                    try:
+                        s.seek(0)
+                        msvcrt.locking(s.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                stack.callback(_unlock)
         yield
 
 

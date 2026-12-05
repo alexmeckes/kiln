@@ -48,19 +48,23 @@ fn hash_files(sdk: &Path, paths: &[PathBuf], inspect: bool) -> Result<Vec<FileHa
     paths
         .iter()
         .map(|path| {
-            let bytes = read_bounded(path, MAX_SOURCE_BYTES)?;
             let extension = path
                 .extension()
                 .and_then(|value| value.to_str())
                 .unwrap_or("");
+            let (hash, directives) = if inspect && extension == "rs" {
+                let bytes = read_bounded(path, MAX_SOURCE_BYTES)?;
+                let hash = digest(&bytes);
+                let directives = index_rust(&bytes);
+                (hash, directives)
+            } else {
+                let (hash, _) = crate::store::bounded_file_digest(path, MAX_SOURCE_BYTES)?;
+                (hash, None)
+            };
             Ok(FileHash {
                 key: source_file_key(sdk, path, "sdk"),
-                hash: digest(&bytes),
-                directives: if inspect && extension == "rs" {
-                    index_rust(&bytes)
-                } else {
-                    None
-                },
+                hash,
+                directives,
             })
         })
         .collect()
@@ -94,7 +98,7 @@ pub(super) fn sdk_crates(
     };
     // Each reader holds at most one bounded file payload. Merge in traversal
     // order so scheduling cannot affect the published inventory.
-    let readers = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let readers = thread::available_parallelism().map_or(1, |n| n.get().min(8));
     if readers == 1 || files.len() < 128 {
         record(hash_files(sdk, &files, inspect)?);
         return Ok(());

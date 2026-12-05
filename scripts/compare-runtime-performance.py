@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import statistics
@@ -16,6 +17,14 @@ OPERATIONS = (
     'edited_candidate', 'complete_tick',
 )
 SPRITE_WORKLOADS = ('static', 'animated', 'controlled')
+
+
+def resolve_program(directory, program):
+    if os.name == 'nt':
+        candidate = (directory / f'{program}.exe').resolve()
+        if candidate.is_file():
+            return candidate
+    return (directory / program).resolve()
 
 
 def digest(path):
@@ -87,7 +96,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=False, exist_ok=False)
     binaries = {
-        side: {program: (getattr(args, side) / program).resolve() for program in PROGRAMS}
+        side: {program: resolve_program(getattr(args, side), program) for program in PROGRAMS}
         for side in SIDES
     }
     report = {

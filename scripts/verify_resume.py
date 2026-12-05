@@ -140,8 +140,8 @@ def tool_guard(args, sdk):
         raise ResumeError('Node executable is missing')
     files = [Path(args.engine), Path(sys.executable), Path(executable)]
     files += sorted((sdk / 'scripts').glob('*.py')) + sorted((sdk / 'scripts').glob('*.mjs'))
-    files += [p for p in (sdk / 'package-lock.json', sdk / 'rust-toolchain.toml',
-                         sdk / '.tools/bin/wasm-bindgen') if p.is_file()]
+    bindgen = sdk / ('.tools/bin/wasm-bindgen.exe' if os.name == 'nt' else '.tools/bin/wasm-bindgen')
+    files += [p for p in (sdk / 'package-lock.json', sdk / 'rust-toolchain.toml', bindgen) if p.is_file()]
     identities = {str(p.resolve()): digest(p.resolve()) for p in files}
     # Values can contain secrets. Retain only their combined digest, not plaintext.
     # Game callbacks may read custom variables too. Only shell bookkeeping is
@@ -183,6 +183,49 @@ def build_guard(build, project):
     return {'build_id': build['build_id'], 'native': digest(paths[0]), 'web': tree(paths[1])}
 
 
+def _process_running(pid):
+    """Return True if pid is still running, False if exited, or raise PermissionError."""
+    if os.name == 'posix':
+        try:
+            os.killpg(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    ERROR_INVALID_PARAMETER = 87
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+    get_exit_code = kernel32.GetExitCodeProcess
+    get_exit_code.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    get_exit_code.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == ERROR_INVALID_PARAMETER:
+            return False
+        if error == ERROR_ACCESS_DENIED:
+            raise PermissionError('Access denied querying process status')
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not get_exit_code(handle, ctypes.byref(code)):
+            raise PermissionError('Cannot read exit code of previous verifier child')
+        return code.value == STILL_ACTIVE
+    finally:
+        close_handle(handle)
+
+
 class Receipts:
     def __init__(self, args, sdk, sources):
         self.sdk = sdk
@@ -210,15 +253,10 @@ class Receipts:
                     raise ResumeError('Malformed stage history')
                 if 'exit_code' not in row and isinstance(row.get('pid'), int) and row['pid'] > 1:
                     try:
-                        if os.name == 'posix':
-                            os.killpg(row['pid'], 0)
-                        else:
-                            os.kill(row['pid'], 0)
-                    except ProcessLookupError:
-                        pass
+                        running = _process_running(row['pid'])
                     except PermissionError as error:
                         raise ResumeError('Cannot establish whether the previous child stopped') from error
-                    else:
+                    if running:
                         raise ResumeError('Previous verifier child may still be running; stop it before resuming')
             self.previous = read_json(self.old_output / '.verify-session.json')
             for key in ('version', 'project', 'options', 'browser_check', 'owned_fixture', 'cache_retention_hours', 'tools', 'sources'):

@@ -238,35 +238,48 @@ fn published_native(
     inputs: &BuildInputs,
     require_capture: bool,
 ) -> Option<PublishedNative> {
-    let status = super::saved_profile_status(root, BuildProfile::Dev);
-    if !inputs.boundary.fallback_reasons.is_empty()
-        || status["status"] != "ready"
-        || status["profile"] != "dev"
-        || status["provenance"]["format_version"] != 2
-        || (require_capture && status["provenance"]["native_capture"] != true)
-        || status["source_hash"] != inputs.source_hash
-    {
+    if !inputs.boundary.fallback_reasons.is_empty() {
         return None;
     }
-    let directory = super::verified_build(root, &status).ok()?;
-    let path = directory.join(super::executable_name("engine_project"));
-    if path.canonicalize().ok()? != path {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+    let finalize = |status: &Value, directory: PathBuf| -> Option<PublishedNative> {
+        let path = directory.join(super::executable_name("engine_project"));
+        if path.canonicalize().ok()? != path {
             return None;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        Some(PublishedNative {
+            id: status["build_id"].as_str()?.to_owned(),
+            path,
+            sha256: status["provenance"]["payloads"]["native"]
+                .as_str()?
+                .to_owned(),
+        })
+    };
+    let status = super::saved_profile_status(root, BuildProfile::Dev);
+    if status["status"] == "ready"
+        && status["profile"] == "dev"
+        && status["provenance"]["format_version"] == 2
+        && (!require_capture || status["provenance"]["native_capture"] == true)
+        && status["source_hash"] == inputs.source_hash
+        && let Ok(directory) = super::verified_native_build(root, &status)
+        && let Some(found) = finalize(&status, directory)
+    {
+        return Some(found);
     }
-    Some(PublishedNative {
-        id: status["build_id"].as_str()?.to_owned(),
-        path,
-        sha256: status["provenance"]["payloads"]["native"]
-            .as_str()?
-            .to_owned(),
-    })
+    let (historical, directory) = super::find_historical_native_publication(
+        root,
+        BuildProfile::Dev,
+        inputs,
+        status["build_id"].as_str(),
+        require_capture,
+    )?;
+    finalize(&historical, directory)
 }
 
 /// A retained worker must still belong to the originally admitted publication
