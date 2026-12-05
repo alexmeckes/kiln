@@ -423,20 +423,61 @@ impl ArenaRenderer {
     /// then release unreachable GPU/CPU caches after commit or cancellation.
     pub fn render_asset_ids(&self, simulation: &WasmSimulation) -> String {
         let engine = simulation.simulation().engine();
+        let base = self.renderer.render_asset_ids(
+            engine.presentation_ref(),
+            effect_texture_ids(engine.world()),
+        );
+        let particle_meshes = engine_features::particle_mesh_ids(engine.world());
+        if particle_meshes.is_empty() {
+            return base;
+        }
         let mut references: serde_json::Value =
-            serde_json::from_str(&self.renderer.render_asset_ids(
-                engine.presentation_ref(),
-                effect_texture_ids(engine.world()),
-            ))
-            .expect("renderer references");
+            serde_json::from_str(&base).expect("renderer references");
         let meshes = references["meshes"].as_array_mut().unwrap();
-        for id in engine_features::particle_mesh_ids(engine.world()) {
+        for id in particle_meshes {
             let id = serde_json::Value::String(id);
             if !meshes.contains(&id) {
                 meshes.push(id);
             }
         }
         references.to_string()
+    }
+
+    /// Zero-allocation epoch key for steady-state `updateMeshStreaming` asset
+    /// retention gating. Changes whenever the simulation steps, swaps scenes,
+    /// or mutates presentation.
+    pub fn render_assets_key(&self, simulation: &WasmSimulation) -> u64 {
+        let engine = simulation.simulation().engine();
+        let world = engine.world();
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for word in [
+            engine.tick(),
+            world.presentation_epoch(),
+            world.presentation_reset_epoch(),
+            std::sync::Arc::as_ptr(&simulation.page_owner) as usize as u64,
+        ] {
+            hash = (hash ^ word).wrapping_mul(0x1000_0000_01b3);
+        }
+        for byte in engine
+            .scene_revision()
+            .as_bytes()
+            .iter()
+            .chain(world.scene_id().as_bytes())
+        {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x1000_0000_01b3);
+        }
+        hash
+    }
+
+    /// Zero-allocation check for whether any presented entity declares streaming
+    /// mesh LOD levels.
+    pub fn has_streaming_meshes(&self, simulation: &WasmSimulation) -> bool {
+        simulation
+            .simulation()
+            .engine()
+            .presentation_ref()
+            .iter()
+            .any(|entity| entity.mesh_lod.is_some())
     }
 
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {

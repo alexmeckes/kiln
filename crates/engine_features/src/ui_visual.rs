@@ -1,6 +1,6 @@
 //! Shared, read-only UI appearance. Device hover/focus/press observations select
 //! a pre-resolved paint; they never enter saves or change layout/hit geometry.
-use crate::{UiElement, UiLayout, ui_source::UiSource};
+use crate::{UiElement, UiLayout};
 use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
@@ -447,15 +447,16 @@ impl UiImage {
     }
 }
 /// Themes decoded and validated once per UI read, keyed by theme entity.
-pub(crate) type UiThemes<'a> = BTreeMap<String, std::borrow::Cow<'a, UiTheme>>;
-pub(crate) fn resolve_style<'a>(
-    source: UiSource<'a>,
+pub(crate) type UiThemes<'a> = BTreeMap<String, crate::ui_source::UiRef<'a, UiTheme>>;
+pub(crate) fn resolve_style<'a, 'scene: 'a>(
+    source: impl Into<crate::ui_source::UiReadSource<'a, 'scene>>,
     id: &str,
     ui: &mut std::borrow::Cow<'_, UiElement>,
     layout: &mut std::borrow::Cow<'_, UiLayout>,
     themes: &mut UiThemes<'a>,
 ) -> Result<Option<UiVisualReport>, String> {
-    let Some(style) = source.component::<UiStyle>(id, UI_STYLE)? else {
+    let source = source.into();
+    let Some(style) = source.cached_component::<UiStyle>(id, UI_STYLE)? else {
         return Ok(None);
     };
     validate_ui_style(&style)?;
@@ -464,23 +465,9 @@ pub(crate) fn resolve_style<'a>(
     let mut rule = if let Some(theme_id) = &style.theme {
         // Live layout borrows the shared theme; only the selected rule is copied.
         if !themes.contains_key(theme_id) {
-            let theme: std::borrow::Cow<'a, UiTheme> = match source {
-                UiSource::Scene(scene) => std::borrow::Cow::Owned(
-                    UiTheme::deserialize(
-                        scene
-                            .entities
-                            .get(theme_id)
-                            .and_then(|e| e.components.get(UI_THEME))
-                            .ok_or("UI theme entity missing")?,
-                    )
-                    .map_err(|e| e.to_string())?,
-                ),
-                UiSource::World(world) => std::borrow::Cow::Borrowed(
-                    world
-                        .get::<UiTheme>(theme_id)
-                        .ok_or("UI theme entity missing")?,
-                ),
-            };
+            let theme = source
+                .cached_component::<UiTheme>(theme_id, UI_THEME)?
+                .ok_or("UI theme entity missing")?;
             validate_ui_theme(&theme)?;
             themes.insert(theme_id.clone(), theme);
         }
@@ -622,6 +609,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     );
     style["fields"]["overrides"] = rule;
     builder.register_component::<UiStyle>(UI_STYLE, style, validate_ui_style)?;
+    {
+        let registry = builder.model_registry_mut();
+        registry.cache_component_decode::<UiImage>(UI_IMAGE)?;
+        registry.cache_component_decode::<UiTheme>(UI_THEME)?;
+        registry.cache_component_decode::<UiStyle>(UI_STYLE)?;
+    }
     for component in [UI_THEME, UI_STYLE] {
         let references = [
             "normal",

@@ -4,9 +4,119 @@
 use crate::{UI, UI_CONTROL, UI_LAYOUT, UI_TEXT, UiControl, UiElement, UiLayout, UiState, UiText};
 use crate::{UI_WIDGET, UiWidget, UiWidgetState};
 use engine_core::{Component, EngineWorld};
-use engine_model::Scene;
+use engine_model::{Scene, ValidationContext};
 use serde::{Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
+use std::ops::Deref;
+use std::rc::Rc;
+
+pub(crate) enum UiRef<'a, T> {
+    Borrowed(&'a T),
+    Cached(Rc<T>),
+    Owned(T),
+}
+
+impl<T> Deref for UiRef<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(value) => value,
+            Self::Cached(value) => value,
+            Self::Owned(value) => value,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UiReadSource<'a, 'scene> {
+    source: UiSource<'a>,
+    context: Option<&'a ValidationContext<'scene>>,
+}
+
+impl<'a> From<UiSource<'a>> for UiReadSource<'a, 'a> {
+    fn from(source: UiSource<'a>) -> Self {
+        Self {
+            source,
+            context: None,
+        }
+    }
+}
+
+impl<'a, 'scene> UiReadSource<'a, 'scene> {
+    pub(crate) fn validation(context: &'a ValidationContext<'scene>) -> Self
+    where
+        'scene: 'a,
+    {
+        Self {
+            source: UiSource::Scene(context.scene()),
+            context: Some(context),
+        }
+    }
+
+    pub(crate) fn ui_source(self) -> UiSource<'a> {
+        self.source
+    }
+
+    pub(crate) fn ui_ids(self) -> Vec<&'a str> {
+        self.source.ui_ids()
+    }
+
+    pub(crate) fn layout_ids(self, ui_ids: &[&'a str]) -> impl Iterator<Item = &'a str> {
+        self.source.layout_ids(ui_ids)
+    }
+
+    pub(crate) fn has_ui(self, id: &str) -> bool {
+        self.source.has_ui(id)
+    }
+
+    pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
+        self.source.has_layout_or_control(id)
+    }
+
+    pub(crate) fn component<T: UiComponent>(
+        self,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<Cow<'a, T>>, String> {
+        if let Some(context) = self.context {
+            if let Some(live) = context.runtime_component::<T>(id, name) {
+                return Ok(Some(Cow::Borrowed(live)));
+            }
+            return context
+                .decode::<T>(id, name)
+                .map(|opt| opt.map(|rc| Cow::Owned((*rc).clone())));
+        }
+        self.source.component::<T>(id, name)
+    }
+
+    pub(crate) fn cached_component<T: Component + DeserializeOwned + 'static>(
+        self,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<UiRef<'a, T>>, String> {
+        if let Some(context) = self.context {
+            if let Some(live) = context.runtime_component::<T>(id, name) {
+                return Ok(Some(UiRef::Borrowed(live)));
+            }
+            return context
+                .decode::<T>(id, name)
+                .map(|opt| opt.map(UiRef::Cached));
+        }
+        match self.source {
+            UiSource::World(world) => Ok(world.get::<T>(id).map(UiRef::Borrowed)),
+            UiSource::Scene(scene) => scene
+                .entities
+                .get(id)
+                .and_then(|entity| entity.components.get(name))
+                .map(|value| {
+                    T::deserialize(value)
+                        .map(UiRef::Owned)
+                        .map_err(|error| error.to_string())
+                })
+                .transpose(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum UiSource<'a> {

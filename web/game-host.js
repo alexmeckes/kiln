@@ -33,6 +33,7 @@ export class GameHost extends AudioDevice {
     this.pointerRay = pointerRay;
     this.projectWorldPoints = projectWorldPoints;
     this.presentUiViews = presentUiViews;
+    this.hadUiViews = false;
     this.pointer = null;
     this.ray = null;
     this.pointerCanvas = null;
@@ -354,6 +355,7 @@ export class GameHost extends AudioDevice {
     else this.configureAudio(scene);
     this.ui.reset();
     this.presentUiViews?.(null, this.ui.report, 1, 0, 0);
+    this.hadUiViews = false;
     this.clearInput();
     this.pointerLockError = null;
     this.keyboardCodes.clear();
@@ -678,6 +680,7 @@ export class GameHost extends AudioDevice {
     this.resetAudio();
     this.ui.reset();
     this.presentUiViews?.(null, this.ui.report, 1, 0, 0);
+    this.hadUiViews = false;
     this.clearInput();
   }
   update(
@@ -695,7 +698,10 @@ export class GameHost extends AudioDevice {
     this.updateControllerFeedback(simulation, playing && running);
     if (!playing) {
       this.layer.hidden = true;
-      this.presentUiViews?.(null, { ...this.ui.report, elements: {} }, 1, 0, 0);
+      if (this.hadUiViews) {
+        this.presentUiViews?.(null, { ...this.ui.report, elements: {} }, 1, 0, 0);
+        this.hadUiViews = false;
+      }
       this.stopVoices();
       return;
     }
@@ -709,16 +715,23 @@ export class GameHost extends AudioDevice {
     const previousLifetimes = this.ui.report.routing?.lifetimes;
     this.ui.render(scene, simulation, this.projectWorldPoints, alpha);
     if (this.presentUiViews) {
-      const canvas = this.canvas.getBoundingClientRect(),
-        layer = this.layer.getBoundingClientRect();
-      const scale = (this.canvas.width || canvas.width) / (canvas.width || 1);
-      this.presentUiViews(
-        simulation,
-        this.ui.report,
-        scale,
-        (layer.left - canvas.left) * scale,
-        (layer.top - canvas.top) * scale,
-      );
+      if (this.ui.viewportElements?.length > 0) {
+        const canvas = this.canvas.getBoundingClientRect(),
+          layer = this.layer.getBoundingClientRect();
+        const scale = (this.canvas.width || canvas.width) / (canvas.width || 1);
+        this.presentUiViews(
+          simulation,
+          this.ui.report,
+          scale,
+          (layer.left - canvas.left) * scale,
+          (layer.top - canvas.top) * scale,
+          this.ui.lastReportJson || null,
+        );
+        this.hadUiViews = true;
+      } else if (this.hadUiViews) {
+        this.presentUiViews(null, this.ui.report, 1, 0, 0);
+        this.hadUiViews = false;
+      }
     }
     const currentLifetimes = this.ui.report.routing?.lifetimes;
     if (

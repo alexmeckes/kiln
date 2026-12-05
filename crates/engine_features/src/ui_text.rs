@@ -425,10 +425,18 @@ fn measure<const REPORT: bool>(
     Ok((metrics, report))
 }
 
+fn text_wire_eligible(text: &UiText) -> bool {
+    const SAFE_WIRE_U64: u64 = 9_007_199_254_740_991;
+    <UiText as crate::ui_source::UiComponent>::numbers_are_finite(text)
+        && (text.max_lines as u64) <= SAFE_WIRE_U64
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiText>(UI_TEXT,json!({
         "requires":[crate::UI],"entity_references":["/shaping/font","/bitmap/font"],
         "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. Optional shaping references an explicit hash-bound embedded UiFont entity; Rust emits glyph outlines with bidi/ligatures. No system-font fallback.",
         "fields":{"bitmap":"optional {font:font entity UUID,scale:integer 1..8}; color-only spans; excludes shaping","shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","vertical_align":"start | center | end; default start; inside layout padding","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
-    }),validate_ui_text).map(|_| ())
+    }),validate_ui_text)?;
+    builder.enable_runtime_component_validation::<UiText>(UI_TEXT, text_wire_eligible)?;
+    Ok(())
 }

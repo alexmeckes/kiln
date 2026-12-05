@@ -1364,16 +1364,31 @@ export function updateMeshStreaming(
   }
   if (state.phase === 'loading') return;
   if ((!options.isCurrent || options.isCurrent()) && renderer.render_asset_ids) {
-    const owners = options.simulations?.() || [simulation];
-    const signature = owners
-      .filter(Boolean)
-      .map((owner) => renderer.render_asset_ids(owner))
-      .join('|');
-    if (signature !== state.retained) {
-      retainRenderAssets(renderer, owners);
-      state.retained = signature;
+    const owners = (options.simulations?.() || [simulation]).filter(Boolean);
+    const hasKey = typeof renderer.render_assets_key === 'function';
+    const ownerKey = hasKey
+      ? owners.map((owner) => String(renderer.render_assets_key(owner))).join('|')
+      : null;
+    const sameOwners =
+      hasKey &&
+      state.retainedKey === ownerKey &&
+      state.retainedOwners?.length === owners.length &&
+      owners.every((owner, index) => owner === state.retainedOwners[index]);
+    if (!sameOwners) {
+      const signature = owners.map((owner) => renderer.render_asset_ids(owner)).join('|');
+      if (signature !== state.retained) {
+        retainRenderAssets(renderer, owners);
+        state.retained = signature;
+      }
+      state.retainedKey = ownerKey;
+      state.retainedOwners = owners;
     }
   }
+  if (
+    typeof renderer.has_streaming_meshes === 'function' &&
+    !renderer.has_streaming_meshes(simulation)
+  )
+    return;
   const requested = JSON.parse(renderer.streaming_mesh_assets(simulation)).sort().slice(0, 16);
   const signature = requested.join(',');
   if (!requested.length || (state.owner === simulation && state.failed === signature)) return;

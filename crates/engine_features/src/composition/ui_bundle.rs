@@ -44,6 +44,7 @@ impl Plugin for UiTypesPlugin {
                 &runtime_validation::scene_reads(),
                 &BTreeSet::new(),
             )?;
+        runtime_validation::declare_ui_scene_validator_reads(builder.model_registry_mut(), true)?;
         builder.register_extension("engine.ui.composition@1", json!({
             "provides":"UI types, layout, controls, collections, localization and presentation declarations",
             "requires":["engine_core"],
@@ -67,7 +68,12 @@ impl Plugin for UiPlugin {
 
 pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
+    builder.enable_runtime_component_validation::<UiElement>(
+        UI,
+        <UiElement as crate::ui_source::UiComponent>::numbers_are_finite,
+    )?;
     builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
+    builder.enable_runtime_component_validation::<UiState>(UI_STATE, |_| true)?;
     ui_visual::register(builder)?;
     ui_motion::register(builder)?;
     ui_mask::register(builder)?;

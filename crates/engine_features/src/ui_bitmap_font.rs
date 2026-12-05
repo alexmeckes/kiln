@@ -4,7 +4,7 @@ use engine_core::{Component, EngineBuilder};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{borrow::Cow, cell::OnceCell};
+use std::cell::OnceCell;
 pub const UI_BITMAP_FONT: &str = "engine.ui_bitmap_font@1";
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -123,26 +123,18 @@ pub fn validate_ui_bitmap_font(font: &UiBitmapFont) -> Result<(), String> {
 /// A font decoded and validated once for one UI read. Only the report's `font`
 /// label needs the canonical hash, so it is computed on first use.
 pub(crate) struct PreparedBitmapFont<'a> {
-    font: Cow<'a, UiBitmapFont>,
+    font: crate::ui_source::UiRef<'a, UiBitmapFont>,
     pub(crate) hash: OnceCell<String>,
 }
 impl<'a> PreparedBitmapFont<'a> {
-    pub(crate) fn read(source: crate::ui_source::UiSource<'a>, id: &str) -> Result<Self, String> {
-        let font = match source {
-            crate::ui_source::UiSource::Scene(s) => Cow::Owned(
-                UiBitmapFont::deserialize(
-                    s.entities
-                        .get(id)
-                        .and_then(|e| e.components.get(UI_BITMAP_FONT))
-                        .ok_or("Bitmap font entity missing")?,
-                )
-                .map_err(|e| e.to_string())?,
-            ),
-            crate::ui_source::UiSource::World(w) => Cow::Borrowed(
-                w.get::<UiBitmapFont>(id)
-                    .ok_or("Bitmap font entity missing")?,
-            ),
-        };
+    pub(crate) fn read<'scene: 'a>(
+        source: impl Into<crate::ui_source::UiReadSource<'a, 'scene>>,
+        id: &str,
+    ) -> Result<Self, String> {
+        let font = source
+            .into()
+            .cached_component::<UiBitmapFont>(id, UI_BITMAP_FONT)?
+            .ok_or("Bitmap font entity missing")?;
         validate_ui_bitmap_font(&font)?;
         Ok(Self {
             font,
@@ -392,6 +384,9 @@ fn bitmap_layout(
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiBitmapFont>(UI_BITMAP_FONT,json!({"description":"Integer-metric RGBA atlas font; glyphs sorted by Unicode scalar","fields":{"name":{"type":"string","max_length":64},"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"line_height":{"type":"integer","range":[1,256]},"baseline":{"type":"integer","range":[0,256]},"glyphs":{"type":"array","max_items":1024},"kerning":{"type":"array","max_items":4096},"fallback":{"type":"string"},"license":{"type":"string","max_length":65536}}}),validate_ui_bitmap_font)?;
+    builder
+        .model_registry_mut()
+        .cache_component_decode::<UiBitmapFont>(UI_BITMAP_FONT)?;
     builder
         .register_component_asset_references(
             UI_BITMAP_FONT,

@@ -64,9 +64,9 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
   decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
-  presentUiViews: (simulation, report, scale, x, y) =>
+  presentUiViews: (simulation, report, scale, x, y, reportJson = null) =>
     simulation
-      ? renderer?.set_ui_views?.(simulation, JSON.stringify(report), scale, x, y)
+      ? renderer?.set_ui_views?.(simulation, reportJson || JSON.stringify(report), scale, x, y)
       : renderer?.clear_ui_views?.(),
   projectWorldPoints: (points) =>
     renderer ? JSON.parse(renderer.project_world_points(JSON.stringify(points))) : [],
@@ -113,7 +113,10 @@ let running = true,
   loadingAssets = false,
   accumulator = 0,
   previous = 0,
-  snapshot;
+  snapshot,
+  snapshotHostSim = null,
+  snapshotHostKey = undefined,
+  snapshotHostMethod = null;
 let tick = 0,
   frames = 0,
   droppedSeconds = 0;
@@ -172,11 +175,18 @@ function fail(error) {
 }
 
 function updateHost() {
+  const hostMethod = simulation.player_host_state_json || simulation.game_host_state_json;
   snapshot = JSON.parse(
     simulation.player_host_state_json
       ? simulation.player_host_state_json()
       : simulation.game_host_state_json(),
   );
+  snapshotHostSim = simulation;
+  snapshotHostMethod = hostMethod;
+  snapshotHostKey =
+    typeof simulation.ui_layout_cache_key === 'function'
+      ? simulation.ui_layout_cache_key()
+      : undefined;
   tick = snapshot.tick;
   host.update(snapshot, {
     simulation,
@@ -776,11 +786,28 @@ function draw(now) {
     persistence?.tick(activeMs);
     preparePendingTransition();
     const queryStart = performance.now();
-    snapshot = JSON.parse(
-      simulation.player_host_state_json
-        ? simulation.player_host_state_json()
-        : simulation.game_host_state_json(),
-    );
+    const hostMethod = simulation.player_host_state_json || simulation.game_host_state_json;
+    const hostKey =
+      typeof simulation.ui_layout_cache_key === 'function'
+        ? simulation.ui_layout_cache_key()
+        : undefined;
+    if (
+      frame.steps > 0 ||
+      !snapshot ||
+      snapshotHostSim !== simulation ||
+      snapshotHostMethod !== hostMethod ||
+      hostKey === undefined ||
+      snapshotHostKey !== hostKey
+    ) {
+      snapshot = JSON.parse(
+        simulation.player_host_state_json
+          ? simulation.player_host_state_json()
+          : simulation.game_host_state_json(),
+      );
+      snapshotHostSim = simulation;
+      snapshotHostMethod = hostMethod;
+      snapshotHostKey = hostKey;
+    }
     frame.host_query_ms = performance.now() - queryStart;
     tick = snapshot.tick;
     frame.tick = tick;
