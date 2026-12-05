@@ -551,3 +551,212 @@ fn operation_session_worker_exits_on_stdin_eof_and_rejects_unsupervised() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(74));
 }
+
+#[test]
+fn project_summary_http_scene_filter_test_suite_and_prefab_404() {
+    use engine_cli::service::ProjectService;
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let project = Project::open(dir.path()).unwrap();
+    let full = project.describe().unwrap();
+    let summary = project.describe_summary().unwrap();
+    let full_bytes = serde_json::to_vec(&full).unwrap().len();
+    let summary_bytes = serde_json::to_vec(&summary).unwrap().len();
+    assert!(
+        summary_bytes * 10 < full_bytes,
+        "expected project summary ({summary_bytes} B) to be <10% of full ({full_bytes} B)"
+    );
+    assert_eq!(summary["summary"], true);
+    assert_eq!(summary["read_only"], true);
+    assert!(summary.get("capabilities").is_none());
+    assert_eq!(summary["scenes"][0]["entity_count"], 2);
+    assert_eq!(summary["asset_count"], 0);
+    assert_eq!(summary["prefab_count"], 0);
+
+    // CLI `engine --compact project --summary` matches.
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["--compact", "project", "--project"])
+        .arg(dir.path())
+        .arg("--summary")
+        .output()
+        .unwrap();
+    assert!(cli_out.status.success());
+    let cli_json: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(cli_json["result"]["summary"], true);
+    assert_eq!(cli_json["result"]["scenes"][0]["entity_count"], 2);
+
+    // MCP `engine_project {summary: true}` and `engine_test_suite`.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+    let mcp_summary = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "engine_project", "arguments": {"summary": true}}
+        }))
+        .unwrap();
+    assert_eq!(
+        mcp_summary["result"]["structuredContent"]["result"]["scenes"][0]["entity_count"],
+        2
+    );
+    let mcp_suite = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "engine_test_suite", "arguments": {}}
+        }))
+        .unwrap();
+    assert_eq!(
+        mcp_suite["result"]["structuredContent"]["result"]["case_count"],
+        0
+    );
+
+    // HTTP `/api/project?summary=true`, `/api/test-suite`, `/api/scene?summary=true&entity_ids=...`, and `/api/prefabs/unknown` -> 404.
+    let service = ProjectService::bind(dir.path(), dir.path(), 0).unwrap();
+    let address = service.address();
+    let http_call = |method: &str, target: &str, body: Option<&str>| -> (String, Value) {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        if let Some(body) = body {
+            write!(
+                stream,
+                "{method} {target} HTTP/1.0\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        } else {
+            write!(
+                stream,
+                "{method} {target} HTTP/1.0\r\nHost: {address}\r\n\r\n"
+            )
+            .unwrap();
+        }
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        (
+            headers.lines().next().unwrap().to_owned(),
+            serde_json::from_str(body).unwrap(),
+        )
+    };
+    let handle = std::thread::spawn(move || {
+        for _ in 0..4 {
+            assert!(service.serve_one(Duration::from_secs(5)).unwrap());
+        }
+    });
+
+    let (status, proj_json) = http_call("GET", "/api/project?summary=true", None);
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(proj_json["result"]["summary"], true);
+    assert!(proj_json["result"].get("capabilities").is_none());
+
+    let (status, suite_json) = http_call("GET", "/api/test-suite", None);
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(suite_json["result"]["case_count"], 0);
+
+    let (status, scene_json) = http_call(
+        "GET",
+        &format!(
+            "/api/scene?path=scenes/main.scene.json&source_only=true&summary=true&entity_ids={E1}"
+        ),
+        None,
+    );
+    assert!(status.contains("200"), "{status}");
+    assert_eq!(scene_json["result"]["summary"], true);
+    assert_eq!(scene_json["result"]["matched_entity_count"], 1);
+    assert_eq!(scene_json["result"]["entities"][0]["id"], E1);
+
+    let (status, prefab_err) = http_call("POST", "/api/prefabs/no_such_op", Some("{}"));
+    assert!(status.contains("404"), "{status}");
+    assert_eq!(prefab_err["error"]["code"], "route_not_found");
+
+    handle.join().unwrap();
+}
+
+#[test]
+fn discover_exposes_feedback_and_prefab_schemas_and_compact_mcp_shrinks_export() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let project = Project::open(dir.path()).unwrap();
+    for op in ["feedback", "feedback-batch", "prefab.instantiate"] {
+        let contract = project
+            .discover(
+                engine_cli::discovery::DiscoveryRequest::from_json(
+                    &serde_json::to_vec(&json!({
+                        "operation": "get",
+                        "kind": "operation",
+                        "name": op
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(contract["name"], op);
+        assert!(contract["value"].is_object());
+    }
+
+    let compact = compact_tool_definitions();
+    let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+    assert!(
+        compact_bytes < 30_000,
+        "expected compact MCP tool list < 30 KiB, got {compact_bytes} B"
+    );
+    let export_tool = compact
+        .iter()
+        .find(|t| t["name"] == "engine_export")
+        .unwrap();
+    let export_bytes = serde_json::to_vec(export_tool).unwrap().len();
+    assert!(
+        export_bytes < 1_500,
+        "expected compact engine_export < 1500 B, got {export_bytes} B"
+    );
+    let prefab_tool = compact
+        .iter()
+        .find(|t| t["name"] == "engine_prefab_instantiate")
+        .unwrap();
+    assert!(
+        prefab_tool["inputSchema"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("prefab.instantiate")
+    );
+
+    // Malformed engine_feedback / engine_feedback_batch point to exact discover operation names.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+    let bad_fb = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "engine_feedback", "arguments": {"request": {}}}
+        }))
+        .unwrap();
+    assert_eq!(
+        bad_fb["result"]["structuredContent"]["error"]["details"]["discover"]["name"],
+        "feedback"
+    );
+    let bad_batch = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "engine_feedback_batch", "arguments": {"request": {}}}
+        }))
+        .unwrap();
+    assert_eq!(
+        bad_batch["result"]["structuredContent"]["error"]["details"]["discover"]["name"],
+        "feedback-batch"
+    );
+}

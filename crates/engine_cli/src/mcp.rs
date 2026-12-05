@@ -358,7 +358,21 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(|e| req_err("invalid_debug_request", "debug", e))?,
             ),
-            "engine_project" => self.project.describe(),
+            "engine_project" => {
+                let summary = args
+                    .get("summary")
+                    .cloned()
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                if summary {
+                    self.project.describe_summary()
+                } else {
+                    self.project.describe()
+                }
+            }
+            "engine_test_suite" => self.project.verification_suite(),
             "engine_schema" => self.project.schema(),
             "engine_build" => {
                 let request: crate::toolchain::BuildRequest =
@@ -425,11 +439,11 @@ impl McpAdapter {
             "engine_asset_import" => self.project.import_asset_path(&text("path")?),
             "engine_feedback_batch" => self.project.feedback_batch(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
+                    .map_err(|e| req_err("invalid_arguments", "feedback-batch", e))?,
             ),
             "engine_feedback" => self.project.feedback(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
+                    .map_err(|e| req_err("invalid_arguments", "feedback", e))?,
             ),
             "engine_scenario" => self.project.scenario(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
@@ -534,10 +548,41 @@ fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
         "engine_character" => "character",
         "engine_debug" => "debug",
         "engine_apply" => "apply",
-        "engine_scenario" | "engine_feedback" | "engine_feedback_batch" => "scenario",
+        "engine_scenario" => "scenario",
+        "engine_feedback" => "feedback",
+        "engine_feedback_batch" => "feedback-batch",
         "engine_profile" => "profile",
         _ => return None,
     })
+}
+
+fn compact_description(description: &str) -> String {
+    let trimmed = description.trim();
+    if let Some((first, _)) = trimmed.split_once(". ") {
+        format!("{first}.")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn slim_property_map(
+    properties: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut slim = serde_json::Map::new();
+    for (key, value) in properties {
+        let mut prop = serde_json::Map::new();
+        if let Some(kind) = value.get("type") {
+            prop.insert("type".into(), kind.clone());
+        }
+        if let Some(enum_values) = value.get("enum") {
+            prop.insert("enum".into(), enum_values.clone());
+        }
+        if let Some(default) = value.get("default") {
+            prop.insert("default".into(), default.clone());
+        }
+        slim.insert(key.clone(), Value::Object(prop));
+    }
+    slim
 }
 
 fn extract_discriminators(schema: &Value) -> Option<(&'static str, Vec<Value>)> {
@@ -570,12 +615,13 @@ fn compact_tool_definition(tool: &Value) -> Value {
         return tool.clone();
     }
     let mut compact = tool.clone();
+    if let Some(desc) = tool["description"].as_str() {
+        compact["description"] = Value::String(compact_description(desc));
+    }
     if let Some(op) = discover_operation_name(name)
         && let Some(request_schema) = tool["inputSchema"]["properties"].get("request")
     {
-        let hint = format!(
-            "Compact schema. Call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the complete request contract."
-        );
+        let hint = format!("Schema: engine_discover get operation '{op}'");
         let compact_request = if let Some((key, values)) = extract_discriminators(request_schema) {
             json!({
                 "type": "object",
@@ -594,23 +640,22 @@ fn compact_tool_definition(tool: &Value) -> Value {
         compact["inputSchema"]["properties"]["request"] = compact_request;
         return compact;
     }
-    if name.starts_with("engine_prefab_")
+    if let Some(prefab_op) = name.strip_prefix("engine_prefab_") {
+        compact["inputSchema"] = json!({
+            "type": "object",
+            "required": tool["inputSchema"]["required"].clone(),
+            "description": format!("Schema: engine_discover get operation 'prefab.{prefab_op}'")
+        });
+        return compact;
+    }
+    if matches!(name, "engine_export" | "engine_simulate")
         && let Some(properties) = tool["inputSchema"]["properties"].as_object()
     {
-        let mut slim_props = serde_json::Map::new();
-        for (key, value) in properties {
-            let mut prop = serde_json::Map::new();
-            if let Some(kind) = value.get("type") {
-                prop.insert("type".into(), kind.clone());
-            }
-            slim_props.insert(key.clone(), Value::Object(prop));
-        }
         compact["inputSchema"] = json!({
             "type": "object",
             "additionalProperties": false,
-            "properties": slim_props,
+            "properties": slim_property_map(properties),
             "required": tool["inputSchema"]["required"].clone(),
-            "description": "Compact prefab schema. Call engine_schema for complete field contracts."
         });
     }
     compact
@@ -641,9 +686,16 @@ fn build_tool_definitions() -> Vec<Value> {
             false,
         ),
         (
-            "engine_project",
-            "Discover scene identities, current revisions, assets, and capabilities",
+            "engine_test_suite",
+            "Observe every declared regression scenario without building or running gameplay",
             json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_project",
+            "Discover scene identities, current revisions, assets, and capabilities (pass summary:true for a compact read-only bootstrap without capabilities schemas or implicit builds)",
+            json!({"summary":{"type":"boolean","default":false,"description":"Return compact read-only bootstrap summary without static capabilities schemas or implicit builds"}}),
             vec![],
             true,
         ),

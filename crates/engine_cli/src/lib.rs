@@ -312,6 +312,9 @@ pub enum Command {
     Project {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Return a compact read-only bootstrap summary (build status, scenes with entity counts, test suite, counts) without capabilities schemas or implicit builds.
+        #[arg(long)]
+        summary: bool,
     },
     /// Run an authoritative loopback multiplayer session with per-peer invitations.
     NetworkServe {
@@ -877,14 +880,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 }
                 let mut request: toolchain::feedback::FeedbackBatchRequest =
                     serde_json::from_slice(&bytes).map_err(|error| {
-                        request_deserialization_error("invalid_request", "scenario", error)
+                        request_deserialization_error("invalid_request", "feedback-batch", error)
                     })?;
                 request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
                 request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
             let scenario = serde_json::from_slice(&bytes).map_err(|error| {
-                request_deserialization_error("invalid_request", "scenario", error)
+                request_deserialization_error("invalid_request", "feedback", error)
             })?;
             let captures = captures
                 .map(|path| {
@@ -926,7 +929,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     })?;
             project::Project::open(&project)?.profile(request)
         }
-        Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Project { project, summary } => {
+            let project = project::Project::open(&project)?;
+            if summary {
+                project.describe_summary()
+            } else {
+                project.describe()
+            }
+        }
         Command::AssetPipeline { project, request } => project::Project::open(&project)?
             .asset_pipeline(asset_pipeline::AssetRequest::from_json(
                 &read_request_bytes(&request, asset_pipeline::MAX_REQUEST_BYTES as u64)?,

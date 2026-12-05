@@ -209,10 +209,16 @@ impl ProjectService {
         let method = request.method().clone();
         match (method.as_str(), path.as_ref()) {
             ("GET", "/api/project") => {
-                let mut value = self.project.describe()?;
+                let summary = query_bool(query, "summary")?.unwrap_or(false);
+                let mut value = if summary {
+                    self.project.describe_summary()?
+                } else {
+                    self.project.describe()?
+                };
                 value["transport_limits"] = json!({"simulation_ticks":10000,"json_body_bytes":MAX_DOCUMENT_BYTES,"glb_body_bytes":MAX_ASSET_BYTES});
                 Ok(Reply::Json(value))
             }
+            ("GET", "/api/test-suite") => Ok(Reply::Json(self.project.verification_suite()?)),
             ("POST", "/api/debug/frame") => {
                 let body: DebugFrameBody = read_json(request)?;
                 Ok(Reply::Json(crate::debug::browser_frame(
@@ -288,9 +294,9 @@ impl ProjectService {
                 .contains(&operation)
                 {
                     return Err(CliError::new(
-                        "not_found",
+                        "route_not_found",
                         "Unknown prefab operation",
-                        json!({}),
+                        json!({"operation": operation}),
                     ));
                 }
                 Ok(Reply::Json(
@@ -302,6 +308,8 @@ impl ProjectService {
                 let path = query_path(query)?;
                 let source_only = query_bool(query, "source_only")?.unwrap_or(false);
                 let runtime = query_bool(query, "include_runtime")?;
+                let summary = query_bool(query, "summary")?.unwrap_or(false);
+                let entity_ids = query_entity_ids(query)?;
                 if source_only && runtime == Some(true) {
                     return Err(CliError::new(
                         "invalid_query",
@@ -315,7 +323,11 @@ impl ProjectService {
                     self.project
                         .inspect_with_runtime(&path, runtime.unwrap_or(true))?
                 };
-                Ok(Reply::Json(result))
+                Ok(Reply::Json(crate::project::project_inspection(
+                    result,
+                    summary,
+                    &entity_ids,
+                )))
             }
             ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
             ("POST", "/api/tiles") => Ok(Reply::Json(self.project.tiles(read_json(request)?)?)),
@@ -686,6 +698,24 @@ fn query_path(query: &str) -> Result<String, CliError> {
     } else {
         Ok(paths[0].clone())
     }
+}
+fn query_entity_ids(query: &str) -> Result<Vec<String>, CliError> {
+    let mut ids = Vec::new();
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        if key == "entity_ids" || key == "entity_id" {
+            for part in value.split(',').filter(|s| !s.is_empty()) {
+                ids.push(part.to_owned());
+            }
+        }
+    }
+    if ids.len() > 256 {
+        return Err(CliError::new(
+            "invalid_query",
+            "entity_ids may list at most 256 entities",
+            json!({"maximum": 256, "actual": ids.len()}),
+        ));
+    }
+    Ok(ids)
 }
 pub(crate) fn mime_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {

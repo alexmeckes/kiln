@@ -11,7 +11,11 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +25,12 @@ const MAX_REQUEST_LINE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_REPLY_LINE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(200);
+
+static IN_SUPERVISED_WORKER: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn is_supervised_worker() -> bool {
+    IN_SUPERVISED_WORKER.load(Ordering::Acquire)
+}
 
 thread_local! {
     static ACTIVE_SESSION: RefCell<Option<Arc<OperationSession>>> = const { RefCell::new(None) };
@@ -481,6 +491,7 @@ pub(crate) fn worker(
     if let Some(factory) = factory {
         engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
     }
+    IN_SUPERVISED_WORKER.store(true, Ordering::Release);
 
     let stdout = io::stdout();
     let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
