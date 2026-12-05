@@ -695,7 +695,7 @@ fn source_inventory_lock_environment_profile_and_shared_js_are_guarded() {
         false,
     )
     .unwrap();
-    for (key, value) in inventory {
+    for (key, value) in normalize_keys(inventory) {
         assert_eq!(before.files[&key], value);
     }
     fixture.project("Cargo.lock", "version=4\n#changed");
