@@ -49,6 +49,11 @@ def inventory(project, scene, nm, run):
         result.check_returncode()
         symbols.seek(0)
         counts = count_text_symbols(symbols)
+    return {**catalog_inventory(project, scene, run), 'emitted_text_symbols': counts}
+
+
+def catalog_inventory(project, scene, run):
+    target = project / '.engine/target/debug'
     result = run([target / 'engine_project', 'schema'], 120, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     result.check_returncode()
     schema = json.loads(result.stdout)['result']
@@ -66,8 +71,7 @@ def inventory(project, scene, nm, run):
     encoded = json.dumps(declarations, sort_keys=True, separators=(',', ':')).encode()
     return {'runtime_declarations_sha256': hashlib.sha256(encoded).hexdigest(),
             'authored_component_counts': dict(sorted(authored.items())), 'components': components,
-            'systems': sorted(row['name'] for row in schema['runtime_catalog']['systems']),
-            'emitted_text_symbols': counts}
+            'systems': sorted(row['name'] for row in schema['runtime_catalog']['systems'])}
 
 
 def check_declared_cases(engine, project, run, ask):

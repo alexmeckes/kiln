@@ -13,12 +13,12 @@ import time
 
 from build_storage import allocated_bytes, finish_proof, require_build_space
 from evidence_storage import require_evidence_budget
-from workshop_feature_inventory import check_declared_cases, compare_inventories, find_llvm_nm, inventory
+from workshop_feature_inventory import catalog_inventory, check_declared_cases, compare_inventories, find_llvm_nm, inventory
 
 session = runpy.run_path(str(Path(__file__).with_name('check-workshop-feedback-session.py')))
 workshop, require = session['workshop'], session['require']
 SDK_COMPARISONS = {'feature-boundary', 'physics3d-only'}
-RUNTIME_COMPARISONS = {'features-codegen', 'features-opt', 'physics-opt'} | SDK_COMPARISONS
+RUNTIME_COMPARISONS = {'features-codegen', 'features-opt', 'physics-opt', 'focused-composition'} | SDK_COMPARISONS
 CLI_OVERRIDE = '\n[profile.dev.package.engine_cli]\nopt-level = 0\n'
 
 
@@ -40,6 +40,18 @@ def configure_profile(manifest_path, comparison, candidate):
         manifest += '\n[profile.dev.package.engine_physics]\nopt-level = 0\n'
     manifest_path.write_text(manifest)
     return compact_cache
+
+
+def configure_composition(project, focused):
+    # Set the game dependency default on the private copy. Both wrapper crates
+    # and the game's own Rust tests then exercise the same application factory.
+    path = project / 'game/Cargo.toml'
+    manifest = path.read_text()
+    defaults = '[features]\ndefault = []\n'
+    require(manifest.count(defaults) == 1 and 'focused-composition = []' in manifest,
+            'Expected the full Workshop default and its opt-in focused composition')
+    if focused:
+        path.write_text(manifest.replace(defaults, '[features]\ndefault = ["focused-composition"]\n'))
 
 
 def compiler_overlap(invocations):
@@ -184,6 +196,8 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None, first_fra
     try:
         workshop['copy_workshop'](project, sdk)
         compact_cache = configure_profile(project / 'Cargo.toml', comparison, label == 'candidate')
+        if comparison == 'focused-composition':
+            configure_composition(project, label == 'candidate')
         if first_frame:
             report['player'] = check_first_frame(engine, project, directory)
             return report
@@ -228,7 +242,7 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None, first_fra
                 if comparison in RUNTIME_COMPARISONS:
                     scene.write_bytes(originals[workshop['SCENE']])
                     report['completion'] = check_completion(ask, project)
-                if comparison in SDK_COMPARISONS or comparison == 'physics-opt':
+                if comparison in SDK_COMPARISONS or comparison in ('physics-opt', 'focused-composition'):
                     report['declared_cases'] = check_declared_cases(engine, project, workshop['run_owned'], ask)
         scene.write_bytes(originals[workshop['SCENE']])
         incremental = project / '.engine/target/debug/incremental'
@@ -245,9 +259,12 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None, first_fra
         report.update(warm_seconds=warm, warm_median=statistics.median(warm), observations=evidence,
                       **compiler_summary(directory / 'compiler.jsonl', cold_start, cold_end),
                       target_bytes=allocated_bytes(project / '.engine/target'))
-        if nm:
+        if nm or comparison == 'focused-composition':
             prepare_schema_binary(engine, project, directory, env)
-            report['feature_inventory'] = inventory(project, scene, nm, workshop['run_owned'])
+            if nm:
+                report['feature_inventory'] = inventory(project, scene, nm, workshop['run_owned'])
+            else:
+                report['feature_inventory'] = catalog_inventory(project, scene, workshop['run_owned'])
         if comparison != 'cli-opt':
             report['game_code_edit'] = check_game_code_edit(engine, project, directory, env)
     finally:
@@ -296,7 +313,7 @@ def main():
     out.mkdir()
     wrapper = Path(__file__).with_name('profile-rustc.py').resolve()
     rows = {}
-    candidate_first = (boundary or args.compare in ('features-opt', 'physics-opt')) and not args.baseline_first
+    candidate_first = (boundary or args.compare in ('features-opt', 'physics-opt', 'focused-composition')) and not args.baseline_first
     labels = ('candidate', 'baseline') if candidate_first else ('baseline', 'candidate')
     for label in labels:
         sdk = args.candidate_sdk if boundary and label == 'candidate' else args.sdk
@@ -340,14 +357,23 @@ def main():
             summary[label]['completion_execution_median_ms'] = row['completion']['execution_median_ms']
         if 'game_code_edit' in row:
             summary[label]['game_code_edit'] = row['game_code_edit']
-    if boundary or args.compare == 'physics-opt':
+    if boundary or args.compare in ('physics-opt', 'focused-composition'):
         require(rows['baseline']['declared_cases'] == rows['candidate']['declared_cases'],
                 'Declared scenario assertions, UI observations or continuation results differ')
         summary['declared_case_count'] = len(rows['baseline']['declared_cases'])
-    if boundary:
+    if boundary or args.compare == 'focused-composition':
         summary['catalog_changes'] = compare_inventories(rows['baseline']['feature_inventory'],
                                                         rows['candidate']['feature_inventory'],
                                                         args.expect_removed_component)
+    if args.compare == 'focused-composition':
+        removed = summary['catalog_changes']
+        require('engine.navigation_mesh@1' in removed['components']['removed']
+                and 'features.sequence' in removed['systems']['removed'],
+                'Expected the focused factory to omit unused navigation and sequence playback')
+        for label, row in rows.items():
+            catalog = row['feature_inventory']
+            summary[label]['registered_components'] = len(catalog['components'])
+            summary[label]['scheduled_systems'] = len(catalog['systems'])
     if args.compare == 'physics3d-only':
         before = set(rows['baseline']['package_cpu_seconds'])
         after = set(rows['candidate']['package_cpu_seconds'])

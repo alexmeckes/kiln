@@ -61,6 +61,23 @@ for (const value of Object.values(native.result.cases)) {
     2,
   );
 }
+const moving = native.result.moving_part.focused;
+const parts = Object.entries(moving.scene.entities);
+const anchors = parts.filter(([, entity]) => entity.components['engine.prefab_instance@1']);
+assert.equal(anchors.length, 1);
+const [anchorId, anchor] = anchors[0];
+const link = anchor.components['engine.prefab_instance@1'];
+assert.equal(link.instance_id, anchorId);
+assert.equal(link.source, anchor.components['engine.prefab_composition@1'].root.path);
+const animated = parts.filter(([, entity]) => entity.components['engine.animation@1']);
+assert.equal(animated.length, 1);
+const [childId, child] = animated[0];
+assert(Object.values(link.entity_map).includes(childId));
+assert.equal(child.components['engine.transform3d@1'].translation[0], 7);
+assert.equal(
+  moving.checkpoint.scene.entities[childId].components['engine.animation_state@1'].position_ticks,
+  3,
+);
 const result = {
   ok: true,
   comparison:

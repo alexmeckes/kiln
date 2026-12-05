@@ -120,13 +120,18 @@ impl Plugin for WorkshopPlugin {
         builder.register_action("focus", "Widen the delivery gate for three seconds", 0., 1.)?;
         builder.enable_player_controls("pause")?;
         panel::register(builder)?;
-        builder.add_startup_system(
-            SystemDescriptor::new("workshop.initialize")
-                .after("features.initialize")
-                .before("physics.initialize")
-                .reads(MARBLE),
-            initialize,
-        )?;
+        let startup = SystemDescriptor::new("workshop.initialize")
+            .before("physics.initialize")
+            .reads(MARBLE);
+        #[cfg(not(feature = "focused-composition"))]
+        let startup = startup.after("features.initialize");
+        #[cfg(feature = "focused-composition")]
+        let startup = startup
+            .after("animation.initialize")
+            .after("audio.initialize")
+            .after("ui.initialize")
+            .after("input.validate");
+        builder.add_startup_system(startup, initialize)?;
         builder.add_system(
             SystemDescriptor::new("workshop.controls")
                 .after("features.animation")
@@ -155,9 +160,24 @@ impl Plugin for WorkshopPlugin {
 
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
-    // This order lets FeaturesPlugin put authored animation before Rapier.
+    // Install Rapier first so either animation player orders clips before the physics step.
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
+    #[cfg(not(feature = "focused-composition"))]
     builder.add_plugin(engine_features::FeaturesPlugin)?;
+    #[cfg(feature = "focused-composition")]
+    {
+        use engine_features::{
+            AnimationPlugin, AudioPlugin, InputPlugin, PrefabTypesPlugin, PropertyTargetsPlugin,
+            TweenPlugin, UiPlugin,
+        };
+        builder.add_plugin(PrefabTypesPlugin)?;
+        builder.add_plugin(AnimationPlugin)?;
+        builder.add_plugin(AudioPlugin)?;
+        builder.add_plugin(InputPlugin)?;
+        builder.add_plugin(UiPlugin)?;
+        builder.add_plugin(PropertyTargetsPlugin)?;
+        builder.add_plugin(TweenPlugin)?;
+    }
     builder.add_plugin(TimePlugin {
         domains: vec![TimeDomain {
             name: "game".into(),
@@ -423,6 +443,18 @@ mod tests {
             messages: Vec::new(),
         }
     }
+    #[test]
+    fn factory_installs_the_selected_gameplay_domains() {
+        let builder = build().unwrap();
+        let registry = builder.model_registry();
+        assert!(registry.contains(engine_features::ANIMATION));
+        assert!(registry.contains(engine_features::PREFAB_INSTANCE));
+        assert_eq!(
+            registry.contains(engine_features::NAVIGATION_MESH),
+            !cfg!(feature = "focused-composition")
+        );
+    }
+
     #[test]
     fn a_delivery_updates_custom_state_ui_and_audio() {
         let mut engine = engine();

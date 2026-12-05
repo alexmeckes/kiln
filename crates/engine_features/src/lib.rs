@@ -320,3 +320,7 @@ pub struct AnimationTypesPlugin;
 
 /// Tick-based clip playback with entity reconciliation, marker events and checkpoint validation.
 pub struct AnimationPlugin;
+
+/// Anchored prefab instance and composition metadata with their ownership checks.
+/// Register the component owners used in each template separately.
+pub struct PrefabTypesPlugin;

@@ -305,3 +305,80 @@ pub fn run_case(planar: bool) -> Result<Value, String> {
         json!({"sources":sources,"resolved":resolved,"instance":instance,"arguments":arguments,"expansion":expanded,"scene":scene,"textures":textures,"parameter_candidate_scene":parameter_candidate_scene,"initial":initial,"checkpoint":checkpoint,"continued":continued,"restored":restored,"checkpoint_roundtrip":true}),
     )
 }
+
+/// A nested moving part needs only prefab metadata and the authored clip player.
+pub fn run_moving_part(focused: bool) -> Result<Value, String> {
+    let mut builder = EngineBuilder::new();
+    if focused {
+        builder.add_plugin(PrefabTypesPlugin)?;
+        builder.add_plugin(AnimationPlugin)?;
+    } else {
+        builder.add_plugin(FeaturesPlugin)?;
+    }
+    let mut sources = BTreeMap::new();
+    let part = source(
+        PART,
+        "Moving part",
+        BTreeMap::from([(
+            OBJECT.into(),
+            entity(
+                "Animated child",
+                json!({
+                    "engine.transform3d@1": Transform::default(),
+                    ANIMATION: {"duration_ticks": 8, "tracks": [{
+                        "property": "translation", "keys": [{"tick": 0, "value": [0,0,0]}, {"tick": 8, "value": [8,0,0]}]
+                    }]}
+                }),
+            ),
+        )]),
+        Default::default(),
+    );
+    let part_ref = add_source(&mut sources, "prefabs/part.prefab.json", part)?;
+    let assembly = source(
+        ASSEMBLY,
+        "Assembly",
+        BTreeMap::new(),
+        PrefabComposition {
+            nested: vec![PrefabNestedInstance {
+                id: LEFT.into(),
+                source: part_ref,
+                parent: None,
+                transform: Transform::default(),
+                parameters: Default::default(),
+                overrides: Vec::new(),
+            }],
+            ..Default::default()
+        },
+    );
+    let path = "prefabs/assembly.prefab.json";
+    add_source(&mut sources, path, assembly)?;
+    let registry = builder.model_registry();
+    let resolved = resolve_prefab(path, &sources, registry).map_err(diagnostics)?;
+    let instance = PrefabInstance {
+        id: INSTANCE.into(),
+        template_id: ASSEMBLY.into(),
+        parent: None,
+        transform: Transform::default(),
+        source: Some(path.into()),
+        overrides: Vec::new(),
+    };
+    let expanded = expand_resolved_prefab(&resolved, &instance, &BTreeMap::new(), registry)
+        .map_err(diagnostics)?;
+    let scene = Scene {
+        schema_version: 1,
+        id: VARIANT.into(),
+        label: "Moving part".into(),
+        entities: expanded.expansion.entities,
+    };
+    let mut engine = builder.build(scene, 73)?;
+    engine.advance(3, InputState::default())?;
+    let checkpoint = engine.checkpoint()?;
+    engine.advance(4, InputState::default())?;
+    let continued = engine.snapshot()?;
+    engine.restore(checkpoint.clone())?;
+    engine.advance(4, InputState::default())?;
+    if engine.snapshot()? != continued {
+        return Err("Nested moving part checkpoint continuation diverged".into());
+    }
+    Ok(json!({"checkpoint":checkpoint, "scene":continued.scene, "events":continued.events}))
+}

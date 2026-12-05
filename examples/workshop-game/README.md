@@ -2,6 +2,39 @@
 
 A separate Rust game project that uses the engine as an SDK. Aim a marble launcher at the amber delivery lane, fire, and complete six deliveries. The target switches between three lanes after every success. This game has its own component catalog, registered actions, rules, resource state, native executable and Wasm application; it does not use `game_arena`.
 
+## Choose the feature composition
+
+Workshop ships with the full feature bundle. To try the smaller runtime schedule
+in a local copy, set `default = ["focused-composition"]` in the `[features]`
+table of `game/Cargo.toml`. The native game, browser game and Rust tests all use
+that selection. It includes authored clips, audio, UI, input maps, prefab links,
+property targets and tweens alongside 3D physics. The scene and game rules are
+shared. Switching composition changes the catalog and schedule, so use fresh
+exact-checkpoint slots for the selected build.
+
+To measure both configurations from the engine repository, run
+`python3 scripts/check-workshop-cold-profile.py --compare focused-composition --output NEW_DIRECTORY`.
+It selects the feature in a private copy and compares every declared scenario
+and save observation. Pass `--baseline-first` with a second output directory
+to reverse the run order.
+
+Two opposite-order trials on one busy Mac measured the following full → focused
+times with the same scene, 3D physics and two Cargo jobs. Warm scene feedback
+is the median of eight edits. Completion is the median of three 1,000-tick runs
+with a save at tick 450 and replay through the final tick.
+
+| Measurement | Focused built first | Full built first |
+| --- | ---: | ---: |
+| Cold first assertion | 537 → 556 s | 692 → 698 s |
+| Warm scene edit to assertion | 0.991 → 0.523 s | 0.960 → 0.749 s |
+| Rust game edit to assertion | 6.11 → 3.30 s | 6.36 → 4.44 s |
+| Completion with save replay | 3.70 → 2.20 s | 3.70 → 3.18 s |
+
+All 13 declared native scenario records matched between selections, including
+restored UI observations. Cold compilation took longer with the focused
+selection in both trials. The repeatable benefit here was faster iteration
+once the game had built.
+
 ## Run it
 
 From the engine repository root:

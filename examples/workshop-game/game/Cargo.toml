@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = []
+focused-composition = []
+
 [dependencies]
 engine_core = { path = "../../../crates/engine_core" }
 engine_model = { path = "../../../crates/engine_model" }

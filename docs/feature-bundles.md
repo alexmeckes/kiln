@@ -46,6 +46,7 @@ builder.add_plugin(InputPlugin)?;
 | `InputPlugin` | `InputTypesPlugin` and action checks at startup, entity reconciliation, completed ticks and restoration | Register every mapped logical action; hosts call `map_inputs` on device samples. No scheduled input system is added. |
 | `PropertyTargetsPlugin` | Shared immutable typed property adapters | Install the target's component owner separately. No components, state or systems are added. |
 | `TweenPlugin` | Saved tween ledger, ownership-scope adapter, invariant validator and `features.tweens` | Install property targets first; select UI, clocks and ownership scopes as needed. |
+| `PrefabTypesPlugin` | Anchored prefab instances, composition links and paired ownership checks | Install the component owners used by the template. Prefab metadata adds no scheduled systems. |
 | `AnimationTypesPlugin` | Authored keyframe clips, playback state and track target validation | Transform, shape or material on each target entity. |
 | `AnimationPlugin` | `AnimationTypesPlugin`, clip initialization, reconciliation, playback and restore validation | Game code owns playback controls. |
 | `AudioTypesPlugin` | Source/mixer/environment types, validators and declared asset dependencies | Authoring only; no transport initialization or ticking. |
