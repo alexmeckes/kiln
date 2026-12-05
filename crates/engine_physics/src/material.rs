@@ -18,11 +18,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<PhysicsMaterial3d>() {
-        world.get::<PhysicsMaterial3d>(&id).unwrap().validate()?;
-        if world.get::<crate::RigidBody>(&id).is_none()
-            || world.get::<crate::Collider>(&id).is_none()
-        {
+    for (view, material) in world.iter_views_with::<PhysicsMaterial3d>() {
+        material.validate()?;
+        if view.get::<crate::RigidBody>().is_none() || view.get::<crate::Collider>().is_none() {
             return Err(
                 "Physics material requires a body and collider in the selected dimension".into(),
             );
@@ -102,14 +100,22 @@ pub fn physics_material(world: &EngineWorld, id: &str) -> Result<PhysicsMaterial
         restitution_combine: public_rule(collider.restitution_combine_rule())?,
     })
 }
-pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+pub(crate) fn reconcile(
+    world: &mut EngineWorld,
+    legacy_material_dirty: bool,
+) -> Result<(), String> {
+    if !legacy_material_dirty
+        && !world.has_component_type::<PhysicsMaterial3d>()
+        && world
+            .resource::<crate::PhysicsState>()
+            .unwrap()
+            .clean_no_physics_material
+    {
+        return Ok(());
+    }
     let desired: BTreeMap<_, _> = world
-        .query::<PhysicsMaterial3d>()
-        .into_iter()
-        .map(|id| {
-            let material = world.get::<PhysicsMaterial3d>(&id).unwrap().clone();
-            (id, material)
-        })
+        .iter::<PhysicsMaterial3d>()
+        .map(|(id, material)| (id.to_owned(), material.clone()))
         .collect();
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
     for (id, link) in &mut state.links {
@@ -136,6 +142,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         }
         link.physics_material = material.cloned();
     }
+    state.clean_no_physics_material = desired.is_empty();
     Ok(())
 }
 

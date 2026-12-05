@@ -25,13 +25,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<BodyMassProperties3d>() {
-        world.get::<BodyMassProperties3d>(&id).unwrap().validate()?;
-        if !world.get::<crate::RigidBody>(&id).is_some_and(|body| {
-            let id = id.as_str();
+    for (view, settings) in world.iter_views_with::<BodyMassProperties3d>() {
+        settings.validate()?;
+        if !view.get::<crate::RigidBody>().is_some_and(|body| {
             body.kind == "dynamic"
-                && world.get::<crate::CharacterController>(id).is_none()
-                && world.get::<crate::CharacterPlatform>(id).is_none()
+                && view.get::<crate::CharacterController>().is_none()
+                && view.get::<crate::CharacterPlatform>().is_none()
         }) {
             return Err("Mass properties require an ordinary dynamic body".into());
         }
@@ -96,20 +95,30 @@ pub fn body_mass_properties(
 }
 
 pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<BodyMassProperties3d>()
+        && world
+            .resource::<crate::PhysicsState>()
+            .unwrap()
+            .clean_no_mass_properties
+    {
+        return Ok(());
+    }
     let mut desired: BTreeMap<_, _> = world
-        .query::<BodyMassProperties3d>()
-        .into_iter()
-        .map(|id| {
-            let settings = world.get::<BodyMassProperties3d>(&id).cloned();
-            (id, settings)
-        })
+        .iter::<BodyMassProperties3d>()
+        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
         .collect();
     let state = world.resource_mut::<crate::PhysicsState>().unwrap();
     // Removed components must also reconcile back to automatic properties.
-    for (id, link) in &state.links {
-        if link.mass_properties.is_some() {
-            desired.entry(id.clone()).or_insert(None);
+    if !state.clean_no_mass_properties {
+        for (id, link) in &state.links {
+            if link.mass_properties.is_some() {
+                desired.entry(id.clone()).or_insert(None);
+            }
         }
+    }
+    if desired.is_empty() {
+        state.clean_no_mass_properties = true;
+        return Ok(());
     }
     // Preflight every selected body before publishing changes. No-op settings
     // must not touch backend allocations or reset sleep/contact history.
@@ -142,11 +151,17 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             } else {
                 collider.set_mass_properties(properties);
             }
+            let resolved_props = collider.mass_properties();
             let body = &mut state.world.bodies[link.body];
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             body.wake_up(true);
+            link.validated_shape
+                .update_mass(settings.clone(), resolved_props);
+        } else {
+            link.validated_shape.set_mass_settings(settings.clone());
         }
         link.mass_properties = settings;
     }
+    state.clean_no_mass_properties = !state.links.values().any(|l| l.mass_properties.is_some());
     Ok(())
 }
