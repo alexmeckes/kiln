@@ -2021,7 +2021,7 @@ impl SceneRenderer {
         value["sprites"]["quad_count"] = self.sprite_count.into();
         value["sprites"]["batch_count"] = self.sprite_batch_count.into();
         value["sprites"]["visibility"] =
-            serde_json::to_value(&self.sprite_visibility).expect("sprite visibility");
+            serde_json::to_value(self.sprite_visibility).expect("sprite visibility");
         value["sprites"]["instance_upload_bytes"] =
             (self.sprite_count as usize * std::mem::size_of::<sprites::Instance>()).into();
         value["sprites"]["instance_buffer_bytes"] =
