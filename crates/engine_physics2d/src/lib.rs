@@ -74,21 +74,157 @@ pub use types::*;
 
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 
+const SAFE_WIRE_U64: u64 = 9_007_199_254_740_991;
+const SAFE_WIRE_F64: f64 = 9_007_199_254_740_991.0;
+
+#[inline]
+fn f32_wire_eligible(v: f32) -> bool {
+    v.is_finite() && f64::from(v).abs() <= SAFE_WIRE_F64
+}
+
+fn rigid_body2d_runtime_eligible(body: &RigidBody2d) -> bool {
+    let RigidBody2d {
+        kind: _,
+        mass,
+        velocity,
+        angular_velocity,
+        gravity_scale,
+        lock_rotation: _,
+    } = body;
+    f32_wire_eligible(*mass)
+        && velocity.iter().copied().all(f32_wire_eligible)
+        && f32_wire_eligible(*angular_velocity)
+        && f32_wire_eligible(*gravity_scale)
+}
+
+fn convex_shape2d_wire_eligible(shape: &ConvexShape2d) -> bool {
+    match shape {
+        ConvexShape2d::Box { size } | ConvexShape2d::Capsule { size } => {
+            size.iter().copied().all(f32_wire_eligible)
+        }
+        ConvexShape2d::Circle { diameter } => f32_wire_eligible(*diameter),
+        ConvexShape2d::Polygon { vertices } => vertices
+            .iter()
+            .all(|v| v.iter().copied().all(f32_wire_eligible)),
+    }
+}
+
+fn collider2d_runtime_eligible(collider: &Collider2d) -> bool {
+    let Collider2d {
+        shape: _,
+        vertices,
+        parts,
+        sensor: _,
+        friction,
+        restitution,
+        memberships: _,
+        filter: _,
+    } = collider;
+    f32_wire_eligible(*friction)
+        && f32_wire_eligible(*restitution)
+        && vertices
+            .iter()
+            .all(|v| v.iter().copied().all(f32_wire_eligible))
+        && parts.iter().all(|part| {
+            let ColliderPart2d {
+                shape,
+                translation,
+                rotation,
+            } = part;
+            convex_shape2d_wire_eligible(shape)
+                && translation.iter().copied().all(f32_wire_eligible)
+                && f32_wire_eligible(*rotation)
+        })
+}
+
+fn top_down_controller2d_runtime_eligible(c: &TopDownController2d) -> bool {
+    let TopDownController2d {
+        max_speed,
+        skin_width,
+        max_slide_iterations: _,
+    } = c;
+    f32_wire_eligible(*max_speed) && f32_wire_eligible(*skin_width)
+}
+
+fn top_down_motor2d_runtime_eligible(m: &TopDownMotor2d) -> bool {
+    let TopDownMotor2d {
+        desired_velocity,
+        intent_mode: _,
+        receipt,
+    } = m;
+    desired_velocity.iter().copied().all(f32_wire_eligible)
+        && receipt.as_ref().is_none_or(|r| {
+            let TopDownReceipt2d {
+                tick,
+                intent_mode: _,
+                start_position,
+                end_position,
+                requested_translation,
+                applied_translation,
+                blocked: _,
+                started_overlapping: _,
+                iteration_limit_reached: _,
+                hits: _,
+                hits_truncated: _,
+            } = r;
+            *tick <= SAFE_WIRE_U64
+                && start_position.iter().copied().all(f32_wire_eligible)
+                && end_position.iter().copied().all(f32_wire_eligible)
+                && requested_translation.iter().copied().all(f32_wire_eligible)
+                && applied_translation.iter().copied().all(f32_wire_eligible)
+        })
+}
+
+fn navigation_agent2d_runtime_eligible(a: &NavigationAgent2d) -> bool {
+    let NavigationAgent2d {
+        grid: _,
+        destination,
+        speed,
+        arrival_radius,
+        enabled: _,
+        excluded_cells: _,
+        max_cost: _,
+        blocked_timeout_ticks: _,
+        replan_interval_ticks: _,
+        max_replans: _,
+    } = a;
+    destination.is_none_or(|p| p.iter().copied().all(f32_wire_eligible))
+        && f32_wire_eligible(*speed)
+        && f32_wire_eligible(*arrival_radius)
+}
+
 /// Authoring schemas and cross-component ownership validation, without simulation.
 pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
-        let scene_validators = builder
-            .model_registry()
-            .capture_scene_validator_registrations();
         types::register(builder)?;
+        builder.enable_runtime_component_validation::<RigidBody2d>(
+            RIGID_BODY2D,
+            rigid_body2d_runtime_eligible,
+        )?;
+        builder.enable_runtime_component_validation::<Collider2d>(
+            COLLIDER2D,
+            collider2d_runtime_eligible,
+        )?;
         motion_settings::register(builder)?;
         mass_properties::register(builder)?;
         material::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
         top_down::register(builder)?;
+        builder.enable_runtime_component_validation::<TopDownController2d>(
+            TOP_DOWN_CONTROLLER2D,
+            top_down_controller2d_runtime_eligible,
+        )?;
+        builder.enable_runtime_component_validation::<TopDownMotor2d>(
+            TOP_DOWN_MOTOR2D,
+            top_down_motor2d_runtime_eligible,
+        )?;
         navigation2d::register(builder)?;
+        builder.enable_runtime_component_validation::<NavigationAgent2d>(
+            NAVIGATION_AGENT2D,
+            navigation_agent2d_runtime_eligible,
+        )?;
         platformer_navigation::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
@@ -96,25 +232,106 @@ impl Plugin for Physics2dTypesPlugin {
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
-        // These built-in callbacks inspect geometry, sources and membership,
-        // never the navigation follower's historical state payload. Certify
-        // only the exact callbacks installed here, preserving earlier custom
-        // callbacks as complete-scene consumers. Keep this deliberately broad
-        // read set for the other registered component payloads.
-        let reads = builder.model_registry().catalog()["components"]
-            .as_object()
-            .expect("Component catalog is an object")
-            .keys()
-            .filter(|name| name.as_str() != NAVIGATION_AGENT_STATE2D)
-            .cloned()
-            .collect();
-        builder
-            .model_registry_mut()
-            .declare_runtime_scene_reads_since(
-                &scene_validators,
-                &reads,
-                &std::collections::BTreeSet::new(),
-            )?;
+        // Declare exact per-validator payload reads and presence triggers for every
+        // built-in 2D physics scene validator (preserving the 3 core physics-helper
+        // validators' existing fine-grained declarations).
+        let registry = builder.model_registry_mut();
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics2d.joints@1",
+            &[],
+            &[(&[PHYSICS_JOINT2D], &[PHYSICS_JOINT2D, RIGID_BODY2D])],
+            Some(&[PHYSICS_JOINT2D, JOINT_STATE2D]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.collider_shadow2d@1",
+            &[],
+            &[(
+                &[COLLIDER_OCCLUDER2D],
+                &[
+                    COLLIDER_OCCLUDER2D,
+                    COLLIDER2D,
+                    engine_model::TRANSFORM,
+                    engine_model::LIGHT2D,
+                    engine_model::LIGHT2D_OCCLUDER,
+                    "engine.presentation@1",
+                ],
+            )],
+            Some(&[COLLIDER_OCCLUDER2D]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics2d.navigation@1",
+            &[],
+            &[(
+                &[NAVIGATION_AGENT2D],
+                &[
+                    NAVIGATION_AGENT2D,
+                    engine_features::GRID_MAP,
+                    TOP_DOWN_CONTROLLER2D,
+                ],
+            )],
+            Some(&[NAVIGATION_AGENT2D]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.navigation_obstacle2d.scene@1",
+            &[],
+            &[(
+                &[NAVIGATION_OBSTACLE2D],
+                &[NAVIGATION_OBSTACLE2D, engine_model::TRANSFORM],
+            )],
+            Some(&[NAVIGATION_OBSTACLE2D]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.platformer2d.scene@1",
+            &[],
+            &[(
+                &[PLATFORMER_GRAPH2D, PLATFORMER_AGENT2D],
+                &[
+                    PLATFORMER_GRAPH2D,
+                    PLATFORMER_AGENT2D,
+                    CHARACTER_CONTROLLER2D,
+                    CHARACTER_MOTOR2D,
+                    CHARACTER_PLATFORM2D,
+                    TILE_COLLIDER2D,
+                    RIGID_BODY2D,
+                    COLLIDER2D,
+                    engine_model::TRANSFORM,
+                ],
+            )],
+            Some(&[PLATFORMER_GRAPH2D, PLATFORMER_AGENT2D]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics2d.scene@1",
+            &[],
+            &[
+                (&[TILE_COLLIDER2D], &[TILE_COLLIDER2D]),
+                (
+                    &[RIGID_BODY2D],
+                    &[
+                        "engine.animation@1",
+                        engine_model::TRANSFORM,
+                        COLLIDER2D,
+                        RIGID_BODY2D,
+                        TILE_COLLIDER2D,
+                        TOP_DOWN_CONTROLLER2D,
+                        TOP_DOWN_MOTOR2D,
+                        CHARACTER_PLATFORM2D,
+                        CHARACTER_CONTROLLER2D,
+                    ],
+                ),
+            ],
+            Some(&[
+                RIGID_BODY2D,
+                COLLIDER2D,
+                TILE_COLLIDER2D,
+                CHARACTER_CONTROLLER2D,
+                CHARACTER_MOTOR2D,
+                CHARACTER_PLATFORM2D,
+                TOP_DOWN_CONTROLLER2D,
+                TOP_DOWN_MOTOR2D,
+                "engine.rigid_body@1",
+                engine_model::BODY,
+            ]),
+        )?;
         Ok(())
     }
 }

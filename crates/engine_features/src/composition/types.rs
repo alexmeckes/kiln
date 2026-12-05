@@ -7,9 +7,6 @@ use serde_json::json;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         super::reject_focused_composition(builder)?;
-        let scene_validators = builder
-            .model_registry()
-            .capture_scene_validator_registrations();
         rig::register(builder)?;
         morph_animation::register(builder)?;
         ik::register(builder)?;
@@ -27,7 +24,15 @@ impl Plugin for FeaturesTypesPlugin {
         gpu_particles::register(builder)?;
         trails::register(builder)?;
         sprite_animation::register(builder)?;
+        builder.enable_runtime_component_validation::<SpriteAnimationState>(
+            SPRITE_ANIMATION_STATE,
+            runtime_validation::sprite_animation_state_runtime_eligible,
+        )?;
         behavior_animation::register(builder)?;
+        builder.enable_runtime_component_validation::<AnimationObservations>(
+            ANIMATION_OBSERVATIONS,
+            runtime_validation::animation_observations_runtime_eligible,
+        )?;
         tiles::register(builder)?;
         chunked_tiles::register(builder)?;
         terrain::stream::register(builder)?;
@@ -71,34 +76,9 @@ impl Plugin for FeaturesTypesPlugin {
         transform_constraints::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
-        // Pair only the callbacks installed above with their audited runtime
-        // payload contract. Older custom callbacks keep unrestricted scene
-        // access, including when they use the same public validator name.
-        let reads = runtime_validation::scene_reads();
-        let blocked_present = [
-            // Capability and target admission can transitively call arbitrary
-            // user code with &Scene. Include orphan states as well as owners.
-            BEHAVIOR,
-            BEHAVIOR_STATE,
-            behavior::tree::BEHAVIOR_TREE,
-            behavior::tree::BEHAVIOR_TREE_STATE,
-            SEQUENCE,
-            SEQUENCE_STATE,
-            // Generated-content validators compare complete projections. A
-            // withheld payload must never change their ownership diagnostics.
-            CHUNKED_LEVEL_MAP,
-            CHUNK_STREAM_STATE,
-            LEVEL_CHUNK,
-            terrain::stream::TERRAIN_STREAM,
-            terrain::stream::TERRAIN_STREAM_STATE,
-            terrain::stream::TERRAIN_CHUNK,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        builder
-            .model_registry_mut()
-            .declare_runtime_scene_reads_since(&scene_validators, &reads, &blocked_present)?;
+        // Pair only the built-in feature callbacks installed above with their
+        // fine-grained payload-read, trigger, and blocker contracts.
+        runtime_validation::declare_feature_scene_validator_reads(builder.model_registry_mut())?;
         Ok(())
     }
 }

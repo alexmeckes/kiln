@@ -529,6 +529,32 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     Ok(())
 }
 
+fn rigid_body_runtime_eligible(body: &RigidBody) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    let RigidBody {
+        kind: _,
+        mass,
+        restitution,
+        friction,
+        velocity,
+        gravity_scale,
+    } = body;
+    let ok = |v: f32| v.is_finite() && f64::from(v).abs() <= SAFE;
+    ok(*mass)
+        && ok(*restitution)
+        && ok(*friction)
+        && ok(*gravity_scale)
+        && velocity.iter().copied().all(ok)
+}
+
+fn collider_runtime_eligible(collider: &Collider) -> bool {
+    let Collider {
+        shape: _,
+        sensor: _,
+    } = collider;
+    true
+}
+
 pub struct PhysicsTypesPlugin;
 impl Plugin for PhysicsTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
@@ -591,6 +617,12 @@ impl Plugin for PhysicsTypesPlugin {
             }),
             validate_collider,
         )?;
+        builder.enable_runtime_component_validation::<RigidBody>(
+            RIGID_BODY,
+            rigid_body_runtime_eligible,
+        )?;
+        builder
+            .enable_runtime_component_validation::<Collider>(COLLIDER, collider_runtime_eligible)?;
         geometry::register(builder)?;
         character::register(builder)?;
         character_frame::register(builder)?;
@@ -626,6 +658,143 @@ impl Plugin for PhysicsTypesPlugin {
             }
             diagnostics
         })?;
+        // Declare exact per-validator payload reads and presence triggers for every
+        // built-in 3D physics scene validator (preserving the 3 core physics-helper
+        // validators' existing fine-grained declarations).
+        let registry = builder.model_registry_mut();
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.characters@1",
+            &[],
+            &[(
+                &[CHARACTER_CONTROLLER],
+                &[
+                    CHARACTER_CONTROLLER,
+                    RIGID_BODY,
+                    COLLIDER,
+                    CHARACTER_FRAME,
+                    engine_model::TRANSFORM,
+                ],
+            )],
+            Some(&[CHARACTER_CONTROLLER]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            CHARACTER_FRAME,
+            &[],
+            &[(&[CHARACTER_FRAME], &[CHARACTER_FRAME])],
+            Some(&[CHARACTER_FRAME]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.character_motion@1",
+            &[],
+            &[(
+                &[CHARACTER_MOTION],
+                &[CHARACTER_MOTION, CHARACTER_CONTROLLER, CHARACTER_MOTOR],
+            )],
+            Some(&[CHARACTER_MOTION]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.geometry@1",
+            &[],
+            &[(
+                &[RIGID_BODY],
+                &[
+                    RIGID_BODY,
+                    COLLIDER,
+                    TRIMESH_COLLIDER,
+                    CONVEX_COLLIDER,
+                    COMPOUND_COLLIDER,
+                    engine_model::TERRAIN,
+                    engine_model::TRANSFORM,
+                ],
+            )],
+            Some(&[RIGID_BODY]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.character_environment@1",
+            &[],
+            &[
+                (
+                    &[GROUND_PROBE],
+                    &[
+                        GROUND_PROBE,
+                        engine_features::TWO_BONE_IK,
+                        engine_features::JOINT_CONSTRAINT,
+                    ],
+                ),
+                (&[CHARACTER_BALANCE], &[CHARACTER_BALANCE, GROUND_PROBE]),
+            ],
+            Some(&[GROUND_PROBE, CHARACTER_BALANCE]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.joints@1",
+            &[],
+            &[(&[PHYSICS_JOINT], &[PHYSICS_JOINT, RIGID_BODY])],
+            Some(&[PHYSICS_JOINT]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.scene@1",
+            &[],
+            &[(&[RIGID_BODY], &[engine_model::TRANSFORM])],
+            Some(&[RIGID_BODY]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.physics.navigation@1",
+            &[],
+            &[(&[NAV_AGENT], &[NAV_AGENT])],
+            Some(&[NAV_AGENT, NAVIGATION_OBSTACLE]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.navigation_carriers@1",
+            &[],
+            &[
+                (
+                    &[engine_features::NAVIGATION_MESH],
+                    &[engine_features::NAVIGATION_MESH],
+                ),
+                (
+                    &[NAVIGATION_CARRIERS],
+                    &[
+                        NAVIGATION_CARRIERS,
+                        engine_features::NAVIGATION_MESH,
+                        engine_model::TRANSFORM,
+                        RIGID_BODY,
+                    ],
+                ),
+            ],
+            Some(&[NAVIGATION_CARRIERS, engine_features::NAVIGATION_MESH]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.character_platforms@2",
+            &[],
+            &[(
+                &[CHARACTER_PLATFORM],
+                &[
+                    CHARACTER_PLATFORM,
+                    RIGID_BODY,
+                    COLLIDER,
+                    engine_model::TRANSFORM,
+                ],
+            )],
+            Some(&[CHARACTER_PLATFORM]),
+        )?;
+        registry.declare_builtin_scene_validator_reads(
+            "engine.vehicle.scene@1",
+            &[],
+            &[(
+                &[VEHICLE],
+                &[
+                    VEHICLE,
+                    RIGID_BODY,
+                    COLLIDER,
+                    engine_model::TRANSFORM,
+                    COLLISION_GROUPS,
+                    TRIMESH_COLLIDER,
+                    CONVEX_COLLIDER,
+                    COMPOUND_COLLIDER,
+                ],
+            )],
+            Some(&[VEHICLE]),
+        )?;
         Ok(())
     }
 }
