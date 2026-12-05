@@ -15,13 +15,12 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     )
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    for id in w.query::<BodyMotionSettings3d>() {
-        w.get::<BodyMotionSettings3d>(&id).unwrap().validate()?;
-        if !w.get::<crate::RigidBody>(&id).is_some_and(|b| {
-            let id = id.as_str();
+    for (view, settings) in w.iter_views_with::<BodyMotionSettings3d>() {
+        settings.validate()?;
+        if !view.get::<crate::RigidBody>().is_some_and(|b| {
             b.kind == "dynamic"
-                && w.get::<crate::CharacterController>(id).is_none()
-                && w.get::<crate::CharacterPlatform>(id).is_none()
+                && view.get::<crate::CharacterController>().is_none()
+                && view.get::<crate::CharacterPlatform>().is_none()
         }) {
             return Err("Motion settings require an ordinary dynamic body".into());
         }
@@ -82,21 +81,30 @@ pub(crate) fn validate_backend(
     Ok(())
 }
 pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
+    if !w.has_component_type::<BodyMotionSettings3d>()
+        && w.resource::<crate::PhysicsState>()
+            .unwrap()
+            .clean_no_motion_settings
+    {
+        return Ok(());
+    }
     // Only opted-in or formerly opted-in bodies need settings work. Do not
     // allocate a second full-body list for legacy scenes.
     let mut desired: std::collections::BTreeMap<_, _> = w
-        .query::<BodyMotionSettings3d>()
-        .into_iter()
-        .map(|id| {
-            let settings = w.get::<BodyMotionSettings3d>(&id).cloned();
-            (id, settings)
-        })
+        .iter::<BodyMotionSettings3d>()
+        .map(|(id, settings)| (id.to_owned(), Some(settings.clone())))
         .collect();
     let state = w.resource_mut::<crate::PhysicsState>().unwrap();
-    for (id, link) in &state.links {
-        if link.motion_settings.is_some() {
-            desired.entry(id.clone()).or_insert(None);
+    if !state.clean_no_motion_settings {
+        for (id, link) in &state.links {
+            if link.motion_settings.is_some() {
+                desired.entry(id.clone()).or_insert(None);
+            }
         }
+    }
+    if desired.is_empty() {
+        state.clean_no_motion_settings = true;
+        return Ok(());
     }
     let mut updates = vec![];
     for (id, settings) in desired {
@@ -138,6 +146,7 @@ pub(crate) fn reconcile(w: &mut EngineWorld) -> Result<(), String> {
         }
         link.motion_settings = settings;
     }
+    state.clean_no_motion_settings = !state.links.values().any(|l| l.motion_settings.is_some());
     for (id, body) in updates {
         w.insert(&id, body)?;
     }

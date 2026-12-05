@@ -185,7 +185,7 @@ pub(super) fn build_shape(
 /// Validate backend primitive geometry against engine-owned dimensions. Triangle index
 /// values may change when Rapier welds duplicate vertices, but the indexed points must not.
 pub(super) fn shape_matches(link: &BodyLink, shape: &SharedShape) -> bool {
-    if link.validated_shape.matches(shape) {
+    if link.validated_shape.matches_shape(shape, link) {
         return true;
     }
     let shape_ref = shape.as_ref();
@@ -254,50 +254,71 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     {
         return Err("Terrain capacity exceeded".into());
     }
+    let has_trimesh = world.has_component_type::<TriMeshCollider>();
+    let has_convex = world.has_component_type::<ConvexCollider>();
+    let has_compound = world.has_component_type::<CompoundCollider>();
+    let has_terrain = world.has_component_type::<Terrain>();
     let mut body_count = 0usize;
     let (mut vertices, mut triangles, mut points) = (0, 0, 0);
-    for (id, body) in world.iter::<RigidBody>() {
+    for (view, body) in world.iter_views_with::<RigidBody>() {
         body_count += 1;
         if body_count > MAX_BODIES {
             return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
         }
-        let local = world
-            .get::<Transform>(id)
+        let local = view
+            .get::<Transform>()
             .ok_or("Rigid body missing transform")?;
-        let transform = physical_world_transform(local, physical_parent(world, id)?)?;
-        let collider = world
-            .get::<Collider>(id)
+        let transform: std::borrow::Cow<'_, Transform> = if view.parent().is_some() {
+            std::borrow::Cow::Owned(physical_world_transform(
+                local,
+                physical_parent_for_view(world, &view)?,
+            )?)
+        } else {
+            std::borrow::Cow::Borrowed(local)
+        };
+        let collider = view
+            .get::<Collider>()
             .ok_or("Rigid body missing collider")?;
-        let mesh = world.get::<TriMeshCollider>(id);
-        let convex = world.get::<ConvexCollider>(id);
-        let compound = world.get::<CompoundCollider>(id);
-        validate_shape(
-            body,
-            collider,
-            &transform,
-            mesh,
-            convex,
-            compound,
-            world.get::<Terrain>(id).map(|t| &t.0),
-        )?;
+        let mesh = if has_trimesh {
+            view.get::<TriMeshCollider>()
+        } else {
+            None
+        };
+        let convex = if has_convex {
+            view.get::<ConvexCollider>()
+        } else {
+            None
+        };
+        let compound = if has_compound {
+            view.get::<CompoundCollider>()
+        } else {
+            None
+        };
+        let terrain = if has_terrain {
+            view.get::<Terrain>().map(|t| &t.0)
+        } else {
+            None
+        };
+        validate_shape(body, collider, &transform, mesh, convex, compound, terrain)?;
         points += convex::point_count(convex, compound);
         if let Some(mesh) = mesh {
             vertices += mesh.vertices.len();
             triangles += mesh.triangles.len();
         }
     }
-    if world
-        .iter::<TriMeshCollider>()
-        .any(|(id, _)| world.get::<RigidBody>(id).is_none())
+    if has_trimesh
+        && world
+            .iter_views_with::<TriMeshCollider>()
+            .any(|(view, _)| view.get::<RigidBody>().is_none())
     {
         return Err("Collision mesh is missing its rigid body".into());
     }
     if world
-        .iter::<ConvexCollider>()
-        .map(|(id, _)| id)
-        .chain(world.iter::<CompoundCollider>().map(|(id, _)| id))
-        .chain(world.iter::<CollisionGroups>().map(|(id, _)| id))
-        .any(|id| world.get::<RigidBody>(id).is_none())
+        .iter_views_with::<ConvexCollider>()
+        .map(|(v, _)| v)
+        .chain(world.iter_views_with::<CompoundCollider>().map(|(v, _)| v))
+        .chain(world.iter_views_with::<CollisionGroups>().map(|(v, _)| v))
+        .any(|view| view.get::<RigidBody>().is_none())
     {
         return Err("Collision geometry/groups require a rigid body".into());
     }

@@ -456,6 +456,14 @@ pub trait Plugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String>;
 }
 
+/// Trusted single-pass checked JSON encoder for a built-in component type.
+/// Output and wire-number errors must match `serde_json::to_value` followed by
+/// `validate_wire_numbers` identically.
+#[doc(hidden)]
+pub trait CheckedComponentEncoder: Component {
+    fn encode_checked(&self, name: &str) -> Result<Value, String>;
+}
+
 #[derive(Clone)]
 struct ComponentBinding {
     ty: TypeId,
@@ -881,6 +889,31 @@ impl EngineBuilder {
                 )
             }),
         });
+        Ok(self)
+    }
+
+    /// Register a trusted single-pass checked JSON encoder for an already-registered
+    /// built-in component type. Output and wire-number errors must match
+    /// `serde_json::to_value` followed by `validate_wire_numbers` identically.
+    #[doc(hidden)]
+    pub fn set_component_encode_checked<T: CheckedComponentEncoder>(
+        &mut self,
+        name: &str,
+    ) -> Result<&mut Self, String> {
+        let binding = self
+            .registry
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Unknown component {name}"))?;
+        if binding.ty != TypeId::of::<T>() {
+            return Err(format!("Component {name} has a different Rust type"));
+        }
+        binding.encode_checked = |world, entity, comp_name| {
+            world
+                .get::<T>(entity)
+                .map(|value| value.encode_checked(comp_name))
+                .transpose()
+        };
         Ok(self)
     }
     pub fn register_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
@@ -1456,6 +1489,41 @@ struct EntityMeta {
     parent: Option<String>,
     entity: Entity,
 }
+
+/// Borrowed single-lookup view of a live entity for zero-lookup multi-component reads.
+#[derive(Clone, Copy)]
+pub struct EntityView<'a> {
+    world: &'a EngineWorld,
+    id: &'a str,
+    meta: &'a EntityMeta,
+    entity_ref: bevy_ecs::world::EntityRef<'a>,
+}
+
+impl<'a> EntityView<'a> {
+    #[inline]
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+    #[inline]
+    pub fn label(&self) -> &'a str {
+        self.meta.label.as_str()
+    }
+    #[inline]
+    pub fn parent(&self) -> Option<&'a str> {
+        self.meta.parent.as_deref()
+    }
+    #[inline]
+    pub fn get<T: Component>(&self) -> Option<&'a T> {
+        self.entity_ref.get::<T>()
+    }
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        if !self.world.has_activation_overrides() {
+            return true;
+        }
+        self.world.cached_entity_active(self.id)
+    }
+}
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
@@ -1759,6 +1827,52 @@ impl EngineWorld {
     /// registry cannot be changed after the application's schedule is built.
     pub fn model_registry(&self) -> &ComponentRegistry {
         &self.registry.model
+    }
+    /// Whether this ECS world has ever registered component type `T`.
+    /// When `false`, no live entity currently holds `T`.
+    #[inline]
+    pub fn has_component_type<T: Component>(&self) -> bool {
+        self.ecs.components().get_id(TypeId::of::<T>()).is_some()
+    }
+    /// Whether any `Activation` override has ever been registered in this ECS world.
+    #[inline]
+    pub fn has_activation_overrides(&self) -> bool {
+        self.has_component_type::<activation::Activation>()
+    }
+    /// Resolve a single-lookup read-only view of a live entity.
+    #[inline]
+    pub fn entity_view(&self, id: &str) -> Option<EntityView<'_>> {
+        let (key, meta) = self.entities.get_key_value(id)?;
+        Some(EntityView {
+            world: self,
+            id: key.as_str(),
+            meta,
+            entity_ref: self.ecs.entity(meta.entity),
+        })
+    }
+    /// Allocation-free, stable UUID order iteration yielding a single-lookup
+    /// `EntityView` alongside component `T`, eliminating repeated `entities` map
+    /// lookups when reading multiple sibling components per entity.
+    pub fn iter_views_with<T: Component>(&self) -> impl Iterator<Item = (EntityView<'_>, &T)> {
+        let entities = self
+            .ecs
+            .components()
+            .get_id(TypeId::of::<T>())
+            .map(|_| self.entities.iter())
+            .unwrap_or_default();
+        entities.filter_map(|(id, meta)| {
+            let entity_ref = self.ecs.entity(meta.entity);
+            let value = entity_ref.get::<T>()?;
+            Some((
+                EntityView {
+                    world: self,
+                    id: id.as_str(),
+                    meta,
+                    entity_ref,
+                },
+                value,
+            ))
+        })
     }
     /// Allocation-free, stable UUID order. Collect IDs first if the caller needs
     /// to mutate this world; the iterator intentionally retains a shared borrow.
@@ -3632,8 +3746,9 @@ fn validate_live_body(b: &Body, _path: &str) -> Option<Vec<engine_model::Diagnos
     body_runtime_eligible(b).then(Vec::new)
 }
 
+#[doc(hidden)]
 #[inline]
-fn f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
+pub fn f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
     let f = f64::from(v);
     if let Some(n) = serde_json::Number::from_f64(f) {
         if f.abs() > 9_007_199_254_740_991.0 {
@@ -3645,6 +3760,17 @@ fn f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
     } else {
         Ok(Value::Null)
     }
+}
+
+#[doc(hidden)]
+#[inline]
+pub fn u64_to_json_checked(v: u64, name: &str) -> Result<Value, String> {
+    if v > 9_007_199_254_740_991 {
+        return Err(format!(
+            "Component {name}: Integer exceeds JavaScript safe range; use a decimal-string serde adapter"
+        ));
+    }
+    Ok(Value::Number(v.into()))
 }
 
 fn encode_transform_checked(
