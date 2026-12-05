@@ -225,6 +225,172 @@ const BLOCKED_PRESENT: &[&str] = &[
     crate::terrain::stream::TERRAIN_CHUNK,
 ];
 
+/// Declare fine-grained per-validator payload reads and presence triggers for
+/// UI scene validators so a HUD element never forces full-scene JSON projection.
+pub(crate) fn declare_ui_scene_validator_reads(
+    registry: &mut ComponentRegistry,
+    include_capacity: bool,
+) -> Result<(), String> {
+    if include_capacity {
+        registry.declare_builtin_scene_validator_reads(
+            "engine.ui.capacity@1",
+            &[],
+            &[],
+            Some(&[crate::UI]),
+        )?;
+    }
+    // `engine.ui_layout.scene@1` borrows live `UiElement`, `UiState`, `UiLayout`,
+    // and `UiText` via `ValidationContext::runtime_component` (falling back to
+    // JSON decode). Optional non-live UI components are requested only when
+    // present; `UI_LAYOUT` is also materialized when `UI_POPUP` or
+    // `UI_WORLD_ANCHOR` invokes its `UiSource::Scene` helper.
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_layout.scene@1",
+        &[],
+        &[
+            (
+                &[crate::ui_popup::UI_POPUP],
+                &[crate::ui_popup::UI_POPUP, crate::ui_layout::UI_LAYOUT],
+            ),
+            (
+                &[crate::ui_world_anchor::UI_WORLD_ANCHOR],
+                &[
+                    crate::ui_world_anchor::UI_WORLD_ANCHOR,
+                    crate::ui_layout::UI_LAYOUT,
+                ],
+            ),
+            (
+                &[crate::ui_progress::UI_PROGRESS],
+                &[crate::ui_progress::UI_PROGRESS],
+            ),
+            (&[crate::UI_GRID], &[crate::UI_GRID]),
+            (&[crate::ui_visual::UI_IMAGE], &[crate::ui_visual::UI_IMAGE]),
+            (
+                &[crate::ui_visual::UI_STYLE],
+                &[crate::ui_visual::UI_STYLE, crate::ui_visual::UI_THEME],
+            ),
+            (
+                &[crate::ui_widgets::UI_WIDGET],
+                &[
+                    crate::ui_widgets::UI_WIDGET,
+                    crate::ui_widgets::UI_WIDGET_STATE,
+                ],
+            ),
+            (
+                &[crate::ui_widgets::UI_WIDGET_STATE],
+                &[crate::ui_widgets::UI_WIDGET_STATE],
+            ),
+            (
+                &[crate::ui_control::UI_CONTROL],
+                &[crate::ui_control::UI_CONTROL],
+            ),
+            (
+                &[crate::ui_drag::UI_DRAG_SOURCE],
+                &[crate::ui_drag::UI_DRAG_SOURCE],
+            ),
+            (&[crate::UI_MOTION], &[crate::UI_MOTION]),
+            (
+                &[crate::ui_locale::UI_LOCALIZED],
+                &[
+                    crate::ui_locale::UI_LOCALIZED,
+                    crate::ui_locale::UI_LOCALE,
+                    crate::ui_locale::UI_LOCALE_STATE,
+                ],
+            ),
+            (
+                &[crate::UI_MASK],
+                &[
+                    crate::UI_MASK,
+                    crate::ui_popup::UI_POPUP,
+                    crate::ui_layout::UI_LAYOUT,
+                ],
+            ),
+            (
+                &[crate::UI_VIEWPORT],
+                &[
+                    crate::UI_VIEWPORT,
+                    "engine.render_pipeline@1",
+                    crate::ui_visual::UI_IMAGE,
+                    crate::ui_widgets::UI_WIDGET,
+                    crate::ui_visual::UI_STYLE,
+                    crate::ui_progress::UI_PROGRESS,
+                ],
+            ),
+            (
+                &[crate::ui_text::UI_TEXT],
+                &[crate::UI_BITMAP_FONT, crate::ui_shaping::UI_FONT],
+            ),
+        ],
+        Some(UI_TRIGGERS),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_focus_scope.scene@1",
+        &[],
+        &[(
+            &[crate::ui_focus::UI_FOCUS_SCOPE],
+            &[
+                crate::ui_focus::UI_FOCUS_SCOPE,
+                crate::UI,
+                crate::ui_layout::UI_LAYOUT,
+            ],
+        )],
+        Some(&[crate::UI, crate::ui_focus::UI_FOCUS_SCOPE]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_fonts.scene@1",
+        &[],
+        &[(&[crate::ui_shaping::UI_FONT], &[crate::ui_shaping::UI_FONT])],
+        Some(&[crate::ui_shaping::UI_FONT]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_widgets.scene@1",
+        &[],
+        &[(
+            &[crate::ui_widgets::UI_WIDGET],
+            &[
+                crate::ui_widgets::UI_WIDGET,
+                crate::ui_widgets::UI_WIDGET_STATE,
+                crate::UI,
+            ],
+        )],
+        Some(&[crate::ui_widgets::UI_WIDGET]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_drag.scene@1",
+        &[],
+        &[(
+            &[crate::ui_drag::UI_DRAG_SOURCE],
+            &[crate::UI, crate::ui_widgets::UI_WIDGET],
+        )],
+        Some(&[crate::ui_drag::UI_DRAG_SOURCE]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_drop.scene@1",
+        &[],
+        &[(
+            &[crate::ui_drag::UI_DROP_TARGET],
+            &[crate::ui_drag::UI_DROP_TARGET, crate::ui_widgets::UI_WIDGET],
+        )],
+        Some(&[crate::ui_drag::UI_DROP_TARGET]),
+    )?;
+    registry.declare_builtin_scene_validator_reads(
+        "engine.ui_locale.scene@1",
+        &[],
+        &[(
+            &[crate::ui_locale::UI_LOCALIZED],
+            &[
+                crate::ui_locale::UI_LOCALIZED,
+                crate::ui_locale::UI_LOCALE,
+                crate::ui_locale::UI_LOCALE_STATE,
+                crate::UI,
+                crate::ui_text::UI_TEXT,
+            ],
+        )],
+        Some(&[crate::ui_locale::UI_LOCALIZED]),
+    )?;
+    Ok(())
+}
+
 /// Declare fine-grained per-validator payload reads, presence triggers, and
 /// blockers for every scene validator installed by `FeaturesTypesPlugin`.
 pub(crate) fn declare_feature_scene_validator_reads(
@@ -232,6 +398,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
 ) -> Result<(), String> {
     let all_reads_owned: Vec<String> = scene_reads().into_iter().collect();
     let all_reads: Vec<&str> = all_reads_owned.iter().map(String::as_str).collect();
+    declare_ui_scene_validator_reads(registry, false)?;
 
     // Hot validators with exact audited payload reads:
     registry.declare_builtin_scene_validator_reads(
@@ -520,13 +687,6 @@ pub(crate) fn declare_feature_scene_validator_reads(
             ],
             &[],
         ),
-        ("engine.ui_layout.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_focus_scope.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_fonts.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_widgets.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_drag.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_drop.scene@1", UI_TRIGGERS, &[]),
-        ("engine.ui_locale.scene@1", UI_TRIGGERS, &[]),
         (
             "engine.sequence.scene@1",
             &[crate::sequence::SEQUENCE, crate::sequence::SEQUENCE_STATE],
@@ -624,5 +784,77 @@ mod tests {
                 .has_active_scene_validators(&transform_only),
             "Transform-only scenes should skip all feature scene validators"
         );
+    }
+
+    #[test]
+    fn ui_hud_does_not_defeat_live_withholding_and_still_catches_layout_errors() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+        let present = BTreeSet::from([
+            engine_model::TRANSFORM,
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+        ]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        for component in [
+            engine_model::TRANSFORM,
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+        ] {
+            assert!(
+                withheld.contains(component),
+                "Expected {component} to remain withheld alongside HUD UI, got {withheld:?}"
+            );
+        }
+
+        // Verify live `engine.ui_layout.scene@1` still catches parent cycles while UI/UiLayout are withheld.
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        let root_id = "d9000000-0000-4000-8000-000000000001";
+        let child_id = "d9000000-0000-4000-8000-000000000002";
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "d9000000-0000-4000-8000-000000000000",
+            "label": "Live UI validation test",
+            "entities": {
+                root_id: {
+                    "label": "Root",
+                    "parent": null,
+                    "components": {
+                        "engine.ui@1": {"kind": "panel", "rect": [0, 0, 100, 100]},
+                        "engine.ui_layout@1": {}
+                    }
+                },
+                child_id: {
+                    "label": "Child",
+                    "parent": null,
+                    "components": {
+                        "engine.ui@1": {"kind": "text", "text": "Hi", "rect": [0, 0, 40, 16]},
+                        "engine.ui_layout@1": {"parent": root_id}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut engine = builder.build(scene, 7).unwrap();
+        engine.step(engine_core::InputState::default()).unwrap();
+        // Introduce a live parent cycle via edited_candidate and confirm validation rejects it.
+        let err = engine
+            .edited_candidate(|world| {
+                world.get_mut::<crate::UiLayout>(root_id).unwrap().parent =
+                    Some(child_id.to_owned());
+                Ok(())
+            })
+            .err()
+            .expect("live UI parent cycle must be rejected");
+        assert!(err.contains("cycle"), "unexpected error: {err}");
     }
 }

@@ -1,7 +1,7 @@
 //! Shared CSS-pixel layout. This is a presentation query over immutable UI data:
 //! no simulation step, resource write, or browser dependency.
 use crate::ui_bitmap_font::PreparedBitmapFont;
-use crate::ui_source::UiSource;
+use crate::ui_source::{UiReadSource, UiSource};
 use crate::{
     UI, UI_CONTROL, UI_STATE, UI_TEXT, UiControl, UiElement, UiKind, UiState, UiText, UiTextReport,
     layout_ui, measure_ui_text,
@@ -337,15 +337,17 @@ struct Tree<'a> {
     heights: RefCell<BTreeMap<(usize, u32), f32>>,
 }
 impl<'a> Tree<'a> {
-    fn read(source: UiSource<'a>) -> Result<Self, String> {
+    fn read<'scene: 'a>(source: impl Into<UiReadSource<'a, 'scene>>) -> Result<Self, String> {
+        let source = source.into();
         Self::read_preview(source, &source.ui_ids(), &BTreeMap::new())
     }
-    fn read_preview(
-        source: UiSource<'a>,
+    fn read_preview<'scene: 'a>(
+        source: impl Into<UiReadSource<'a, 'scene>>,
         ui_ids: &[&'a str],
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
-        crate::ui_popup::validate_source(source, ui_ids)?;
+        let source = source.into();
+        crate::ui_popup::validate_source(source.ui_source(), ui_ids)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut themes = crate::ui_visual::UiThemes::new();
@@ -398,11 +400,11 @@ impl<'a> Tree<'a> {
                     }
                 }
             }
-            let world_anchor = crate::ui_world_anchor::read(source, id)?;
+            let world_anchor = crate::ui_world_anchor::read(source.ui_source(), id)?;
             let popup = source
                 .component::<crate::UiPopup>(id, crate::UI_POPUP)?
                 .map(Cow::into_owned);
-            let progress = crate::ui_progress::resolve(source, id)?;
+            let progress = crate::ui_progress::resolve(source.ui_source(), id)?;
             if progress.is_some()
                 && source
                     .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
@@ -479,7 +481,7 @@ impl<'a> Tree<'a> {
                 crate::validate_ui_state(state)?;
             }
             let visible = state.as_ref().map_or(ui.visible, |state| state.visible);
-            let localization = match source {
+            let localization = match source.ui_source() {
                 UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, id)?,
                 UiSource::World(world) => crate::ui_locale::world_localization(world, id)?,
             };
@@ -534,7 +536,7 @@ impl<'a> Tree<'a> {
                 }
 
                 if !fonts.contains_key(&options.font) {
-                    let packet: crate::UiFont = match source {
+                    let packet: crate::UiFont = match source.ui_source() {
                         UiSource::Scene(scene) => serde_json::from_value(
                             scene
                                 .entities
@@ -702,8 +704,8 @@ impl<'a> Tree<'a> {
             heights: RefCell::new(BTreeMap::new()),
         };
         tree.measure_containers()?;
-        crate::ui_mask::validate_source(source, ui_ids)?;
-        crate::ui_viewport::validate_source(source, ui_ids)?;
+        crate::ui_mask::validate_source(source.ui_source(), ui_ids)?;
+        crate::ui_viewport::validate_source(source.ui_source(), ui_ids)?;
         Ok(tree)
     }
     fn measure_containers(&mut self) -> Result<(), String> {
@@ -1978,10 +1980,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.enable_runtime_component_validation::<UiLayout>(UI_LAYOUT, layout_wire_eligible)?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.ui_layout.scene@1", |scene| {
+        .register_context_scene_validator("engine.ui_layout.scene@1", |context| {
             let validate = || {
-                let tree = Tree::read(UiSource::Scene(scene))?;
-                if crate::ui_grid::read(UiSource::Scene(scene))?.is_some() {
+                let tree = Tree::read(UiReadSource::validation(context))?;
+                if crate::ui_grid::read(UiSource::Scene(context.scene()))?.is_some() {
                     validate_grid_tree(&tree)?;
                 }
                 Ok::<_, String>(())

@@ -44,9 +44,9 @@ pub(crate) struct PlayerHostState<'a> {
 /// This is a projection for GameHost, not an authored Scene or save format.
 #[derive(Serialize)]
 struct GameHostScene<'a> {
-    entities: BTreeMap<String, GameHostEntity<'a>>,
+    entities: BTreeMap<&'a str, GameHostEntity<'a>>,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct GameHostEntity<'a> {
     components: DeviceComponents<'a>,
 }
@@ -54,7 +54,7 @@ struct GameHostEntity<'a> {
 /// Borrow typed device data until the single wire-value projection. Building an
 /// intermediate JSON value for each component would copy those values again
 /// when the outer host report normalizes f32 values for JavaScript transport.
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct DeviceComponents<'a> {
     #[serde(rename = "engine.ui_grid@1", skip_serializing_if = "Option::is_none")]
     ui_grid: Option<&'a engine_features::UiGrid>,
@@ -84,19 +84,6 @@ struct DeviceComponents<'a> {
     )]
     audio_state: Option<&'a AudioState>,
 }
-impl DeviceComponents<'_> {
-    fn is_empty(&self) -> bool {
-        self.ui_grid.is_none()
-            && self.input_map.is_none()
-            && self.ui.is_none()
-            && self.ui_state.is_none()
-            && self.ui_layout.is_none()
-            && self.ui_control.is_none()
-            && self.ui_widget.is_none()
-            && self.audio_source.is_none()
-            && self.audio_state.is_none()
-    }
-}
 
 fn observe_device(
     engine: &Engine,
@@ -107,31 +94,31 @@ fn observe_device(
     bool,
 ) {
     let world = engine.world();
-    let mut entities = BTreeMap::new();
+    let mut entities: BTreeMap<&str, GameHostEntity<'_>> = BTreeMap::new();
     let mut has_audio_source = false;
-    for id in world.ids() {
-        let components = DeviceComponents {
-            ui_grid: world.get::<engine_features::UiGrid>(&id),
-            input_map: world.get::<InputMap>(&id),
-            ui: world.get::<UiElement>(&id),
-            ui_state: world.get::<UiState>(&id),
-            ui_layout: world.get::<UiLayout>(&id),
-            ui_control: world.get::<UiControl>(&id),
-            ui_widget: world.get::<UiWidget>(&id),
-            audio_source: world
-                .is_entity_active(&id)
-                .then(|| world.get::<AudioSource>(&id))
-                .flatten(),
-            audio_state: world
-                .is_entity_active(&id)
-                .then(|| world.get::<AudioState>(&id))
-                .flatten(),
+    macro_rules! collect {
+        ($ty:ty, $field:ident) => {
+            for (id, value) in world.iter::<$ty>() {
+                entities.entry(id).or_default().components.$field = Some(value);
+            }
         };
-        if components.audio_source.is_some() {
+    }
+    collect!(engine_features::UiGrid, ui_grid);
+    collect!(InputMap, input_map);
+    collect!(UiElement, ui);
+    collect!(UiState, ui_state);
+    collect!(UiLayout, ui_layout);
+    collect!(UiControl, ui_control);
+    collect!(UiWidget, ui_widget);
+    for (id, value) in world.iter::<AudioSource>() {
+        if world.is_entity_active(id) {
             has_audio_source = true;
+            entities.entry(id).or_default().components.audio_source = Some(value);
         }
-        if !components.is_empty() {
-            entities.insert(id, GameHostEntity { components });
+    }
+    for (id, value) in world.iter::<AudioState>() {
+        if world.is_entity_active(id) {
+            entities.entry(id).or_default().components.audio_state = Some(value);
         }
     }
     // Projection errors remain visible to the device observer. Trusted game code
