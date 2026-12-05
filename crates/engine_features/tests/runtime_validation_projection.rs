@@ -55,12 +55,16 @@ fn feature_callbacks_pair_only_their_explicit_payload_contract() {
         BTreeSet::from([PAYLOAD.into()])
     );
 
-    // The feature-owned tile projection consumes this cross-plugin payload,
-    // even when its registration predates the feature installation.
+    // The feature-owned tile projection consumes this cross-plugin payload
+    // whenever a level map is present, even when registration predates features.
     let mut builder = EngineBuilder::new();
     register_named_payload(&mut builder, "engine.collider2d@1");
     builder.add_plugin(FeaturesTypesPlugin).unwrap();
-    assert!(omitted(&builder, &["engine.collider2d@1"]).is_empty());
+    assert_eq!(
+        omitted(&builder, &["engine.collider2d@1"]),
+        BTreeSet::from(["engine.collider2d@1".into()])
+    );
+    assert!(omitted(&builder, &["engine.collider2d@1", tiles::LEVEL_MAP]).is_empty());
 }
 
 #[test]
@@ -75,7 +79,15 @@ fn feature_payload_replacing_an_existing_raw_descriptor_is_still_a_read() {
         .model_registry_mut()
         .enable_runtime_component_validation::<SpriteAnimation>(SPRITE_ANIMATION)
         .unwrap();
-    assert!(omitted(&builder, &[SPRITE_ANIMATION]).is_empty());
+    // Without SpriteAnimationState, sprite_animation.scene@1 only checks key presence.
+    assert_eq!(
+        omitted(&builder, &[SPRITE_ANIMATION]),
+        BTreeSet::from([SPRITE_ANIMATION.into()])
+    );
+    // With SpriteAnimationState present, sprite_animation.scene@1 decodes SPRITE_ANIMATION.
+    assert!(
+        !omitted(&builder, &[SPRITE_ANIMATION, SPRITE_ANIMATION_STATE]).contains(SPRITE_ANIMATION)
+    );
 }
 
 #[test]
