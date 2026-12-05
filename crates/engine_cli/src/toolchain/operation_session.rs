@@ -48,10 +48,12 @@ impl Drop for ActiveSessionGuard {
     }
 }
 
-/// Manages lazy persistent `project-operation-worker` children for a server.
+/// Manages lazy persistent `project-operation-worker` children and warm
+/// `feedback::session::Session` workers for a long-lived server.
 #[derive(Default)]
 pub struct OperationSession {
     state: Mutex<SessionState>,
+    feedback_sessions: Mutex<HashMap<PathBuf, Arc<Mutex<super::feedback::session::Session>>>>,
 }
 
 #[derive(Default)]
@@ -307,7 +309,7 @@ impl OperationSession {
         state.workers.get(&key).map(|worker| worker.child.id())
     }
 
-    /// Terminate and reap any cached worker for `root`.
+    /// Terminate and reap any cached operation or feedback worker for `root`.
     pub fn invalidate(&self, root: &Path) {
         let key = canonical_key(root);
         let mut state = self
@@ -315,6 +317,60 @@ impl OperationSession {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.workers.remove(&key);
+        drop(state);
+        let mut feedback = self
+            .feedback_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        feedback.remove(&key);
+    }
+
+    /// Return whether a warm feedback session slot exists for `root`.
+    #[cfg(test)]
+    pub fn has_feedback_session(&self, root: &Path) -> bool {
+        let key = canonical_key(root);
+        let feedback = self
+            .feedback_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        feedback.contains_key(&key)
+    }
+
+    /// Run single or batched native feedback through a lazily-created warm
+    /// `feedback::session::Session` keyed per canonical project root.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_feedback(
+        &self,
+        project: &crate::project::Project,
+        cases: Vec<super::feedback::FeedbackCase>,
+        timeout_ms: u64,
+        batch: bool,
+        compact_passing: bool,
+        captures: Vec<super::feedback::FeedbackCapture>,
+        validation: engine_core::ValidationPolicy,
+    ) -> Result<Value, CliError> {
+        let key = canonical_key(project.root());
+        let entry = {
+            let mut feedback = self
+                .feedback_sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(feedback.entry(key).or_insert_with(|| {
+                Arc::new(Mutex::new(super::feedback::session::Session::default()))
+            }))
+        };
+        let mut session = entry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        session.check_cases(
+            project,
+            cases,
+            timeout_ms,
+            batch,
+            compact_passing,
+            captures,
+            validation,
+        )
     }
 
     /// Execute `operation` on a warm worker pinned to `(build_id, native)`.
@@ -417,6 +473,10 @@ fn is_transport_failure(error: &CliError) -> bool {
         error.code.as_str(),
         "application_input" | "application_protocol"
     )
+}
+
+pub(super) fn active_session() -> Option<Arc<OperationSession>> {
+    ACTIVE_SESSION.with(|slot| slot.borrow().clone())
 }
 
 pub(super) fn invoke_active(
@@ -627,5 +687,67 @@ mod tests {
             "bad op",
             json!({})
         )));
+    }
+
+    #[test]
+    fn active_session_feedback_preflights_manifest_and_invalidate_clears_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::project::Project::open(dir.path()).unwrap();
+        let session = OperationSession::new();
+        let scenario: crate::scenario::ScenarioRequest = serde_json::from_value(json!({
+            "path": "main.scene.json",
+            "ticks": 1,
+            "assertions": [{"path": "/tick", "op": "eq", "value": 1}]
+        }))
+        .unwrap();
+        let err = session
+            .with_active(|| {
+                crate::toolchain::feedback::run(
+                    &project,
+                    crate::toolchain::feedback::FeedbackRequest {
+                        scenario: scenario.clone(),
+                        captures: vec![],
+                        timeout_ms: 1000,
+                        validation: engine_core::ValidationPolicy::Full,
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "feedback_requires_manifest");
+        assert!(!dir.path().join(".engine").exists());
+        assert!(!session.has_feedback_session(dir.path()));
+
+        let batch_err = session
+            .with_active(|| {
+                crate::toolchain::feedback::run_batch(
+                    &project,
+                    crate::toolchain::feedback::FeedbackBatchRequest {
+                        cases: vec![crate::toolchain::feedback::FeedbackCase {
+                            id: "case-1".into(),
+                            scenario: scenario.clone(),
+                        }],
+                        timeout_ms: 1000,
+                        validation: engine_core::ValidationPolicy::Full,
+                        compact_passing: true,
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(batch_err.code, "feedback_requires_manifest");
+        assert!(!dir.path().join(".engine").exists());
+
+        // Populate a feedback session slot and verify invalidate() removes it cleanly.
+        {
+            let key = canonical_key(dir.path());
+            let mut feedback = session.feedback_sessions.lock().unwrap();
+            let entry = Arc::new(Mutex::new(
+                super::super::feedback::session::Session::default(),
+            ));
+            assert!(!entry.lock().unwrap().has_cached_artifact());
+            feedback.insert(key, entry);
+        }
+        assert!(session.has_feedback_session(dir.path()));
+        session.invalidate(dir.path());
+        assert!(!session.has_feedback_session(dir.path()));
     }
 }

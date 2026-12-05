@@ -88,19 +88,38 @@ pub(super) fn prepare_with_guard(
     };
     // Locked metadata and immutable publication reads are independent. A request
     // with an original authoring context must check its source hash before Cargo.
-    let ((graph, resolution_ms), (sources, publication, mut integrity_ms)) =
-        if let Some(expected) = expected_source {
-            let (sources, observe_ms) = observe()?;
-            super::require_source_hash(expected, &sources.inputs.source_hash)?;
-            let (dependencies, (publication, check_ms)) =
-                independent_reads(resolve_dependencies, || Ok(check_publication(&sources)))?;
-            (dependencies, (sources, publication, observe_ms + check_ms))
-        } else if play {
-            // Play may reconcile Cargo.lock. Observe its source identity afterwards.
-            (resolve_dependencies()?, observe_candidate()?)
+    // Skip `cargo metadata --locked` completely whenever a verified published
+    // dev build already matches the current source observation.
+    let ((graph, resolution_ms), (sources, publication, mut integrity_ms)) = if let Some(expected) =
+        expected_source
+    {
+        let (sources, observe_ms) = observe()?;
+        super::require_source_hash(expected, &sources.inputs.source_hash)?;
+        let (publication, check_ms) = check_publication(&sources);
+        let dependencies = if publication.is_some() {
+            (None, 0.)
         } else {
-            independent_reads(resolve_dependencies, observe_candidate)?
+            let (graph, ms) = resolve_dependencies()?;
+            (Some(graph), ms)
         };
+        (dependencies, (sources, publication, observe_ms + check_ms))
+    } else if play {
+        // Play may reconcile Cargo.lock. Observe its source identity afterwards.
+        let (graph, ms) = resolve_dependencies()?;
+        ((Some(graph), ms), observe_candidate()?)
+    } else if has_candidate_dev_publication(&root) {
+        let (sources, publication, integrity_ms) = observe_candidate()?;
+        let dependencies = if publication.is_some() {
+            (None, 0.)
+        } else {
+            let (graph, ms) = resolve_dependencies()?;
+            (Some(graph), ms)
+        };
+        (dependencies, (sources, publication, integrity_ms))
+    } else {
+        let ((graph, ms), observed) = independent_reads(resolve_dependencies, observe_candidate)?;
+        ((Some(graph), ms), observed)
+    };
     let inputs = &sources.inputs;
     // An edit during metadata must invalidate both publication reuse and a guarded
     // fallback build. Never advance an authoring request to the changed sources.
@@ -127,6 +146,7 @@ pub(super) fn prepare_with_guard(
             },
         });
     }
+    let graph = graph.expect("dependencies resolved when compiling");
     let build_cache_seed = super::cache_seed::seed(
         &root,
         &manifest,
@@ -231,6 +251,15 @@ pub(super) fn compact_example(graph: &Value, purpose: NativeUse) -> Option<&'sta
                 })
         })
         .then_some(name)
+}
+
+fn has_candidate_dev_publication(root: &Path) -> bool {
+    if super::saved_profile_status(root, BuildProfile::Dev)["status"] == "ready" {
+        return true;
+    }
+    std::fs::read_dir(root.join(".engine/builds"))
+        .ok()
+        .is_some_and(|mut entries| entries.any(|entry| entry.is_ok()))
 }
 
 fn published_native(
@@ -432,5 +461,30 @@ mod tests {
                 "{pointer}"
             );
         }
+    }
+
+    #[test]
+    fn candidate_dev_publication_detects_ready_status_or_retained_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_candidate_dev_publication(dir.path()));
+
+        let builds = dir.path().join(".engine/builds");
+        std::fs::create_dir_all(&builds).unwrap();
+        assert!(!has_candidate_dev_publication(dir.path()));
+
+        std::fs::create_dir_all(builds.join("build-1")).unwrap();
+        assert!(has_candidate_dev_publication(dir.path()));
+
+        std::fs::remove_dir_all(&builds).unwrap();
+        assert!(!has_candidate_dev_publication(dir.path()));
+
+        crate::toolchain::save_profile_status(
+            dir.path(),
+            BuildProfile::Dev,
+            &json!({"status": "ready", "profile": "dev"}),
+            false,
+        )
+        .unwrap();
+        assert!(has_candidate_dev_publication(dir.path()));
     }
 }

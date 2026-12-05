@@ -245,15 +245,7 @@ pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Val
     )
 }
 
-fn run_cases(
-    project: &Project,
-    cases: Vec<FeedbackCase>,
-    timeout_ms: u64,
-    batch: bool,
-    compact_passing: bool,
-    captures: Vec<FeedbackCapture>,
-    validation: ValidationPolicy,
-) -> Result<Value, CliError> {
+pub(super) fn require_manifest(project: &Project) -> Result<(), CliError> {
     if !super::has_manifest(project.root()) {
         return Err(CliError::new(
             "feedback_requires_manifest",
@@ -269,6 +261,30 @@ fn run_cases(
                 "build_started":false
             }),
         ));
+    }
+    Ok(())
+}
+
+fn run_cases(
+    project: &Project,
+    cases: Vec<FeedbackCase>,
+    timeout_ms: u64,
+    batch: bool,
+    compact_passing: bool,
+    captures: Vec<FeedbackCapture>,
+    validation: ValidationPolicy,
+) -> Result<Value, CliError> {
+    require_manifest(project)?;
+    if let Some(session) = super::operation_session::active_session() {
+        return session.run_feedback(
+            project,
+            cases,
+            timeout_ms,
+            batch,
+            compact_passing,
+            captures,
+            validation,
+        );
     }
     let started = Instant::now();
     let purpose = if captures.is_empty() {
@@ -369,7 +385,10 @@ fn execute_build(
     let result = if let Some(resident) = resident {
         resident.invoke(executable, &worker, timeout_ms)?
     } else {
-        crate::debug::process::invoke_json(
+        // `native_build::prepare_with_guard` (and `verify_executable` on macOS
+        // links) just hashed `executable` under the held BuildSelectionGuard;
+        // worker admission/recheck and post-exit `verify_executables` still run.
+        crate::debug::process::invoke_json_preverified(
             executable,
             executable_hash,
             "feedback-worker",
@@ -508,7 +527,7 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
     rows
 }
 
-fn compact_passing_cases(cases: &Value) -> Value {
+pub(super) fn compact_passing_cases(cases: &Value) -> Value {
     let Some(items) = cases.as_array() else {
         return cases.clone();
     };

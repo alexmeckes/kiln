@@ -153,7 +153,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         sources = inventory(args.project)
-        suite = json.loads(args.suite.read_text())['result']
+        suite = json.loads(args.suite.read_text(encoding='utf-8'))['result']
         cases, pins = prepare(args.project, suite)
         paths = {str(index): row['path'] for index, row in enumerate(suite['cases'])}
         report.update(suite_id=suite['suite_id'], case_count=len(cases))
@@ -180,16 +180,15 @@ def main():
                                  ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             require(len(payload) <= 16 * 1024 * 1024, 'Native feedback request exceeds the CLI 16 MiB bound')
             request.write_bytes(payload)
-            with result_path.open('w') as output, watch_cases(
+            with result_path.open('wb') as output, watch_cases(
                     group, paths, args.engine, args.project, args.timeout, announced) as env:
-                completed = desktop.run_owned([args.engine, 'feedback', '--project', args.project,
+                completed = desktop.run_owned([args.engine, '--compact', 'feedback', '--project', args.project,
                                                '--batch', '--request', request], args.timeout, stdout=output, env=env)
-            envelope = json.loads(result_path.read_text())
+            envelope = json.loads(result_path.read_text(encoding='utf-8'))
             if split_on_output_limit(envelope, group):
                 # The worker's stdout is bounded (128 MiB) and its size depends on the
-                # cases' evidence, not on ticks; the worker pretty-prints it, about four
-                # times its compact size (EI-904). Retry the batch as two halves; the
-                # failed attempt's files are overwritten by the first half, and cases it
+                # cases' evidence, not on ticks (EI-904). Retry the batch as two halves;
+                # the failed attempt's files are overwritten by the first half, and cases it
                 # already announced are not announced again.
                 half = len(group) // 2
                 pending[:0] = [(planned, group[:half]), (planned, group[half:])]
