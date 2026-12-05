@@ -3,11 +3,12 @@
 use crate::CliError;
 use crate::project::{Project, confined_path};
 use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema};
+use crate::toolchain::operation_session::OperationSession;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 struct ToolRegistry {
     definitions: Vec<Value>,
@@ -38,6 +39,7 @@ pub struct McpAdapter {
     project: Project,
     web: PathBuf,
     compact_schemas: bool,
+    session: Arc<OperationSession>,
     initialized: bool,
     ready: bool,
 }
@@ -62,6 +64,7 @@ impl McpAdapter {
             project,
             web,
             compact_schemas,
+            session: OperationSession::new(),
             initialized: false,
             ready: false,
         })
@@ -159,7 +162,10 @@ impl McpAdapter {
                 if !arguments.is_object() {
                     return Some(rpc_error(id, -32602, "Tool arguments must be an object"));
                 }
-                let (content, is_error) = match self.call(name, tool_index, arguments) {
+                let (content, is_error) = match self
+                    .session
+                    .with_active(|| self.call(name, tool_index, arguments))
+                {
                     Ok(result) => (json!({"ok":true,"result":result}), false),
                     Err(error) => (json!({"ok":false,"error":error}), true),
                 };

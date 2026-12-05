@@ -2,18 +2,21 @@
 use crate::CliError;
 use crate::project::{MAX_ASSET_BYTES, Project, confined_path};
 use crate::store::{ApplyRequest, MAX_DOCUMENT_BYTES, read_bounded};
+use crate::toolchain::operation_session::OperationSession;
 use engine_runtime::InputFrame;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 pub struct ProjectService {
     project: Project,
     reload: crate::toolchain::ReloadStatus,
+    session: Arc<OperationSession>,
     web: PathBuf,
     server: Server,
     address: SocketAddr,
@@ -85,6 +88,7 @@ impl ProjectService {
         Ok(Self {
             project,
             reload: Default::default(),
+            session: OperationSession::new(),
             web,
             server,
             address,
@@ -113,7 +117,7 @@ impl ProjectService {
         else {
             return Ok(false);
         };
-        let result = self.route(&mut request);
+        let result = self.session.with_active(|| self.route(&mut request));
         let (status, content_type, bytes) = match result {
             Ok(Reply::Json(value)) => (
                 200,

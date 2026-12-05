@@ -428,6 +428,13 @@ pub enum Command {
         #[arg(long)]
         operation: String,
     },
+    #[command(hide = true)]
+    ProjectOperationWorker {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        parent_watch: bool,
+    },
     /// Validate a scene and return document and semantic revisions.
     Check { scene: PathBuf },
     /// Return validated scene content and the guards needed for an edit.
@@ -1073,6 +1080,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::ProjectOperation { project, operation } => {
             toolchain::execute_bridge(&project, &operation)
         }
+        Command::ProjectOperationWorker { .. } => Err(CliError::new(
+            "operation_session_protocol",
+            "Project operation session workers require a supervised parent-watch channel",
+            json!({}),
+        )),
         Command::New { path, template } => {
             if template == "game" {
                 return toolchain::scaffold(&path);
