@@ -2,6 +2,7 @@
 use crate::{ComponentRegistry, Diagnostic, Scene, TRANSFORM};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -355,13 +356,42 @@ pub fn lighting2d_occluder_vertices(
 }
 
 pub(crate) fn register(registry: &mut ComponentRegistry) {
-    registry.register::<Light2dDefinition>(LIGHT2D,json!({"requires":[TRANSFORM],"description":"Flat XY point light. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows.","fields":{
-        "color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},
-        "soft_radius":{"type":"number","minimum":0,"maximum":10000,"default":0},"height":{"type":"number","minimum":0.001,"maximum":10000,"default":1},"receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}
-    }}),Light2dDefinition::validate).expect("unique 2D light");
-    registry.register::<Light2dEnvironment>(LIGHT2D_ENVIRONMENT,json!({"description":"One active 2D ambient environment. Absent environment uses linear [0.1,0.1,0.1]; unlit geometry ignores it.","fields":{"ambient":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0.1,0.1,0.1]}}}),Light2dEnvironment::validate).expect("unique 2D environment");
-    registry.register::<Light2dReceiver>(LIGHT2D_RECEIVER,json!({"requires":[TRANSFORM],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}), Light2dReceiver::validate).expect("unique 2D receiver");
-    registry.register::<Light2dOccluder>(LIGHT2D_OCCLUDER,json!({"requires":[TRANSFORM],"description":"Simple closed local XY polygon casting hard 2D shadows; 3..16 vertices, either winding. Independent of physics, painter order and Z.","fields":{"vertices":{"type":"array","min_length":3,"max_length":16,"items":{"type":"number_array","length":2,"minimum":-10000,"maximum":10000}},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"enabled":{"type":"boolean","default":true}}}),Light2dOccluder::validate).expect("unique 2D occluder");
+    registry
+        .register::<Light2dDefinition>(
+            LIGHT2D,
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Flat XY point light. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},"soft_radius":{"type":"number","minimum":0,"maximum":10000,"default":0},"height":{"type":"number","minimum":0.001,"maximum":10000,"default":1},"receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}}}"#,
+            ),
+            Light2dDefinition::validate,
+        )
+        .expect("unique 2D light");
+    registry
+        .register::<Light2dEnvironment>(
+            LIGHT2D_ENVIRONMENT,
+            crate::parse_static_json(
+                r#"{"description":"One active 2D ambient environment. Absent environment uses linear [0.1,0.1,0.1]; unlit geometry ignores it.","fields":{"ambient":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0.1,0.1,0.1]}}}"#,
+            ),
+            Light2dEnvironment::validate,
+        )
+        .expect("unique 2D environment");
+    registry
+        .register::<Light2dReceiver>(
+            LIGHT2D_RECEIVER,
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}"#,
+            ),
+            Light2dReceiver::validate,
+        )
+        .expect("unique 2D receiver");
+    registry
+        .register::<Light2dOccluder>(
+            LIGHT2D_OCCLUDER,
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Simple closed local XY polygon casting hard 2D shadows; 3..16 vertices, either winding. Independent of physics, painter order and Z.","fields":{"vertices":{"type":"array","min_length":3,"max_length":16,"items":{"type":"number_array","length":2,"minimum":-10000,"maximum":10000}},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"enabled":{"type":"boolean","default":true}}}"#,
+            ),
+            Light2dOccluder::validate,
+        )
+        .expect("unique 2D occluder");
     registry
         .register_scene_validator("engine.lighting2d@1", validate_lighting2d_scene)
         .expect("unique 2D lighting validator");

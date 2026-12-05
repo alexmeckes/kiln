@@ -378,50 +378,49 @@ fn validate_sprite_borrowed(value: &serde_json::Value, path: &str) -> Vec<crate:
 }
 
 pub(super) fn register(registry: &mut crate::ComponentRegistry) {
-    use serde_json::json;
-    registry.register::<Camera2d>("engine.camera2d@1",json!({
-        "requires":[crate::TRANSFORM],
-        "description":"Authored flat XY camera. Height and minimum_width fit inside the viewport after reserved top/right/bottom/left CSS pixels; world translation appears at that area's center. At most one active camera; engine.presentation@1.active=false disables it.",
-        "fields":{"height":{"type":"number","minimum":0.1,"maximum":4000},"minimum_width":{"type":"number","minimum":0,"maximum":4000,"default":0},"viewport_insets":{"type":"number_array","length":4,"minimum":0,"maximum":4096,"default":[0,0,0,0]}}
-    }),|camera| {
-        if camera.height.is_finite() && (0.1..=4000.).contains(&camera.height)
-            && camera.minimum_width.is_finite() && (0.0..=4000.).contains(&camera.minimum_width)
-            && camera.viewport_insets.iter().all(|v|v.is_finite() && (0.0..=4096.).contains(v)) { Ok(()) }
-        else {Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], and viewport_insets within [0,4096] CSS pixels".into())}
-    }).expect("unique 2D camera registration");
-    let common = json!({
-        "texture":{"type":"string","format":"sha256","asset_kind":"texture"},
-        "tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},
-        "layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},
-        "filter":{"enum":["nearest","linear"],"default":"nearest"}
-    });
-    let mut sprite = common.clone();
-    sprite["size"] =
-        json!({"type":"number_array","length":2,"minimum":0.001,"maximum":1000,"default":[1,1]});
-    sprite["anchor"] =
-        json!({"type":"number_array","length":2,"minimum":0,"maximum":1,"default":[0.5,0.5]});
-    sprite["uv_rect"] =
-        json!({"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]});
-    sprite["flip_x"] = json!({"type":"boolean","default":false});
-    sprite["flip_y"] = json!({"type":"boolean","default":false});
-    sprite["orientation"] = json!({"enum":["xy","camera_plane"],"default":"xy"});
-    sprite["pixel_scale"] = json!({"type":"boolean","default":false});
-    sprite["depth"] = json!({"enum":["quad","pivot"],"default":"quad"});
-    sprite["alpha"] = json!({"enum":["blend","cutout"],"default":"blend"});
-    sprite["outline_ids"] = json!({"type":"boolean","default":true});
-    registry.register::<Sprite>("engine.sprite@1", json!({
-        "requires":[crate::TRANSFORM], "description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.", "fields":sprite
-    }), Sprite::validate).expect("unique sprite registration");
+    const _: () = assert!(MAX_TILE_CELLS == 16_384);
+    registry
+        .register::<Camera2d>(
+            "engine.camera2d@1",
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Authored flat XY camera. Height and minimum_width fit inside the viewport after reserved top/right/bottom/left CSS pixels; world translation appears at that area's center. At most one active camera; engine.presentation@1.active=false disables it.","fields":{"height":{"type":"number","minimum":0.1,"maximum":4000},"minimum_width":{"type":"number","minimum":0,"maximum":4000,"default":0},"viewport_insets":{"type":"number_array","length":4,"minimum":0,"maximum":4096,"default":[0,0,0,0]}}}"#,
+            ),
+            |camera| {
+                if camera.height.is_finite()
+                    && (0.1..=4000.).contains(&camera.height)
+                    && camera.minimum_width.is_finite()
+                    && (0.0..=4000.).contains(&camera.minimum_width)
+                    && camera
+                        .viewport_insets
+                        .iter()
+                        .all(|v| v.is_finite() && (0.0..=4096.).contains(v))
+                {
+                    Ok(())
+                } else {
+                    Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], and viewport_insets within [0,4096] CSS pixels".into())
+                }
+            },
+        )
+        .expect("unique 2D camera registration");
+    registry
+        .register::<Sprite>(
+            "engine.sprite@1",
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000,"default":[1,1]},"anchor":{"type":"number_array","length":2,"minimum":0,"maximum":1,"default":[0.5,0.5]},"uv_rect":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]},"flip_x":{"type":"boolean","default":false},"flip_y":{"type":"boolean","default":false},"orientation":{"enum":["xy","camera_plane"],"default":"xy"},"pixel_scale":{"type":"boolean","default":false},"depth":{"enum":["quad","pivot"],"default":"quad"},"alpha":{"enum":["blend","cutout"],"default":"blend"},"outline_ids":{"type":"boolean","default":true}}}"#,
+            ),
+            Sprite::validate,
+        )
+        .expect("unique sprite registration");
     registry.set_borrowed_validator("engine.sprite@1", validate_sprite_borrowed);
-    let mut tilemap = common;
-    tilemap["tile_size"] = json!({"type":"number_array","length":2,"minimum":0.001,"maximum":1000});
-    for field in ["atlas_columns", "atlas_rows", "columns"] {
-        tilemap[field] = json!({"type":"integer","minimum":1,"maximum":256});
-    }
-    tilemap["tiles"] = json!({"type":"array","max_length":MAX_TILE_CELLS,"items":"atlas frame index or null; row major"});
-    registry.register::<Tilemap>("engine.tilemap@1", json!({
-        "requires":[crate::TRANSFORM], "description":"Row-major atlas tilemap. Local top-left outer corner is (0,0); columns advance +X, rows -Y. Empty cells are null. Tilemap cells share the entity layer and batch with adjacent equal-texture sprites.", "fields":tilemap
-    }), Tilemap::validate).expect("unique tilemap registration");
+    registry
+        .register::<Tilemap>(
+            "engine.tilemap@1",
+            crate::parse_static_json(
+                r#"{"requires":["engine.transform3d@1"],"description":"Row-major atlas tilemap. Local top-left outer corner is (0,0); columns advance +X, rows -Y. Empty cells are null. Tilemap cells share the entity layer and batch with adjacent equal-texture sprites.","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"tile_size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000},"atlas_columns":{"type":"integer","minimum":1,"maximum":256},"atlas_rows":{"type":"integer","minimum":1,"maximum":256},"columns":{"type":"integer","minimum":1,"maximum":256},"tiles":{"type":"array","max_length":16384,"items":"atlas frame index or null; row major"}}}"#,
+            ),
+            Tilemap::validate,
+        )
+        .expect("unique tilemap registration");
     registry.register_scene_validator("engine.presentation2d@1", |scene| {
         let mut count = 0usize;
         let mut cameras = 0usize;

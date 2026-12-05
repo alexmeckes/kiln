@@ -4,7 +4,6 @@ use crate::{UiElement, UiLayout, ui_source::UiSource};
 use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const UI_IMAGE: &str = "engine.ui_image@1";
@@ -580,7 +579,13 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
     ids.into_iter().collect()
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiImage>(UI_IMAGE,json!({"requires":[crate::UI],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}),validate_ui_image)?;
+    builder.register_component::<UiImage>(
+        UI_IMAGE,
+        engine_model::parse_static_json(
+            r#"{"requires":["engine.ui@1"],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}"#,
+        ),
+        validate_ui_image,
+    )?;
     builder.register_component_asset_references(
         UI_IMAGE,
         vec![AssetReferenceDeclaration::new(
@@ -588,33 +593,35 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             vec![AssetPathSegment::field("texture")],
         )],
     )?;
-    let paint = json!({"type":"object","fields":{
-        "color":{"type":"float_array_or_null","length":4,"range":[0,1]},
-        "background":{"type":"float_array_or_null","length":4,"range":[0,1]},
-        "border_color":{"type":"float_array_or_null","length":4,"range":[0,1]},
-        "border_width":{"type":"number_or_null","range":[0,32]},
-        "face_image":{"type":"object_or_null","description":"UiImage nine-slice face"},
-        "face_offset":{"type":"float_array_or_null","length":2,"range":[-64,64]},
-        "face_inset":{"type":"float_array_or_null","length":4,"range":[-64,64]},
-        "text_outline":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"width":{"type":"integer","range":[0,2],"default":1},"shape":{"type":"enum","values":["square","diamond"],"default":"square"}}},
-        "text_shadow":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"offset":{"type":"integer_array","length":2,"range":[-4,4],"default":[0,1]}}}
-    }});
-    let rule = json!({"type":"object","fields":{
-        "font_size":{"type":"number_or_null","range":[6,256]},
-        "padding":{"type":"float_array_or_null","length":4,"order":"top,right,bottom,left","range":[0,32768]},
-        "gap":{"type":"number_or_null","range":[0,32768]},
-        "normal":paint,"hover":paint,"pressed":paint,"focused":paint,"disabled":paint,"selected":paint,"attention":paint,"released":paint,"release_ms":{"type":"integer","range":[0,500],"default":0}
-    }});
-    builder.register_component::<UiTheme>(UI_THEME, json!({
-        "description":"Explicit shared named styles. State paints never resize hit geometry.",
-        "fields":{"styles":{"type":"object","min_properties":1,"max_properties":64,"values":rule}}
-    }),validate_ui_theme)?;
-    builder.register_component::<UiStyle>(UI_STYLE, json!({
-        "requires":[crate::UI],"entity_references":["/theme"],
-        "description":"Theme/name plus local overrides. Precedence disabled > pressed > focused > hover > normal.",
-        "fields":{"theme":{"type":"string_or_null","format":"uuid"},"name":{"type":"string","default":""},
-            "overrides":rule,"selected":{"type":"boolean","default":false},"attention":{"type":"boolean","default":false},"disabled":{"type":"boolean","default":false}}
-    }),validate_ui_style)?;
+    let paint = engine_model::parse_static_json(
+        r#"{"type":"object","fields":{"color":{"type":"float_array_or_null","length":4,"range":[0,1]},"background":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_color":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_width":{"type":"number_or_null","range":[0,32]},"face_image":{"type":"object_or_null","description":"UiImage nine-slice face"},"face_offset":{"type":"float_array_or_null","length":2,"range":[-64,64]},"face_inset":{"type":"float_array_or_null","length":4,"range":[-64,64]},"text_outline":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"width":{"type":"integer","range":[0,2],"default":1},"shape":{"type":"enum","values":["square","diamond"],"default":"square"}}},"text_shadow":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"offset":{"type":"integer_array","length":2,"range":[-4,4],"default":[0,1]}}}}}"#,
+    );
+    let mut rule = engine_model::parse_static_json(
+        r#"{"type":"object","fields":{"font_size":{"type":"number_or_null","range":[6,256]},"padding":{"type":"float_array_or_null","length":4,"order":"top,right,bottom,left","range":[0,32768]},"gap":{"type":"number_or_null","range":[0,32768]},"release_ms":{"type":"integer","range":[0,500],"default":0}}}"#,
+    );
+    let rule_fields = rule["fields"].as_object_mut().expect("rule fields object");
+    for state in [
+        "normal",
+        "hover",
+        "pressed",
+        "focused",
+        "disabled",
+        "selected",
+        "attention",
+        "released",
+    ] {
+        rule_fields.insert(state.to_owned(), paint.clone());
+    }
+    let mut theme = engine_model::parse_static_json(
+        r#"{"description":"Explicit shared named styles. State paints never resize hit geometry.","fields":{"styles":{"type":"object","min_properties":1,"max_properties":64,"values":null}}}"#,
+    );
+    theme["fields"]["styles"]["values"] = rule.clone();
+    builder.register_component::<UiTheme>(UI_THEME, theme, validate_ui_theme)?;
+    let mut style = engine_model::parse_static_json(
+        r#"{"requires":["engine.ui@1"],"entity_references":["/theme"],"description":"Theme/name plus local overrides. Precedence disabled > pressed > focused > hover > normal.","fields":{"theme":{"type":"string_or_null","format":"uuid"},"name":{"type":"string","default":""},"overrides":null,"selected":{"type":"boolean","default":false},"attention":{"type":"boolean","default":false},"disabled":{"type":"boolean","default":false}}}"#,
+    );
+    style["fields"]["overrides"] = rule;
+    builder.register_component::<UiStyle>(UI_STYLE, style, validate_ui_style)?;
     for component in [UI_THEME, UI_STYLE] {
         let references = [
             "normal",

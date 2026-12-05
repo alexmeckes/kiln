@@ -386,6 +386,107 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
     }
     Ok(())
 }
+#[inline(never)]
+fn kinematic_contract_descriptor(dimension: u8, coordinated_batches: &str) -> serde_json::Value {
+    const _: () = assert!(MAX_KINEMATIC_COMMANDS == 128);
+    let mut v = engine_model::parse_static_json(
+        r#"{
+        "version":11,"dimension":0,
+        "coordinated_batches":"",
+        "batch_member_conflicts":"reject_while_pending",
+        "commands":["move_to","move_and_collide","move_and_slide","move_and_rotate","move_platform","recover","teleport"],
+        "max_commands":128,
+        "timing":"next_positive_solver_step","authority":"ordinary_kinematic_or_explicit_platform_move",
+        "coordinates":"world_xyz_xy_z_zero","completion":"one_step_then_hold",
+        "receipts":"explicit_acknowledgement",
+        "recovery_command":{"command":"Recover","authority":"ordinary_kinematic_or_resting_platform","publication":"satisfied_only_zero_velocity_placement","unresolved":"receipt_without_motion","implicit":false},
+        "platform_move":{
+            "function":"queue_platform_move","command":"MovePlatform",
+            "authority":"resting_marked_kinematic_box","pivot":"centered_com",
+            "axis":"","max_angle":0,
+            "path":"single_resolved_com_segment_over_full_tick",
+            "characters":"excluded_from_platform_plan_explicit_swept_carry_and_push",
+            "rider_obstruction":"receipt_game_owned_policy","batches":"ordinary_members_only"
+        },
+        "rotation_move":{
+            "command":"MoveAndRotate","request":"engine_core::rotation_move::RotationMove",
+            "max_solver_steps":32,"subdivision":"shared_angle_dependent_pi_over_16","path":"piecewise_linear_com_signed_short_turns",
+            "blockers":"reconciled_stationary_snapshot","max_pair_tests":65536,"max_samples":65536,
+            "receipt":"retained_segments_and_winning_pair_observation",
+            "initial_contact":"certified_separation_or_stop","overflow":"reject_before_movement"
+        },
+        "rotation_sweep":{
+            "function":"test_rotation_sweep",
+            "initial_contact":"stop_by_default_or_certified_separation",
+            "movement_initial_contact":"certified_separation",
+            "work":"contact_samples_and_support_point_extrema_share_max_samples",
+            "request":"engine_core::rotation_sweep::RotationSweep",
+            "result":"engine_core::rotation_sweep::RotationSweepResult",
+            "state":"read_only_admitted_physics_snapshot",
+            "motion":"two_explicit_translating_pivots_with_fixed_world_axes",
+            "max_angle_radians":0,"max_pivot_meters":1000,
+            "max_pair_tests":65536,"max_samples":65536,
+            "contact_tolerance_meters":0.0001,
+            "overflow":"error_never_partial_success","response":"caller_owned"
+        },
+        "relative_motion":{
+            "function":"test_relative_motion",
+            "request":"engine_core::relative_motion::RelativeMotionTest",
+            "result":"engine_core::relative_motion::RelativeMotionResult",
+            "state":"read_only_admitted_physics_snapshot",
+            "trajectories":"two_explicit_fixed_orientation_translations_over_unit_interval",
+            "geometry":"convex_or_compound_both_bodies",
+            "filters":"either_inactive_sensor_mutual_groups_or_pair_exception",
+            "max_pair_tests":65536,"overflow":"error_never_partial_success",
+            "response":"caller_owned_no_motion_applied"
+        },
+        "slide_test":{
+            "function":"test_slide","request":"engine_core::slide_test::SlideTest",
+            "result":"engine_core::slide_test::SlideTestResult",
+            "state":"read_only_admitted_physics_snapshot","max_slides":16,
+            "tolerance_meters":0.00001,"penetration":"stop_without_recovery",
+            "execution":"one_step_endpoint_target_not_piecewise_solver_impulses",
+            "remaining":"projected_unconsumed_displacement"
+        },
+        "recovery_test":{
+            "function":"test_recovery",
+            "request":"engine_core::recovery_test::RecoveryTest",
+            "result":"engine_core::recovery_test::RecoveryTestResult",
+            "state":"read_only_admitted_physics_snapshot",
+            "correction":"explicit_translation_suggestion_not_swept_or_applied",
+            "max_contacts":64,"max_iterations":16,"max_pair_tests":65536,
+            "clearance_meters":[0,1],"max_distance_meters":10,
+            "tolerance_meters":0.00001,
+            "overflow":"error_never_partial_success"
+        },
+        "motion_test":{
+            "function":"test_motion",
+            "request":"engine_core::motion_test::MotionTest",
+            "result":"engine_core::motion_test::MotionTestResult",
+            "state":"read_only_admitted_physics_snapshot",
+            "source":"incarnation_pinned_nonsensor_convex_or_compound",
+            "pose":"explicit_world_origin_and_orientation_admitted_scale",
+            "authority":"query_only_no_velocity_or_movement_admission"
+        },
+        "sweep":{
+            "geometry":"admitted_collider_convex_or_compound_fixed_orientation",
+            "blockers":"reconciled_stationary_snapshot",
+            "filters":"source_collision_masks_pair_exclusions_enabled_nonsensors",
+            "margin":"backoff_along_displacement_0_to_1_meters",
+            "penetration":"stop_without_recovery",
+            "touching":"allow_tangential_or_separating_motion",
+            "hit_identity":"historical_entity_incarnation"
+        }
+    }"#,
+    );
+    v["dimension"] = dimension.into();
+    v["coordinated_batches"] = coordinated_batches.into();
+    v["platform_move"]["axis"] = (if dimension == 2 { "+Z" } else { "+Y" }).into();
+    v["platform_move"]["max_angle"] = (std::f32::consts::PI / 16.).into();
+    v["rotation_sweep"]["max_angle_radians"] = std::f32::consts::TAU.into();
+    v
+}
+
 #[doc(hidden)]
 pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result<(), String> {
     b.register_resource(
@@ -397,94 +498,8 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .resources
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
-        .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 11, "dimension": D,
-        "coordinated_batches": crate::kinematic_batches::kinematic_batches_name::<D>(),
-        "batch_member_conflicts": "reject_while_pending",
-        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "move_platform", "recover", "teleport"],
-        "max_commands": MAX_KINEMATIC_COMMANDS,
-        "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_or_explicit_platform_move",
-        "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
-        "receipts": "explicit_acknowledgement",
-        "recovery_command": {"command":"Recover","authority":"ordinary_kinematic_or_resting_platform","publication":"satisfied_only_zero_velocity_placement","unresolved":"receipt_without_motion","implicit":false},
-        "platform_move": {
-            "function": "queue_platform_move", "command": "MovePlatform",
-            "authority": "resting_marked_kinematic_box", "pivot": "centered_com",
-            "axis": if D == 2 { "+Z" } else { "+Y" }, "max_angle": std::f32::consts::PI / 16.,
-            "path": "single_resolved_com_segment_over_full_tick",
-            "characters": "excluded_from_platform_plan_explicit_swept_carry_and_push",
-            "rider_obstruction": "receipt_game_owned_policy", "batches": "ordinary_members_only"
-        },
-        "rotation_move": {
-            "command": "MoveAndRotate", "request": "engine_core::rotation_move::RotationMove",
-            "max_solver_steps": 32, "subdivision": "shared_angle_dependent_pi_over_16", "path": "piecewise_linear_com_signed_short_turns",
-            "blockers": "reconciled_stationary_snapshot", "max_pair_tests": 65536, "max_samples": 65536,
-            "receipt": "retained_segments_and_winning_pair_observation",
-            "initial_contact": "certified_separation_or_stop", "overflow": "reject_before_movement"
-        },
-        "rotation_sweep": {
-            "function": "test_rotation_sweep",
-            "initial_contact":"stop_by_default_or_certified_separation",
-            "movement_initial_contact":"certified_separation",
-            "work":"contact_samples_and_support_point_extrema_share_max_samples",
-            "request": "engine_core::rotation_sweep::RotationSweep",
-            "result": "engine_core::rotation_sweep::RotationSweepResult",
-            "state": "read_only_admitted_physics_snapshot",
-            "motion": "two_explicit_translating_pivots_with_fixed_world_axes",
-            "max_angle_radians": std::f32::consts::TAU, "max_pivot_meters": 1000,
-            "max_pair_tests": 65536, "max_samples": 65536,
-            "contact_tolerance_meters": 0.0001,
-            "overflow": "error_never_partial_success", "response": "caller_owned"
-        },
-        "relative_motion": {
-            "function": "test_relative_motion",
-            "request": "engine_core::relative_motion::RelativeMotionTest",
-            "result": "engine_core::relative_motion::RelativeMotionResult",
-            "state": "read_only_admitted_physics_snapshot",
-            "trajectories": "two_explicit_fixed_orientation_translations_over_unit_interval",
-            "geometry": "convex_or_compound_both_bodies",
-            "filters": "either_inactive_sensor_mutual_groups_or_pair_exception",
-            "max_pair_tests": 65536, "overflow": "error_never_partial_success",
-            "response": "caller_owned_no_motion_applied"
-        },
-        "slide_test": {
-            "function": "test_slide", "request": "engine_core::slide_test::SlideTest",
-            "result": "engine_core::slide_test::SlideTestResult",
-            "state": "read_only_admitted_physics_snapshot", "max_slides": 16,
-            "tolerance_meters": 0.00001, "penetration": "stop_without_recovery",
-            "execution": "one_step_endpoint_target_not_piecewise_solver_impulses",
-            "remaining": "projected_unconsumed_displacement"
-        },
-        "recovery_test": {
-            "function": "test_recovery",
-            "request": "engine_core::recovery_test::RecoveryTest",
-            "result": "engine_core::recovery_test::RecoveryTestResult",
-            "state": "read_only_admitted_physics_snapshot",
-            "correction": "explicit_translation_suggestion_not_swept_or_applied",
-            "max_contacts": 64, "max_iterations": 16, "max_pair_tests": 65536,
-            "clearance_meters": [0, 1], "max_distance_meters": 10,
-            "tolerance_meters": 0.00001,
-            "overflow": "error_never_partial_success"
-        },
-        "motion_test": {
-            "function": "test_motion",
-            "request": "engine_core::motion_test::MotionTest",
-            "result": "engine_core::motion_test::MotionTestResult",
-            "state": "read_only_admitted_physics_snapshot",
-            "source": "incarnation_pinned_nonsensor_convex_or_compound",
-            "pose": "explicit_world_origin_and_orientation_admitted_scale",
-            "authority": "query_only_no_velocity_or_movement_admission"
-        },
-        "sweep": {
-            "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
-            "blockers": "reconciled_stationary_snapshot",
-            "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
-            "margin": "backoff_along_displacement_0_to_1_meters",
-            "penetration": "stop_without_recovery",
-            "touching": "allow_tangential_or_separating_motion",
-            "hit_identity": "historical_entity_incarnation"
-        }
-    });
+        .descriptor["kinematic_contract"] =
+        kinematic_contract_descriptor(D, crate::kinematic_batches::kinematic_batches_name::<D>());
     b.add_restore_validator(|w| {
         let s = w
             .resource::<KinematicCommands<D>>()

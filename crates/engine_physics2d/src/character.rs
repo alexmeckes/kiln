@@ -11,7 +11,6 @@ mod motion;
 mod queries;
 pub(crate) use motion::step;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub const CHARACTER_CONTROLLER2D: &str = "engine.character_controller2d@1";
 pub const CHARACTER_MOTOR2D: &str = "engine.character_motor2d@1";
@@ -198,22 +197,33 @@ fn controller(c: &CharacterController2d, diameter: f32) -> KinematicCharacterCon
     }
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<CharacterController2d>(CHARACTER_CONTROLLER2D, json!({
-        "requires":[crate::RIGID_BODY2D,crate::COLLIDER2D,CHARACTER_MOTOR2D,"engine.transform3d@1"],
+    let mut controller = engine_model::parse_static_json(
+        r#"{
+        "requires":["engine.rigid_body2d@1","engine.collider2d@1","engine.character_motor2d@1","engine.transform3d@1"],
         "description":"Upright world-Y capsule controller. Distances in world meters, speeds m/s, slope radians. Sweeps exclude self/sensors and respect mutual collision masks. At most64 characters.",
         "fields":{
             "max_speed":{"type":"number","minimum":0,"maximum":100,"default":12},
             "jump_speed":{"type":"number","minimum":0,"maximum":100,"default":7},
             "gravity":{"type":"number","minimum":0.01,"maximum":100,"default":20},
             "max_fall_speed":{"type":"number","minimum":0.01,"maximum":100,"default":50},
-            "max_slope_angle":{"type":"number","minimum":0,"maximum":1.5,"default":std::f32::consts::FRAC_PI_4},
+            "max_slope_angle":{"type":"number","minimum":0,"maximum":1.5,"default":0},
             "step_height":{"type":"number","minimum":0,"maximum":2,"default":0.3},
             "ground_snap":{"type":"number","minimum":0,"maximum":2,"default":0.15},
             "skin_width":{"type":"number","minimum":0.001,"maximum":0.2,"default":0.02}
         }
-    }), validate_config)?;
-    builder.register_component::<CharacterMotor2d>(CHARACTER_MOTOR2D, json!({
-        "requires":[CHARACTER_CONTROLLER2D],
+    }"#,
+    );
+    controller["fields"]["max_slope_angle"]["default"] = std::f32::consts::FRAC_PI_4.into();
+    builder.register_component::<CharacterController2d>(
+        CHARACTER_CONTROLLER2D,
+        controller,
+        validate_config,
+    )?;
+    builder.register_component::<CharacterMotor2d>(
+        CHARACTER_MOTOR2D,
+        engine_model::parse_static_json(
+            r#"{
+        "requires":["engine.character_controller2d@1"],
         "entity_references":["/support","/ignored_platform","/blocked_platform","/pushed_by","/ignored_tile/entity"],
         "description":"Write desired_velocity world-X, jump and drop_through before physics2d.step. Requests consumed once; drop from a one-way support wins over jump. Game owns input edges. Other fields are checkpointed outputs: support UUID, ignored one-way platform or contiguous tile run, support_tile first-cell identity, obstructed upward carrier, requested/applied carry in world meters and carry_blocked. Applied velocity includes carry. Jump detaches without inherited platform velocity.",
         "fields":{
@@ -234,6 +244,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "ground_normal":{"type":"number_array","length":2,"minimum":-1,"maximum":1,"default":[0,0]},
             "applied_velocity":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]}
         }
-    }), validate_motor)?;
+    }"#,
+        ),
+        validate_motor,
+    )?;
     Ok(())
 }
