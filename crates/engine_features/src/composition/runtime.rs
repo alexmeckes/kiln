@@ -33,9 +33,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
-        let physics = builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics.step"));
+        let physics = builder.has_tick_system("physics.step");
         builder.add_system(
             SystemDescriptor::new("features.paths")
                 .reads(SPATIAL_PATH)
@@ -82,14 +80,7 @@ impl Plugin for FeaturesPlugin {
         for component in target_components {
             sequencing = sequencing.writes(component);
         }
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "physics2d.step")
-            })
-        {
+        if builder.has_tick_system("physics2d.step") {
             sequencing = sequencing.before("physics2d.step");
         }
         builder.add_system(sequencing, sequence::update)?;
@@ -182,10 +173,7 @@ impl Plugin for FeaturesPlugin {
             .writes(TRANSFORM_CONSTRAINT_STATE)
             .writes("engine.transform3d@1");
         for step in ["physics.step", "physics2d.step"] {
-            if builder.catalog()["systems"]
-                .as_array()
-                .is_some_and(|systems| systems.iter().any(|s| s["name"] == step))
-            {
+            if builder.has_tick_system(step) {
                 constraints = constraints.after(step);
             }
         }
@@ -200,10 +188,7 @@ impl Plugin for FeaturesPlugin {
         if physics {
             particles = particles.after("physics.step");
         }
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics2d.step"))
-        {
+        if builder.has_tick_system("physics2d.step") {
             particles = particles.after("physics2d.step");
         }
         builder.add_system(particles, particles::update)?;
@@ -225,10 +210,7 @@ impl Plugin for FeaturesPlugin {
             .reads("engine.transform3d@1")
             .writes(TRAIL_STATE);
         for step in ["physics.step", "physics2d.step"] {
-            if builder.catalog()["systems"]
-                .as_array()
-                .is_some_and(|systems| systems.iter().any(|system| system["name"] == step))
-            {
+            if builder.has_tick_system(step) {
                 trails = trails.after(step);
             }
         }
