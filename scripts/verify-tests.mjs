@@ -57,6 +57,7 @@ async function main() {
     function command(executable, args, name, receipt) {
       const result = spawnSync(executable, args, {
         cwd: project,
+        env: args[0] === 'scenario' ? { ...process.env, ENGINE_CLI_COMPACT: '1' } : process.env,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'inherit'],
         timeout,
