@@ -2,7 +2,7 @@ import { PlaytestRecorder } from '../web/playtest-recorder.js';
 // Existing Arena fixture: real player keyboard input -> exact replay -> failing
 // expectation -> guarded speed repair -> native/Wasm/save-continuation proof.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -250,12 +250,14 @@ try {
   );
   const mid = new WasmSimulation(JSON.stringify(tape.scene), tape.checkpoint.seed);
   const recorder = new PlaytestRecorder();
-  let midTape;
+  let midTape, failureTape;
   try {
     mid.action_step(5, '{"actions":{}}');
     recorder.start(mid);
     recorder.step(mid, { actions: {} });
     midTape = recorder.capture('Mid-session');
+    assert.throws(() => recorder.step(mid, { actions: { move_x: 2 } }));
+    failureTape = recorder.capture('Failed movement input');
   } finally {
     mid.free();
   }
@@ -283,7 +285,37 @@ try {
   const midResult = call(['scenario', '--project', project, '--request', midArgs.at(-1)]);
   assert(midResult.passed && midResult.continuation.passed);
   assert.throws(() => execFileSync(process.execPath, midArgs, { stdio: 'pipe' }), /EEXIST/);
+  const promoteFailure = (bundle, output) => {
+    const args = [...midArgs];
+    args[args.indexOf('--recording') + 1] = write('failure-playtest.json', bundle);
+    args[args.indexOf('--output') + 1] = output;
+    execFileSync(process.execPath, args, { stdio: 'pipe' });
+  };
+  const genuine = join(out, 'failed-movement.scenario.json');
+  promoteFailure(failureTape, genuine);
+  assert.deepEqual(JSON.parse(readFileSync(genuine)).actions.at(-1), failureTape.failure.input);
+  const rejected = join(out, 'unconfirmed.scenario.json');
+  for (const [change, reason] of [
+    [{ input: { actions: {} } }, /Recorded failed input succeeded/],
+    [{ error: 'Different cause' }, /Recorded failure differed/],
+  ]) {
+    const altered = { ...failureTape, failure: { ...failureTape.failure, ...change } };
+    assert.throws(() => promoteFailure(altered, rejected), reason);
+    assert.equal(existsSync(rejected), false);
+  }
+  // A bad promotion request must report its own error even without any Wasm build.
+  const invalidArgs = [...midArgs, '--pkg', join(out, 'absent-package')];
+  invalidArgs[invalidArgs.indexOf('--assertions') + 1] = write('empty-assertions.json', []);
+  invalidArgs[invalidArgs.indexOf('--output') + 1] = rejected;
+  assert.throws(
+    () => execFileSync(process.execPath, invalidArgs, { stdio: 'pipe' }),
+    /explicit expected assertions/,
+  );
+  assert.equal(existsSync(rejected), false);
   report.promotion_guards = {
+    invalid_request_rejected_before_runtime: true,
+    confirmed_failed_input: true,
+    unconfirmed_failed_input_rejected: true,
     mid_session_fresh_rejected: true,
     compatible_checkpoint_passed: true,
     existing_output_preserved: true,
