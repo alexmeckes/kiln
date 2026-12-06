@@ -218,7 +218,12 @@ fn malformed_shapes_portals_profiles_and_budget_are_rejected() {
             "clearance" => source.regions.get_mut(&id(1)).unwrap().clearance.height = 0.1,
             _ => unreachable!(),
         }
-        assert!(bake_navigation(&source).is_err(), "{case}");
+        let bake_error = bake_navigation(&source).unwrap_err();
+        assert_eq!(
+            validate_navigation_mesh(&source).unwrap_err(),
+            bake_error.to_string(),
+            "{case}"
+        );
     }
     let baked = bake_navigation(&mesh()).unwrap();
     let mut query = request();
@@ -231,6 +236,43 @@ fn malformed_shapes_portals_profiles_and_budget_are_rejected() {
     query.excluded_regions.insert(id(999));
     assert!(route_navigation(&baked, &query).is_err());
 }
+#[test]
+fn mesh_admission_validates_off_mesh_links_and_nonfinite_geometry() {
+    let mut source = mesh();
+    let link_id = id(20);
+    source.links.insert(
+        link_id.clone(),
+        NavigationLink {
+            from: id(1),
+            to: id(3),
+            entry: [1., 0., 1.],
+            exit: [5., 0., 1.],
+            kind: NavigationLinkKind::Jump,
+            clearance: NavigationClearance {
+                radius: 0.4,
+                height: 1.8,
+            },
+            enabled: false,
+            extra_cost: 2.,
+        },
+    );
+    validate_navigation_mesh(&source).unwrap();
+    let baked = bake_navigation(&source).unwrap();
+    assert_eq!(baked.source_hash, navigation_source_hash(&source).unwrap());
+    assert_eq!(baked.links, source.links);
+
+    // Disabled links must pass the same checks as currently traversable links.
+    source.links.get_mut(&link_id).unwrap().extra_cost = f32::INFINITY;
+    let error = bake_navigation(&source).unwrap_err();
+    assert_eq!(error.code, "link_bounds");
+    assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
+
+    source.regions.get_mut(&id(1)).unwrap().vertices[0][1] = f32::NAN;
+    let error = bake_navigation(&source).unwrap_err();
+    assert_eq!(error.code, "point_bounds");
+    assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
+}
+
 #[test]
 fn derived_bake_tampering_and_changed_source_cannot_be_reused() {
     let source = mesh();

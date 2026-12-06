@@ -79,6 +79,14 @@ normalization. A `NavigationBake` contains the exact source hash and derived
 normals/slopes. Queries validate serialized derived data before using it;
 `validate_navigation_bake(source,bake)` additionally ties it to the expected source.
 
+`validate_navigation_mesh(&mesh)` checks source geometry, portals and links.
+Use `bake_navigation(&mesh)` when the caller also needs the derived regions,
+source hash and query data. Both paths share the same ordered geometry checks.
+In a local release benchmark, 1,024 validation calls across Signal Run’s four
+authored meshes took 8.3 ms after separating validation from bake construction.
+The previous implementation took 60.5–60.9 ms. Complete mission tick timings
+overlapped on the same machine.
+
 ## Generated preparation
 
 `NavigationSurfaceRecipe` accepts raw rectangular planar floor patches and

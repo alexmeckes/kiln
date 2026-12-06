@@ -254,7 +254,9 @@ impl NavigationError {
 }
 
 pub fn validate_navigation_mesh(mesh: &NavigationMesh) -> Result<(), String> {
-    bake_navigation(mesh).map(|_| ()).map_err(|e| e.to_string())
+    geometry::validated_regions(mesh)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {

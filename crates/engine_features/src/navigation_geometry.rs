@@ -257,7 +257,9 @@ pub fn navigation_source_hash(mesh: &NavigationMesh) -> Result<String, Navigatio
         .map_err(|message| error("serialization", "", &message))
 }
 
-pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, NavigationError> {
+pub(super) fn validated_regions(
+    mesh: &NavigationMesh,
+) -> Result<BTreeMap<String, NavigationBakedRegion>, NavigationError> {
     if mesh.regions.is_empty()
         || mesh.regions.len() > MAX_NAVIGATION_REGIONS
         || mesh.portals.len() > MAX_NAVIGATION_PORTALS
@@ -300,6 +302,11 @@ pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, Navigati
         }
         validate_link(link, &regions, &format!("/links/{id}"))?;
     }
+    Ok(regions)
+}
+
+pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, NavigationError> {
+    let regions = validated_regions(mesh)?;
     Ok(NavigationBake {
         links: mesh.links.clone(),
         format: "engine-navigation".into(),
