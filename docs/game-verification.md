@@ -245,6 +245,14 @@ executable bytes and request. New authored files also invalidate the evidence.
 Only an exact match can replace native execution. Wasm still runs and compares
 complete state, live UI observations and save continuation.
 
+During a game edit, run a single Rust integration target with
+`engine test --project GAME --rust-target NAME`. For example, use `audio` for
+Signal Run's `game/tests/audio.rs`. HTTP `POST /api/test` and MCP `engine_test`
+accept `{"rust_target":"audio"}`. Cargo uses the selected build's profile,
+runtime features and project cache. A passing target returns `scope:"rust_target"`,
+`rust_target:"audio"`, `rust_tests:"partial"` and `scenario_tests:"not_run"`.
+The full verifier requires the complete Rust test scope.
+
 Rust tests run independently through `engine test --rust-only --project GAME`.
 That command explicitly reports `scope: "rust_tests"` and
 `scenario_tests: "not_run"`; the ordinary `engine test` still runs both Rust
