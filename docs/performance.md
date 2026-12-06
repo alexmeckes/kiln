@@ -699,6 +699,26 @@ are acceptance gates; timings are diagnostics. See the
 [protocol and limits](render-hotpaths.md).
 
 
+## Scene construction in Signal Run
+
+`EngineBuilder::build_composed` checks that the base components can be
+serialized before it admits the supplied entities. Skipping the temporary
+JSON entity map at this step saves about 77,100 allocation calls and
+14.4 MB of requested allocations per construction of Signal Run's main scene.
+
+| Construction path | Allocation calls before → after | Requested bytes before → after |
+| --- | ---: | ---: |
+| Ordinary startup | 899,524 → 822,380–822,381 | 169,707,247 → 155,267,044–155,267,588 |
+| Composed startup at tick 42 | 823,137–823,138 → 745,995 | 155,351,375–155,351,919 → 140,912,260 |
+
+These are medians from two five-sample release runs per version on macOS
+arm64, in baseline/candidate/candidate/baseline order against `f6b9e57c`.
+Ordinary startup medians were 47.8–48.7 ms before and 43.6–46.6 ms after.
+Composed startup timing ranges overlapped. Each sample checked the initial
+checkpoint and exact continuation for two ticks after restoration. The
+`composition_checks_discarded_base_components_before_startup` core test
+also covers a discarded component whose serializer rejects the value.
+
 ## Composed runtime primitives — 2026-10-26
 
 The [composition scaling fixture](composition-scaling.md) combines runtime spawn,

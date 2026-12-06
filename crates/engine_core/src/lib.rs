@@ -1295,8 +1295,15 @@ impl EngineBuilder {
         if initial_tick > MAX_TICK {
             return Err("Initial clock exceeds tick limits".into());
         }
-        let mut composed = engine.world.scene()?;
-        composed.entities = entities;
+        // The base codecs must pass before composing the new world. Its entities
+        // come from the caller, so serializing a second entity map is unnecessary.
+        engine.world.check_component_projection()?;
+        let composed = Scene {
+            schema_version: 1,
+            id: engine.world.scene_id.clone(),
+            label: engine.world.scene_label.clone(),
+            entities,
+        };
         engine.world = EngineWorld::from_scene(composed, seed, engine.registry.clone())?;
         engine.world.tick = initial_tick;
         // Decode the complete input set before invoking trusted startup code.
