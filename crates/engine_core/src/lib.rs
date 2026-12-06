@@ -1409,9 +1409,7 @@ fn catalog(
         "actions": registry.actions,
         "presentation_modifiers": registry.presentation_modifiers.keys().collect::<Vec<_>>(),
         "integer_transport": "Integers outside JavaScript safe range must use decimal string serde adapters",
-        "components": registry.model.catalog()["components"],
         "asset_reference_limits": asset_reference_limits(),
-        "scene_validators": registry.model.catalog()["scene_validators"],
         "resources": registry.resources.iter()
             .map(|(n, b)| (n.clone(), b.descriptor.clone()))
             .collect::<BTreeMap<_, _>>(),
@@ -1419,6 +1417,9 @@ fn catalog(
         "startup": startup.iter().map(system_access::descriptor).collect::<Vec<_>>(),
         "reconcile": reconcile.iter().map(system_access::descriptor).collect::<Vec<_>>()
     });
+    let mut model = registry.model.catalog();
+    value["components"] = model["components"].take();
+    value["scene_validators"] = model["scene_validators"].take();
     if registry
         .resources
         .contains_key(deferred_commands::DEFERRED_COMMANDS)
