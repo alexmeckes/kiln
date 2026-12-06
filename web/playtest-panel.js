@@ -5,9 +5,13 @@ import {
   playtestFailureScenario,
 } from './playtest-recorder.js';
 
-// Only three unpinned captures, at most 24 MiB, retained for seven days. Explicit
-// downloads belong to the user; no assets/build caches are copied into this store.
-export async function retainPlaytest(bundle = null) {
+// New keys carry their creation time so expiry and capacity checks do not
+// deserialize three large tapes. Keep the v1 store and row shape: older
+// releases can still use it, and their UUID keys take the original read path.
+const timestampKey = /^capture:(\d{1,16}):[0-9a-f-]{36}$/;
+// Selection applies to previously retained rows. A store or cleanup can request
+// 'none'; downloading uses 'latest'. The default preserves the all-row API.
+export async function retainPlaytest(bundle = null, selection = 'all') {
   if (bundle) validateRecording(bundle);
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open('engine-playtests', 1);
@@ -19,18 +23,42 @@ export async function retainPlaytest(bundle = null) {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction('captures', 'readwrite');
       const store = tx.objectStore('captures');
-      let recent = [];
-      const request = store.getAll();
-      request.onsuccess = () => {
+      const recent = [];
+      function prune(rows, haveBundles) {
         const now = Date.now();
-        const retained = request.result.sort((a, b) => b.time - a.time);
-        for (const [i, row] of retained.entries())
-          if (i >= (bundle ? 2 : 3) || row.time < now - 7 * 86400000) store.delete(row.id);
-        recent = retained.filter(
-          (row, i) => i < (bundle ? 2 : 3) && row.time >= now - 7 * 86400000,
-        );
-        if (bundle) store.put({ id: crypto.randomUUID(), time: now, bundle });
-      };
+        const limit = bundle ? 2 : 3;
+        rows.sort((a, b) => b.time - a.time);
+        for (const [i, row] of rows.entries()) {
+          if (i >= limit || row.time < now - 7 * 86400000) {
+            store.delete(row.id);
+          } else if (selection === 'all' || (selection === 'latest' && i === 0)) {
+            if (haveBundles) recent.push(row);
+            else {
+              // Only the latest row takes this path; all-row calls already have the bundles.
+              const read = store.get(row.id);
+              read.onsuccess = () => recent.push(read.result);
+            }
+          }
+        }
+        if (bundle) store.put({ id: `capture:${now}:${crypto.randomUUID()}`, time: now, bundle });
+      }
+      function readAll() {
+        const request = store.getAll();
+        request.onsuccess = () => prune(request.result, true);
+      }
+      if (selection === 'all') readAll();
+      else {
+        const request = store.getAllKeys();
+        request.onsuccess = () => {
+          const rows = [];
+          for (const id of request.result) {
+            const match = typeof id === 'string' && timestampKey.exec(id);
+            if (!match) return readAll();
+            rows.push({ id, time: Number(match[1]) });
+          }
+          prune(rows, false);
+        };
+      }
       tx.oncomplete = () => resolve(recent);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('Capture storage aborted'));
@@ -77,7 +105,7 @@ export function mountPlaytest({ container, simulation, canvas, metadata, camera,
     },
   });
   let pending = false;
-  retainPlaytest().catch(() => {}); // Expire old unpinned captures when opened.
+  retainPlaytest(null, 'none').catch(() => {}); // Expire old unpinned captures when opened.
   fresh.addEventListener('click', async () => {
     fresh.disabled = true;
     try {
@@ -91,7 +119,7 @@ export function mountPlaytest({ container, simulation, canvas, metadata, camera,
   });
   recent.addEventListener('click', async () => {
     try {
-      const rows = await retainPlaytest();
+      const rows = await retainPlaytest(null, 'latest');
       if (!rows.length) throw new Error('No recent report is retained.');
       download(rows[0].bundle, 'playtest.json');
     } catch (error) {
@@ -121,7 +149,7 @@ export function mountPlaytest({ container, simulation, canvas, metadata, camera,
         playtestFailureScenario(bundle, bundle.metadata.path || 'scene.json'),
         'playtest-failure.scenario.json',
       );
-    retainPlaytest(bundle).then(
+    retainPlaytest(bundle, 'none').then(
       () => {
         status.textContent =
           'Downloaded recording and exact replay. Recent copy retained for seven days.';

@@ -155,22 +155,39 @@ try {
     assert.deepEqual(JSON.parse(readFileSync(join(out, `${backend}-retained.json`))), bundle);
     const retention = await page.evaluate(async (bundle) => {
       const { retainPlaytest } = await import('./playtest-panel.js');
-      for (let i = 0; i < 5; i++) await retainPlaytest(bundle);
+      for (let i = 0; i < 5; i++) await retainPlaytest(bundle, 'none');
+      const pruneResult = await retainPlaytest(null, 'none');
+      const newest = await retainPlaytest(null, 'latest');
       const db = await new Promise((resolve) => {
         const request = indexedDB.open('engine-playtests', 1);
         request.onsuccess = () => resolve(request.result);
       });
       await new Promise((resolve) => {
         const tx = db.transaction('captures', 'readwrite');
-        tx.objectStore('captures').put({ id: 'expired', time: 0, bundle });
+        const store = tx.objectStore('captures');
+        store.put({ id: 'expired', time: 0, bundle });
+        // A still-open older player writes a UUID key into the same v1 store.
+        store.put({ id: '79648e89-0be3-4bf0-9348-88a9bd69db47', time: Date.now() + 1000, bundle });
         tx.oncomplete = resolve;
       });
       db.close();
+      const legacyNewest = await retainPlaytest(null, 'latest');
       const rows = await retainPlaytest();
-      return { count: rows.length, expired: rows.some((row) => row.id === 'expired') };
+      return {
+        count: rows.length,
+        expired: rows.some((row) => row.id === 'expired'),
+        prunedWithoutResults: pruneResult.length === 0,
+        newestOnly:
+          newest.length === 1 &&
+          newest[0].bundle.final_snapshot.state_hash === bundle.final_snapshot.state_hash,
+        legacyNewest:
+          legacyNewest.length === 1 &&
+          legacyNewest[0].id === '79648e89-0be3-4bf0-9348-88a9bd69db47',
+      };
     }, bundle);
     assert.equal(retention.count, 3);
     assert.equal(retention.expired, false);
+    assert(retention.prunedWithoutResults && retention.newestOnly && retention.legacyNewest);
     report.browsers.at(-1).retention = retention;
     await page.close();
   }
