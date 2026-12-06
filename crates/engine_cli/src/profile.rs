@@ -4,6 +4,9 @@
 //! source. Only final authoritative snapshots are compared; clocks and report
 //! allocations remain outside the engine. This is not a GPU or wall-time budget
 //! supervisor: trusted game callbacks can still block the calling process.
+mod source;
+pub use source::ScenarioSource;
+
 use crate::scenario::{
     PreparedScenario, ScenarioMode, ScenarioRequest, ScenarioRuntime, activate_session,
     session_fault,
@@ -31,8 +34,8 @@ pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProfileRequest {
-    pub scenario: ScenarioRequest,
+pub struct ProfileRequest<S = ScenarioRequest> {
+    pub scenario: S,
     #[serde(default = "default_runs")]
     pub runs: u32,
     #[serde(default = "default_warmup")]
@@ -175,7 +178,7 @@ pub fn request_schema() -> Value {
         "additionalProperties": false,
         "required": ["scenario"],
         "properties": {
-            "scenario": scenario,
+            "scenario": {"oneOf": [scenario, {"type":"string","pattern":"\\.scenario\\.json$","description":"Project-relative authored scenario file. The report pins the exact source revision."}]},
             "runs": {"type":"integer","minimum":1,"maximum":10,"default":default_runs()},
             "warmup_runs": {"type":"integer","minimum":0,"maximum":3,"default":default_warmup()},
             "max_samples": {"type":"integer","minimum":0,"maximum":MAX_SAMPLES,"default":default_samples()},
@@ -701,7 +704,15 @@ fn matches_reference(result: &Value, reference: &Value) -> bool {
     result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"]
 }
 
-pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Value, CliError> {
+pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
+    run_pinned(project, request, None)
+}
+
+fn run_pinned(
+    project: &Project,
+    mut request: ProfileRequest,
+    file: Option<source::FilePin>,
+) -> Result<Value, CliError> {
     request.validate()?;
     request.scenario.response = None;
     let setup = Instant::now();
@@ -759,7 +770,11 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
     let source_after = PreparedScenario::observe(project, request.scenario.clone())?;
     let provenance_unchanged = build_before == build_after
         && &source == source_after.identity()
-        && native_sha256 == executable_digest()?;
+        && native_sha256 == executable_digest()?
+        && match &file {
+            Some(pin) => pin.is_current(project)?,
+            None => true,
+        };
     let verification_ms = elapsed(verification);
     let report_start = Instant::now();
     let series = measurements.statistics();
@@ -825,6 +840,9 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
             "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
         },
     });
+    if let Some(pin) = file {
+        report["identity"]["scenario_document"] = json!(pin);
+    }
     if request.world_validation_stages {
         report["measurement_contract"]["world_validation_sampling"] = json!(
             "world_validation.* measures stages actually reached inside phase.world_validation. Partial ticks produce no child samples. A fault includes the failing stage."

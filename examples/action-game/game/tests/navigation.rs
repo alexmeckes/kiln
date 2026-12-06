@@ -26,7 +26,8 @@ fn step(engine: &mut Engine, action: Option<&str>) {
     engine
         .step(InputState {
             actions: action.into_iter().map(|name| (name.into(), 1.)).collect(),
-         messages: Vec::new(),})
+            messages: Vec::new(),
+        })
         .unwrap();
 }
 
@@ -149,14 +150,16 @@ fn campaign_sentinels_patrol_and_pursue_through_the_reusable_follower() {
         engine
             .step(InputState {
                 actions: std::collections::BTreeMap::from([("move_x".into(), -1.)]),
-             messages: Vec::new(),})
+                messages: Vec::new(),
+            })
             .unwrap();
     }
     for _ in 0..70 {
         engine
             .step(InputState {
                 actions: std::collections::BTreeMap::from([("move_z".into(), -1.)]),
-             messages: Vec::new(),})
+                messages: Vec::new(),
+            })
             .unwrap();
     }
     assert_eq!(
@@ -194,7 +197,8 @@ fn campaign_sentinels_patrol_and_pursue_through_the_reusable_follower() {
         engine
             .step(InputState {
                 actions: std::collections::BTreeMap::from([("move_x".into(), 1.)]),
-             messages: Vec::new(),})
+                messages: Vec::new(),
+            })
             .unwrap();
         returned |= engine
             .world()

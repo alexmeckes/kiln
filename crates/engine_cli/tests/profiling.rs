@@ -244,11 +244,31 @@ fn cli_mcp_and_http_expose_the_same_failed_assertion_semantics() {
     body["scenario"]["assertions"][0]["value"] = json!(99);
     let expected = profile(&project, body.clone());
     assert_eq!(expected["passed"], false);
-    let path = directory.path().join("profile.json");
+    let file = "failed.scenario.json";
+    let bytes = serde_json::to_vec_pretty(&body["scenario"]).unwrap();
+    fs::write(directory.path().join(file), &bytes).unwrap();
+    let mut reference = body.clone();
+    reference["scenario"] = json!(file);
+    for body in [body, reference] {
+        let expected_document = if body["scenario"].is_string() {
+            json!({"path":file, "revision":engine_cli::store::digest(&bytes)})
+        } else {
+            Value::Null
+        };
+        assert_profile_transports(directory.path(), body, &expected, &expected_document);
+    }
+}
+fn assert_profile_transports(
+    directory: &std::path::Path,
+    body: Value,
+    expected: &Value,
+    expected_document: &Value,
+) {
+    let path = directory.join("profile.json");
     fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
     let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
         .args(["profile", "--project"])
-        .arg(directory.path())
+        .arg(directory)
         .arg("--request")
         .arg(path)
         .output()
@@ -265,7 +285,7 @@ fn cli_mcp_and_http_expose_the_same_failed_assertion_semantics() {
         cli["result"]["identity"]["input_digest"],
         expected["identity"]["input_digest"]
     );
-    let mut adapter = McpAdapter::new(directory.path(), directory.path()).unwrap();
+    let mut adapter = McpAdapter::new(directory, directory).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = adapter
@@ -287,7 +307,7 @@ fn cli_mcp_and_http_expose_the_same_failed_assertion_semantics() {
         mcp["result"]["structuredContent"]["result"]["identity"]["input_digest"],
         expected["identity"]["input_digest"]
     );
-    let service = ProjectService::bind(directory.path(), directory.path(), 0).unwrap();
+    let service = ProjectService::bind(directory, directory, 0).unwrap();
     let address = service.address();
     let worker = std::thread::spawn(move || service.serve_one(Duration::from_secs(15)).unwrap());
     let body = serde_json::to_vec(&body).unwrap();
@@ -308,6 +328,17 @@ fn cli_mcp_and_http_expose_the_same_failed_assertion_semantics() {
         http["result"]["identity"]["input_digest"],
         expected["identity"]["input_digest"]
     );
+    for result in [
+        &cli["result"],
+        &http["result"],
+        &mcp["result"]["structuredContent"]["result"],
+    ] {
+        assert_eq!(result["identity"]["scenario_document"], *expected_document);
+        assert_eq!(
+            result["identity"]["request_digest"],
+            expected["identity"]["request_digest"]
+        );
+    }
 }
 
 #[test]
@@ -526,4 +557,76 @@ fn transition_events_exclude_idle_steps_and_warmups_but_retain_failed_attempts()
         assert!(rejected["timings"].get("session.transition_prepare_event").is_none());
         assert_eq!(fs::read(directory.path().join("test.scene.json")).unwrap(), before);
     }).join().unwrap();
+}
+
+#[test]
+fn file_profile_runs_pinned_inputs_and_detects_an_edit_during_the_run() {
+    thread_local! { static EDIT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) }; }
+    std::thread::spawn(|| {
+        engine_runtime::install_application(|| {
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.add_system(
+                engine_core::SystemDescriptor::new("test.edit_profile_file"),
+                |_, _| {
+                    if let Some(path) = EDIT.with(|edit| edit.take()) {
+                        std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(path)
+                            .unwrap()
+                            .write_all(b"\n")
+                            .unwrap();
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok(builder)
+        })
+        .unwrap();
+        let (dir, project) = fixture();
+        let mut body = request(2);
+        let path = dir.path().join("gameplay.scenario.json");
+        let bytes = serde_json::to_vec(&body["scenario"]).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let expected = profile(&project, body.clone());
+        body["scenario"] = json!("gameplay.scenario.json");
+        EDIT.with(|edit| edit.set(Some(path)));
+        let report = project
+            .profile_input(serde_json::from_value(body).unwrap())
+            .unwrap();
+        assert_eq!(report["outcome"], "invalidated");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["validation"]["provenance_unchanged"], false);
+        assert_eq!(report["validation"]["exact_snapshot_replay"], true);
+        assert_eq!(report["reference"], expected["reference"]);
+        assert_eq!(
+            report["identity"]["scenario_document"]["revision"],
+            engine_cli::store::digest(&bytes)
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn file_profile_uses_project_path_and_scenario_validation() {
+    let (dir, project) = fixture();
+    fs::write(dir.path().join("broken.scenario.json"), b"{").unwrap();
+    let mut too_many = request(10001);
+    fs::write(
+        dir.path().join("long.scenario.json"),
+        serde_json::to_vec(&too_many["scenario"]).unwrap(),
+    )
+    .unwrap();
+    for (path, code) in [
+        ("../not-in-project.scenario.json", "path_outside_project"),
+        ("test.scene.json", "invalid_profile_source"),
+        ("broken.scenario.json", "invalid_profile_source"),
+        ("long.scenario.json", "profile_limit"),
+    ] {
+        too_many["scenario"] = json!(path);
+        let error = project
+            .profile_input(serde_json::from_value(too_many.clone()).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, code, "{path}");
+    }
 }

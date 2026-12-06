@@ -1837,7 +1837,7 @@ pub(super) fn execute_bridge_bytes(
             project.platform(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
         "profile" => {
-            project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
+            project.profile_input(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
         "dev_web_play_package" => web_play::stage_pinned(
             &project,
