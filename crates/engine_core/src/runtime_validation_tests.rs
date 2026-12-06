@@ -398,6 +398,30 @@ fn component_projection_ineligible_numbers_preserve_public_codec_and_wire_result
 }
 
 #[test]
+fn composition_checks_discarded_base_components_before_startup() {
+    let mut base = source();
+    base.entities
+        .get_mut(ENTITY)
+        .unwrap()
+        .components
+        .get_mut(LATER)
+        .unwrap()["fail"] = json!(true);
+    let mut builder = builder();
+    builder
+        .add_startup_system(SystemDescriptor::new("test.observe_startup"), |_, _| {
+            panic!("startup ran before admitting the base components")
+        })
+        .unwrap();
+
+    // The target world is empty, but the fallible base codec still participates
+    // in the public build contract.
+    let error = builder
+        .build_composed(base, 0, 4, BTreeMap::new(), BTreeMap::new())
+        .err();
+    assert_eq!(error.as_deref(), Some("later codec failed"));
+}
+
+#[test]
 fn component_projection_retains_custom_codec_failure_on_a_second_projection() {
     let engine = builder().build(source(), 0).unwrap();
     let before = engine.snapshot().unwrap();
