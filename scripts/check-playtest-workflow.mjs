@@ -298,7 +298,13 @@ try {
   ];
   assert.throws(
     () => execFileSync(process.execPath, midArgs, { stdio: 'pipe' }),
-    /Fresh regression requires/,
+    (error) => {
+      const diagnostic = error.stderr.toString();
+      assert.match(diagnostic, /Fresh regression requires/);
+      assert.match(diagnostic, /exact_snapshot_mismatch/);
+      assert.ok(error.stderr.length < 4096, 'Mid-session rejection dumped a full snapshot');
+      return true;
+    },
   );
   midArgs[midArgs.indexOf('fresh')] = 'checkpoint';
   midArgs[midArgs.length - 1] = join(out, 'mid.scenario.json');

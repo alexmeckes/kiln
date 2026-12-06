@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { withPlaytestBindings, recordedScenePath } from './playtest-bindings.mjs';
 import assert from 'node:assert/strict';
+import { same } from './verify-simulation.mjs';
 import { playtestScenario, playtestStateHash } from '../web/playtest-recorder.js';
 const options = new Map();
 const allowed = new Set(['recording', 'path', 'assertions', 'output', 'project', 'pkg', 'start']);
@@ -36,13 +37,21 @@ const buildId = await withPlaytestBindings(
     // Establish provenance through the normal checkpoint/catalog/scene admission and
     // every recorded hash. Caller must use the original compatible runtime here.
     const source = JSON.stringify(bundle.scene);
+    if (start === 'fresh') {
+      const fresh = new module.WasmSimulation(source, bundle.checkpoint.seed);
+      try {
+        same(
+          bundle.initial_snapshot,
+          JSON.parse(fresh.state_json()),
+          'Fresh regression requires recording from unmodified startup. Record immediately after restart, before stepping.',
+        );
+      } finally {
+        fresh.free();
+      }
+    }
     const replay = module.WasmSimulation.from_checkpoint(source, JSON.stringify(bundle.checkpoint));
     try {
-      assert.deepEqual(
-        JSON.parse(replay.state_json()),
-        bundle.initial_snapshot,
-        'Initial checkpoint mismatch',
-      );
+      same(bundle.initial_snapshot, JSON.parse(replay.state_json()), 'Initial checkpoint mismatch');
       for (let boundary = 0; boundary <= bundle.actions.length; boundary++) {
         for (const pause of bundle.pauses)
           if (pause.at === boundary) replay.set_player_paused(pause.paused);
@@ -54,11 +63,7 @@ const buildId = await withPlaytestBindings(
         if (boundary < bundle.actions.length)
           replay.action_step(1, JSON.stringify(bundle.actions[boundary]));
       }
-      assert.deepEqual(
-        JSON.parse(replay.state_json()),
-        bundle.final_snapshot,
-        'Final snapshot mismatch',
-      );
+      same(bundle.final_snapshot, JSON.parse(replay.state_json()), 'Final snapshot mismatch');
       // A failed step may partially mutate or quarantine the runtime. Confirm
       // the valid prefix first, then attempt the recorded input on this disposable replay.
       if (bundle.failure) {
@@ -79,18 +84,6 @@ const buildId = await withPlaytestBindings(
       }
     } finally {
       replay.free();
-    }
-    if (start === 'fresh') {
-      const fresh = new module.WasmSimulation(source, bundle.checkpoint.seed);
-      try {
-        assert.deepEqual(
-          JSON.parse(fresh.state_json()),
-          bundle.initial_snapshot,
-          'Fresh regression requires recording from unmodified startup. Record immediately after restart, before stepping.',
-        );
-      } finally {
-        fresh.free();
-      }
     }
   },
 );
