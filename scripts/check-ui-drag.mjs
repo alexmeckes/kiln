@@ -45,6 +45,7 @@ try {
           {
             rect: e.rect,
             clip: e.clip,
+            clip_masks: e.clip_masks,
             z_index: e.z_index,
             visible: e.visible,
             interactive: e.interactive,
@@ -63,7 +64,7 @@ try {
     );
     assert.deepEqual(
       actual,
-      { state: step.state_after, messages: step.output.messages, events: step.output.events },
+      { ...step.output, state: step.state_after },
       step.name + ': shared recognition',
     );
     assert.deepEqual(
