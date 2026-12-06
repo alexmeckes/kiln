@@ -443,11 +443,3 @@ pub fn application() -> Result<EngineBuilder, String> {
     }
     Ok(builder)
 }
-
-pub fn scene(builder: &EngineBuilder) -> Result<engine_model::Scene, String> {
-    engine_model::Scene::from_json_with_registry(
-        include_str!("../../scenes/main.scene.json"),
-        builder.model_registry(),
-    )
-    .map_err(|errors| format!("{errors:?}"))
-}

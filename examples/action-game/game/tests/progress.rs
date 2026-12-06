@@ -7,7 +7,7 @@ use serde_json::json;
 #[test]
 fn standalone_mission_cannot_capture_an_unreachable_dispatch_save() {
     let builder = game::build().unwrap();
-    let scene = game::scene(&builder).unwrap();
+    let scene = support::scene::load(&builder, "main");
     let engine = builder.build(scene, 17).unwrap();
     let error = engine.capture_progress("Standalone mission").unwrap_err();
     assert_eq!(error.code, "progress_capture");

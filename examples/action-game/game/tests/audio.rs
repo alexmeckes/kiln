@@ -1,3 +1,6 @@
+#[path = "../test_support/scene.rs"]
+mod scene;
+
 use engine_core::InputState;
 use engine_features::AudioMixerState;
 use std::collections::BTreeSet;
@@ -5,7 +8,7 @@ use std::collections::BTreeSet;
 #[test]
 fn mission_audio_is_optional_and_relay_history_never_replays() {
     let builder = game::build().unwrap();
-    let scene = game::scene(&builder).unwrap();
+    let scene = scene::load(&builder, "main");
     let mut silent_scene = scene.clone();
     silent_scene.entities.remove(game::audio::MIXER);
     let mut audible = builder.build(scene, 17).unwrap();
