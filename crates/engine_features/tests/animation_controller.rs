@@ -459,3 +459,65 @@ fn explicit_blended_event_sources_gate_and_deduplicate_without_pose_weight_heuri
         }
     }
 }
+
+#[test]
+fn restore_checks_saved_parameters_for_inactive_controller_graphs() {
+    let mut scene = fixture::scene();
+    scene
+        .entities
+        .get_mut(fixture::OWNER)
+        .unwrap()
+        .components
+        .get_mut(ANIMATION_CONTROLLER)
+        .unwrap()["initial"] = json!("action");
+    let mut engine = fixture::builder().unwrap().build(scene, 43).unwrap();
+    let mut checkpoint = engine.checkpoint().unwrap();
+    let components = &mut checkpoint
+        .scene
+        .entities
+        .get_mut(fixture::OWNER)
+        .unwrap()
+        .components;
+    assert_eq!(components[ANIMATION_CONTROLLER_STATE]["state"], "action");
+    assert!(components[ANIMATION_PARAMETERS]["values"]["speed"].is_number());
+    // Only the inactive gait graph reads speed. The current input still has it.
+    assert!(
+        components.get_mut(ANIMATION_CONTROLLER_STATE).unwrap()["sampled_parameters"]["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("speed")
+            .is_some()
+    );
+    checkpoint.checksum = engine_core::canonical_hash(&(
+        checkpoint.format,
+        &checkpoint.engine,
+        &checkpoint.catalog_hash,
+        &checkpoint.scene_revision,
+        checkpoint.tick,
+        checkpoint.seed,
+        &checkpoint.scene,
+        &checkpoint.resources,
+        &checkpoint.events,
+    ))
+    .unwrap();
+    let error = engine.restore(checkpoint).unwrap_err();
+    assert!(error.contains("Blend parameter speed"), "{error}");
+}
+
+#[test]
+fn partial_controller_initialization_reports_invalid_definitions_first() {
+    let mut builder = fixture::builder().unwrap();
+    builder
+        .add_system(
+            SystemDescriptor::new("test.partial_controller").before("controller_probe.controls"),
+            |world, _| {
+                assert!(world.remove_component::<AnimationBlendState>(fixture::OWNER)?);
+                assert!(world.remove_component::<AnimationParameters>(fixture::OWNER)?);
+                sample_animation_controller(world, fixture::OWNER)
+            },
+        )
+        .unwrap();
+    let mut engine = builder.build(fixture::scene(), 43).unwrap();
+    let error = engine.step(InputState::default()).unwrap_err();
+    assert!(error.contains("Controller requires parameters"), "{error}");
+}

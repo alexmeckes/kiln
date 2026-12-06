@@ -233,14 +233,18 @@ fn commit(
     Ok(())
 }
 fn ensure(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    definitions(world, id)?;
     match (
         world.get::<AnimationControllerState>(id),
         world.get::<AnimationBlendState>(id),
     ) {
         (None, None) => reset_animation_controller(world, id),
         (Some(_), Some(_)) => validate_owner(world, id),
-        _ => Err("Controller and blend observation states must initialize together".into()),
+        _ => {
+            // Reset and restore validation check definitions on their own. Keep
+            // the same first error for a partially initialized controller.
+            definitions(world, id)?;
+            Err("Controller and blend observation states must initialize together".into())
+        }
     }
 }
 /// Reset to the declared initial state. Discontinuities emit no markers or motion.
@@ -481,7 +485,10 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
     let graph = &c.graphs[&node.graph];
     let rig = world.get::<Rig>(id).unwrap();
     let names = crate::rig::joints(world, id);
-    validate_mapping(
+    // Definitions already checked this controller and rig, and validate_state
+    // checked the sampled parameters. Their bindings still need checking
+    // because the saved sample can differ from the current input parameters.
+    validate_bindings(
         c,
         rig,
         &state.sampled_parameters,

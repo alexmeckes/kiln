@@ -217,6 +217,11 @@ proof of the historical input that produced them. No startup replay is needed.
 Returned system errors quarantine the runtime; arbitrary earlier plugin writes
 are not rolled back.
 
+An owner check validates the controller definition and rig once, then checks both
+the current parameters and the saved sample against their graph bindings. The
+sample can differ from the live inputs after a paused edit. Checks apply to every
+declared graph, including inactive ones.
+
 ## Verification and remaining scope
 
 ```sh
