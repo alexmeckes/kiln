@@ -21,9 +21,12 @@ fn restored_candidates_are_independent_and_never_execute_startup() {
     let saved = original.snapshot().unwrap();
     original.advance(5, InputState::default()).unwrap();
     let before = original.snapshot().unwrap();
+    assert_eq!(original.state_hash().unwrap(), before.state_hash);
+    assert_ne!(before.state_hash, saved.state_hash);
     let mut restored = original.restored_candidate(checkpoint.clone()).unwrap();
     assert_eq!(STARTUPS.load(Ordering::SeqCst), 1);
     assert_eq!(restored.snapshot().unwrap(), saved);
+    assert_eq!(restored.state_hash().unwrap(), saved.state_hash);
     assert_eq!(original.snapshot().unwrap(), before);
     restored.advance(20, InputState::default()).unwrap();
     assert_eq!(original.snapshot().unwrap(), before);

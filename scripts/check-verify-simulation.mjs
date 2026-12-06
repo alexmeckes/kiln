@@ -67,14 +67,26 @@ assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
       return JSON.stringify({ tick: 0, state_hash: actual });
     }
   }
+  class DigestOnlySimulation extends PausedSimulation {
+    state_hash() {
+      return actual;
+    }
+    current_tick() {
+      return 0;
+    }
+    state_json() {
+      throw new Error('A matching or divergent digest must not transfer the full snapshot');
+    }
+  }
   const tape = { ...request, playtest: { hashes: [actual, expected, actual, actual, actual] } };
   const fault = { code: 'playtest_divergence', input_boundary: 1, tick: 0, expected, actual };
-  for (const [runtime, observation] of [
-    ['native', { passed: false, fault }],
-    ['wasm', native],
+  for (const [runtime, observation, SimulationType] of [
+    ['native', { passed: false, fault }, PausedSimulation],
+    ['wasm', native, PausedSimulation],
+    ['wasm', native, DigestOnlySimulation],
   ]) {
     assert.throws(
-      () => replayCase(PausedSimulation, '{}', tape, observation, () => {}),
+      () => replayCase(SimulationType, '{}', tape, observation, () => {}),
       (error) => {
         assert.deepEqual(error.diagnostic, {
           ...fault,

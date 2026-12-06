@@ -4,6 +4,11 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 const copy = (value) => structuredClone(value);
 const stateOf = (simulation) => JSON.parse(simulation.state_json());
 
+// Older pinned publications provide the same digest in the full snapshot.
+export function playtestStateHash(simulation) {
+  return simulation.state_hash?.() ?? stateOf(simulation).state_hash;
+}
+
 export class PlaytestRecorder {
   constructor({ onStatus = () => {}, limits = PLAYTEST_LIMITS } = {}) {
     this.onStatus = onStatus;
@@ -59,8 +64,7 @@ export class PlaytestRecorder {
       this.stop('visual preview is not recorded; previous recording retained');
       return false;
     }
-    const snapshot = stateOf(simulation);
-    if (snapshot.state_hash !== this.tape.hashes.at(-1)) {
+    if (playtestStateHash(simulation) !== this.tape.hashes.at(-1)) {
       this.stop('state changed outside recorded inputs; previous recording retained');
       return false;
     }

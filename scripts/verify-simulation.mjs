@@ -1,5 +1,6 @@
 // Exact final-state parity and serialized save continuation for declared scenarios.
 import assert from 'node:assert/strict';
+import { playtestStateHash } from '../web/playtest-recorder.js';
 import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
 import { resolve, relative, isAbsolute, join } from 'node:path';
@@ -322,14 +323,14 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
           for (const owner of [simulation, ...restored]) owner.set_player_paused(pause.paused);
       }
       if (request.playtest?.hashes) {
-        const snapshot = state(simulation);
+        const actual = playtestStateHash(simulation);
         const expected = request.playtest.hashes[frame];
-        if (snapshot.state_hash !== expected)
+        if (actual !== expected)
           throw replayDivergence('wasm', {
             input_boundary: frame,
-            tick: snapshot.tick,
+            tick: simulation.current_tick?.() ?? state(simulation).tick,
             expected,
-            actual: snapshot.state_hash,
+            actual,
           });
       }
       if (frame === request.checkpoint_at) {

@@ -437,9 +437,9 @@ impl PreparedScenario {
                         unreachable!()
                     };
                     let actual = simulation
-                        .try_snapshot()
-                        .map_err(crate::runtime_error)?
-                        .state_hash;
+                        .engine()
+                        .state_hash()
+                        .map_err(crate::runtime_error)?;
                     if &actual != expected {
                         run.fault = Some(
                             json!({"code":"playtest_divergence", "input_boundary":boundary, "tick":simulation.engine().tick(), "expected":expected, "actual":actual}),

@@ -3628,6 +3628,27 @@ impl Engine {
             component_check: ComponentCheck::default(),
         })
     }
+    /// The authoritative digest from `snapshot()`, without projecting render entities.
+    /// Reads the same wire-checked scene and resources, including fallible codecs.
+    pub fn state_hash(&self) -> Result<String, String> {
+        self.hash_snapshot_state(&self.world.scene()?, &self.world.resource_values()?)
+    }
+
+    fn hash_snapshot_state(
+        &self,
+        scene: &Scene,
+        resources: &BTreeMap<String, Value>,
+    ) -> Result<String, String> {
+        hash(&(
+            &self.source_revision,
+            self.tick(),
+            self.seed(),
+            scene,
+            resources,
+            self.world.events(),
+        ))
+    }
+
     /// Does not validate (O3): a snapshot reads whatever the latest step left. Under
     /// `ValidationPolicy::Periodic` that world passed only the component-local checks
     /// unless `validation_receipt().skipped_since_full` is 0.
@@ -3635,14 +3656,7 @@ impl Engine {
         let scene = self.world.scene()?;
         let resources = self.world.resource_values()?;
         let events = self.world.events.clone();
-        let state_hash = hash(&(
-            &self.source_revision,
-            self.tick(),
-            self.seed(),
-            &scene,
-            &resources,
-            &events,
-        ))?;
+        let state_hash = self.hash_snapshot_state(&scene, &resources)?;
         Ok(Snapshot {
             tick: self.tick(),
             seed: self.seed(),
