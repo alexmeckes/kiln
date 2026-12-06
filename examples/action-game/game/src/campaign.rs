@@ -201,7 +201,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             .writes(engine_features::SESSION_TRANSITION),
         update,
     )?;
-    builder.add_restore_validator(|world| {
+    builder.add_named_restore_validator("signal.campaign", |world| {
         if let Some(settings) = settings(world) {
             for exit in &settings.exits {
                 if !world.has_action(&exit.action) {
@@ -234,7 +234,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }
         }
         Ok(())
-    });
+    })?;
     Ok(())
 }
 

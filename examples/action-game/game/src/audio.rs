@@ -11,7 +11,7 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("signal.audio.scene@1", validate_scene)?;
-    builder.add_restore_validator(validate_world);
+    builder.add_named_restore_validator("signal.audio", validate_world)?;
     builder.add_system(
         SystemDescriptor::new("signal.audio")
             .after("signal.mission")
