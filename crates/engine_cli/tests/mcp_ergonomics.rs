@@ -575,6 +575,9 @@ fn project_summary_http_scene_filter_test_suite_and_prefab_404() {
     assert_eq!(summary["read_only"], true);
     assert!(summary.get("capabilities").is_none());
     assert_eq!(summary["scenes"][0]["entity_count"], 2);
+    let mut listed_scene = summary["scenes"][0].clone();
+    listed_scene.as_object_mut().unwrap().remove("entity_count");
+    assert_eq!(listed_scene, full["scenes"][0]);
     assert_eq!(summary["asset_count"], 0);
     assert_eq!(summary["prefab_count"], 0);
 
