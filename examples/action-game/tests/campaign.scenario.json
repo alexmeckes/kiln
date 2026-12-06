@@ -14329,6 +14329,7 @@
       "value": "e4917b6f-6026-4631-acb8-f5a2f70a2530"
     }
   ],
+  "checkpoint_at": 910,
   "mode": "session",
   "path": "scenes/hub.scene.json",
   "seed": 17,

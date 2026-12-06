@@ -40,6 +40,22 @@ node examples/action-game/tools/check_conformance.mjs
 node examples/action-game/tools/check_campaign_conformance.mjs
 ```
 
+To profile the District mission after a dev build, run this from the SDK root
+with `jq` installed.
+
+```sh
+jq '{scenario: {path, seed, ticks, actions, assertions}, runs: 2, warmup_runs: 0, restore_validators: true}' \
+  examples/action-game/tests/mission.scenario.json | \
+  target/debug/engine --compact profile --project examples/action-game --request - | \
+  jq -e 'select(.ok and .result.passed) | .result.timings | with_entries(select(.key | startswith("restore_validator.signal.")))'
+```
+
+Each entry names a game invariant. For example,
+`restore_validator.signal.spawn_definitions` checks whether saved drone groups
+can be restored in the live scene. Its time is included in
+`phase.restore_validation`. See the [CPU profiling contract](../../docs/performance-api.md)
+for the timing fields and replay checks.
+
 `game/src/lib.rs` declares typed contracts and scheduling; `rules.rs` implements
 movement intent, combat and progression; `view.rs` follows the resolved capsule
 and updates material state. `animation.rs` supplies typed speed, grounded,
@@ -78,9 +94,12 @@ Mission tests and recorders load the current authored scenes from disk through
 compiled native and Wasm players.
 
 `game/test_support/mod.rs` drives logical inputs and records the acceptance route.
-`game/examples/record_scenarios.rs` writes the reviewed scenario tapes. The mission
-test cannot teleport the player, change health, mark relays complete or bypass
-collision. Native/Wasm conformance also exercises saves during a jump/crossfade.
+`game/examples/record_scenarios.rs` writes the reviewed scenario tapes. Both
+recorders set a save boundary halfway through each tape so the verifier can
+reuse the native checkpoint and continuation when comparing the same request
+in Wasm. The mission test drives the player through collisions, combat and
+relay activation with logical inputs. Native/Wasm conformance also exercises
+saves during a jump/crossfade.
 The separate `game/test_support/campaign.rs` drives both missions and return trips
 through `WorldSession`. `record_campaign.rs` records the campaign tape without
 rewriting historical single-scene tapes. Session assertions use `/active/...` for

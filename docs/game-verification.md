@@ -273,6 +273,14 @@ test/parity helpers without an evidence index execute their native scenarios.
 `report.json` exposes `native_scenario_work` counts for reuse and execution in
 both stages. Resuming preserves and rechecks the original index and attachments.
 
+For an example of choosing a save boundary, see [Signal Run](../examples/action-game/README.md).
+Its scenario recorders write the midpoint into each tape. On a warm local run,
+that let the verifier reuse the six native results for parity. The first case
+arrived at 2.99s (previously 2.60s) and the full native gate finished at 85.6s
+(previously 53.6s), because it also checked save continuation. The complete
+iteration took 361s, down from 401s. Both runs compared the same six final
+snapshots and checked both runtimes' saves at identical ticks.
+
 In the 12-case Workshop fixture, the former three native passes execute 36 cases.
 Reuse reduces that to 15: the 12-case early gate plus three parity cases that add
 an undeclared checkpoint. Rust tests and all 12 Wasm/save comparisons still run.

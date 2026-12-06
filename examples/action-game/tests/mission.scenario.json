@@ -8426,6 +8426,7 @@
       "value": 1
     }
   ],
+  "checkpoint_at": 533,
   "path": "scenes/main.scene.json",
   "seed": 17,
   "ticks": 1067
