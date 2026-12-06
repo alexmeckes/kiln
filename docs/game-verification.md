@@ -249,7 +249,10 @@ Rust tests run independently through `engine test --rust-only --project GAME`.
 That command explicitly reports `scope: "rust_tests"` and
 `scenario_tests: "not_run"`; the ordinary `engine test` still runs both Rust
 tests and the declared scenario suite. The verifier combines Rust-test evidence
-with the accepted native scenarios, and retains both reports.
+with the accepted native scenarios and retains both reports. Before Rust tests
+start, the coordinator checks each native result and its saved continuation.
+It holds only the matching request, provenance and passing verdict in memory.
+The parity stage reads the pinned full snapshots and saves for replay.
 
 On a cold build the early feedback worker can differ from the published native
 executable. The declared-test stage then runs the published binary and pins its
