@@ -2810,6 +2810,22 @@ Real-browser ship exports built with `wasm-bindgen 0.2.129` passed
 (WebGL2) with zero browser or network errors, plus a live `WasmFramePacer` Active (60 Hz)
 → Idle (30 Hz) → pointer-wake (60 Hz) check.
 
+## Authored scene revision and serialization
+
+Run the release allocation probe on authored scenes from the repository root:
+
+```sh
+cargo run --release --locked -p engine_model --example scene_revision_allocations -- \
+  examples/workshop-game/scenes/main.scene.json examples/action-game/scenes/main.scene.json
+```
+
+The probe reports scene revision time, allocation calls and requested bytes, and
+the SHA-256 of the pretty-printed scene. On macOS arm64 against `f6b9e57c`,
+normalizing the JSON tree in place reduced Workshop revision allocations from
+1,124,240 to 388,736 bytes and Action Game's main scene from 48,346,676 to
+18,613,932 bytes. Both the scene revisions and the pretty-printed bytes matched
+for all 30 checked-in example scenes.
+
 ## Authored animation validation allocations
 
 The component validator decodes each authored animation clip once per scene
