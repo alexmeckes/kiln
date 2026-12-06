@@ -62,6 +62,69 @@ try {
 } finally {
   sim.free();
 }
+// Tight byte budgets exercise growing snapshots and UTF-8 text independently
+// of how much space the bundled arena happens to occupy in this build.
+class BudgetSimulation {
+  tick = 0;
+  pad = '';
+  state_json() {
+    return JSON.stringify({
+      tick: this.tick,
+      state_hash: this.tick.toString(16).padStart(64, '0'),
+      pad: this.pad,
+    });
+  }
+  checkpoint_json() {
+    return '{"seed":17}';
+  }
+  scene_json() {
+    return '{}';
+  }
+  action_step(_, json) {
+    const input = JSON.parse(json);
+    if (input.error) throw new Error(input.error);
+    this.tick++;
+    this.pad = input.grow ? '💾'.repeat(1000) : '';
+  }
+  set_player_paused(paused) {
+    this.pad = paused ? '💾'.repeat(1000) : '';
+  }
+}
+const byteLimit = 1500;
+function smallRecording() {
+  const sim = new BudgetSimulation();
+  const rec = new PlaytestRecorder({ limits: { frames: 20, pauses: 10, bytes: byteLimit } });
+  rec.start(sim);
+  rec.step(sim, { actions: {} });
+  return { sim, rec };
+}
+for (const op of ['step', 'pause', 'fault']) {
+  const { sim, rec } = smallRecording();
+  const prefix = rec.capture();
+  if (op === 'step') rec.step(sim, { grow: true });
+  if (op === 'pause') rec.pause(sim, true);
+  if (op === 'fault') assert.throws(() => rec.step(sim, { error: '💾'.repeat(280) }));
+  assert.equal(rec.active, false);
+  const retained = rec.capture();
+  validateRecording(retained);
+  assert(Buffer.byteLength(JSON.stringify(retained)) <= byteLimit);
+  assert.deepEqual(retained.final_snapshot, prefix.final_snapshot);
+  assert.deepEqual(retained.hashes, prefix.hashes);
+  assert.deepEqual(retained.actions, prefix.actions);
+  assert.deepEqual(retained.pauses, prefix.pauses);
+}
+const { rec: withImage } = smallRecording();
+const resized = withImage.capture('短い note', { screenshot: 'x'.repeat(3000), camera: 'west' });
+assert.equal(resized.note, '短い note');
+assert.equal(resized.presentation.screenshot, null);
+assert.equal(resized.presentation.camera, 'west');
+assert.equal(resized.presentation.screenshot_matches_recorded_state, false);
+assert.match(resized.presentation.screenshot_scope, /byte limit/);
+assert.throws(() => withImage.capture('💾'.repeat(1000)), /shorten the note/);
+assert.throws(() => withImage.capture('', { camera: 'x'.repeat(3000) }), /presentation/);
+resized.actions.length = 0;
+assert.equal(withImage.capture().actions.length, 1);
+assert.equal(withImage.active, true);
 const failureSim = new WasmSimulation(source, 17);
 const failureRecorder = new PlaytestRecorder();
 try {
