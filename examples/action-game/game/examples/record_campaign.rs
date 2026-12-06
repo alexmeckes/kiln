@@ -8,7 +8,7 @@ fn main() {
     let mut game = CampaignHarness::new();
     game.complete_campaign();
     let report = json!({
-        "mode":"session","path":"scenes/hub.scene.json","seed":17,"ticks":game.tape.len(),"actions":game.tape,
+        "mode":"session","path":"scenes/hub.scene.json","seed":17,"ticks":game.tape.len(),"checkpoint_at":game.tape.len()/2,"actions":game.tape,
         "assertions":[
             {"path":"/transition_sequence","op":"eq","value":4},
             {"path":"/active/resources/signal.progression@1/clears/district","op":"eq","value":1},

@@ -2,6 +2,9 @@
 #[path = "../test_support/scene.rs"]
 mod scene;
 
+#[path = "../test_support/tape.rs"]
+mod tape;
+
 use engine_core::{Engine, InputState};
 use engine_features::{PARTICLE_EMITTER, ParticleState};
 use serde_json::json;
@@ -34,21 +37,11 @@ fn engine(effects: bool) -> Engine {
     builder.build(scene, 17).unwrap()
 }
 
-fn tape() -> Vec<InputState> {
-    serde_json::from_str::<serde_json::Value>(include_str!("../../tests/mission.scenario.json"))
-        .unwrap()["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()).unwrap())
-        .collect()
-}
-
 #[test]
 fn pulse_relay_and_resolved_movement_emit_without_changing_mission_results() {
     let mut visible = engine(true);
     let mut absent = engine(false);
-    for input in tape() {
+    for input in tape::mission() {
         visible.step(input.clone()).unwrap();
         absent.step(input).unwrap();
     }
@@ -92,7 +85,7 @@ fn live_impact_bursts_restore_exactly_and_idle_feet_do_not_emit_dust() {
         0
     );
     let mut original = engine(true);
-    let inputs = tape();
+    let inputs = tape::mission();
     let saved_at = inputs
         .iter()
         .position(|input| {

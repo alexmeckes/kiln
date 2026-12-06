@@ -2303,6 +2303,7 @@
       "value": 1
     }
   ],
+  "checkpoint_at": 145,
   "path": "scenes/main.scene.json",
   "seed": 17,
   "ticks": 290

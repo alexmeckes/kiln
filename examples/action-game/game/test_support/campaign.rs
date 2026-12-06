@@ -3,6 +3,9 @@
 #[path = "scene.rs"]
 pub mod scene;
 
+#[path = "tape.rs"]
+mod tape;
+
 use engine_core::InputState;
 use engine_runtime::session::{WorldBundle, WorldSession};
 use game::{PLAYER, Phase, SignalState};
@@ -73,12 +76,8 @@ impl CampaignHarness {
     }
     pub fn district(&mut self) {
         self.button("mission_district");
-        let scenario: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(project().join("tests/mission.scenario.json")).unwrap(),
-        )
-        .unwrap();
-        for frame in scenario["actions"].as_array().unwrap() {
-            self.frame(serde_json::from_value(frame.clone()).unwrap());
+        for input in tape::mission() {
+            self.frame(input);
         }
         assert_eq!(self.state().phase, Phase::Complete);
         assert_eq!(self.state().relays, 3);
