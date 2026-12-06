@@ -57,17 +57,23 @@ Write explicit desired assertions, for example `expected.json`:
 [{"path":"/resources/my_game.state@1/door_open","op":"eq","value":true}]
 ```
 
-Promote the recording while the original compatible runtime is still available:
+For a recording downloaded from a packaged player or project Studio, pass the
+project that retains its original build:
 
 ```sh
 node /absolute/engine/scripts/playtest-regression.mjs \
-  --recording playtest.json --path scenes/main.scene.json \
-  --assertions expected.json --start fresh \
-  --pkg /absolute/game/.engine/builds/ORIGINAL_BUILD/web/pkg \
-  --output door.scenario.json
+  --project /absolute/game --recording playtest.json \
+  --assertions expected.json --start fresh --output door.scenario.json
 ```
 
-For a bundled SDK fixture, `--pkg /absolute/engine/web/pkg` selects its Wasm.
+The helper uses the recorded scene path and exact publication ID, verifies the
+retained package, and replays a private copy of its bindings. It works when a
+newer project build is selected. The result includes `recorded_build_id`.
+Use `--path` to set the emitted scenario's project-relative scene path explicitly.
+For an offline or bundled recording, or when you retained compatible bindings
+separately, pass `--pkg /absolute/path/to/pkg` in place of `--project`.
+A bundled SDK fixture can use `--pkg /absolute/engine/web/pkg`.
+
 The helper first restores and exactly replays the recording in that module.
 `--start fresh` additionally requires the recorded initial snapshot to equal a
 fresh startup of the original scene and seed. It rejects mid-session recordings,

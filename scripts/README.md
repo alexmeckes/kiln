@@ -1033,9 +1033,11 @@ uses public guarded operations on an existing Arena copy, exported WebGPU/WebGL
 players and Studio, then proves failure-before/repair-after, exact native replay,
 Wasm/save continuation and bounded IndexedDB retention. It leaves packages,
 recordings, screenshots and reports, with no independent build cache or new game.
-`node scripts/playtest-regression.mjs --recording FILE --path SCENE --assertions
-FILE --start fresh --pkg ORIGINAL_PKG --output NEW_CASE` creates an explicit
-scenario after exact original replay; see the [contract](../docs/playtest-recording.md).
+`node scripts/playtest-regression.mjs --project ROOT --recording FILE --assertions
+FILE --start fresh --output NEW_CASE` replays the recording with its original
+retained build and writes a scenario for the recorded scene. For a standalone
+bindings directory, use `--pkg ORIGINAL_PKG`. The [playtest contract](../docs/playtest-recording.md)
+covers checkpoint starts and explicit scene paths.
 
 ## Authored follow-camera repair check
 
