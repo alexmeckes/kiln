@@ -98,7 +98,10 @@ success does not replace full target/device acceptance.
   recorder's snapshot/hash work and are observations, not a performance budget.
 - IndexedDB retains at most three recent unpinned captures (24 MiB total). Opening
   the panel or storing/reading a capture prunes records older than seven days.
-  **Download latest report** retrieves the newest retained capture after reload.
+  New records carry their storage time in the key. Cleanup and writes can prune
+  those keys without loading prior recordings, and **Download latest report**
+  reads only the newest bundle. Stores containing older UUID keys retain their
+  original ordering and expiry through the compatible full-read path.
   Exported files are user-owned and are not deleted automatically. Immutable game
   assets remain hash references; no build caches or asset copies are retained.
 - This version supports single scenes and records resolved engine input, not raw
