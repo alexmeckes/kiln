@@ -229,7 +229,15 @@ pub(crate) fn begin_frame(
             .streams
             .get_mut(&producer)
             .unwrap();
-        if stream.frames.len() == 2 {
+        // A respawned producer can carry its initial observation frame. Across
+        // a forward gap there is no previous-tick occurrence to preserve.
+        if stream
+            .frames
+            .last()
+            .is_some_and(|frame| tick.saturating_sub(frame.tick) > 1)
+        {
+            stream.frames.clear();
+        } else if stream.frames.len() == 2 {
             stream.frames.remove(0);
         }
         stream.frames.push(AnimationObservationFrame {
