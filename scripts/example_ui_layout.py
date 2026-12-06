@@ -95,18 +95,22 @@ def compose(scene, game):
         campaign = next((e["components"].get("signal.campaign@1") for e in entities.values()
                          if "signal.campaign@1" in e["components"]), {})
         hub = campaign.get("role") == "hub"
-        header = group(8000, "Signal status column", 188, maximum=640, padding=12, gap=4, overflow="scroll")
-        header["height"] = length("percent", 36 if hub else 32)
-        header["max_size"][1] = 188
-        header_items = [(600, 34), (601, 30), (602, 30), (603, 44)] if hub else [(600, 30), (601, 28), (602, 28), (921, 28), (922, 38)]
+        # Keep the travel row and campaign status visible together at 390px high.
+        header = group(8000, "Signal status column", 180, maximum=640, padding=6, gap=2, overflow="scroll")
+        header["height"] = length("percent", 47)
+        header["max_size"][1] = 136 if hub else 180
+        if hub:
+            header_items = [(600, 30), (601, 22), (602, 26), (603, 38)]
+        else:
+            header_items = [(600, 28), (601, 20), (602, 20), (921, 20), (922, 28)]
         for order, (number, height) in enumerate(header_items):
             item(number, 8000, order if hub or order == 0 else order + 1, height, font=21 if number == 600 else 12)
         if hub:
-            footer = group(8001, "Scrollable mission cards", 202, anchor="bottom_left", maximum=520, padding=12, gap=8, overflow="scroll")
+            footer = group(8001, "Scrollable mission cards", 202, anchor="bottom_left", maximum=520, padding=8, gap=4, overflow="scroll")
             footer["height"] = length("percent", 48)
-            footer["max_size"][1] = 202
-            item(604, 8001, 0, 62, font=13)
-            item(605, 8001, 1, 62, font=13)
+            footer["max_size"][1] = 170
+            item(604, 8001, 0, 54, font=13)
+            item(605, 8001, 1, 54, font=13)
             item(606, 8001, 2, 38, font=11)
         else:
             group(8001, "Signal touch controls and feedback", 168, anchor="bottom_left", maximum=620, padding=12, gap=4)
