@@ -551,6 +551,7 @@ async function main() {
             isBatch ? ['/d', '/c', command, ...args] : args,
             {
               cwd: project,
+              env: { ...process.env, ENGINE_CLI_COMPACT: '1' },
               encoding: 'utf8',
               timeout,
               maxBuffer: MAX_COMMAND_BYTES,

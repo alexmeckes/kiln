@@ -260,6 +260,11 @@ the selected build ID, executable digest, source inventory, manifest, suite and
 request before consuming the result. Wasm still executes every case and checks
 save continuation and UI. Missing or corrupted admitted attachments fail the run.
 
+For native scenario and world commands, the verifier requests single-line JSON
+with `ENGINE_CLI_COMPACT=1`. It retains the full output and hashes the bytes
+the executable emitted. On Workshop, the 16 native scenario results written
+across the declared-test and parity stages occupied 10.76 MB, down from 24.65 MB.
+
 A parity request that adds a checkpoint to a scenario without one runs natively
 again: it is a different request. An incompatible native binary also requires
 execution. Missing or modified indexed files, changed suite revisions and bad

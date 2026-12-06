@@ -51,6 +51,7 @@ try {
   const mockBody = `const fs = require('node:fs');
 fs.appendFileSync(${JSON.stringify(join(evidenceRoot, 'calls'))}, process.argv[2]+'\\n');
 if (process.argv[2] === 'test' && !process.argv.includes('--rust-only')) process.exit(2);
+if (process.env.ENGINE_CLI_COMPACT !== (process.argv[2] === 'scenario' ? '1' : '0')) process.exit(3);
 const result = process.argv[2] === 'test' ? {scope:'rust_tests',scenario_tests:'not_run',passed:true,
 rust_tests:'passed',build_id:'build',suite_id:'suite',test_timings_seconds:{rust:0}}
 : ${JSON.stringify(native)};
@@ -248,7 +249,10 @@ console.log(JSON.stringify({ok:true,result}));
       output,
     ];
     if (digest) args.push('--native-evidence', path, '--native-evidence-sha256', digest);
-    const run = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    const run = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      env: { ...process.env, ENGINE_CLI_COMPACT: '0' },
+    });
     return { run, output, report: JSON.parse(readFileSync(join(output, 'report.json'))) };
   }
   if (!canExecMock) {
