@@ -38,7 +38,8 @@ pub fn input(actions: &[(&str, f32)]) -> InputState {
             .iter()
             .map(|(name, value)| ((*name).into(), *value))
             .collect(),
-     messages: Vec::new(),}
+        messages: Vec::new(),
+    }
 }
 pub struct CampaignHarness {
     pub session: WorldSession,
