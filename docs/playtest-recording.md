@@ -24,7 +24,10 @@ A stopped/faulted recording can still report its last valid prefix. If a recorde
 step throws, its attempted input is retained separately, and reporting also
 produces `playtest-failure.scenario.json` to rerun that attempt. A promoted
 regression includes the failed input; the promotion helper first confirms it
-still fails in the original runtime. Exact hash replay covers the valid prefix,
+still fails in the original runtime after verifying the complete retained prefix.
+When error text was retained, the replay must reproduce its recorded text.
+An unexpected success or different failure leaves the requested output unwritten.
+Exact hash replay covers the valid prefix,
 never a partly written failed frame. Its reason
 is explicit, and no screenshot is claimed for a stopped capture. A replacement
 runtime or an unrecorded state mutation stops the tape rather than combining
