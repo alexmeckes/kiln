@@ -1381,7 +1381,7 @@ impl EngineBuilder {
             reconcile,
             restore_validators: self.restore_validators,
             restore_validator_names: Arc::new(self.restore_validator_names),
-            catalog,
+            catalog: Arc::new(catalog),
             fingerprint,
             source_revision: scene.revision(),
             source_id: scene.id,
@@ -2990,7 +2990,7 @@ pub struct Engine {
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
     restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
-    catalog: Value,
+    catalog: Arc<Value>,
     fingerprint: String,
     source_revision: String,
     source_id: String,
@@ -3015,7 +3015,7 @@ impl Engine {
         &self.source_revision
     }
     pub fn catalog(&self) -> Value {
-        self.catalog.clone()
+        self.catalog.as_ref().clone()
     }
     /// Read-only component contracts for this exact runtime, including types
     /// installed by runtime plugins that are absent from authoring-only builds.

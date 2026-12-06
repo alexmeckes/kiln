@@ -2882,3 +2882,23 @@ preserved exact state/checkpoint/oracle/pixel SHA-256 digests (0 mismatches acro
 | `render_hotpath_bench` (`animated_effects`) | submit / alloc calls / bytes | `1.484 ms` / `738` / `568 KB` | `0.498 ms` / `408` / `87 KB` | `0.534 ms` / `344` / `86 KB` | `-64.0%` / `-53.4%` / `-84.8%` |
 | `render_hotpath_bench` (`animated_multiview`) | submit / alloc calls / bytes | `3.055 ms` / `1,514` / `1.22 MB` | `1.143 ms` / `684` / `189 KB` | `1.190 ms` / `620` / `189 KB` | `-61.0%` / `-59.0%` / `-84.6%` |
 | `engine_web_bg.wasm` (`wasm-release`, WebGPU+WebGL2) | uncompressed bytes | `48,719,244 B` (`46.46 MiB`) | `48,719,244 B` (`46.46 MiB`) | `28,999,121 B` (`27.66 MiB`) | `-40.5%` (`-19.72 MB`) |
+
+### Editing and restoring a running world
+
+Run the allocation check on the existing controls scene with:
+
+```sh
+cargo run --release --locked -p engine_features --example engine_candidate_allocations
+```
+
+The fixture measures constructing an edited candidate with an empty edit and
+constructing a restored candidate from a prepared checkpoint. It checks that
+both preserve the source checkpoint and produce the same state after four more
+ticks. The engine shares the immutable application catalog across candidates.
+Callers of `Engine::catalog()` still receive an independent JSON value.
+
+In a release comparison on macOS against `f6b9e57c`, editing fell from
+20,519 to 6,686 allocation calls and restoration from 17,222 to 3,389.
+Each operation requested 1,508,509 fewer bytes. These counts cover candidate
+construction on this fixture. Use `runtime_hotpaths_bench` for wall-clock
+measurements across entity counts and hierarchy depths.

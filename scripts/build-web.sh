@@ -4,11 +4,9 @@ cd "$(dirname "$0")/.."
 
 profile=release
 artifact_dir=wasm-release
-bindgen_flags=(--remove-name-section)
 if [[ "${1:-}" == "--dev" ]]; then
   profile=debug
   artifact_dir=debug
-  bindgen_flags=()
 elif [[ $# -gt 0 ]]; then
   echo "Usage: scripts/build-web.sh [--dev]" >&2
   exit 2
@@ -34,7 +32,11 @@ else
   cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl
 fi
 target_dir="${CARGO_TARGET_DIR:-target}"
-"$bindgen" "$target_dir/wasm32-unknown-unknown/$artifact_dir/engine_web.wasm" --target web --out-dir web/pkg "${bindgen_flags[@]}"
+bindgen_args=(--target web --out-dir web/pkg)
+if [[ "$profile" == "release" ]]; then
+  bindgen_args+=(--remove-name-section)
+fi
+"$bindgen" "$target_dir/wasm32-unknown-unknown/$artifact_dir/engine_web.wasm" "${bindgen_args[@]}"
 if [[ "$profile" == "release" ]] && command -v wasm-opt >/dev/null 2>&1; then
   if wasm-opt -Os \
     --enable-bulk-memory \
