@@ -45,6 +45,12 @@ queries, or publishing a validated edit, get a current paired build with
 `scenario` and `test` may build implicitly. For repeated status checks use
 `build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
 
+Keep editable scenes as project files. Rust tests and scenario recorders can load
+them from disk with the game's component registry. An `include_str!` or
+`include_bytes!` in game code makes each edit to that scene a compiled input and
+can invalidate saves tied to the old simulation identity.
+[Signal Run's test loader](../examples/action-game/game/test_support/scene.rs)
+
 ## Check feature availability
 
 [Implementation status](implementation-status.md) describes the SDK. The game's

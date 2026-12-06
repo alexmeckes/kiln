@@ -1,11 +1,14 @@
 //! Effects follow genuine gameplay inputs and preserve the same physical game.
+#[path = "../test_support/scene.rs"]
+mod scene;
+
 use engine_core::{Engine, InputState};
 use engine_features::{PARTICLE_EMITTER, ParticleState};
 use serde_json::json;
 
 fn engine(effects: bool) -> Engine {
     let builder = game::build().unwrap();
-    let mut scene = game::scene(&builder).unwrap();
+    let mut scene = scene::load(&builder, "main");
     for id in [
         game::effects::PULSE,
         game::effects::DUST,

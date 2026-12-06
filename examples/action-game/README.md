@@ -73,6 +73,10 @@ After intentionally regenerating the original mission, run this campaign author
 again to restore its campaign settings and travel controls. Source generation is
 not a multi-document transaction; publish settled scenes before building/exporting.
 
+Mission tests and recorders load the current authored scenes from disk through
+`game/test_support/scene.rs`. Editing mission geometry or HUD data can reuse the
+compiled native and Wasm players.
+
 `game/test_support/mod.rs` drives logical inputs and records the acceptance route.
 `game/examples/record_scenarios.rs` writes the reviewed scenario tapes. The mission
 test cannot teleport the player, change health, mark relays complete or bypass

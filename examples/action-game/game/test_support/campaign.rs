@@ -1,5 +1,8 @@
 //! Campaign acceptance drives only registered logical inputs through WorldSession.
 #![allow(dead_code)]
+#[path = "scene.rs"]
+pub mod scene;
+
 use engine_core::InputState;
 use engine_runtime::session::{WorldBundle, WorldSession};
 use game::{PLAYER, Phase, SignalState};
@@ -12,14 +15,9 @@ pub fn project() -> PathBuf {
 }
 pub fn bundle() -> WorldBundle {
     let builder = game::build().unwrap();
-    let load = |name| {
-        let text =
-            std::fs::read_to_string(project().join(format!("scenes/{name}.scene.json"))).unwrap();
-        engine_model::Scene::from_json_with_registry(&text, builder.model_registry()).unwrap()
-    };
-    let hub = load("hub");
-    let district = load("main");
-    let yard = load("relay-yard");
+    let hub = scene::load(&builder, "hub");
+    let district = scene::load(&builder, "main");
+    let yard = scene::load(&builder, "relay-yard");
     WorldBundle {
         format: "engine-world".into(),
         version: 1,
