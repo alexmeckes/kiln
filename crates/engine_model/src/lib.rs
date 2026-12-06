@@ -1437,7 +1437,7 @@ impl ComponentRegistry {
         Some(diagnostics)
     }
     pub fn catalog(&self) -> Value {
-        let components: BTreeMap<_, _> = self
+        let components: serde_json::Map<_, _> = self
             .components
             .iter()
             .map(|(name, spec)| {
@@ -1451,7 +1451,21 @@ impl ComponentRegistry {
                 (name.clone(), descriptor)
             })
             .collect();
-        json!({"format":"engine-component-catalog","version":3,"scene_schema_version":1,"scene_unknown_fields":"reject","component_unknown_fields":"registered serde/validator contract","component_fields_required":"registered serde/validator contract","max_json_bytes":MAX_JSON_BYTES,"max_components_per_entity":MAX_COMPONENTS_PER_ENTITY,"max_entities":MAX_ENTITIES,"asset_reference_limits":asset_reference_limits(),"components":components,"scene_validators":self.scene_validators.keys().collect::<Vec<_>>()})
+        let mut catalog = json!({
+            "format": "engine-component-catalog",
+            "version": 3,
+            "scene_schema_version": 1,
+            "scene_unknown_fields": "reject",
+            "component_unknown_fields": "registered serde/validator contract",
+            "component_fields_required": "registered serde/validator contract",
+            "max_json_bytes": MAX_JSON_BYTES,
+            "max_components_per_entity": MAX_COMPONENTS_PER_ENTITY,
+            "max_entities": MAX_ENTITIES,
+            "asset_reference_limits": asset_reference_limits(),
+            "scene_validators": self.scene_validators.keys().collect::<Vec<_>>(),
+        });
+        catalog["components"] = Value::Object(components);
+        catalog
     }
 }
 

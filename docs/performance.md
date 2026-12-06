@@ -2194,6 +2194,21 @@ A generated-starter trial with the same math configuration measured a fresh priv
 
 The browser sampling above is an initial baseline, not the design’s desktop/mobile acceptance gate: it does not run the 120-second scripted workload at 1080p, test physical mobile devices, or apply 20 Mbps / 50 ms network conditions. Those gates remain open.
 
+### Application catalog construction
+
+To measure the cost of exposing the catalog and creating a world on the controls
+scene, run:
+
+```sh
+cargo run --release --locked -p engine_features --example catalog_build_allocations
+```
+
+On macOS arm64 against `f6b9e57c`, building the runtime catalog took 14,865
+allocation calls, down from 58,449. Building the complete world, including its
+catalog, took 22,935 calls, down from 66,518. The example reports both counts
+and allocated bytes. Compare its four contract hashes and the starting and
+continued checkpoint checksums across revisions when changing this path.
+
 ## Exact checkpoint images
 
 ```sh
