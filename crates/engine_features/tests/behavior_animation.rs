@@ -441,6 +441,52 @@ fn controller_clip_conditions_follow_explicit_event_sources_not_zero_weight_cloc
 }
 
 #[test]
+fn restarted_rig_discards_observations_older_than_the_previous_tick() {
+    let saved = fixture::engine()
+        .unwrap()
+        .world()
+        .get::<AnimationObservations>(fixture::RIG_OWNER)
+        .unwrap()
+        .clone();
+    let mut builder = fixture::builder().unwrap();
+    builder
+        .register_resource("test.saved_observations@1", saved, |_| Ok(()))
+        .unwrap()
+        .add_system(
+            engine_core::SystemDescriptor::new("test.restart_rig").before("features.rig"),
+            |world, context| {
+                if context.tick == 4 {
+                    let saved = world.resource::<AnimationObservations>().unwrap().clone();
+                    world.insert(fixture::RIG_OWNER, saved)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut engine = builder.clone().build(fixture::scene(), 42).unwrap();
+    engine.advance(5, InputState::default()).unwrap();
+    let ticks = |engine: &engine_core::Engine| {
+        engine
+            .world()
+            .get::<AnimationObservations>(fixture::RIG_OWNER)
+            .unwrap()
+            .streams[&AnimationProducer::Rig]
+            .frames
+            .iter()
+            .map(|frame| frame.tick)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ticks(&engine), [4]);
+    let mut restored = builder
+        .restore_checkpoint(fixture::scene(), engine.checkpoint().unwrap())
+        .unwrap();
+    engine.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(ticks(&engine), [4, 5]);
+    assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+}
+
+#[test]
 fn zero_delta_admission_preserves_retained_sprite_rig_and_controller_observations() {
     let mut run = fixture::engine().unwrap();
     run.advance(3, InputState::default()).unwrap();
