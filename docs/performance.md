@@ -2194,6 +2194,22 @@ A generated-starter trial with the same math configuration measured a fresh priv
 
 The browser sampling above is an initial baseline, not the design’s desktop/mobile acceptance gate: it does not run the 120-second scripted workload at 1080p, test physical mobile devices, or apply 20 Mbps / 50 ms network conditions. Those gates remain open.
 
+### Scene revision and serialization
+
+Run the release allocation probe on authored scenes from the repository root:
+
+```sh
+cargo run --release --locked -p engine_model --example scene_revision_allocations -- \
+  examples/workshop-game/scenes/main.scene.json examples/action-game/scenes/main.scene.json
+```
+
+The probe reports scene revision time, allocation calls and requested bytes, and
+the SHA-256 of the pretty-printed scene. On macOS arm64 against `f6b9e57c`,
+normalizing the JSON tree in place reduced Workshop revision allocations from
+1,124,240 to 388,736 bytes and Action Game's main scene from 48,346,676 to
+18,613,932 bytes. Both the scene revisions and the pretty-printed bytes matched
+for all 30 checked-in example scenes.
+
 ## Exact checkpoint images
 
 ```sh

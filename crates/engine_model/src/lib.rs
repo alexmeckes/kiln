@@ -462,14 +462,16 @@ impl Scene {
     /// signed zero becomes zero. Other finite floating-point bits are preserved.
     /// It identifies source content, not a proof that the scene is valid.
     pub fn revision(&self) -> String {
-        let value = serde_json::to_value(self).expect("Scene contains only JSON-compatible values");
-        let canonical = canonical_value(value);
+        let mut canonical =
+            serde_json::to_value(self).expect("Scene contains only JSON-compatible values");
+        canonicalize_value(&mut canonical);
         let bytes = serde_json::to_vec(&canonical).expect("Canonical scene is JSON-compatible");
         format!("{:x}", Sha256::digest(bytes))
     }
 
     pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
-        let value = canonical_value(serde_json::to_value(self)?);
+        let mut value = serde_json::to_value(self)?;
+        canonicalize_value(&mut value);
         let mut output = serde_json::to_string_pretty(&value)?;
         output.push('\n');
         Ok(output)
@@ -604,18 +606,19 @@ fn require_component(
     }
 }
 
-fn canonical_value(value: Value) -> Value {
+fn canonicalize_value(value: &mut Value) {
     match value {
         Value::Object(object) => {
-            let sorted: BTreeMap<_, _> = object.into_iter().collect();
-            Value::Object(
-                sorted
-                    .into_iter()
-                    .map(|(key, value)| (key, canonical_value(value)))
-                    .collect(),
-            )
+            object.sort_keys();
+            for child in object.values_mut() {
+                canonicalize_value(child);
+            }
         }
-        Value::Array(array) => Value::Array(array.into_iter().map(canonical_value).collect()),
+        Value::Array(array) => {
+            for child in array {
+                canonicalize_value(child);
+            }
+        }
         Value::Number(number) => {
             // JSON.stringify changes 1.0 to 1 and -0 to 0. Normalize only exact,
             // safely representable integers; never decimal-round fractional values.
@@ -624,16 +627,14 @@ fn canonical_value(value: Value) -> Value {
                 && value.abs() <= 9_007_199_254_740_991.0
                 && value.fract() == 0.0
             {
-                Value::Number(if value >= 0.0 {
+                *number = if value >= 0.0 {
                     serde_json::Number::from(value as u64)
                 } else {
                     serde_json::Number::from(value as i64)
-                })
-            } else {
-                Value::Number(number)
+                };
             }
         }
-        scalar => scalar,
+        _ => {}
     }
 }
 
@@ -2010,6 +2011,19 @@ impl<'de> Deserialize<'de> for UniqueJson {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_json_sorts_nested_keys_and_normalizes_only_safe_integral_numbers() {
+        let mut value: Value = serde_json::from_str(
+            r#"{"z":[{"second":-0.0,"first":1.0}],"a":[-1.0,0.125,9007199254740991.0,9007199254740992.0]}"#,
+        )
+        .unwrap();
+        canonicalize_value(&mut value);
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"{"a":[-1,0.125,9007199254740991,9007199254740992.0],"z":[{"first":1,"second":0}]}"#
+        );
+    }
 
     #[test]
     fn default_model_registry_has_no_game_contracts() {
