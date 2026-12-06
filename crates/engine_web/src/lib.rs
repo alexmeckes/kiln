@@ -395,6 +395,16 @@ impl WasmSimulation {
         }
     }
 
+    /// Exact top-level digest from `state_json()`. World sessions keep their
+    /// session and archive identity, which differs from the active scene alone.
+    pub fn state_hash(&self) -> Result<String, JsValue> {
+        match &self.runtime {
+            BrowserRuntime::World(session) => session.snapshot().map(|state| state.state_hash),
+            _ => self.simulation().engine().state_hash(),
+        }
+        .map_err(error)
+    }
+
     /// Lightweight host state excludes opaque backend resources and state hashing.
     pub fn host_state_json(&self) -> Result<String, JsValue> {
         let engine = self.simulation().engine();

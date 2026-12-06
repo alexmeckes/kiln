@@ -3,7 +3,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { playtestScenario, validateRecording } from '../web/playtest-recorder.js';
+import {
+  playtestScenario,
+  playtestStateHash,
+  validateRecording,
+} from '../web/playtest-recorder.js';
 const options = new Map();
 for (let i = 2; i < process.argv.length; i += 2) {
   assert(process.argv[i]?.startsWith('--') && process.argv[i + 1], 'Expected --option value');
@@ -33,7 +37,7 @@ try {
     for (const pause of bundle.pauses)
       if (pause.at === boundary) replay.set_player_paused(pause.paused);
     assert.equal(
-      JSON.parse(replay.state_json()).state_hash,
+      playtestStateHash(replay),
       bundle.hashes[boundary],
       `Replay divergence at boundary ${boundary}`,
     );
