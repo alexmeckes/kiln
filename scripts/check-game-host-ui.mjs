@@ -583,10 +583,12 @@ try {
   let modal = null;
   let lifetime = 1;
   let allowed = ['child', 'button', 'hold'];
+  let reconcileCalls = 0;
   const modalSimulation = {
     ...simulation,
     ui_focus(json) {
       const { report, state, command } = JSON.parse(json);
+      if (command.kind === 'reconcile') reconcileCalls++;
       assert.equal(report.elements, undefined, 'Focus transport excludes rich layout payloads');
       assert.deepEqual(Object.keys(report).sort(), ['focus_order', 'rectangles', 'routing']);
       assert(Object.values(report.rectangles).every((rect) => rect.length === 4));
@@ -686,6 +688,26 @@ try {
   priorHold.emit('pointerdown', { pointerId: 903, button: 0, clientX: 230, clientY: 330 });
   assert.equal(host.uiState().active_pointers, 0, 'Detached incarnation cannot reacquire input');
 
+  let layoutKey = 1;
+  modalSimulation.ui_layout_cache_key = () => layoutKey;
+  host.renderUi(scene, modalSimulation);
+  host.renderUi(scene, modalSimulation);
+  const settled = reconcileCalls;
+  host.renderUi(scene, modalSimulation);
+  assert.equal(reconcileCalls, settled, 'Stable focus reuses the shared reconcile result');
+  host.ui.focus('hold');
+  host.renderUi(scene, modalSimulation);
+  assert.ok(reconcileCalls > settled, 'A focus command rechecks the new state');
+  const beforeLayout = reconcileCalls;
+  assert.ok(host.ui.eligible('button'));
+  modal = 'outer';
+  allowed = ['child'];
+  layoutKey++;
+  host.renderUi(scene, modalSimulation);
+  assert.ok(reconcileCalls > beforeLayout, 'A replaced layout rechecks focus');
+  assert.ok(host.ui.eligible('child'));
+  assert.equal(host.ui.eligible('button'), false, 'A new modal replaces the old eligible controls');
+
   assert.deepEqual(errors, []);
   console.log(
     'Rust-resolved DOM/clipping, multitouch/quick taps/cancellation, keyboard/gamepad focus, scroll routing and scene ownership passed',
@@ -696,8 +718,8 @@ try {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: saved.navigator });
 }
 
-// Real layout reports always carry `routing`, so GameHostUi calls simulation.ui_focus on every
-// render. A browser fixture that hand-builds the simulation it passes to renderUi must therefore
+// Real layout reports carry `routing`, so GameHostUi needs simulation.ui_focus to reconcile
+// focus. A browser fixture that hand-builds the simulation it passes to renderUi must therefore
 // serve ui_focus wherever it serves ui_layout (EI-241: the interaction and game-flow probes did not).
 {
   const fixtures = new URL('./fixtures/', import.meta.url);
