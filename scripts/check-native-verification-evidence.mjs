@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   loadNativeEvidence,
+  loadNativeVerdicts,
   loadDeclaredTestEvidence,
   evidenceHash as hash,
   sourceInventory,
@@ -133,8 +134,8 @@ console.log(JSON.stringify({ok:true,result}));
     writeFileSync(path, JSON.stringify(index));
     return hash(readFileSync(path));
   }
-  function load(digest = publish(), extra = {}) {
-    return loadNativeEvidence({
+  function load(digest = publish(), extra = {}, reader = loadNativeEvidence) {
+    return reader({
       path,
       digest,
       suite,
@@ -163,7 +164,12 @@ console.log(JSON.stringify({ok:true,result}));
     }
   }
 
-  assert(load().find(suite.cases[0], request));
+  const full = load().find(suite.cases[0], request);
+  const verdict = load(publish(), {}, loadNativeVerdicts).find(suite.cases[0], request);
+  assert(full.result.continuation.restored_snapshot);
+  assert.deepEqual(verdict.result, { passed: true });
+  assert.deepEqual(verdict.request, full.request);
+  assert.deepEqual(verdict.evidence, full.evidence);
   const sourcePin = publish();
   writeFileSync(join(root, 'new.scene.json'), '{}');
   assert.throws(() => load(sourcePin), /authored sources changed/);
@@ -227,8 +233,12 @@ console.log(JSON.stringify({ok:true,result}));
     (_, __, index) => {
       index.batches = [{ request: '../request.json' }];
     },
-  ])
-    assert.throws(() => load(publish(edit)));
+  ]) {
+    const invalid = publish(edit);
+    assert.throws(() => load(invalid));
+    assert.throws(() => load(invalid, {}, loadNativeVerdicts));
+    assert.throws(() => load(invalid, { nativeSha256: 'different' }));
+  }
 
   writeFileSync(join(evidenceRoot, 'build.json'), JSON.stringify({ result: build }));
   writeFileSync(join(evidenceRoot, 'suite.json'), JSON.stringify({ result: suite }));
