@@ -133,44 +133,102 @@ pub fn validate_follow_camera(camera: &FollowCamera) -> Result<(), String> {
     {
         return Err("Camera obstruction requires a radius 0.001..10, margin 0..10, minimum distance 0.001..desired distance and at most 64 explicit collider UUID exclusions".into());
     }
-    if uuid::Uuid::parse_str(&camera.target).is_err()
-        || camera
-            .offset
-            .iter()
-            .any(|v| !v.is_finite() || v.abs() > 10000.)
-        || !camera.distance.is_finite()
-        || !(0.1..=500.).contains(&camera.distance)
-        || !camera.yaw.is_finite()
-        || camera.yaw.abs() > 100000.
-        || !camera.min_pitch.is_finite()
-        || !camera.max_pitch.is_finite()
-        || !(-1.5..=1.5).contains(&camera.min_pitch)
-        || !(-1.5..=1.5).contains(&camera.max_pitch)
-        || camera.min_pitch > camera.max_pitch
-        || !camera.pitch.is_finite()
-        || !(camera.min_pitch..=camera.max_pitch).contains(&camera.pitch)
-        || !camera.follow_factor.is_finite()
-        || !(0.001..=1.).contains(&camera.follow_factor)
-        || !camera.orbit_speed.is_finite()
-        || !(0.001..=1.).contains(&camera.orbit_speed)
-        || !camera.fov_y.is_finite()
-        || !(0.1..=3.).contains(&camera.fov_y)
-        || !camera.ortho_height.is_finite()
-        || !(0.1..=4000.).contains(&camera.ortho_height)
-        || !camera.near.is_finite()
-        || !(0.001..=100.).contains(&camera.near)
-        || !camera.far.is_finite()
-        || camera.far <= camera.near
-        || camera.far > 100000.
-    {
-        return Err("Follow camera settings exceed projection, orbit or target bounds".into());
+    if uuid::Uuid::parse_str(&camera.target).is_err() {
+        return Err(
+            "Follow camera settings exceed target bounds: `target` must be a valid UUID".into(),
+        );
     }
-    for action in [&camera.yaw_action, &camera.pitch_action]
-        .into_iter()
-        .flatten()
+    if camera
+        .offset
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 10000.)
     {
-        if action.is_empty() || action.len() > 96 || action.chars().any(char::is_control) {
-            return Err("Follow camera actions require bounded names".into());
+        return Err(
+            "Follow camera settings exceed target bounds: `offset` components must be finite within -10000..=10000"
+                .into(),
+        );
+    }
+    if !camera.distance.is_finite() || !(0.1..=500.).contains(&camera.distance) {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `distance` must be finite within 0.1..=500"
+                .into(),
+        );
+    }
+    if !camera.yaw.is_finite() || camera.yaw.abs() > 100000. {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `yaw` must be finite within -100000..=100000"
+                .into(),
+        );
+    }
+    if !camera.min_pitch.is_finite() || !(-1.5..=1.5).contains(&camera.min_pitch) {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `min_pitch` must be finite within -1.5..=1.5"
+                .into(),
+        );
+    }
+    if !camera.max_pitch.is_finite() || !(-1.5..=1.5).contains(&camera.max_pitch) {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `max_pitch` must be finite within -1.5..=1.5"
+                .into(),
+        );
+    }
+    if camera.min_pitch > camera.max_pitch {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `min_pitch` must be <= `max_pitch`".into(),
+        );
+    }
+    if !camera.pitch.is_finite() || !(camera.min_pitch..=camera.max_pitch).contains(&camera.pitch) {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `pitch` must be finite within `min_pitch`..=`max_pitch`"
+                .into(),
+        );
+    }
+    if !camera.follow_factor.is_finite() || !(0.001..=1.).contains(&camera.follow_factor) {
+        return Err(
+            "Follow camera settings exceed target bounds: `follow_factor` must be finite within 0.001..=1"
+                .into(),
+        );
+    }
+    if !camera.orbit_speed.is_finite() || !(0.001..=1.).contains(&camera.orbit_speed) {
+        return Err(
+            "Follow camera settings exceed orbit bounds: `orbit_speed` must be finite within 0.001..=1"
+                .into(),
+        );
+    }
+    if !camera.fov_y.is_finite() || !(0.1..=3.).contains(&camera.fov_y) {
+        return Err(
+            "Follow camera settings exceed projection bounds: `fov_y` must be finite within 0.1..=3"
+                .into(),
+        );
+    }
+    if !camera.ortho_height.is_finite() || !(0.1..=4000.).contains(&camera.ortho_height) {
+        return Err(
+            "Follow camera settings exceed projection bounds: `ortho_height` must be finite within 0.1..=4000"
+                .into(),
+        );
+    }
+    if !camera.near.is_finite() || !(0.001..=100.).contains(&camera.near) {
+        return Err(
+            "Follow camera settings exceed projection bounds: `near` must be finite within 0.001..=100"
+                .into(),
+        );
+    }
+    if !camera.far.is_finite() || camera.far <= camera.near || camera.far > 100000. {
+        return Err(
+            "Follow camera settings exceed projection bounds: `far` must be finite, greater than `near`, and <= 100000"
+                .into(),
+        );
+    }
+    for (field, action) in [
+        ("yaw_action", &camera.yaw_action),
+        ("pitch_action", &camera.pitch_action),
+    ] {
+        if let Some(action) = action
+            && (action.is_empty() || action.len() > 96 || action.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "Follow camera actions require bounded names: `{field}` must be 1..=96 non-control bytes"
+            ));
         }
     }
     Ok(())

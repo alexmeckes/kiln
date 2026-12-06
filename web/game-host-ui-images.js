@@ -167,12 +167,12 @@ export async function prepareUiImages(simulation, assetUrl, { signal } = {}) {
 
 export function uiImageUrl(simulation, id) {
   const record = admitted.get(simulation)?.get(id);
-  if (!record) throw new Error('UI image was not admitted');
+  if (!record) throw new Error(`UI image was not admitted: ${id}`);
   return record.url;
 }
 
 export function uiImageBitmap(simulation, id) {
   const record = admitted.get(simulation)?.get(id);
-  if (!record) throw new Error('UI image was not admitted');
+  if (!record) throw new Error(`UI image was not admitted: ${id}`);
   return record.image;
 }

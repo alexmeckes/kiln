@@ -259,11 +259,14 @@ fn check_compiler(target: &Path) -> Result<(), CliError> {
 
 fn project_packages(root: &Path, graph: &Value) -> Result<BTreeSet<String>, CliError> {
     let mut names = BTreeSet::new();
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for package in graph["packages"].as_array().into_iter().flatten() {
         if package["source"].is_null()
-            && package["manifest_path"]
-                .as_str()
-                .is_some_and(|path| Path::new(path).starts_with(root))
+            && package["manifest_path"].as_str().is_some_and(|path| {
+                let raw = Path::new(path);
+                let canonical = fs::canonicalize(raw).unwrap_or_else(|_| raw.to_path_buf());
+                canonical.starts_with(&canonical_root)
+            })
         {
             // Project build scripts can consume undeclared project/external
             // inputs. Leave that uncommon case cold rather than transferring

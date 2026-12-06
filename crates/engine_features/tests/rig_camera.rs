@@ -414,3 +414,53 @@ fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_c
     };
     assert!(validate_rig(&excessive).unwrap_err().contains("131072"));
 }
+
+#[test]
+fn follow_camera_validation_names_offending_field_with_preserved_prefix() {
+    let base = || FollowCamera {
+        target: demo::ROOT.into(),
+        ..Default::default()
+    };
+    let cases: [(&str, fn(&mut FollowCamera)); 13] = [
+        ("target", |c| c.target = "not-a-uuid".into()),
+        ("offset", |c| c.offset = [20000., 0., 0.]),
+        ("distance", |c| c.distance = 0.0),
+        ("yaw", |c| c.yaw = 200000.),
+        ("min_pitch", |c| c.min_pitch = -2.0),
+        ("max_pitch", |c| c.max_pitch = 2.0),
+        ("min_pitch", |c| {
+            c.min_pitch = 0.8;
+            c.max_pitch = 0.2;
+        }),
+        ("pitch", |c| c.pitch = 1.4),
+        ("follow_factor", |c| c.follow_factor = 0.0),
+        ("orbit_speed", |c| c.orbit_speed = 0.0),
+        ("fov_y", |c| c.fov_y = 0.0),
+        ("ortho_height", |c| c.ortho_height = 0.0),
+        ("far", |c| c.far = c.near),
+    ];
+    for (field, mutate) in cases {
+        let mut camera = base();
+        mutate(&mut camera);
+        let err = validate_follow_camera(&camera).unwrap_err();
+        assert!(
+            err.starts_with("Follow camera settings exceed"),
+            "missing prefix for {field}: {err}"
+        );
+        assert!(
+            err.contains(field),
+            "expected field `{field}` in error: {err}"
+        );
+    }
+    let mut bad_near = base();
+    bad_near.near = 0.0;
+    let err = validate_follow_camera(&bad_near).unwrap_err();
+    assert!(err.starts_with("Follow camera settings exceed"));
+    assert!(err.contains("near"), "{err}");
+
+    let mut bad_action = base();
+    bad_action.yaw_action = Some(String::new());
+    let err = validate_follow_camera(&bad_action).unwrap_err();
+    assert!(err.starts_with("Follow camera actions require bounded names"));
+    assert!(err.contains("yaw_action"), "{err}");
+}

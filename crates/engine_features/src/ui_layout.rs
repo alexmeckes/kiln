@@ -1450,12 +1450,13 @@ fn geometry(
         (extent[0] + extent[2] - inner[0]).max(inner[2]),
         (extent[1] + extent[3] - inner[1]).max(inner[3]),
     ];
-    let overflows = extent[0] < inner[0]
-        || extent[1] < inner[1]
-        || extent[0] + extent[2] > inner[0] + inner[2]
-        || extent[1] + extent[3] > inner[1] + inner[3]
-        || node.layout.padding[1] + node.layout.padding[3] > rect[2]
-        || node.layout.padding[0] + node.layout.padding[2] > rect[3];
+    const OVERFLOW_EPSILON: f32 = 1e-3;
+    let overflows = extent[0] + OVERFLOW_EPSILON < inner[0]
+        || extent[1] + OVERFLOW_EPSILON < inner[1]
+        || extent[0] + extent[2] > inner[0] + inner[2] + OVERFLOW_EPSILON
+        || extent[1] + extent[3] > inner[1] + inner[3] + OVERFLOW_EPSILON
+        || node.layout.padding[1] + node.layout.padding[3] > rect[2] + OVERFLOW_EPSILON
+        || node.layout.padding[0] + node.layout.padding[2] > rect[3] + OVERFLOW_EPSILON;
     output.insert(
         id.into(),
         Geometry {
@@ -1718,7 +1719,7 @@ impl Resolver<'_, '_> {
                 "ui_small_hit_target",
                 id,
                 None,
-                "Visible interactive target is smaller than44 by32 CSS pixels",
+                "Visible interactive target is smaller than 44 by 32 CSS pixels",
             );
         }
         let child_clip = if node_overflow == UiOverflow::Visible {

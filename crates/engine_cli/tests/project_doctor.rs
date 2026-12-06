@@ -121,12 +121,13 @@ fn selected_validators_aggregate_sources_and_assets_without_startup_or_repairs()
             .unwrap();
         assert_eq!(invalid["entity"], ENTITY);
         assert_eq!(invalid["component"], DATA);
+        let expected_root = engine_cli::toolchain::display_path(project.root());
         assert!(
             invalid["remediation"]["command"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|v| v == project.root().to_str().unwrap())
+                .any(|v| v == expected_root.to_str().unwrap())
         );
         assert_eq!(fs::read(root.join("invalid.scene.json")).unwrap(), before);
         assert!(!root.join("target").exists());

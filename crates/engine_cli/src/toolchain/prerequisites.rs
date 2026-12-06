@@ -47,7 +47,9 @@ pub(crate) fn bindgen_install_command(manifest: &Manifest) -> Vec<String> {
         BINDGEN_VERSION.into(),
         "--locked".into(),
         "--root".into(),
-        manifest.engine_path.join(".tools").display().to_string(),
+        super::display_path(&manifest.engine_path.join(".tools"))
+            .display()
+            .to_string(),
     ]
 }
 
@@ -56,15 +58,16 @@ pub(crate) fn bindgen_install_command_string() -> String {
 }
 
 pub(crate) fn bindgen_missing(manifest: &Manifest, reason: impl std::fmt::Display) -> CliError {
+    let executable = super::display_path(&bindgen_path(manifest));
     let install_cmd = bindgen_install_command_string();
     CliError::new(
         "bindgen_missing",
         format!(
             "Cannot execute wasm-bindgen at {} (or matching wasm-bindgen {BINDGEN_VERSION} on PATH): {reason}. Run `{install_cmd}` inside the engine checkout, or use --native-only for native-only work.",
-            bindgen_path(manifest).display()
+            executable.display()
         ),
         json!({
-            "executable": bindgen_path(manifest),
+            "executable": executable,
             "expected_version": BINDGEN_VERSION,
             "override_variable": "WASM_BINDGEN",
             "command": bindgen_install_command(manifest),

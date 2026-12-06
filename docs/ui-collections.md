@@ -93,6 +93,14 @@ admission dependency while its item is offscreen or its owner is hidden. Regular
 UI images and collection images share the complete 128-texture/32-MiB decoded
 budget; conflicting dimensions for one hash reject admission.
 
+`prepareUiImages` scans the post-startup `state_json()` snapshot (along with the
+layout report) during boot, restart and save/load. If a dynamic runtime
+`UiCollection` modal starts empty, clears its authored items during startup or
+populates/swaps items on demand at a fixed tick, also declare its reusable image
+pool as `face_image` entries on a dormant `engine.ui_theme@1` entity (or keep
+the initial items intact through startup) so boot, restart and save/load always
+admit every texture.
+
 The template applies to all cells. Rust reserves a leading square image area,
 trailing badge area and remaining label area. Secondary text splits the label
 area into two lines. Geometry is clipped to the fixed cell rectangle; none of

@@ -1229,3 +1229,43 @@ fn layout_skips_unrelated_entities_but_still_reports_the_first_orphan() {
         format!("UI layout/control {} requires {UI}", id(3))
     );
 }
+
+#[test]
+fn fractional_fill_weights_do_not_trigger_false_overflow() {
+    let mut s = scene();
+    add(
+        &mut s,
+        1,
+        [0., 0., 720., 40.],
+        Some(json!({
+            "direction": "row",
+            "width": {"kind": "px", "value": 720},
+            "height": {"kind": "px", "value": 40},
+            "gap": 8,
+            "align": "stretch"
+        })),
+    );
+    for (idx, weight) in [(2, 1.35_f32), (3, 1.0), (4, 1.0), (5, 1.0), (6, 1.0)] {
+        add(
+            &mut s,
+            idx,
+            [0., 0., 1., 40.],
+            Some(json!({
+                "parent": id(1),
+                "order": idx,
+                "width": {"kind": "fill", "value": weight},
+                "height": {"kind": "fill", "value": 1}
+            })),
+        );
+    }
+    let report = resolve(&s, [1280., 720.]);
+    let overflows: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "ui_overflow")
+        .collect();
+    assert!(
+        overflows.is_empty(),
+        "expected no false ui_overflow from f32 fill rounding, got: {overflows:?}"
+    );
+}

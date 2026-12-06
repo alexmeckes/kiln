@@ -658,7 +658,7 @@ fn input_changes(
         "configuration_changes":configuration,
         "previous_configuration_available":configuration_available,
         "environment_or_policy_changed":if configuration_available { configuration["total_changed"] != 0 } else { previous["source_hash"] != current.source_hash && files["total_changed"] == 0 },
-        "remediation":if previous["source_hash"] != current.source_hash { json!({"command":["engine","build","--project",root,"--profile",selected_profile(previous).name()],"note":"Rebuild explicitly after reviewing the changed inputs; original scene/edit guards still require reconsideration."}) } else { Value::Null }
+        "remediation":if previous["source_hash"] != current.source_hash { json!({"command":["engine","build","--project",display_path(root),"--profile",selected_profile(previous).name()],"note":"Rebuild explicitly after reviewing the changed inputs; original scene/edit guards still require reconsideration."}) } else { Value::Null }
     }))
 }
 
@@ -1249,16 +1249,50 @@ fn build_profile_inner(
     }
 }
 
+/// Strip the Windows `\\?\` verbatim path prefix (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\srv\share` -> `\\srv\share`) for human-facing manifests and CLI
+/// remediation commands. Keep `fs::canonicalize()` paths intact for internal
+/// containment and provenance comparisons.
+pub fn display_path(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let Some(rest) = raw.strip_prefix(r"\\?\") else {
+        return path.to_path_buf();
+    };
+    if rest.len() > 4
+        && rest
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
+    {
+        return PathBuf::from(format!(r"\\{}", &rest[4..]));
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn validate_dependency_roots(
     root: &Path,
     manifest: &Manifest,
     graph: &Value,
 ) -> Result<(), CliError> {
     physics_selection::validate_project(root, manifest, graph)?;
+    let canonical_root = canonical_or_raw(root);
+    let canonical_sdk = canonical_or_raw(&manifest.engine_path);
     for package in graph["packages"].as_array().into_iter().flatten() {
         if package["source"].is_null() {
             let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
-            if !file.starts_with(root) && !file.starts_with(&manifest.engine_path) {
+            let canonical_file = canonical_or_raw(file);
+            if !canonical_file.starts_with(&canonical_root)
+                && !canonical_file.starts_with(&canonical_sdk)
+            {
                 return Err(CliError::new(
                     "untracked_path_dependency",
                     "Path dependencies must be inside the project or selected SDK for build provenance",
@@ -1740,7 +1774,7 @@ fn verify_current_status_inner(
     if build["status"] != "ready" || build["stale"] == true {
         let profile = selected_profile(&build).name();
         let remediation = json!({
-            "command": ["engine", "build", "--project", root, "--profile", profile],
+            "command": ["engine", "build", "--project", display_path(root), "--profile", profile],
             "mcp_tool": "engine_build",
             "note": "Run an explicit build to refresh the selected application before retrying this read-only operation."
         });
@@ -2556,6 +2590,40 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     }
 }
 
+fn find_sdk_root_in_ancestors(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find_map(|ancestor| {
+        if ancestor.join("crates/engine_core/Cargo.toml").is_file() {
+            fs::canonicalize(ancestor).ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn resolve_sdk_root_from(
+    compiled_manifest_dir: &Path,
+    exe_path: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<PathBuf, CliError> {
+    let compiled_sdk = compiled_manifest_dir.join("../..");
+    if let Ok(sdk) = fs::canonicalize(&compiled_sdk)
+        && sdk.join("crates/engine_core/Cargo.toml").is_file()
+    {
+        return Ok(sdk);
+    }
+    if let Some(exe) = exe_path
+        && let Some(sdk) = find_sdk_root_in_ancestors(exe)
+    {
+        return Ok(sdk);
+    }
+    if let Some(dir) = cwd
+        && let Some(sdk) = find_sdk_root_in_ancestors(dir)
+    {
+        return Ok(sdk);
+    }
+    fs::canonicalize(&compiled_sdk).map_err(|e| CliError::io(&compiled_sdk, e))
+}
+
 pub fn scaffold(path: &Path) -> Result<Value, CliError> {
     if path.exists() {
         return Err(CliError::new(
@@ -2564,13 +2632,19 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
             json!({"path":path}),
         ));
     }
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    let sdk = display_path(&resolve_sdk_root_from(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        exe.as_deref(),
+        cwd.as_deref(),
+    )?);
     fs::create_dir_all(path).map_err(|e| CliError::io(path, e))?;
     let root = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
-    let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .map_err(|e| CliError::io(path, e))?;
+    let display_root = display_path(&root);
     let manifest = Manifest {
         format_version: 1,
-        name: root
+        name: display_root
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
@@ -2774,7 +2848,7 @@ engine_cli = {{ path = {}, default-features = false }}
         atomic_write_new(&target, text.as_bytes())?;
     }
     Ok(
-        json!({"project":root,"manifest":manifest,"next":"engine feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":display_root,"manifest":manifest,"next":"engine feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
@@ -2799,6 +2873,14 @@ mod tests {
             assert_eq!(error.details["field"], "rust_target");
         }
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn resolve_sdk_root_falls_back_when_compiled_manifest_dir_is_missing() {
+        let missing = Path::new("/nonexistent/moved/checkout/crates/engine_cli");
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/engine");
+        let resolved = resolve_sdk_root_from(missing, Some(&exe), None).unwrap();
+        assert!(resolved.join("crates/engine_core/Cargo.toml").is_file());
     }
 
     #[test]
@@ -3394,13 +3476,83 @@ mod tests {
             "rebuild_plan": {},
             "build_settings": {}
         });
-        let error = verify_current_status(root, stale).unwrap_err();
+        let error = verify_current_status(root, stale.clone()).unwrap_err();
         assert_eq!(error.code, "build_not_fresh");
         assert_eq!(
             error.details["remediation"]["command"],
             json!(["engine", "build", "--project", root, "--profile", "dev"])
         );
         assert_eq!(error.details["remediation"]["mcp_tool"], "engine_build");
+
+        let verbatim = Path::new(r"\\?\C:\games\demo");
+        let verbatim_error = verify_current_status(verbatim, stale).unwrap_err();
+        assert_eq!(
+            verbatim_error.details["remediation"]["command"],
+            json!([
+                "engine",
+                "build",
+                "--project",
+                r"C:\games\demo",
+                "--profile",
+                "dev"
+            ])
+        );
+    }
+
+    #[test]
+    fn display_path_strips_windows_verbatim_prefix_without_mutating_plain_paths() {
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\foo\bar")),
+            PathBuf::from(r"C:\foo\bar")
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\c:\foo")),
+            PathBuf::from(r"c:\foo")
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\srv\share\dir")),
+            PathBuf::from(r"\\srv\share\dir")
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\unc\srv\share")),
+            PathBuf::from(r"\\srv\share")
+        );
+        assert_eq!(
+            display_path(Path::new(r"C:\foo\bar")),
+            PathBuf::from(r"C:\foo\bar")
+        );
+        assert_eq!(
+            display_path(Path::new("/tmp/foo/bar")),
+            PathBuf::from("/tmp/foo/bar")
+        );
+        assert_eq!(
+            display_path(Path::new("game-root")),
+            PathBuf::from("game-root")
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\Volume{1234}\foo")),
+            PathBuf::from(r"\\?\Volume{1234}\foo")
+        );
+    }
+
+    #[test]
+    fn scaffold_writes_manifests_without_windows_verbatim_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("clean-game");
+        let result = scaffold(&project).unwrap();
+        assert!(!result["project"].as_str().unwrap().starts_with(r"\\?\"));
+        for relative in [
+            "engine.toml",
+            "game/Cargo.toml",
+            "app_native/Cargo.toml",
+            "app_web/Cargo.toml",
+        ] {
+            let text = fs::read_to_string(project.join(relative)).unwrap();
+            assert!(
+                !text.contains(r"\\?\") && !text.contains(r"\\\\?\\"),
+                "{relative} contained Windows verbatim prefix:\n{text}"
+            );
+        }
     }
 
     #[test]

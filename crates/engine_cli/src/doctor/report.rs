@@ -71,11 +71,12 @@ impl Report {
         }
     }
     pub(super) fn finish(mut self, root: &std::path::Path) -> Result<Value, CliError> {
+        let display_root = crate::toolchain::display_path(root);
         for finding in &mut self.findings {
             if let Some(command) = finding.remediation["command"].as_array_mut() {
                 for argument in command {
                     if argument == "PROJECT" {
-                        *argument = json!(root);
+                        *argument = json!(&display_root);
                     }
                 }
             }
