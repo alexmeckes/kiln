@@ -149066,7 +149066,7 @@
             0,
             0,
             340,
-            30
+            28
           ],
           "text": "01 / RELAY DISTRICT",
           "visible": true,
@@ -149075,7 +149075,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 30
+            "value": 28
           },
           "order": 0,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -149117,7 +149117,7 @@
             0,
             0,
             390,
-            28
+            20
           ],
           "text": "",
           "visible": true,
@@ -149126,7 +149126,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 28
+            "value": 20
           },
           "order": 2,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -149168,7 +149168,7 @@
             0,
             0,
             390,
-            28
+            20
           ],
           "text": "",
           "visible": true,
@@ -149177,7 +149177,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 28
+            "value": 20
           },
           "order": 3,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -149448,7 +149448,7 @@
             0,
             0,
             560,
-            28
+            20
           ],
           "text": "",
           "visible": true,
@@ -149457,7 +149457,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 28
+            "value": 20
           },
           "order": 4,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -149499,7 +149499,7 @@
             0,
             0,
             610,
-            38
+            28
           ],
           "text": "",
           "visible": true,
@@ -149508,7 +149508,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 38
+            "value": 28
           },
           "order": 5,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -152302,7 +152302,7 @@
             0,
             0,
             320,
-            188
+            180
           ],
           "visible": true,
           "z_index": 0
@@ -152310,21 +152310,21 @@
         "engine.ui_layout@1": {
           "align": "stretch",
           "direction": "column",
-          "gap": 4,
+          "gap": 2,
           "height": {
             "kind": "percent",
-            "value": 32
+            "value": 47
           },
           "max_size": [
             640,
-            188
+            180
           ],
           "overflow": "scroll",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            6,
+            6,
+            6,
+            6
           ],
           "parent": null,
           "width": {
