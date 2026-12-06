@@ -39,6 +39,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from build_storage import finish_proof, require_build_space
+from proof_process import start_process_group, stop_process_group
+
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures' / 'validation-shadow'
 MAX_TICKS = 10_000
@@ -181,6 +184,15 @@ def scene_scenario(scene, ticks, seed, tape):
 
 # -- the engine --------------------------------------------------------------------------------
 
+def run_command(command, timeout=None):
+    with start_process_group(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+            return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        finally:
+            stop_process_group(child)
+
+
 def profile(engine, project, scenario, every, work):
     """(Full evidence, policy evidence) of one `engine profile` request: the reference is Full and the
     one measured run takes `Periodic { every }`. Each is {tick, fault, state_hash, snapshot_digest}."""
@@ -189,8 +201,8 @@ def profile(engine, project, scenario, every, work):
     file = work / 'request.json'
     file.write_text(json.dumps(request))
     try:
-        run = subprocess.run([str(engine), 'profile', '--project', str(project), '--request', str(file)],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=PROFILE_TIMEOUT_S)
+        run = run_command([str(engine), 'profile', '--project', str(project), '--request', str(file)],
+                             timeout=PROFILE_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise EngineError(f'engine profile did not run: {error}')
     try:
@@ -367,17 +379,12 @@ def self_test_normalise():
     ]
 
 
-def fixture_project(destination, engine):
-    """The fixture project copied to `destination` with `@ENGINE@` set to this engine checkout, and built
-    there (`engine build`), so nothing is written under scripts/fixtures/."""
+def fixture_project(destination):
+    """Copy the self-test sources into an owned directory and point them at this SDK."""
     shutil.copytree(FIXTURES / 'project', destination)
     for name in ('engine.toml', 'Cargo.toml', 'game/Cargo.toml', 'app_native/Cargo.toml', 'app_web/Cargo.toml'):
         file = destination / name
         file.write_text(file.read_text().replace('@ENGINE@', str(HERE.parent)))
-    built = subprocess.run([str(engine), 'build', '--project', str(destination), '--profile', 'dev'],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if built.returncode != 0:
-        raise UsageError(f'building the fixture project failed (exit {built.returncode}): {(built.stdout + built.stderr)[-600:]}')
     return destination
 
 
@@ -385,9 +392,22 @@ def self_test(args):
     if not args.engine or not Path(args.engine).is_file():
         raise UsageError('--self-test needs --engine BIN (the invalid fixture runs through the real engine)')
     output = new_output(args.output)
+    require_build_space(output)
+    project = fixture_project(output / 'fixture-project')
+    try:
+        return run_self_test(args, output, project)
+    finally:
+        cleanup = finish_proof(project)
+        if cleanup.get('cleanup_failed'):
+            raise UsageError(f'cleaning the self-test build cache failed: {cleanup["cleanup_failed"]}')
+
+
+def run_self_test(args, output, project):
+    built = run_command([str(args.engine), 'build', '--project', str(project), '--profile', 'dev'])
+    if built.returncode != 0:
+        raise UsageError(f'building the fixture project failed (exit {built.returncode}): {(built.stdout + built.stderr)[-600:]}')
     rows = [(f'canned: {name}', expected, actual) for name, expected, actual in self_test_canned()]
     rows += [(f'normalise: {name}', expected, actual) for name, expected, actual in self_test_normalise()]
-    project = fixture_project(output / 'fixture-project', args.engine)
     spec = load_json(FIXTURES / 'expected.json', 'fixture expectations')
     for want in spec['cases']:
         scenario, notes = normalise(load_json(FIXTURES / f'{want["scenario"]}.scenario.json', 'fixture scenario'))
@@ -423,9 +443,9 @@ def self_test(args):
         bad += not good
         print(f'{"ok  " if good else "FAIL"} {name}' + ('' if good else f': expected {expected!r}, got {actual!r}'))
     # The invalid fixture must make the script itself exit 1 naming the masked step.
-    script = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--engine', args.engine, '--project', str(project),
+    script = run_command([sys.executable, str(Path(__file__).resolve()), '--engine', args.engine, '--project', str(project),
                              '--scenario', str(FIXTURES / f'{spec["script"]["scenario"]}.scenario.json'), '--every', str(spec['script']['every']),
-                             '--output', str(output / 'script-run')], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                             '--output', str(output / 'script-run')])
     named = f'Full faulted at step {spec["script"]["step"]}' in script.stdout
     print(f'{"ok  " if script.returncode == 1 and named else "FAIL"} script: invalid fixture exits 1 naming the masked step '
           f'(exit {script.returncode}{"" if named else ", step not named"})')

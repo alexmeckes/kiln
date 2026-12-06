@@ -14,6 +14,20 @@ exports, saves, selected builds and authored files were retained.
 
 ## Ordinary development
 
+Each example game is an independent Cargo workspace with its own lockfile.
+After an SDK dependency or feature change, check that all examples still
+resolve with the locked versions before starting a native or Wasm build:
+
+```sh
+for manifest in examples/*/Cargo.toml; do
+  cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null || exit 1
+done
+```
+
+For a stale lockfile, run the same metadata command for that manifest without
+`--locked`, inspect its lockfile diff, then repeat the locked check. With
+dependencies already downloaded, add `--offline` to both commands.
+
 - Engine-managed compilation defaults to two jobs, consistently across builds,
   tests and exports. Use `engine.toml` `[build].jobs` (1–64) to change the limit;
   caller `CARGO_BUILD_JOBS` does not invalidate a publication. Direct Cargo commands
