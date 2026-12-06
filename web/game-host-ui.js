@@ -126,8 +126,7 @@ export class GameHostUi {
     this.maskClips = new UiMaskClips(layer);
     this.widgets = new WidgetDevices(this);
     this.collectionTouch = new CollectionTouch(this);
-    // Cache only values this adapter has written, never authored/layout state.
-    // Every render still obtains a fresh Rust report, including at the same tick.
+    // Track DOM writes separately from the runtime-keyed layout cache.
     this.nodeValues = new WeakMap();
     this.controlSignatures = new Map();
     this.focusIds = new Set();
@@ -138,8 +137,10 @@ export class GameHostUi {
     this.released = new Map();
     this.scroll = {};
     this.report = emptyReport();
+    this.eligibleControls = null;
     this.lastReportJson = null;
     this.lastLayoutKey = null;
+    this.reconciledFocus = null;
     this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
@@ -249,8 +250,10 @@ export class GameHostUi {
     this.scrollTargets.clear();
     this.scroll = {};
     this.report = emptyReport();
+    this.eligibleControls = null;
     this.lastReportJson = null;
     this.lastLayoutKey = null;
+    this.reconciledFocus = null;
     this.lastChanged = false;
     this.viewportElements = [];
     this.scene = null;
@@ -339,20 +342,21 @@ export class GameHostUi {
       });
     }
     const previousLifetimes = this.report.routing?.lifetimes;
-    const projectionsJson = hasUi && simulation.ui_layout_projected ? JSON.stringify(projections) : '';
+    const projectionsJson =
+      hasUi && simulation.ui_layout_projected ? JSON.stringify(projections) : '';
     const cacheKey =
       hasUi && typeof simulation.ui_layout_cache_key === 'function'
         ? simulation.ui_layout_cache_key()
         : undefined;
-    if (
+    const sameLayout =
       hasUi &&
       cacheKey !== undefined &&
       this.lastReportJson !== null &&
       this.lastLayoutKey !== null &&
       this.lastLayoutKey.key === cacheKey &&
       this.lastLayoutKey.request === request &&
-      this.lastLayoutKey.projections === projectionsJson
-    ) {
+      this.lastLayoutKey.projections === projectionsJson;
+    if (sameLayout) {
       this.lastChanged = false;
     } else {
       const reportJson = !hasUi
@@ -363,6 +367,11 @@ export class GameHostUi {
       this.lastChanged = this.lastReportJson !== null && reportJson !== this.lastReportJson;
       this.lastReportJson = reportJson;
       this.report = !hasUi ? emptyReport() : JSON.parse(reportJson);
+      // Rust supplies membership for this report. Device lookups share one index.
+      this.eligibleControls = this.report.routing
+        ? new Set(this.report.routing.eligible_controls)
+        : null;
+      this.reconciledFocus = null;
       this.lastLayoutKey =
         hasUi && cacheKey !== undefined
           ? { key: cacheKey, request, projections: projectionsJson }
@@ -389,7 +398,7 @@ export class GameHostUi {
     // Resolve scope/lifetime focus before sampling tooltip activation. DOM focus
     // is reconciled again after new nodes exist below.
     if (this.report.routing && Object.keys(this.report.popups || {}).length)
-      this.transitionFocus({ kind: 'reconcile' });
+      this.transitionFocus({ kind: 'reconcile' }, sameLayout);
     this.transitionPopup();
     this.viewportElements = Object.entries(this.report.elements).filter(
       ([, e]) => e.viewport && e.visible,
@@ -723,10 +732,17 @@ export class GameHostUi {
         delete this.scroll[id];
       }
     this.maskClips.prune();
-    if (this.report.routing) this.transitionFocus({ kind: 'reconcile' });
+    if (this.report.routing) this.transitionFocus({ kind: 'reconcile' }, sameLayout);
     else if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
   }
-  transitionFocus(command) {
+  transitionFocus(command, sameLayout = false) {
+    const reconcile = sameLayout && command.kind === 'reconcile';
+    const cached = this.reconciledFocus;
+    if (reconcile && cached && cached.state === this.focusState) {
+      // Device focus can move even when the shared policy inputs stay identical.
+      this.focus(cached.focused, true, true);
+      return Boolean(cached.focused);
+    }
     if (!this.simulation?.ui_focus)
       throw new Error('This runtime does not provide shared UI focus routing');
     const result = JSON.parse(
@@ -744,6 +760,12 @@ export class GameHostUi {
         }),
       ),
     );
+    // Reuse a reconcile result only after Rust returns the same state it received.
+    // A new layout clears it and every focus command replaces the state object.
+    this.reconciledFocus =
+      reconcile && JSON.stringify(this.focusState) === JSON.stringify(result.state)
+        ? { state: result.state, focused: result.focused }
+        : null;
     this.focusState = result.state;
     this.focus(result.focused, true, true);
     return Boolean(result.focused);
@@ -941,7 +963,7 @@ export class GameHostUi {
     return Boolean(this.enabled && this.report.routing?.active_modal);
   }
   eligible(id) {
-    return !this.report.routing || this.report.routing.eligible_controls.includes(id);
+    return this.eligibleControls === null || this.eligibleControls.has(id);
   }
   writeProgress(node, progress) {
     const values = this.values(node);

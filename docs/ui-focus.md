@@ -82,6 +82,12 @@ Text, glyph paths and image data are not copied back into the Wasm focus request
 Directional selection uses control centers and stable focus order. Host state is
 bounded and transient.
 
+When the browser reuses a layout and Rust reconciliation leaves the focus state
+unchanged, the host can reapply the resolved DOM focus on later frames. A new
+layout, focus command or replaced runtime requires a fresh policy decision. The
+browser indexes each routing report’s eligible controls for pointer and keyboard
+lookups and replaces that index when it accepts a new report.
+
 Opening a scope records the previous focus. Closing it restores that control only
 if its generation and current eligibility remain valid. Hidden, disabled, destroyed
 or recreated controls cannot recover a stale focus receipt. Recreating a scope
@@ -97,10 +103,13 @@ Queries and focus navigation do not mutate simulation or saves.
 ## Verification
 
 The small `examples/ui-focus.scene.json` fixture contains settings and nested
-confirmation scopes plus covered and eligible widgets. Build the matching SDK CLI,
-Wasm and `cargo build -p engine_runtime --example ui_focus --locked -j 2`, then run:
+confirmation scopes plus covered and eligible widgets. Its controls bind the
+bundled arena’s `dash` action. Build the native fixture with the same arena
+registration as the SDK browser Wasm, then run the conformance and browser checks:
 
 ```sh
+./scripts/build-web.sh
+cargo build -p engine_runtime --features bundled-arena --example ui_focus --locked -j2
 node scripts/check-ui-focus.mjs test-results/NEW_FOCUS
 node scripts/check-ui-focus-browser.mjs --proof test-results/NEW_FOCUS --output test-results/NEW_BROWSER
 ```
