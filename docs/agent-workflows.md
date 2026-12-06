@@ -365,6 +365,7 @@ and [storage limits](build-storage.md).
 | `engine feedback --project ROOT --request CASE.json` | Build native dev only and run one scenario; `--batch` accepts named cases; leaves paired publication/selection unchanged |
 | `engine verify --project ROOT --mode iteration --output NEW_DIRECTORY` | Build native/Wasm, run declared tests, authored UI and exact state/save parity; no package or device acceptance |
 | `engine test --project ROOT` | Ensure a current application, run game crate tests and manifest scenarios; check `result.passed` |
+| `engine test --project ROOT --rust-target NAME` | Run one Cargo integration target from the game crate after a focused edit. MCP `engine_test` accepts `{"rust_target":"NAME"}`; the result reports partial Rust coverage. |
 | `engine export --project ROOT --scene scenes/main.scene.json --output /absolute/game/exports/web-01` | Ensure a current release build and write a fresh player package; preserve the selected preview |
 
 `project`, `schema`, `inspect`, character preparation and other manifest project operations may also ensure a current build before dispatching to the compiled application. In Rust this is `toolchain::ensure_current_build`; `current_build` is an effectful compatibility alias. Queries, suite discovery and retarget preparation require their documented read-only paths; they do not build. Use `build-status`/`engine_build_status` for polling. Each retained profile has its own `stale` value and `current_source_hash`; a retained build ID alone does not prove freshness.

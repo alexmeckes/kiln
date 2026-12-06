@@ -295,6 +295,15 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_literal_rust_target_is_an_explicit_feedback_scope() {
+        use crate::{Cli, Command};
+        assert!(matches!(
+            Cli::try_parse_from(["engine", "test", "--rust-target", "audio_contract"]).unwrap().command,
+            Command::Test {rust_target: Some(target), ..} if target == "audio_contract"
+        ));
+    }
+
     fn suite_fixture(count: usize, ticks: u32) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let tests = (0..count)

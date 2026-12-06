@@ -269,13 +269,10 @@ impl ProjectService {
                     body.profile,
                 )?))
             }
-            ("POST", "/api/test") => {
-                let options = crate::toolchain::TestOptions::from_args(&read_json(request)?)?;
-                Ok(Reply::Json(crate::toolchain::test_project_with_options(
-                    self.project.root(),
-                    options,
-                )?))
-            }
+            ("POST", "/api/test") => Ok(Reply::Json(crate::toolchain::test_project_request(
+                self.project.root(),
+                &read_json(request)?,
+            )?)),
             ("GET", "/api/prefabs") => Ok(Reply::Json(
                 self.project.prefab_operation("list", json!({}))?,
             )),

@@ -1872,20 +1872,64 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
 }
 
 pub fn test_project_with_options(root: &Path, options: TestOptions) -> Result<Value, CliError> {
-    test_project_scope(root, false, options)
+    test_project_scope(root, RustTestScope::WithScenarios, options)
 }
 
 /// Independent Rust-test evidence for coordinators that already own scenario results.
 pub fn test_rust_project(root: &Path) -> Result<Value, CliError> {
-    test_project_scope(root, true, TestOptions::default())
+    test_project_scope(root, RustTestScope::AllRust, TestOptions::default())
+}
+
+enum RustTestScope<'a> {
+    WithScenarios,
+    AllRust,
+    IntegrationTarget(&'a str),
+}
+
+fn invalid_rust_target() -> CliError {
+    CliError::new(
+        "invalid_test_options",
+        "rust_target must be a single Cargo integration test target name",
+        json!({"field":"rust_target"}),
+    )
+}
+
+/// Select one literal target. Cargo supports glob patterns for --test, which
+/// could otherwise execute multiple targets under a single-target receipt.
+pub fn test_rust_target(root: &Path, target: &str) -> Result<Value, CliError> {
+    if target.is_empty()
+        || target.starts_with('-')
+        || !target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(invalid_rust_target());
+    }
+    test_project_scope(
+        root,
+        RustTestScope::IntegrationTarget(target),
+        TestOptions::default(),
+    )
+}
+
+pub(crate) fn test_project_request(root: &Path, args: &Value) -> Result<Value, CliError> {
+    let options = TestOptions::from_args(args)?;
+    match args.get("rust_target") {
+        None => test_project_with_options(root, options),
+        Some(target) => test_rust_target(root, target.as_str().ok_or_else(invalid_rust_target)?),
+    }
 }
 
 fn test_project_scope(
     root: &Path,
-    rust_only: bool,
+    scope: RustTestScope<'_>,
     options: TestOptions,
 ) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
+    let native_host = physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")?;
+    if let RustTestScope::IntegrationTarget(target) = scope {
+        test_suite::check_rust_target(&root, target, native_host)?;
+    }
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
     // nor a new selection may silently replace the suite midway through a run.
@@ -1897,10 +1941,13 @@ fn test_project_scope(
     let mut diagnostics = Vec::new();
     let rust_started = Instant::now();
     let mut arguments = vec!["test", "--locked", "-p", "game"];
-    if physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")? {
+    if native_host {
         // Select the wrapper too so the game tests see its runtime feature
         // union, including an enabled physics2d feature from the host.
         arguments.extend(["-p", "engine_project_native"]);
+    }
+    if let RustTestScope::IntegrationTarget(target) = scope {
+        arguments.extend(["--test", target]);
     }
     let published = published_inputs(&root, &build);
     let bindings = cargo::FactoryEnvironment {
@@ -1915,9 +1962,15 @@ fn test_project_scope(
         &mut diagnostics,
         selected_profile(&build),
         CargoPhase::RustTests,
-    )?;
+    )
+    .map_err(|mut error| {
+        if let RustTestScope::IntegrationTarget(target) = scope {
+            error.details["rust_target"] = json!(target);
+        }
+        error
+    })?;
     let rust_seconds = rust_started.elapsed().as_secs_f64();
-    if rust_only {
+    if !matches!(scope, RustTestScope::WithScenarios) {
         // Rust test callbacks may edit sources or change the selected build.
         // This scope never substitutes a new suite for the original observation.
         let _guard = project.observation_guard()?;
@@ -1930,12 +1983,16 @@ fn test_project_scope(
                 json!({}),
             ));
         }
-        return Ok(
-            json!({"passed":true,"scope":"rust_tests","scenario_tests":"not_run",
+        let mut report = json!({"passed":true,"scope":"rust_tests","scenario_tests":"not_run",
             "build_id":build["build_id"],"suite_id":suite.suite_id,"rust_tests":"passed",
             "rust_test_output":rust_tests.report.summary(),"diagnostics":diagnostics,
-            "test_timings_seconds":{"rust":rust_seconds,"scenarios":0}}),
-        );
+            "test_timings_seconds":{"rust":rust_seconds,"scenarios":0}});
+        if let RustTestScope::IntegrationTarget(target) = scope {
+            report["scope"] = json!("rust_target");
+            report["rust_target"] = json!(target);
+            report["rust_tests"] = json!("partial");
+        }
+        return Ok(report);
     }
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
@@ -2387,6 +2444,25 @@ engine_cli = {{ path = {}, default-features = false }}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_target_rejects_nonliteral_or_invalid_input_before_building() {
+        let root = tempfile::tempdir().unwrap();
+        for selector in [
+            json!(false),
+            Value::Null,
+            json!(""),
+            json!("--all"),
+            json!("audio*"),
+            json!("game/tests/audio.rs"),
+        ] {
+            let error =
+                test_project_request(root.path(), &json!({"rust_target":selector})).unwrap_err();
+            assert_eq!(error.code, "invalid_test_options");
+            assert_eq!(error.details["field"], "rust_target");
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn scaffold_opts_out_of_bundled_game_in_both_hosts() {

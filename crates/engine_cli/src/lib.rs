@@ -420,6 +420,9 @@ pub enum Command {
         /// Run Rust tests only; scenario evidence is not produced by this scope.
         #[arg(long)]
         rust_only: bool,
+        /// Run one named Cargo integration test target with the selected game configuration.
+        #[arg(long, value_name = "NAME")]
+        rust_target: Option<String>,
         /// Return bounded evidence per scenario, preserving authored projection paths.
         #[arg(long)]
         compact: bool,
@@ -1082,9 +1085,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Test {
             project,
             rust_only,
+            rust_target,
             compact,
         } => {
-            if rust_only {
+            if let Some(target) = rust_target {
+                toolchain::test_rust_target(&project, &target)
+            } else if rust_only {
                 toolchain::test_rust_project(&project)
             } else {
                 toolchain::test_project_with_options(&project, toolchain::TestOptions { compact })
