@@ -930,7 +930,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                             }),
                         )
                     })?;
-            project::Project::open(&project)?.profile(request)
+            project::Project::open(&project)?.profile_input(request)
         }
         Command::Project { project, summary } => {
             let project = project::Project::open(&project)?;

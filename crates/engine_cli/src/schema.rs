@@ -325,7 +325,7 @@ mod input_frame_tests {
                 .is_some()
         );
         assert_eq!(
-            crate::profile::request_schema()["properties"]["scenario"]["properties"]["actions"],
+            crate::profile::request_schema()["properties"]["scenario"]["oneOf"][0]["properties"]["actions"],
             scenario["properties"]["actions"]
         );
 
