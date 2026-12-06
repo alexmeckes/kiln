@@ -65,6 +65,17 @@ admission. Missing bindings report the owning UI/input entity and action;
 missing resources retain their named resource error. Input maps are not required
 for UI message edits or externally supplied logical actions.
 
+Use `builder.has_tick_system("physics.step")` when a plugin needs to add a
+schedule edge to a previously registered tick system. The lookup includes trusted
+and checked tick callbacks. Startup and reconciliation callbacks have separate
+schedules. The result reflects the builder at the point of registration.
+
+Measure full-plugin registration on the existing controls fixture with
+`cargo run --release --locked -j2 -p engine_features --example plugin_assembly_allocations`.
+Each sample reports requested allocations and bytes during registration, time
+through the first tick, the catalog fingerprint and checkpoint checksums before
+and after a four-tick save continuation.
+
 Install each plugin once with `EngineBuilder::add_plugin`, which rolls back a
 failed installation. A runtime plugin already includes its type-only variant.
 Do not first install the type-only variant or mix focused UI/input with

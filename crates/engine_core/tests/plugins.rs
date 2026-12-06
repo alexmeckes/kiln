@@ -426,3 +426,32 @@ fn checkpoint_accepts_javascript_integer_and_zero_normalization() {
     engine.advance(60, InputState::default()).unwrap();
     assert_eq!(expected, engine.snapshot().unwrap());
 }
+
+#[test]
+fn optional_tick_systems_follow_registration_and_preview_lifetime() {
+    let mut builder = EngineBuilder::new();
+    let stage_name = "optional.prepare";
+    builder
+        .add_startup_system(SystemDescriptor::new(stage_name), |_, _| Ok(()))
+        .unwrap();
+    builder
+        .add_reconcile_system(SystemDescriptor::new(stage_name), |_, _| Ok(()))
+        .unwrap();
+    assert!(!builder.has_tick_system(stage_name));
+
+    builder
+        .add_system(SystemDescriptor::new("optional.tick"), |_, _| Ok(()))
+        .unwrap();
+    builder
+        .add_checked_system(SystemDescriptor::new("optional.checked"), |_, _| Ok(()))
+        .unwrap();
+    for name in ["optional.tick", "optional.checked"] {
+        assert!(builder.has_tick_system(name));
+        assert!(!builder.clone().for_preview().has_tick_system(name));
+        assert!(
+            builder
+                .add_system(SystemDescriptor::new(name), |_, _| Ok(()))
+                .is_err()
+        );
+    }
+}
