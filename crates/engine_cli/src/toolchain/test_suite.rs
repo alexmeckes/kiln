@@ -7,7 +7,71 @@ use crate::{
     scenario::PreparedScenario,
 };
 use serde_json::{Value, json};
-use std::{fs, io::Write, time::Instant};
+use std::{fs, io::Write, path::Path, time::Instant};
+
+/// Cargo applies a named target selector to every selected package. Keep the
+/// host in the feature graph, but admit only a target owned solely by the game.
+pub(super) fn check_rust_target(
+    root: &Path,
+    name: &str,
+    native_host: bool,
+) -> Result<(), CliError> {
+    let mut command = super::cargo::project_metadata(root);
+    command.args(["--no-deps", "--locked"]);
+    let output = command
+        .output()
+        .map_err(|error| super::prerequisites::start_error("cargo_metadata", &command, error))?;
+    if !output.status.success() {
+        return Err(CliError::new(
+            "test_target_metadata",
+            "Cargo could not enumerate the game's integration test targets",
+            json!({"exit_code":output.status.code(),"stderr":super::output::capture_stream(output.stderr.as_slice(),16*1024)}),
+        ));
+    }
+    let metadata: Value =
+        serde_json::from_slice(&output.stdout).map_err(crate::serialization_error)?;
+    require_game_target(&metadata, name, native_host)
+}
+
+fn require_game_target(metadata: &Value, name: &str, native_host: bool) -> Result<(), CliError> {
+    let mut available = Vec::new();
+    let mut host_match = false;
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let owner = package["name"].as_str();
+        for target in package["targets"].as_array().into_iter().flatten() {
+            if target["kind"]
+                .as_array()
+                .and_then(|kinds| kinds.first())
+                .and_then(Value::as_str)
+                != Some("test")
+            {
+                continue;
+            }
+            if let Some(target) = target["name"].as_str() {
+                if owner == Some("game") {
+                    available.push(target);
+                } else if native_host && owner == Some("engine_project_native") && target == name {
+                    host_match = true;
+                }
+            }
+        }
+    }
+    if !available.contains(&name) || host_match {
+        available.sort_unstable();
+        let count = available.len();
+        available.truncate(32);
+        return Err(CliError::new(
+            "invalid_rust_target",
+            if host_match {
+                "The native wrapper also declares this target name"
+            } else {
+                "The game does not declare this integration test target"
+            },
+            json!({"rust_target":name,"available_targets":available,"available_count":count}),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct TestOptions {
@@ -254,6 +318,20 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn rust_target_must_belong_to_the_game_and_be_unambiguous() {
+        let game = json!({"name":"game","targets":[{"name":"audio","kind":["test"]},{"name":"util","kind":["lib"]}]});
+        let wrapper =
+            json!({"name":"engine_project_native","targets":[{"name":"audio","kind":["test"]}]});
+        let graph = json!({"packages":[game,wrapper]});
+        require_game_target(&graph, "audio", false).unwrap();
+        assert_eq!(
+            require_game_target(&graph, "audio", true).unwrap_err().code,
+            "invalid_rust_target"
+        );
+        let error = require_game_target(&graph, "util", false).unwrap_err();
+        assert_eq!(error.details["available_targets"], json!(["audio"]));
+    }
     #[test]
     fn compact_test_options_are_opt_in_and_require_a_boolean() {
         for args in [Value::Null, json!({}), json!({"compact": false})] {

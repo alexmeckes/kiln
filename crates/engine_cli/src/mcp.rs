@@ -380,10 +380,7 @@ impl McpAdapter {
                 crate::toolchain::build_with_profile(self.project.root(), request.profile)
             }
             "engine_build_status" => crate::toolchain::status(self.project.root()),
-            "engine_test" => crate::toolchain::test_project_with_options(
-                self.project.root(),
-                crate::toolchain::TestOptions::from_args(&args)?,
-            ),
+            "engine_test" => crate::toolchain::test_project_request(self.project.root(), &args),
             "engine_inspect" => {
                 let source_only = args
                     .get("source_only")
@@ -680,8 +677,10 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_test",
-            "Run Rust tests and every declared scenario. Request compact evidence to omit full snapshots",
-            json!({"compact":{"type":"boolean","default":false}}),
+            "Run game tests and scenarios, or select one Rust integration target for focused feedback",
+            json!({"compact":{"type":"boolean","default":false},
+                "rust_target":{"type":"string","pattern":"^[A-Za-z0-9_][A-Za-z0-9_-]*$",
+                    "description":"Run only the named Cargo integration test target; returns partial Rust evidence"}}),
             vec![],
             false,
         ),
