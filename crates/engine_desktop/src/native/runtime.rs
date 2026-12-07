@@ -139,13 +139,27 @@ impl PlayerRuntime {
         plan: &engine_features::ChunkPagePlan,
         pages: &std::collections::BTreeMap<String, String>,
     ) -> Result<Self> {
-        match self {
-            Self::Scene(s) => Ok(Self::Scene(Box::new(s.chunk_page_candidate(plan, pages)?))),
-            Self::World(w) => Ok(Self::World(Box::new(
+        let policy = self.engine().validation_policy();
+        let mut candidate = match self {
+            Self::Scene(s) => Self::Scene(Box::new(s.chunk_page_candidate(plan, pages)?)),
+            Self::World(w) => Self::World(Box::new(
                 w.chunk_page_candidate(plan, pages)
                     .map_err(|e| e.to_string())?,
-            ))),
+            )),
+        };
+        if matches!(candidate, Self::Scene(_)) {
+            candidate.set_validation_policy(policy)?;
         }
+        Ok(candidate)
+    }
+    /// Apply the build's default validation policy (`ValidationPolicy::for_build()`).
+    /// Scene runtimes use `Periodic` in release builds and `Full` in debug builds;
+    /// world sessions stay on `Full` (F5).
+    pub fn apply_build_validation_policy(&mut self) -> Result<()> {
+        if matches!(self, Self::Scene(_)) {
+            self.set_validation_policy(ValidationPolicy::for_build())?;
+        }
+        Ok(())
     }
     /// The release validation policy (`docs/validation-policy.md`). Scene runtimes only:
     /// world sessions run `Full` (F5), so they accept only `Full`.
@@ -191,15 +205,20 @@ impl PlayerRuntime {
         .map_err(|e| e.to_string())
     }
     pub fn restored(&self, save: Value) -> Result<Self> {
-        match self {
-            Self::Scene(s) => Ok(Self::Scene(Box::new(s.saved_candidate(
-                serde_json::from_value(save).map_err(|e| e.to_string())?,
-            )?))),
-            Self::World(w) => Ok(Self::World(Box::new(
+        let policy = self.engine().validation_policy();
+        let mut candidate = match self {
+            Self::Scene(s) => Self::Scene(Box::new(
+                s.saved_candidate(serde_json::from_value(save).map_err(|e| e.to_string())?)?,
+            )),
+            Self::World(w) => Self::World(Box::new(
                 w.saved_candidate(serde_json::from_value(save).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?,
-            ))),
+            )),
+        };
+        if matches!(candidate, Self::Scene(_)) {
+            candidate.set_validation_policy(policy)?;
         }
+        Ok(candidate)
     }
     pub fn observation(&self) -> Result<Value> {
         // Match the browser's typed JSON serialization. to_value/json! widens
@@ -329,5 +348,45 @@ impl SlotSave {
             item,
             expected_revision: SlotRevisionGuard::Unchecked,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_scene_runtime() -> PlayerRuntime {
+        let scene = json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "label": "Policy Test",
+            "entities": {}
+        });
+        let sim = Simulation::from_json(&scene.to_string(), 1, false).expect("valid scene");
+        PlayerRuntime::Scene(Box::new(sim))
+    }
+
+    #[test]
+    fn apply_build_validation_policy_and_restored_preserve_scene_policy() {
+        let mut runtime = sample_scene_runtime();
+        assert_eq!(runtime.engine().validation_policy(), ValidationPolicy::Full);
+
+        runtime
+            .apply_build_validation_policy()
+            .expect("apply build policy");
+        assert_eq!(
+            runtime.engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
+
+        let periodic = ValidationPolicy::Periodic { every: 300 };
+        runtime
+            .set_validation_policy(periodic)
+            .expect("periodic scene policy");
+        assert_eq!(runtime.engine().validation_policy(), periodic);
+
+        let save = runtime.save().expect("save scene");
+        let restored = runtime.restored(save).expect("restore scene");
+        assert_eq!(restored.engine().validation_policy(), periodic);
     }
 }
