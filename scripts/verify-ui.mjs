@@ -41,6 +41,7 @@ try {
       const enginePath = resolve(args.get('engine'));
       const engineArgs = [
         operation,
+        '--compact-json',
         '--project',
         resolve(args.get('project')),
         '--request',
@@ -59,8 +60,7 @@ try {
     } catch (error) {
       processFailed = true;
       if (operation === 'ui-layout-batch' && error.code === 'ENOBUFS') {
-        // Pretty CLI framing can exceed the transport allowance even when the
-        // compact Rust result fits. Preserve guards while splitting this case.
+        // Preserve the original guards when splitting a response that exhausted the transport limit.
         stdout = JSON.stringify({
           ok: false,
           error: {
@@ -131,7 +131,7 @@ try {
       } else assert.deepEqual(result.layout.viewport, viewport);
       const check = checkLayout(result.layout, policy);
       const evidence = resolve(output, `${name}-layout.json`);
-      await writeFile(evidence, JSON.stringify(result, null, 2) + '\n');
+      await writeFile(evidence, JSON.stringify(result) + '\n');
       report.cases.push({
         scene: scene.path,
         viewport,

@@ -10,6 +10,7 @@ try {
   const engineScript = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (!args.includes('--compact-json')) throw new Error('UI queries must use compact transport');
 const project = args[args.indexOf('--project') + 1];
 const mode = fs.readFileSync(project + '/mode', 'utf8');
 const body = JSON.parse(fs.readFileSync(args[args.indexOf('--request') + 1], 'utf8'));
@@ -99,6 +100,8 @@ if (mode === 'process-failure') process.exit(1);
     assert.equal(report.passed, succeeded);
     if (succeeded || mode === 'broken') {
       assert.equal(report.cases.length, 18);
+      const layout = await readFile(report.cases[0].evidence, 'utf8');
+      assert.equal(layout, JSON.stringify(JSON.parse(layout)) + '\n');
       assert.equal(report.cases[0].scene, 'a');
       assert.equal(report.cases[17].scene, 'b');
       if (mode === 'normal' || mode === 'broken') assert.equal(report.query_processes, 2);

@@ -293,7 +293,9 @@ index; split the original request while preserving its guards.
 
 The verifier batches the same scene/viewport cases, retains individual layout
 reports and applies the same UI policy. It reports `query_processes` and preserves
-batch requests/responses, including failures. Only response-capacity failures may
+batch requests and responses, including failures. The CLI returns compact JSON,
+and each per-viewport evidence file stores the complete layout on one line.
+Only response-capacity failures may
 be split automatically; a single oversized result uses the original single-query
 transport limit and the same revision/catalog comparisons. Stale observations
 remain failures.
