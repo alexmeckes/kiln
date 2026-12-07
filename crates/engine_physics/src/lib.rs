@@ -967,43 +967,19 @@ impl Plugin for PhysicsPlugin {
             .writes("engine.transform3d@1")
             .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
             .writes(PHYSICS_STATE);
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "features.behavior")
-            })
-        {
+        if builder.has_tick_system("features.behavior") {
             step_descriptor = step_descriptor.after("features.behavior");
         }
         // Features can be installed first. Trail samples must observe the
         // completed physical transform regardless of plugin registration order.
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "features.trails")
-            })
-        {
+        if builder.has_tick_system("features.trails") {
             step_descriptor = step_descriptor.before("features.trails");
         }
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s["name"] == "features.particles"))
-        {
+        if builder.has_tick_system("features.particles") {
             step_descriptor = step_descriptor.before("features.particles");
         }
         // Ordinary constraints sample completed movement, in either plugin order.
-        if builder.catalog()["systems"]
-            .as_array()
-            .is_some_and(|systems| {
-                systems
-                    .iter()
-                    .any(|system| system["name"] == "features.transform_constraints")
-            })
-        {
+        if builder.has_tick_system("features.transform_constraints") {
             step_descriptor = step_descriptor.before("features.transform_constraints");
         }
         builder.add_system(step_descriptor, step)?;

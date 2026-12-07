@@ -1065,16 +1065,20 @@ impl EngineBuilder {
         }
         Ok(self)
     }
+    /// Whether a tick system has been registered so far, including checked systems.
+    /// Plugins can use this to order themselves relative to an optional plugin.
+    pub fn has_tick_system(&self, name: &str) -> bool {
+        self.systems
+            .iter()
+            .any(|system| system.descriptor.name == name)
+    }
+
     pub fn add_system(
         &mut self,
         descriptor: SystemDescriptor,
         run: SystemFn,
     ) -> Result<&mut Self, String> {
-        if self
-            .systems
-            .iter()
-            .any(|s| s.descriptor.name == descriptor.name)
-        {
+        if self.has_tick_system(&descriptor.name) {
             return Err(format!("Duplicate system {}", descriptor.name));
         }
         self.systems.push(RegisteredSystem {
