@@ -1,4 +1,7 @@
-use super::{Options, PageLoader, PlayerRuntime, data_dir, resources::Resources};
+use super::{
+    Options, PageLoader, PlayerRuntime, PresentModeOption, TraceMode, WindowMode, data_dir,
+    resources::Resources,
+};
 use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
@@ -18,7 +21,7 @@ use std::{
 use tao::{
     event::{DeviceEvent, ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
-    window::{Window, WindowBuilder},
+    window::{Fullscreen, Window, WindowBuilder},
 };
 
 const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
@@ -81,6 +84,85 @@ fn escape_priority(down: bool, repeat: bool, pending: bool, paused: bool) -> Esc
     EscapePriority::Ui
 }
 
+fn scene_binds_escape(world: &engine_core::EngineWorld) -> bool {
+    world.query::<engine_features::InputMap>().iter().any(|id| {
+        world
+            .get::<engine_features::InputMap>(id)
+            .is_some_and(|map| {
+                map.bindings.iter().any(|binding| {
+                    matches!(
+                        binding,
+                        engine_features::input::InputBinding::Keyboard { code, .. }
+                            if code == "Escape"
+                    )
+                })
+            })
+    })
+}
+
+fn requested_present_mode(option: PresentModeOption) -> Option<wgpu::PresentMode> {
+    match option {
+        PresentModeOption::Fifo => Some(wgpu::PresentMode::Fifo),
+        PresentModeOption::Mailbox => Some(wgpu::PresentMode::Mailbox),
+        PresentModeOption::Immediate => Some(wgpu::PresentMode::Immediate),
+        PresentModeOption::Auto => None,
+    }
+}
+
+fn present_mode_label(mode: wgpu::PresentMode) -> &'static str {
+    match mode {
+        wgpu::PresentMode::Fifo => "fifo",
+        wgpu::PresentMode::FifoRelaxed => "fifo_relaxed",
+        wgpu::PresentMode::Mailbox => "mailbox",
+        wgpu::PresentMode::Immediate => "immediate",
+        wgpu::PresentMode::AutoVsync => "auto_vsync",
+        wgpu::PresentMode::AutoNoVsync => "auto_no_vsync",
+    }
+}
+
+/// Host-only performance overlay telemetry. Never enters simulation state or checkpoints.
+#[derive(Default)]
+struct PerfOverlay {
+    enabled: bool,
+    last_draw: Option<Instant>,
+    frame_ms: f64,
+    tick_ms: f64,
+}
+
+impl PerfOverlay {
+    fn observe_frame(&mut self, now: Instant) {
+        if let Some(previous) = self.last_draw {
+            let dt_ms = now.duration_since(previous).as_secs_f64() * 1000.0;
+            if dt_ms.is_finite() && dt_ms > 0.0 && dt_ms < 5000.0 {
+                self.frame_ms = if self.frame_ms == 0.0 {
+                    dt_ms
+                } else {
+                    self.frame_ms * 0.8 + dt_ms * 0.2
+                };
+            }
+        }
+        self.last_draw = Some(now);
+    }
+
+    fn observe_tick(&mut self, elapsed_ms: f64) {
+        if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+            self.tick_ms = if self.tick_ms == 0.0 {
+                elapsed_ms
+            } else {
+                self.tick_ms * 0.8 + elapsed_ms * 0.2
+            };
+        }
+    }
+
+    fn fps(&self) -> f64 {
+        if self.frame_ms > 0.0 {
+            1000.0 / self.frame_ms
+        } else {
+            0.0
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
@@ -126,7 +208,12 @@ enum Operation {
         #[serde(default)]
         axes: Vec<f32>,
     },
-    Step,
+    Step {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace: Option<TraceMode>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
     DeviceLoss,
     Text {
         text: String,
@@ -256,17 +343,26 @@ enum PendingAdmission {
     },
 }
 
+struct PendingRecord {
+    operation: Value,
+    trace_override: Option<TraceMode>,
+    paths: Vec<String>,
+}
+
 struct Player {
     resources: Resources,
     pages: PageLoader,
     page_suspended: bool,
     pending: Option<PendingAdmission>,
-    pending_record: Option<Value>,
+    pending_record: Option<PendingRecord>,
     runtime: PlayerRuntime,
     presentation: engine_runtime::presentation::PresentationHistory,
     presentation_alpha: f32,
     renderer: SceneRenderer,
     window: Arc<Window>,
+    present_mode: PresentModeOption,
+    game_owns_escape_flag: bool,
+    perf_overlay: PerfOverlay,
     device_recoveries: u8,
     recovery_clock_reset: bool,
     audio: NativeAudio,
@@ -285,6 +381,7 @@ struct Player {
     pointer_locked: bool,
     scale: f64,
     shift: [bool; 2],
+    alt: [bool; 2],
     focused: bool,
     visible: bool,
     surface_available: bool,
@@ -300,6 +397,8 @@ struct Player {
     // those applications pause the host loop without adding save authority.
     host_paused: bool,
     trace: Vec<Value>,
+    trace_mode: TraceMode,
+    trace_paths: Vec<String>,
     capture_trace: bool,
     strict_trace: bool,
     trace_bytes: usize,
@@ -336,6 +435,20 @@ impl Player {
         self.input.reset();
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.shift = [false; 2];
+        self.alt = [false; 2];
+    }
+
+    fn game_owns_escape(&self) -> bool {
+        self.game_owns_escape_flag || scene_binds_escape(self.runtime.engine().world())
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if self.window.fullscreen().is_some() {
+            self.window.set_fullscreen(None);
+        } else {
+            self.window
+                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
     }
 
     fn reset_capture(&mut self) {
@@ -349,10 +462,39 @@ impl Player {
     }
 
     fn record(&mut self, operation: Value) -> Result<()> {
+        self.record_with(PendingRecord {
+            operation,
+            trace_override: None,
+            paths: Vec::new(),
+        })
+    }
+
+    fn record_with(&mut self, pending: PendingRecord) -> Result<()> {
         if !self.capture_trace || self.trace_truncated {
             return Ok(());
         }
-        let entry = json!({"operation":operation,"ui_focus":self.ui.focused(),"ui_modal":self.ui.frame_modal(),"ui_stats":self.ui.stats(),"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
+        let mode = pending.trace_override.unwrap_or(self.trace_mode);
+        if mode == TraceMode::None {
+            return Ok(());
+        }
+        let active_paths: &[String] = if pending.paths.is_empty() {
+            &self.trace_paths
+        } else {
+            &pending.paths
+        };
+        let observation = self.runtime.observation()?;
+        let entry = build_trace_entry(
+            pending.operation,
+            self.ui.focused(),
+            self.ui.frame_modal(),
+            serde_json::to_value(self.ui.stats()).map_err(|e| e.to_string())?,
+            serde_json::to_value(self.resources.ledger.status()).map_err(|e| e.to_string())?,
+            serde_json::to_value(self.audio.stats()).map_err(|e| e.to_string())?,
+            self.runtime.engine().tick(),
+            observation,
+            mode,
+            active_paths,
+        )?;
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -411,7 +553,12 @@ impl Player {
         self.input.pointer_ray(ray)
     }
 
-    fn step(&mut self, record: bool) -> Result<()> {
+    fn step(
+        &mut self,
+        record: bool,
+        trace_override: Option<TraceMode>,
+        step_paths: Vec<String>,
+    ) -> Result<()> {
         if self.page_suspended {
             return Ok(());
         }
@@ -423,7 +570,10 @@ impl Player {
                 .sample(self.runtime.engine().world(), ui, self.ui.input_captured())?;
         let skipped = self.host_paused && self.runtime.engine().player_controls().is_none();
         if !skipped {
+            let tick_start = Instant::now();
             self.runtime.step(mapped.clone())?;
+            self.perf_overlay
+                .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
             self.activate_pending_world()?;
             self.presentation.observe(self.runtime.engine());
         }
@@ -447,12 +597,16 @@ impl Player {
             if skipped {
                 operation["host_paused"] = json!(true);
             }
-            self.pending_record = Some(operation);
+            self.pending_record = Some(PendingRecord {
+                operation,
+                trace_override,
+                paths: step_paths,
+            });
         }
         if self.pending.is_none() {
             self.sync_audio()?;
-            if let Some(operation) = self.pending_record.take() {
-                self.record(operation)?;
+            if let Some(pending_record) = self.pending_record.take() {
+                self.record_with(pending_record)?;
             }
         }
         Ok(())
@@ -514,8 +668,8 @@ impl Player {
         self.resources
             .reconcile(&mut self.renderer, &mut self.audio, false)?;
         self.reset_capture();
-        if let Some(operation) = self.pending_record.take() {
-            self.record(operation)?;
+        if let Some(pending_record) = self.pending_record.take() {
+            self.record_with(pending_record)?;
         }
         Ok(())
     }
@@ -752,8 +906,8 @@ impl Player {
                 self.reject_save_control(&error)?;
             }
         }
-        if let Some(operation) = self.pending_record.take() {
-            self.record(operation)?;
+        if let Some(pending_record) = self.pending_record.take() {
+            self.record_with(pending_record)?;
         }
         Ok(())
     }
@@ -805,7 +959,11 @@ impl Player {
                     self.begin_active_pages()?;
                 }
                 if record {
-                    self.pending_record = Some(json!(op));
+                    self.pending_record = Some(PendingRecord {
+                        operation: json!(op),
+                        trace_override: None,
+                        paths: Vec::new(),
+                    });
                 }
                 if *cancel {
                     if self.pending.is_some() {
@@ -813,9 +971,9 @@ impl Player {
                     }
                     self.cancel_admission()?;
                 } else if self.pending.is_none()
-                    && let Some(operation) = self.pending_record.take()
+                    && let Some(pending_record) = self.pending_record.take()
                 {
-                    self.record(operation)?;
+                    self.record_with(pending_record)?;
                 }
             }
             Operation::TerrainEdit { entity, brushes } => {
@@ -852,7 +1010,11 @@ impl Player {
                     if *cancel {
                         self.record(operation)?;
                     } else {
-                        self.pending_record = Some(operation);
+                        self.pending_record = Some(PendingRecord {
+                            operation,
+                            trace_override: None,
+                            paths: Vec::new(),
+                        });
                     }
                 }
             }
@@ -874,6 +1036,7 @@ impl Player {
             }
             Operation::Save => {
                 self.reset_capture();
+                self.runtime.validate_full()?;
                 self.runtime.write_slot(&self.store, &self.app_id)?;
                 if record {
                     self.record(json!({"op":"save"}))?;
@@ -891,7 +1054,11 @@ impl Player {
         if self.pending.is_some() {
             return Err("Resource admission is still pending".into());
         }
+        let policy = self.runtime.engine().validation_policy();
         let mut candidate = self.runtime.read_slot(&self.store, &self.app_id)?;
+        if matches!(candidate, PlayerRuntime::Scene(_)) {
+            candidate.set_validation_policy(policy)?;
+        }
         candidate.pause(true)?;
         self.resources.release("warm");
         self.resources
@@ -932,6 +1099,22 @@ impl Player {
     }
 
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
+        if code == "AltLeft" {
+            self.alt[0] = down;
+        }
+        if code == "AltRight" {
+            self.alt[1] = down;
+        }
+        let alt = self.alt.iter().any(|held| *held);
+        if down && !repeat && alt && code == "Enter" && !self.strict_trace {
+            self.toggle_fullscreen();
+            return Ok(());
+        }
+        if down && !repeat && code == "F3" && !self.strict_trace {
+            self.perf_overlay.enabled = !self.perf_overlay.enabled;
+            return Ok(());
+        }
+        let game_owns_escape = self.game_owns_escape();
         if code == "Escape" {
             match escape_priority(down, repeat, self.pending.is_some(), self.paused()) {
                 EscapePriority::CancelAdmission => return self.cancel_admission(),
@@ -951,7 +1134,7 @@ impl Player {
             self.shift[1] = down;
         }
         let shift = self.shift.iter().any(|held| *held);
-        if code == "Escape" {
+        if code == "Escape" && !game_owns_escape {
             let captured = self.ui.key(code, down, repeat, shift);
             self.input.set_keyboard_captured(self.ui.input_captured());
             if captured {
@@ -965,7 +1148,7 @@ impl Player {
             let control = match code {
                 "F5" => Some(Operation::Save),
                 "F9" => Some(Operation::Load),
-                "Escape" => Some(Operation::Pause {
+                "Escape" if !game_owns_escape => Some(Operation::Pause {
                     paused: !self.paused(),
                 }),
                 _ => None,
@@ -1079,6 +1262,7 @@ impl Player {
             .map_err(|e| e.to_string())?;
         let mut candidate =
             pollster::block_on(SceneRenderer::create_native(instance, surface, physical))?;
+        candidate.set_present_mode(requested_present_mode(self.present_mode));
         candidate.set_grid(false);
         candidate.set_gizmos(false);
         candidate.set_camera(&self.renderer.camera_json())?;
@@ -1128,10 +1312,23 @@ impl Player {
         self.renderer
             .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
         let overlay = frame.surface_overlay(device.surface);
+        self.perf_overlay.observe_frame(Instant::now());
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
-        self.renderer
-            .set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
+        if self.perf_overlay.enabled {
+            let mut rgba = overlay.rgba.into_owned();
+            stamp_perf_overlay(
+                &mut rgba,
+                overlay.size,
+                &self.perf_overlay,
+                engine.presentation_ref().len(),
+            );
+            self.renderer
+                .set_ui_overlay(overlay.size[0], overlay.size[1], &rgba)?;
+        } else {
+            self.renderer
+                .set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
+        }
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(
             engine.tick().saturating_sub(1),
@@ -1255,9 +1452,10 @@ impl HostLoop {
         if paused != self.title_paused || self.player.last_save_error != self.title_error {
             self.title_paused = paused;
             self.title_error.clone_from(&self.player.last_save_error);
-            window.set_title(&window_title(
+            window.set_title(&window_title_for_controls(
                 &self.title,
                 paused,
+                self.player.game_owns_escape(),
                 self.title_error.as_deref(),
             ));
         }
@@ -1576,7 +1774,7 @@ impl HostLoop {
                 self.player.ui.text_input(&text);
                 Ok(())
             }
-            Operation::Step => self.player.step(true),
+            Operation::Step { trace, paths } => self.player.step(true, trace, paths),
             Operation::Resize {
                 width,
                 height,
@@ -1714,7 +1912,7 @@ impl HostLoop {
                 if self.accumulator < dt {
                     break;
                 }
-                self.player.step(false)?;
+                self.player.step(false, None, Vec::new())?;
                 self.accumulator -= dt;
                 if self.player.pending.is_some() {
                     self.reset_clock(now);
@@ -1801,6 +1999,9 @@ fn window_report(player: &Player) -> Value {
         "scale":player.window.scale_factor(),
         "surface_px":mapping["surface"],
         "pinned_surface":player.pinned_surface,
+        "fullscreen":player.window.fullscreen().is_some(),
+        "present_mode":present_mode_label(player.renderer.present_mode()),
+        "ui_overlay_uploads":player.renderer.ui_overlay_uploads(),
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();
             json!({"size_px":[size.width, size.height], "scale":monitor.scale_factor()})
@@ -1808,10 +2009,24 @@ fn window_report(player: &Player) -> Value {
     })
 }
 
+#[cfg(test)]
 fn window_title(app_name: &str, paused: bool, error: Option<&str>) -> String {
+    window_title_for_controls(app_name, paused, false, error)
+}
+
+fn window_title_for_controls(
+    app_name: &str,
+    paused: bool,
+    game_owns_escape: bool,
+    error: Option<&str>,
+) -> String {
     let status = if paused { "Paused · " } else { "" };
-    let escape = if paused { "Resume" } else { "Pause" };
-    let mut title = format!("{app_name} — {status}F5 Save · F9 Load · Esc {escape}");
+    let mut title = if game_owns_escape && !paused {
+        format!("{app_name} — {status}F5 Save · F9 Load")
+    } else {
+        let escape = if paused { "Resume" } else { "Pause" };
+        format!("{app_name} — {status}F5 Save · F9 Load · Esc {escape}")
+    };
     if let Some(error) = error {
         title.push_str(" — ");
         title.push_str(error);
@@ -1854,20 +2069,235 @@ fn measured_json_size(value: &Value, limit: usize) -> Result<usize> {
     Ok(counter.bytes)
 }
 
-fn read_script(path: Option<&Path>) -> Result<Option<Vec<Operation>>> {
+struct ParsedScript {
+    operations: Vec<Operation>,
+    trace: TraceMode,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptEnvelope {
+    #[serde(default)]
+    trace: TraceMode,
+    #[serde(default)]
+    paths: Vec<String>,
+    operations: Vec<Operation>,
+}
+
+fn validate_trace_paths(paths: &[String]) -> Result<()> {
+    if paths.len() > 64 {
+        return Err("Native script trace paths exceed 64 entries".into());
+    }
+    for path in paths {
+        if path.is_empty() || !path.starts_with('/') || path.len() > 256 {
+            return Err(format!(
+                "Native script trace path must be a non-empty JSON pointer (<= 256 bytes): {path}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn project_trace_paths(observation: &Value, paths: &[String]) -> Value {
+    let mut map = serde_json::Map::new();
+    for path in paths {
+        let value = observation.pointer(path).cloned().unwrap_or(Value::Null);
+        map.insert(path.clone(), value);
+    }
+    Value::Object(map)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_trace_entry(
+    operation: Value,
+    ui_focus: Option<&str>,
+    ui_modal: Option<&str>,
+    ui_stats: Value,
+    resources: Value,
+    audio: Value,
+    tick: u64,
+    observation: Value,
+    mode: TraceMode,
+    paths: &[String],
+) -> Result<Value> {
+    let mut entry = json!({
+        "operation": operation,
+        "ui_focus": ui_focus,
+        "ui_modal": ui_modal,
+        "ui_stats": ui_stats,
+        "resources": resources,
+        "audio": audio,
+    });
+    match mode {
+        TraceMode::Full => {
+            entry["state"] = if paths.is_empty() {
+                observation
+            } else {
+                entry["paths"] = project_trace_paths(&observation, paths);
+                observation
+            };
+        }
+        TraceMode::Digest => {
+            entry["tick"] = json!(tick);
+            entry["state_sha256"] = json!(engine_core::canonical_hash(&observation)?);
+            if !paths.is_empty() {
+                entry["paths"] = project_trace_paths(&observation, paths);
+            }
+        }
+        TraceMode::None => {}
+    }
+    Ok(entry)
+}
+
+fn parse_script_bytes(bytes: &[u8]) -> Result<ParsedScript> {
+    if bytes.len() > 1024 * 1024 {
+        return Err("Native script exceeds 1 MiB".into());
+    }
+    let raw: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let parsed = match raw {
+        Value::Array(_) => {
+            let operations: Vec<Operation> =
+                serde_json::from_value(raw).map_err(|error| error.to_string())?;
+            ParsedScript {
+                operations,
+                trace: TraceMode::Full,
+                paths: Vec::new(),
+            }
+        }
+        Value::Object(_) => {
+            let envelope: ScriptEnvelope =
+                serde_json::from_value(raw).map_err(|error| error.to_string())?;
+            ParsedScript {
+                operations: envelope.operations,
+                trace: envelope.trace,
+                paths: envelope.paths,
+            }
+        }
+        _ => {
+            return Err(
+                "Native script must be a JSON array of operations or an object with operations"
+                    .into(),
+            );
+        }
+    };
+    if parsed.operations.is_empty() || parsed.operations.len() > 4096 {
+        return Err("Native script requires 1..4096 operations".into());
+    }
+    validate_trace_paths(&parsed.paths)?;
+    for operation in &parsed.operations {
+        if let Operation::Step { paths, .. } = operation {
+            validate_trace_paths(paths)?;
+        }
+    }
+    Ok(parsed)
+}
+
+fn read_script(path: Option<&Path>) -> Result<Option<ParsedScript>> {
     path.map(|path| {
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
-        if bytes.len() > 1024 * 1024 {
-            return Err("Native script exceeds 1 MiB".into());
-        }
-        let operations: Vec<Operation> =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        if operations.is_empty() || operations.len() > 1024 {
-            return Err("Native script requires 1..1024 operations".into());
-        }
-        Ok(operations)
+        parse_script_bytes(&bytes)
     })
     .transpose()
+}
+
+/// 5x7 monochrome ASCII bitmap glyph (MSB-first in bits 4..0) for the host-only debug HUD.
+fn glyph_5x7(ch: u8) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        b'3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        b'6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => [0x00; 7],
+    }
+}
+
+/// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
+/// Strictly presentation-only; safely clips to any surface size without panicking.
+fn stamp_perf_overlay(rgba: &mut [u8], size: [u32; 2], perf: &PerfOverlay, entities: usize) {
+    let [width, height] = size;
+    if width == 0
+        || height == 0
+        || (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            != Some(rgba.len())
+    {
+        return;
+    }
+    let line1 = format!("FPS {:5.1}  FRAME {:5.2}MS", perf.fps(), perf.frame_ms);
+    let line2 = format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities);
+    let scale: u32 = if width >= 1200 { 2 } else { 1 };
+    let pad = 6 * scale;
+    let char_w = 6 * scale;
+    let line_h = 9 * scale;
+    let max_chars = line1.len().max(line2.len()) as u32;
+    let box_x = 8 * scale;
+    let box_y = 8 * scale;
+    let box_w = pad * 2 + max_chars * char_w;
+    let box_h = pad * 2 + line_h * 2;
+    let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
+        if x < width && y < height {
+            let offset = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            buf[offset..offset + 4].copy_from_slice(&color);
+        }
+    };
+    for y in box_y..box_y.saturating_add(box_h).min(height) {
+        for x in box_x..box_x.saturating_add(box_w).min(width) {
+            let border =
+                x == box_x || y == box_y || x + 1 == box_x + box_w || y + 1 == box_y + box_h;
+            let color = if border {
+                [90, 110, 130, 230]
+            } else {
+                [12, 16, 22, 210]
+            };
+            put(rgba, x, y, color);
+        }
+    }
+    for (row_index, text) in [line1.as_bytes(), line2.as_bytes()].into_iter().enumerate() {
+        let base_y = box_y + pad + (row_index as u32) * line_h;
+        for (col_index, &ch) in text.iter().enumerate() {
+            let glyph = glyph_5x7(ch);
+            let base_x = box_x + pad + (col_index as u32) * char_w;
+            for (gy, bits) in glyph.iter().enumerate() {
+                for gx in 0..5u32 {
+                    if (bits & (1 << (4 - gx))) != 0 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                put(
+                                    rgba,
+                                    base_x + gx * scale + sx,
+                                    base_y + (gy as u32) * scale + sy,
+                                    [235, 248, 255, 255],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn run(
@@ -1895,22 +2325,55 @@ pub(super) fn run(
         .clone()
         .unwrap_or(data_dir(&config.app_id)?);
     let store = SaveStore::open(&save_root, &config.app_id)?;
-    let script = read_script(options.script.as_deref())?;
+    let parsed_script = read_script(options.script.as_deref())?;
+    let trace_mode = options
+        .trace_mode
+        .or_else(|| parsed_script.as_ref().map(|script| script.trace))
+        .unwrap_or(TraceMode::Full);
+    let trace_paths = parsed_script
+        .as_ref()
+        .map(|script| script.paths.clone())
+        .unwrap_or_default();
+    let script = parsed_script.map(|script| script.operations);
     let event_loop = EventLoop::new();
     let title = config.app_name.clone();
     let title_paused = runtime.paused();
+    let initial_game_owns_escape =
+        options.game_owns_escape || scene_binds_escape(runtime.engine().world());
+    let mut builder = WindowBuilder::new()
+        .with_title(window_title_for_controls(
+            &title,
+            title_paused,
+            initial_game_owns_escape,
+            None,
+        ))
+        .with_inner_size(tao::dpi::LogicalSize::new(
+            config.width.min(MAX_LOGICAL_WINDOW_SIDE),
+            config.height.min(MAX_LOGICAL_WINDOW_SIDE),
+        ))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(1, 1));
+    match options.window_mode {
+        WindowMode::Windowed => {
+            builder = builder.with_max_inner_size(tao::dpi::LogicalSize::new(
+                MAX_LOGICAL_WINDOW_SIDE,
+                MAX_LOGICAL_WINDOW_SIDE,
+            ));
+        }
+        WindowMode::Fullscreen => {
+            builder = builder.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        WindowMode::Borderless => {
+            builder =
+                builder
+                    .with_decorations(false)
+                    .with_max_inner_size(tao::dpi::LogicalSize::new(
+                        MAX_LOGICAL_WINDOW_SIDE,
+                        MAX_LOGICAL_WINDOW_SIDE,
+                    ));
+        }
+    }
     let window = Arc::new(
-        WindowBuilder::new()
-            .with_title(window_title(&title, title_paused, None))
-            .with_inner_size(tao::dpi::LogicalSize::new(
-                config.width.min(MAX_LOGICAL_WINDOW_SIDE),
-                config.height.min(MAX_LOGICAL_WINDOW_SIDE),
-            ))
-            .with_min_inner_size(tao::dpi::LogicalSize::new(1, 1))
-            .with_max_inner_size(tao::dpi::LogicalSize::new(
-                MAX_LOGICAL_WINDOW_SIDE,
-                MAX_LOGICAL_WINDOW_SIDE,
-            ))
+        builder
             .build(&event_loop)
             .map_err(|error| error.to_string())?,
     );
@@ -1926,6 +2389,7 @@ pub(super) fn run(
         surface,
         [surface_size.width.max(1), surface_size.height.max(1)],
     ))?;
+    renderer.set_present_mode(requested_present_mode(options.present_mode));
     renderer.set_grid(false);
     renderer.set_gizmos(false);
     renderer.set_logical_size([size[0] as f32, size[1] as f32])?;
@@ -1967,6 +2431,12 @@ pub(super) fn run(
         presentation_alpha: 1.,
         renderer,
         window: window.clone(),
+        present_mode: options.present_mode,
+        game_owns_escape_flag: options.game_owns_escape,
+        perf_overlay: PerfOverlay {
+            enabled: options.fps_overlay,
+            ..Default::default()
+        },
         device_recoveries: 0,
         recovery_clock_reset: false,
         audio,
@@ -1985,6 +2455,7 @@ pub(super) fn run(
         pointer_locked: false,
         scale,
         shift: [false; 2],
+        alt: [false; 2],
         focused: true,
         visible: true,
         surface_available: true,
@@ -1993,6 +2464,8 @@ pub(super) fn run(
         pinned_surface: None,
         host_paused: false,
         trace: Vec::new(),
+        trace_mode,
+        trace_paths,
         capture_trace,
         strict_trace,
         trace_bytes: 0,
@@ -2221,5 +2694,172 @@ mod tests {
             bytes.len()
         );
         assert!(measured_json_size(&value, bytes.len() - 1).is_err());
+    }
+
+    #[test]
+    fn scene_binds_escape_detects_escape_keyboard_binding() {
+        let plain = json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "label": "No Escape",
+            "entities": {}
+        });
+        let sim_plain =
+            engine_runtime::Simulation::from_json(&plain.to_string(), 1, false).unwrap();
+        assert!(!scene_binds_escape(sim_plain.engine().world()));
+
+        let with_escape = json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000002",
+            "label": "With Escape",
+            "entities": {
+                "00000000-0000-4000-8000-000000000010": {
+                    "label": "Input",
+                    "components": {
+                        "engine.input_map@1": {
+                            "bindings": [{
+                                "kind": "keyboard",
+                                "code": "Escape",
+                                "action": "move_x",
+                                "value": 1.0
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let sim_escape =
+            engine_runtime::Simulation::from_json(&with_escape.to_string(), 1, false).unwrap();
+        assert!(scene_binds_escape(sim_escape.engine().world()));
+    }
+
+    #[test]
+    fn window_title_omits_escape_pause_hint_when_game_owns_escape() {
+        assert_eq!(
+            window_title_for_controls("Fixture", false, true, None),
+            "Fixture — F5 Save · F9 Load"
+        );
+        assert_eq!(
+            window_title_for_controls("Fixture", true, true, None),
+            "Fixture — Paused · F5 Save · F9 Load · Esc Resume"
+        );
+    }
+
+    #[test]
+    fn parse_script_bytes_supports_legacy_array_and_trace_envelope() {
+        let legacy = br#"[{"op":"step"},{"op":"pause","paused":true}]"#;
+        let parsed_legacy = parse_script_bytes(legacy).unwrap();
+        assert_eq!(parsed_legacy.trace, TraceMode::Full);
+        assert!(parsed_legacy.paths.is_empty());
+        assert_eq!(parsed_legacy.operations.len(), 2);
+        assert_eq!(
+            serde_json::to_string(&parsed_legacy.operations[0]).unwrap(),
+            r#"{"op":"step"}"#
+        );
+
+        let envelope = br#"{
+            "trace": "digest",
+            "paths": ["/checkpoint/tick"],
+            "operations": [
+                {"op": "step"},
+                {"op": "step", "trace": "none"},
+                {"op": "step", "trace": "digest", "paths": ["/snapshot/entities"]}
+            ]
+        }"#;
+        let parsed_env = parse_script_bytes(envelope).unwrap();
+        assert_eq!(parsed_env.trace, TraceMode::Digest);
+        assert_eq!(parsed_env.paths, vec!["/checkpoint/tick".to_owned()]);
+        assert_eq!(parsed_env.operations.len(), 3);
+
+        // Reject malformed trace pointers.
+        let bad_pointer =
+            br#"{"trace":"digest","paths":["no_leading_slash"],"operations":[{"op":"step"}]}"#;
+        assert!(parse_script_bytes(bad_pointer).is_err());
+    }
+
+    #[test]
+    fn build_trace_entry_digest_and_paths_avoid_full_state_bloat() {
+        let large_blob = "x".repeat(64 * 1024);
+        let observation = json!({
+            "checkpoint": {"tick": 42, "payload": large_blob},
+            "snapshot": {"entities": []},
+            "session": null
+        });
+        let paths = vec!["/checkpoint/tick".to_owned()];
+        let digest_entry = build_trace_entry(
+            json!({"op": "step"}),
+            None,
+            None,
+            json!({}),
+            json!({}),
+            json!({}),
+            42,
+            observation.clone(),
+            TraceMode::Digest,
+            &paths,
+        )
+        .unwrap();
+        assert!(digest_entry.get("state").is_none());
+        assert_eq!(digest_entry["tick"], 42);
+        assert!(digest_entry["state_sha256"].as_str().unwrap().len() == 64);
+        assert_eq!(digest_entry["paths"]["/checkpoint/tick"], 42);
+        let digest_bytes = serde_json::to_vec(&digest_entry).unwrap().len();
+        assert!(
+            digest_bytes < 1024,
+            "digest entry should stay tiny: {digest_bytes}"
+        );
+
+        let full_entry = build_trace_entry(
+            json!({"op": "step"}),
+            None,
+            None,
+            json!({}),
+            json!({}),
+            json!({}),
+            42,
+            observation,
+            TraceMode::Full,
+            &[],
+        )
+        .unwrap();
+        assert!(full_entry.get("state").is_some());
+    }
+
+    #[test]
+    fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
+        let mut perf = PerfOverlay {
+            enabled: true,
+            last_draw: None,
+            frame_ms: 16.67,
+            tick_ms: 0.42,
+        };
+        assert!((perf.fps() - 60.0).abs() < 0.2);
+        perf.observe_tick(1.0);
+        assert!(perf.tick_ms > 0.42);
+
+        // Tiny surfaces must not panic.
+        let mut tiny = vec![0u8; 4];
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5);
+        let mut empty = Vec::new();
+        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0);
+
+        // Standard surface receives non-zero HUD background and glyph pixels.
+        let size = [320, 120];
+        let mut rgba = vec![0u8; (size[0] * size[1] * 4) as usize];
+        stamp_perf_overlay(&mut rgba, size, &perf, 1497);
+        let (pixels, _) = rgba.as_chunks::<4>();
+        let non_zero_pixels = pixels.iter().filter(|px| px[3] > 0).count();
+        let glyph_pixels = pixels
+            .iter()
+            .filter(|px| **px == [235, 248, 255, 255])
+            .count();
+        assert!(
+            non_zero_pixels > 500,
+            "expected HUD box pixels, got {non_zero_pixels}"
+        );
+        assert!(
+            glyph_pixels > 100,
+            "expected bitmap text pixels, got {glyph_pixels}"
+        );
     }
 }

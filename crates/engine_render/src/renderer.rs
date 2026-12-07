@@ -871,6 +871,12 @@ pub struct SceneRenderer {
     logical_size: [f32; 2],
     #[cfg(not(target_arch = "wasm32"))]
     ui_overlay: ui_overlay::Overlay,
+    #[cfg(not(target_arch = "wasm32"))]
+    ui_overlay_signature: Option<(u32, u32, u64, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ui_overlay_uploads: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    supported_present_modes: Vec<wgpu::PresentMode>,
     surface: Option<wgpu::Surface<'static>>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_output: Option<wgpu::TextureView>,
@@ -1157,12 +1163,18 @@ impl SceneRenderer {
         device.set_device_lost_callback(status::on_device_lost(lost.clone()));
         let width = size[0].clamp(1, max_dimension);
         let height = size[1].clamp(1, max_dimension);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut supported_present_modes = vec![wgpu::PresentMode::Fifo];
         let config = if let Some(surface) = &surface {
             let mut config = surface
                 .get_default_config(&adapter, width, height)
                 .ok_or_else(|| error("No supported surface format"))?;
-            if let Some(format) = surface
-                .get_capabilities(&adapter)
+            let surface_caps = surface.get_capabilities(&adapter);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !surface_caps.present_modes.is_empty() {
+                supported_present_modes = surface_caps.present_modes;
+            }
+            if let Some(format) = surface_caps
                 .formats
                 .into_iter()
                 .find(wgpu::TextureFormat::is_srgb)
@@ -1550,6 +1562,12 @@ impl SceneRenderer {
             logical_size: [width as f32, height as f32],
             #[cfg(not(target_arch = "wasm32"))]
             ui_overlay,
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay_signature: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay_uploads: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            supported_present_modes,
             ui_views,
             ui_view_surfaces: Vec::new(),
             surface,
@@ -1735,7 +1753,65 @@ impl SceneRenderer {
         Ok(())
     }
 
+    /// Select a surface present mode from `supported`, falling back gracefully to `Fifo`.
+    /// `None` represents `"auto"`, preferring `Mailbox` when available and otherwise `Fifo`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn select_present_mode(
+        requested: Option<wgpu::PresentMode>,
+        supported: &[wgpu::PresentMode],
+    ) -> wgpu::PresentMode {
+        if let Some(mode) = requested {
+            if supported.contains(&mode) {
+                return mode;
+            }
+        } else if supported.contains(&wgpu::PresentMode::Mailbox) {
+            return wgpu::PresentMode::Mailbox;
+        }
+        if supported.contains(&wgpu::PresentMode::Fifo) {
+            wgpu::PresentMode::Fifo
+        } else {
+            supported
+                .first()
+                .copied()
+                .unwrap_or(wgpu::PresentMode::Fifo)
+        }
+    }
+
+    /// The currently configured surface present mode.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
+
+    /// Surface present modes reported by the adapter when the surface was created.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
+        &self.supported_present_modes
+    }
+
+    /// Configure the surface present mode (`None` = auto: Mailbox if supported, else Fifo),
+    /// falling back to `Fifo` if the requested mode is unsupported. Reconfigures the surface
+    /// immediately when the active mode changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_present_mode(&mut self, requested: Option<wgpu::PresentMode>) -> wgpu::PresentMode {
+        let chosen = Self::select_present_mode(requested, &self.supported_present_modes);
+        if self.config.present_mode != chosen {
+            self.config.present_mode = chosen;
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.config);
+            }
+        }
+        chosen
+    }
+
+    /// Number of host UI overlay GPU uploads performed by this renderer instance.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ui_overlay_uploads(&self) -> u64 {
+        self.ui_overlay_uploads
+    }
+
     /// Upload straight-alpha, sRGB RGBA8 UI pixels. UI remains host-owned presentation.
+    /// Identical consecutive buffers skip the GPU texture upload.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_ui_overlay(
         &mut self,
@@ -1743,8 +1819,19 @@ impl SceneRenderer {
         height: u32,
         rgba: &[u8],
     ) -> Result<(), RenderError> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        let signature = (width > 0 && height > 0 && expected == Some(rgba.len()))
+            .then(|| overlay_signature(width, height, rgba));
+        if signature.is_some() && self.ui_overlay_signature == signature {
+            return Ok(());
+        }
         self.ui_overlay
-            .upload(&self.device, &self.queue, [width, height], rgba)
+            .upload(&self.device, &self.queue, [width, height], rgba)?;
+        self.ui_overlay_signature = signature;
+        self.ui_overlay_uploads = self.ui_overlay_uploads.saturating_add(1);
+        Ok(())
     }
 
     /// Replace a rectangle of the uploaded overlay texture (straight-alpha sRGB RGBA8). Rejected
@@ -1757,7 +1844,10 @@ impl SceneRenderer {
         rgba: &[u8],
     ) -> Result<(), RenderError> {
         self.ui_overlay
-            .upload_region(&self.queue, origin, size, rgba)
+            .upload_region(&self.queue, origin, size, rgba)?;
+        self.ui_overlay_signature = None;
+        self.ui_overlay_uploads = self.ui_overlay_uploads.saturating_add(1);
+        Ok(())
     }
 
     /// Draw the overlay texture with its top-left at `origin_px` (surface pixels) and every
@@ -1776,6 +1866,7 @@ impl SceneRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_ui_overlay(&mut self) {
         self.ui_overlay.clear();
+        self.ui_overlay_signature = None;
     }
 
     pub fn capabilities_json(&self) -> String {
@@ -8152,6 +8243,25 @@ fn line_pipeline_fn(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn overlay_signature(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, u64, u64) {
+    // Two independent 64-bit mixing lanes over 8-byte chunks: fast single-pass
+    // change detection for skipping redundant full-frame UI texture uploads.
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(width) ^ (u64::from(height) << 32);
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4 ^ (rgba.len() as u64);
+    let (chunks, remainder) = rgba.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        h1 = (h1 ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(13) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    for &byte in remainder {
+        h1 = (h1 ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(7) ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    (width, height, h1, h2)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "renderer_tests.rs"]
 mod tests;
@@ -8189,5 +8299,86 @@ mod capabilities_parity_tests {
         assert_eq!(active["render_pipeline"]["max_secondary_views"], 4);
         assert!(active["tone"].is_object());
         assert!(active["pixel"].is_object());
+    }
+
+    #[test]
+    fn select_present_mode_honors_supported_modes_and_falls_back_to_fifo() {
+        let fifo_only = [wgpu::PresentMode::Fifo];
+        assert_eq!(
+            SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Immediate), &fifo_only),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(
+            SceneRenderer::select_present_mode(None, &fifo_only),
+            wgpu::PresentMode::Fifo
+        );
+
+        let all_modes = [
+            wgpu::PresentMode::Fifo,
+            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Immediate,
+        ];
+        assert_eq!(
+            SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Immediate), &all_modes),
+            wgpu::PresentMode::Immediate
+        );
+        assert_eq!(
+            SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Mailbox), &all_modes),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            SceneRenderer::select_present_mode(None, &all_modes),
+            wgpu::PresentMode::Mailbox
+        );
+    }
+
+    #[test]
+    fn ui_overlay_skips_redundant_uploads_when_pixels_are_unchanged() {
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([32, 32]))
+            .expect("native offscreen renderer");
+        let frame_a = vec![128u8; 4 * 4 * 4];
+        let mut frame_b = frame_a.clone();
+        frame_b[0] = 255;
+
+        assert_eq!(renderer.ui_overlay_uploads(), 0);
+        renderer
+            .set_ui_overlay(4, 4, &frame_a)
+            .expect("first upload");
+        assert_eq!(renderer.ui_overlay_uploads(), 1);
+
+        // Identical pixels and dimensions skip GPU upload.
+        renderer
+            .set_ui_overlay(4, 4, &frame_a)
+            .expect("unchanged upload skipped");
+        assert_eq!(renderer.ui_overlay_uploads(), 1);
+
+        // Any changed byte triggers a fresh upload.
+        renderer
+            .set_ui_overlay(4, 4, &frame_b)
+            .expect("changed upload");
+        assert_eq!(renderer.ui_overlay_uploads(), 2);
+
+        // Repeating the changed frame skips again.
+        renderer
+            .set_ui_overlay(4, 4, &frame_b)
+            .expect("unchanged changed-frame skipped");
+        assert_eq!(renderer.ui_overlay_uploads(), 2);
+
+        // Clearing invalidates the cached signature so re-uploading uploads again.
+        renderer.clear_ui_overlay();
+        renderer
+            .set_ui_overlay(4, 4, &frame_b)
+            .expect("upload after clear");
+        assert_eq!(renderer.ui_overlay_uploads(), 3);
+
+        // Partial region upload also invalidates the cached full-frame signature.
+        renderer
+            .set_ui_overlay_region([0, 0], [1, 1], &[1, 2, 3, 255])
+            .expect("region upload");
+        assert_eq!(renderer.ui_overlay_uploads(), 4);
+        renderer
+            .set_ui_overlay(4, 4, &frame_b)
+            .expect("upload after region");
+        assert_eq!(renderer.ui_overlay_uploads(), 5);
     }
 }

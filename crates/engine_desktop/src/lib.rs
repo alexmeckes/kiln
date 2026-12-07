@@ -14,7 +14,10 @@ pub mod native;
 pub mod native_audio;
 #[cfg(feature = "capture")]
 pub mod native_capture;
-#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    feature = "native",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
 pub mod native_gamepad;
 #[cfg(feature = "player")]
 pub mod native_input;

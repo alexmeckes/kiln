@@ -3,8 +3,8 @@
     windows_subsystem = "windows"
 )]
 fn main() {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     engine_desktop::native::main_entry(None);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    panic!("Native desktop player currently requires macOS or Windows");
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    panic!("Native desktop player currently requires macOS, Windows, or Linux");
 }
