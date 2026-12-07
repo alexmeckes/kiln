@@ -458,3 +458,8 @@ identities and storage scope. Raw evidence and retained binaries are under
 `test-results/composition-invariants-20261026/`. Use the existing benchmark and
 [native/Wasm conformance commands](#correctness) to repeat the checks; this pass
 adds no game or private build cache.
+
+For entity-count scaling above 64 actors (500, 2,000, and 4,000 moving
+`engine.sprite@1` entities under `ValidationPolicy::Full` vs
+`ValidationPolicy::Periodic { every: 300 }` with per-phase timings), see
+[Horde-scale moving sprite entities](performance.md#horde-scale-moving-sprite-entities).
