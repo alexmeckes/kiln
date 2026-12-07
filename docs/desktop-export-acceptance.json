@@ -1,6 +1,6 @@
 {
-  "date": "2026-10-08",
-  "status": "macOS native render/save/relaunch verified; Windows native runtime remains open",
+  "date": "2026-12-07",
+  "status": "macOS and Windows x86_64 native render/save/relaunch verified",
   "host": {
     "os": "Darwin",
     "version": "26.6.2",
@@ -190,8 +190,119 @@
     "scope": "Historical failed attempts before the later successful native acceptance recorded in macos_native_runtime"
   },
   "windows_runtime": {
-    "status": "not run",
-    "reason": "No local Windows host. GitHub Actions jobs were blocked before execution by account billing/spending limits. Native matrix workflow is committed; cross-target type checking is not runtime evidence.",
+    "status": "verified (native wgpu/DX12 player fixture)",
+    "passed": true,
+    "date": "2026-12-07",
+    "host": {
+      "os": "Windows",
+      "release": "11",
+      "version": "10.0.26300",
+      "architecture": "AMD64"
+    },
+    "scope": "Real Windows 11 x86_64 native desktop player execution (DX12 windowed rendering, WASAPI audio, three-process exact checkpoint save/relaunch/resume, DX12 device-loss recovery with --fps-overlay/--present-mode auto/--trace digest, headless offscreen GPU capture, and corrupt package rejection) using the native_fixture package; WebView2 shell runtime remains separate.",
+    "command": "cargo build -p engine_desktop --features native --bin engine-native --example native_fixture --locked -j2 && cargo build -p engine_runtime --example native_player --locked -j2 && native_player.exe --prepare <dir>/resources && native_fixture.exe --resources <dir>/resources [--verify | --data-dir <dir>/native-saves --script <phase>.script.json --report <phase>.json | --offscreen ...]",
+    "app_id": "com.engine.native-fixture",
+    "catalog_hash": "eee4f18a2408470190fce294e5d6696a18f20bd0a360ec5824c6498262c9bca5",
+    "engine_native_sha256": "9e15e85e178c28a1473ae9cb7295e4bad4d73ca1c390cc52a958f6d6ae4fea2a",
+    "fixture_sha256": "311092ab76f1f8689667880d968f38a4fc07f8560c73225560b449bbed7dc800",
+    "backend": "Dx12",
+    "adapter": "AMD Radeon(TM) Graphics",
+    "window": {
+      "inner_px": [640, 360],
+      "surface_px": [640, 360],
+      "scale": 1.0,
+      "present_mode": "fifo",
+      "monitor_px": [1920, 1080]
+    },
+    "audio": {
+      "backend": "wasapi",
+      "sample_rate": 48000,
+      "channels": 2,
+      "callbacks": 71,
+      "nonzero_samples": 41212,
+      "device_errors": 0
+    },
+    "launches": [
+      {
+        "phase": "save",
+        "frames": 21,
+        "presented_frames": 23,
+        "device_recoveries": 0,
+        "tick": 2,
+        "state_hash": "be0dc47242b7a3bf09d8b862af034d2ed89eedc20f9ff539c7b23cb8ff5a4ce0",
+        "paused": true,
+        "elapsed_seconds": 0.6197,
+        "ui_overlay_uploads": 2,
+        "present_mode": "fifo"
+      },
+      {
+        "phase": "restore",
+        "frames": 18,
+        "presented_frames": 21,
+        "device_recoveries": 0,
+        "tick": 2,
+        "state_hash": "be0dc47242b7a3bf09d8b862af034d2ed89eedc20f9ff539c7b23cb8ff5a4ce0",
+        "paused": true,
+        "elapsed_seconds": 0.4211,
+        "ui_overlay_uploads": 2,
+        "present_mode": "fifo"
+      },
+      {
+        "phase": "resume",
+        "frames": 23,
+        "presented_frames": 26,
+        "device_recoveries": 0,
+        "tick": 3,
+        "state_hash": "7fea9176f61cff75472fc652df37aabb5cacefbc11a265f3d3565e03ea16e01c",
+        "paused": false,
+        "elapsed_seconds": 0.5326,
+        "ui_overlay_uploads": 3,
+        "present_mode": "fifo"
+      }
+    ],
+    "exact_complete_restore": true,
+    "source_save_unchanged": true,
+    "saved_tick": 2,
+    "resumed_tick": 3,
+    "save_slots_sha256": {
+      "7eaa93afacce1f901b1b7ce5fb3c01057b8320a0be73a96f712d1df067c0f582.json": "85cf07de31df857f048c33e502386b531d745cc16e3d25850c4bab58dcc1ec53"
+    },
+    "device_loss_recovery": {
+      "passed": true,
+      "device_recoveries": 1,
+      "frames": 21,
+      "presented_frames": 8,
+      "present_mode": "mailbox",
+      "fps_overlay": true,
+      "trace_mode": "digest",
+      "trace_bytes": 2630,
+      "final_tick": 2
+    },
+    "offscreen_capture": {
+      "passed": true,
+      "backend": "Vulkan",
+      "adapter": "AMD Radeon(TM) Graphics",
+      "png_bytes": 5741
+    },
+    "corrupt_package_rejected": true,
+    "windows_fixes_verified": [
+      "Default native Windows wgpu instance to Backends::DX12 (overridable via WGPU_BACKEND) after Windows AMD Vulkan windowed presentation hit VK_ERROR_DEVICE_LOST",
+      "Drop lost SceneRenderer swapchain via RendererSlot before recreating surface on the same HWND so DXGI device-loss recovery succeeds cleanly"
+    ],
+    "checks": [
+      "native_fixture.exe --verify admits packaged content and catalog on Windows x86_64",
+      "windowed DX12 GPU surface presents frames and WASAPI audio produces nonzero PCM with zero device errors",
+      "exact checkpoint save survives process exit and relaunch with identical state_hash",
+      "relaunch resume continues exactly one tick without modifying the saved slot file",
+      "DX12 device-loss recovery recreates swapchain and continues stepping with --fps-overlay, --present-mode auto (mailbox), and --trace digest",
+      "headless --offscreen capture writes valid PNG without opening a window",
+      "corrupt packaged scene payload is rejected before device startup"
+    ],
+    "limits": [
+      "Physical keyboard/mouse/gamepad hardware and audible speaker output were not manually exercised in this scripted run",
+      "Exercises the native Rust/wgpu player fixture (engine-native / native_fixture); the optional WebView2 shell (engine-game) was not run here",
+      "Unsigned executable; no installer, code signing or automatic updater claim"
+    ],
     "cross_target_evidence": "test-results/desktop-progress-windows-check-20261008-1/report.json"
   },
   "ci": {
@@ -214,13 +325,13 @@
   },
   "limits": [
     "Unsigned host-architecture .app / portable executable folder; no installer, notarization or automatic updater",
-    "No physical native input or audible output acceptance claim; successful native runtime evidence currently covers the Mac arena fixture",
-    "No native Windows runtime evidence or cross-compilation export target; Windows requires WebView2 Runtime"
+    "No physical native input or audible output acceptance claim; scripted runtime evidence covers macOS WebView/native fixtures and the Windows 11 x86_64 native DX12 fixture",
+    "Windows optional WebView2 shell runtime and cross-compilation export targets remain unverified"
   ],
   "follow_up": [
-    "Repeat native render/save/relaunch against the current compiled Signal Run campaign; current successful runtime evidence covers the generic arena fixture",
+    "Repeat native render/save/relaunch against the current compiled Signal Run campaign; current successful runtime evidence covers the generic arena and native fixtures",
     "Exercise native physical input and user-gesture audio unlock on the target platforms",
-    "Run the native Windows CI job after the account restriction is resolved or on an interactive Windows development machine"
+    "Verify the optional Windows WebView2 shell and automated GitHub Actions matrix when runner billing limits are cleared"
   ],
   "macos_native_runtime": {
     "passed": true,

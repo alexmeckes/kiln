@@ -17,6 +17,9 @@ const MAX_PROGRESS_BYTES: usize = 1024 * 1024;
 const MAX_RECORD_BYTES: u64 = 9 * 1024 * 1024 - 256;
 const MAX_METADATA_BYTES: usize = 1900;
 const MAX_SLOTS: usize = 64;
+pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+pub const MAX_DOCUMENTS: usize = 64;
+const DOCUMENTS_DIR: &str = "documents";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -127,7 +130,111 @@ impl SaveStore {
         Ok(())
     }
 
-    pub fn execute(&self, request: StorageRequest) -> Result<Value> {
+    /// Atomically write a bounded JSON document (logs, settings, analytics) under
+    /// `<data_dir>/documents/<name>.json`. Separate from the 64 save slots.
+    pub fn write_document(&self, name: &str, document: &Value) -> Result<PathBuf> {
+        validate_document_name(name)?;
+        let bytes = serde_json::to_vec_pretty(document).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_DOCUMENT_BYTES {
+            return Err(format!(
+                "Document '{name}' exceeds {} bytes ({} bytes)",
+                MAX_DOCUMENT_BYTES,
+                bytes.len()
+            ));
+        }
+        let _lock = self.lock_store()?;
+        let docs_dir = self.root.join(DOCUMENTS_DIR);
+        if fs::symlink_metadata(&docs_dir).is_ok() {
+            reject_symlinks(&docs_dir)?;
+            if !docs_dir.is_dir() {
+                return Err("Documents path is not a directory".into());
+            }
+        } else {
+            fs::create_dir(&docs_dir).map_err(|e| e.to_string())?;
+            reject_symlinks(&docs_dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&docs_dir, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let filename = format!("{name}.json");
+        let path = docs_dir.join(&filename);
+        if fs::symlink_metadata(&path).is_ok() {
+            reject_symlinks(&path)?;
+        } else {
+            let existing = count_documents(&docs_dir)?;
+            if existing >= MAX_DOCUMENTS {
+                return Err(format!(
+                    "Application document store is limited to {MAX_DOCUMENTS} documents"
+                ));
+            }
+        }
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&docs_dir).map_err(|e| e.to_string())?;
+        temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(&path).map_err(|e| e.error.to_string())?;
+        sync_directory(&docs_dir)?;
+        Ok(path)
+    }
+
+    /// Read a previously written bounded JSON document under `<data_dir>/documents/<name>.json`.
+    pub fn read_document(&self, name: &str) -> Result<Option<Value>> {
+        validate_document_name(name)?;
+        let _lock = self.lock_store()?;
+        let docs_dir = self.root.join(DOCUMENTS_DIR);
+        match fs::symlink_metadata(&docs_dir) {
+            Ok(_) => {
+                reject_symlinks(&docs_dir)?;
+                if !docs_dir.is_dir() {
+                    return Err("Documents path is not a directory".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        }
+        let path = docs_dir.join(format!("{name}.json"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let bytes = read_regular(&path, MAX_DOCUMENT_BYTES as u64)?;
+                serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|e| format!("Stored document '{name}' is invalid JSON: {e}"))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// List sorted document names currently stored in `<data_dir>/documents/`.
+    pub fn list_documents(&self) -> Result<Vec<String>> {
+        let _lock = self.lock_store()?;
+        let docs_dir = self.root.join(DOCUMENTS_DIR);
+        match fs::symlink_metadata(&docs_dir) {
+            Ok(_) => reject_symlinks(&docs_dir)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&docs_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(".json")
+                && validate_document_name(stem).is_ok()
+            {
+                names.push(stem.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn lock_store(&self) -> Result<fs::File> {
         reject_symlinks(&self.root)?;
         let lock_path = self.root.join(".lock");
         if fs::symlink_metadata(&lock_path).is_ok() {
@@ -141,6 +248,11 @@ impl SaveStore {
             .open(&lock_path)
             .map_err(|e| e.to_string())?;
         fs2::FileExt::lock_exclusive(&lock).map_err(|e| e.to_string())?;
+        Ok(lock)
+    }
+
+    pub fn execute(&self, request: StorageRequest) -> Result<Value> {
+        let lock = self.lock_store()?;
         // The OS lock covers enumeration + publication across simultaneous app
         // processes, so the slot budget cannot be bypassed by competing puts.
         let result = match request {
@@ -486,6 +598,68 @@ fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Validate a bounded document filename stem (no path separators, traversal, hidden files,
+/// trailing dots, or Windows reserved device names).
+pub fn validate_document_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > 64
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(format!(
+            "Invalid document name '{name}': expected 1..64 ASCII [A-Za-z0-9._-] without leading/trailing '.' or '..'"
+        ));
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(format!("Reserved document name is not allowed: '{name}'"));
+    }
+    Ok(())
+}
+
+fn count_documents(docs_dir: &Path) -> Result<usize> {
+    let mut count = 0usize;
+    for entry in fs::read_dir(docs_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".json"))
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// The mobile host's state file (`saves/mobile-host.json`, MH-07): never a slot record.
@@ -884,5 +1058,77 @@ mod tests {
                 .unwrap_err(),
             "Unrecognized save filename"
         );
+    }
+
+    #[test]
+    fn documents_write_read_overwrite_and_stay_isolated_from_save_slots() {
+        let (_directory, store) = store();
+        assert_eq!(store.read_document("run-log").unwrap(), None);
+        assert!(store.list_documents().unwrap().is_empty());
+
+        let first = json!({"run": 1, "score": 420, "tags": ["boss", "clear"]});
+        let path = store.write_document("run-log", &first).unwrap();
+        assert!(path.ends_with(Path::new("documents").join("run-log.json")));
+        assert_eq!(store.read_document("run-log").unwrap(), Some(first));
+
+        // Atomic overwrite replaces the existing document cleanly.
+        let updated = json!({"run": 2, "score": 999});
+        store.write_document("run-log", &updated).unwrap();
+        assert_eq!(store.read_document("run-log").unwrap(), Some(updated));
+        assert_eq!(store.list_documents().unwrap(), vec!["run-log".to_owned()]);
+
+        // Documents live under documents/ and never pollute the 64 save slots.
+        assert_eq!(store.execute(StorageRequest::GetAll).unwrap(), json!([]));
+    }
+
+    #[test]
+    fn documents_reject_traversal_reserved_names_oversize_and_cap() {
+        let (_directory, store) = store();
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "sub/file",
+            "sub\\file",
+            ".hidden",
+            "trailing.",
+            "a..b",
+            "CON",
+            "nul.txt",
+            "COM1",
+            "lpt9.log",
+            "has space",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                store.write_document(bad, &json!({"ok": true})).is_err(),
+                "expected document name {bad:?} to be rejected"
+            );
+            assert!(
+                store.read_document(bad).is_err(),
+                "expected read of {bad:?} to be rejected"
+            );
+        }
+
+        // Reject oversized JSON document (> 1 MiB).
+        let huge = json!({"blob": "x".repeat(MAX_DOCUMENT_BYTES)});
+        assert!(store.write_document("oversize", &huge).is_err());
+
+        // Enforce the 64-document cap while still allowing overwrites of existing names.
+        for index in 0..MAX_DOCUMENTS {
+            store
+                .write_document(&format!("doc-{index:02}"), &json!({"index": index}))
+                .unwrap();
+        }
+        assert!(
+            store
+                .write_document("doc-64", &json!({"overflow": true}))
+                .is_err()
+        );
+        // Overwriting an existing document still succeeds at the cap.
+        store
+            .write_document("doc-00", &json!({"index": 0, "updated": true}))
+            .unwrap();
     }
 }

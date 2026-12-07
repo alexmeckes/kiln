@@ -233,6 +233,182 @@ impl VerifiedPackage {
     }
 }
 
+/// Game-raised desktop host request event kinds (`GameEvent::kind`), processed strictly
+/// after each simulation step as host-side I/O without mutating simulation state.
+pub const HOST_SAVE_EVENT: &str = "host.save";
+pub const HOST_WRITE_DOCUMENT_EVENT: &str = "host.write_document";
+pub const MAX_HOST_REQUESTS_PER_TICK: usize = 8;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DesktopHostRequest {
+    SaveSlot {
+        slot: String,
+        label: String,
+    },
+    WriteDocument {
+        name: String,
+        document: serde_json::Value,
+    },
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct DesktopHostStats {
+    pub executed: u64,
+    pub saves: u64,
+    pub documents: u64,
+    pub failed: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostSavePayload {
+    slot: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostWriteDocumentPayload {
+    name: String,
+    document: serde_json::Value,
+}
+
+/// Parse one game-emitted desktop host request event (`host.save` or `host.write_document`).
+pub fn parse_desktop_host_event(
+    event: &engine_core::GameEvent,
+) -> Option<Result<DesktopHostRequest>> {
+    match event.kind.as_str() {
+        HOST_SAVE_EVENT => {
+            let trimmed = event.message.trim();
+            if trimmed.is_empty() {
+                return Some(Ok(DesktopHostRequest::SaveSlot {
+                    slot: "quick".into(),
+                    label: "Game save".into(),
+                }));
+            }
+            if trimmed.starts_with('{') {
+                let parsed: std::result::Result<HostSavePayload, _> = serde_json::from_str(trimmed);
+                Some(
+                    parsed
+                        .map_err(|e| format!("Invalid host.save payload: {e}"))
+                        .and_then(|payload| {
+                            runtime::validate_slot_name(&payload.slot)?;
+                            let label = payload.label.unwrap_or_else(|| "Game save".into());
+                            if label.is_empty() || label.len() > 64 {
+                                return Err("host.save label must be 1..64 bytes".into());
+                            }
+                            Ok(DesktopHostRequest::SaveSlot {
+                                slot: payload.slot,
+                                label,
+                            })
+                        }),
+                )
+            } else {
+                Some(
+                    runtime::validate_slot_name(trimmed).map(|()| DesktopHostRequest::SaveSlot {
+                        slot: trimmed.to_owned(),
+                        label: "Game save".into(),
+                    }),
+                )
+            }
+        }
+        HOST_WRITE_DOCUMENT_EVENT => {
+            let parsed: std::result::Result<HostWriteDocumentPayload, _> =
+                serde_json::from_str(event.message.trim());
+            Some(
+                parsed
+                    .map_err(|e| format!("Invalid host.write_document payload: {e}"))
+                    .and_then(|payload| {
+                        crate::storage::validate_document_name(&payload.name)?;
+                        Ok(DesktopHostRequest::WriteDocument {
+                            name: payload.name,
+                            document: payload.document,
+                        })
+                    }),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Count existing events for `tick` before calling `runtime.step(...)` so only newly emitted
+/// events from this step are dispatched (never replaying restored or earlier-tick events).
+#[cfg(feature = "native")]
+pub(super) fn count_events_at_tick(runtime: &PlayerRuntime, tick: u64) -> usize {
+    runtime
+        .engine()
+        .world()
+        .events()
+        .iter()
+        .filter(|event| event.tick == tick)
+        .count()
+}
+
+/// Process all game-raised desktop host requests emitted during the tick that just ran.
+/// Never modifies simulation state or checkpoints.
+#[cfg(feature = "native")]
+pub(super) fn dispatch_desktop_host_requests(
+    runtime: &mut PlayerRuntime,
+    store: &crate::SaveStore,
+    app_id: &str,
+    tick_before: u64,
+    pre_tick_events: usize,
+    stats: &mut DesktopHostStats,
+    fail_fast: bool,
+) -> Result<()> {
+    let mut requests = Vec::new();
+    for event in runtime
+        .engine()
+        .world()
+        .events()
+        .iter()
+        .filter(|event| event.tick == tick_before)
+        .skip(pre_tick_events)
+    {
+        if let Some(parsed) = parse_desktop_host_event(event) {
+            if requests.len() >= MAX_HOST_REQUESTS_PER_TICK {
+                let err =
+                    format!("Desktop host requests exceeded {MAX_HOST_REQUESTS_PER_TICK} per tick");
+                stats.failed = stats.failed.saturating_add(1);
+                stats.last_error = Some(err.clone());
+                if fail_fast {
+                    return Err(err);
+                }
+                break;
+            }
+            requests.push(parsed);
+        }
+    }
+    for parsed in requests {
+        let outcome = parsed.and_then(|request| match request {
+            DesktopHostRequest::SaveSlot { slot, label } => {
+                runtime.write_named_slot(store, app_id, &slot, &label)?;
+                stats.saves = stats.saves.saturating_add(1);
+                Ok(())
+            }
+            DesktopHostRequest::WriteDocument { name, document } => {
+                store.write_document(&name, &document)?;
+                stats.documents = stats.documents.saturating_add(1);
+                Ok(())
+            }
+        });
+        match outcome {
+            Ok(()) => stats.executed = stats.executed.saturating_add(1),
+            Err(error) => {
+                stats.failed = stats.failed.saturating_add(1);
+                stats.last_error = Some(error.clone());
+                if fail_fast {
+                    return Err(error);
+                }
+                eprintln!("Native host request rejected: {error}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::*;
@@ -302,5 +478,155 @@ mod tests {
             PathBuf::from("/home/player").join(".local/share")
         );
         assert!(linux_data_root(None, None).is_err());
+    }
+
+    #[test]
+    fn desktop_host_requests_parse_save_and_document_events() {
+        let mk = |kind: &str, message: &str| engine_core::GameEvent {
+            tick: 1,
+            kind: kind.into(),
+            entity_id: "00000000-0000-4000-8000-000000000001".into(),
+            other_id: None,
+            message: message.into(),
+        };
+        assert!(parse_desktop_host_event(&mk("game.hit", "10")).is_none());
+        assert_eq!(
+            parse_desktop_host_event(&mk(HOST_SAVE_EVENT, ""))
+                .unwrap()
+                .unwrap(),
+            DesktopHostRequest::SaveSlot {
+                slot: "quick".into(),
+                label: "Game save".into(),
+            }
+        );
+        assert_eq!(
+            parse_desktop_host_event(&mk(HOST_SAVE_EVENT, "autosave"))
+                .unwrap()
+                .unwrap(),
+            DesktopHostRequest::SaveSlot {
+                slot: "autosave".into(),
+                label: "Game save".into(),
+            }
+        );
+        assert_eq!(
+            parse_desktop_host_event(&mk(
+                HOST_SAVE_EVENT,
+                r#"{"slot":"run_end","label":"Run 1"}"#
+            ))
+            .unwrap()
+            .unwrap(),
+            DesktopHostRequest::SaveSlot {
+                slot: "run_end".into(),
+                label: "Run 1".into(),
+            }
+        );
+        assert!(
+            parse_desktop_host_event(&mk(HOST_SAVE_EVENT, "../bad"))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            parse_desktop_host_event(&mk(
+                HOST_WRITE_DOCUMENT_EVENT,
+                r#"{"name":"settings","document":{"volume":0.8}}"#
+            ))
+            .unwrap()
+            .unwrap(),
+            DesktopHostRequest::WriteDocument {
+                name: "settings".into(),
+                document: json!({"volume": 0.8}),
+            }
+        );
+        assert!(
+            parse_desktop_host_event(&mk(
+                HOST_WRITE_DOCUMENT_EVENT,
+                r#"{"name":"../bad","document":{}}"#
+            ))
+            .unwrap()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dispatch_desktop_host_requests_writes_named_slot_and_bounded_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap().join("saves");
+        let app_id = "com.example.host-requests";
+        let store = crate::SaveStore::open(&root, app_id).unwrap();
+
+        let mut builder = engine_core::EngineBuilder::new();
+        builder
+            .add_system(
+                engine_core::SystemDescriptor {
+                    input_context: None,
+                    processing: None,
+                    owner: None,
+                    name: "emit_host_requests".into(),
+                    before: Vec::new(),
+                    after: Vec::new(),
+                    reads: Vec::new(),
+                    writes: Vec::new(),
+                },
+                |world, _ctx| {
+                    if world.tick() == 0 {
+                        world.emit(
+                            HOST_SAVE_EVENT,
+                            "00000000-0000-4000-8000-000000000001",
+                            None,
+                            r#"{"slot":"autosave","label":"Run End"}"#,
+                        );
+                        world.emit(
+                            HOST_WRITE_DOCUMENT_EVENT,
+                            "00000000-0000-4000-8000-000000000001",
+                            None,
+                            r#"{"name":"run-log","document":{"kills":42,"cleared":true}}"#,
+                        );
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let scene = engine_model::Scene {
+            schema_version: 1,
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            label: "Host Requests".into(),
+            entities: Default::default(),
+        };
+        let sim = engine_runtime::Simulation::from_builder(builder, scene, 1).unwrap();
+        let mut runtime = PlayerRuntime::Scene(Box::new(sim));
+        let mut stats = DesktopHostStats::default();
+
+        // Tick 0 -> emits host.save + host.write_document
+        let tick0 = runtime.engine().tick();
+        let pre0 = count_events_at_tick(&runtime, tick0);
+        runtime.step(Default::default()).unwrap();
+        dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick0, pre0, &mut stats, true)
+            .unwrap();
+        assert_eq!(stats.executed, 2);
+        assert_eq!(stats.saves, 1);
+        assert_eq!(stats.documents, 1);
+        assert_eq!(stats.failed, 0);
+
+        // Verify named checkpoint slot restores cleanly at tick 1.
+        let restored = runtime.read_named_slot(&store, app_id, "autosave").unwrap();
+        assert_eq!(restored.engine().tick(), 1);
+        assert_eq!(
+            restored.observation().unwrap(),
+            runtime.observation().unwrap()
+        );
+
+        // Verify bounded JSON document was written atomically.
+        assert_eq!(
+            store.read_document("run-log").unwrap(),
+            Some(json!({"kills": 42, "cleared": true}))
+        );
+
+        // Tick 1 emits nothing; earlier-tick events must NOT re-trigger.
+        let tick1 = runtime.engine().tick();
+        let pre1 = count_events_at_tick(&runtime, tick1);
+        runtime.step(Default::default()).unwrap();
+        dispatch_desktop_host_requests(&mut runtime, &store, app_id, tick1, pre1, &mut stats, true)
+            .unwrap();
+        assert_eq!(stats.executed, 2);
     }
 }
