@@ -48,10 +48,10 @@ pub struct ProfileRequest<S = ScenarioRequest> {
     /// Time the stages reached inside each complete world validation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub world_validation_stages: bool,
-    /// Validation policy of the measured runs (`docs/validation-policy.md`): `"full"`
-    /// (default; omitted from the request digest) or `{"periodic": N}`, N in 1..=600.
-    /// The unprofiled reference and warmups always run Full, so `exact_snapshot_replay`
-    /// also compares the measured policy against Full.
+    /// Validation policy of the measured runs and warmups (`docs/validation-policy.md`):
+    /// `"full"` (default; omitted from the request digest) or `{"periodic": N}`, N in 1..=600.
+    /// The unprofiled reference always runs Full, so `exact_snapshot_replay` still compares
+    /// the measured policy against Full.
     #[serde(default, skip_serializing_if = "is_full")]
     pub validation: ValidationPolicy,
     /// Presentation maintenance of the measured runs (CONT-5 evidence): `"dirty_rows"`
@@ -185,7 +185,7 @@ pub fn request_schema() -> Value {
             "world_validation_stages": {"type":"boolean","default":false,"description":"Time the invariants, projection, model and resource stages reached during full world validation."},
             "restore_validators": {"type":"boolean","default":false,"description":"Time each attempted complete-world invariant within the restore validation phase."},
             "validation": {
-                "description": "Validation policy of the measured runs; the reference and warmups run full. Periodic requires a scene scenario.",
+                "description": "Validation policy of the warmups and measured runs; the unprofiled reference always runs full. Periodic requires a scene scenario.",
                 "default": "full",
                 "oneOf": [
                     {"const": "full"},
@@ -339,7 +339,8 @@ impl ValidationStats {
         json!({
             "policy": policy,
             "scope": "measured_runs",
-            "reference_and_warmups": ValidationPolicy::Full,
+            "reference": ValidationPolicy::Full,
+            "warmups": policy,
             "full_steps": self.full_steps,
             "partial_steps": self.partial_steps,
             "full_step_share": if steps == 0 { 0. } else { self.full_steps as f64 / steps as f64 },
@@ -461,6 +462,106 @@ impl Measurements {
 fn elapsed(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
 }
+
+/// Cumulative process CPU time `(user_ms, sys_ms)` from the OS scheduler.
+fn process_cpu_time() -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessTimes(
+                h_process: *mut std::ffi::c_void,
+                creation: *mut FileTime,
+                exit: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        // SAFETY: passing valid pointers to stack-allocated FILETIME structs and
+        // the pseudo-handle returned by GetCurrentProcess().
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let to_ms = |ft: &FileTime| -> f64 {
+            let ticks = (u64::from(ft.high) << 32) | u64::from(ft.low);
+            ticks as f64 / 10_000.0
+        };
+        Some((to_ms(&user), to_ms(&kernel)))
+    }
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        type SusecondsT = i32;
+        #[cfg(not(target_os = "macos"))]
+        type SusecondsT = std::ffi::c_long;
+
+        #[repr(C)]
+        struct TimeVal {
+            tv_sec: std::ffi::c_long,
+            tv_usec: SusecondsT,
+        }
+        #[repr(C)]
+        struct RUsage {
+            ru_utime: TimeVal,
+            ru_stime: TimeVal,
+            _padding: [i64; 32],
+        }
+        unsafe extern "C" {
+            fn getrusage(who: std::ffi::c_int, usage: *mut RUsage) -> std::ffi::c_int;
+        }
+        const RUSAGE_SELF: std::ffi::c_int = 0;
+        let mut usage = std::mem::MaybeUninit::<RUsage>::zeroed();
+        // SAFETY: `usage` is a zeroed stack struct larger than `struct rusage` on
+        // Linux and macOS, with exact leading `ru_utime` and `ru_stime` layout.
+        if unsafe { getrusage(RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let usage = unsafe { usage.assume_init() };
+        let to_ms =
+            |tv: &TimeVal| -> f64 { (tv.tv_sec as f64) * 1000.0 + (tv.tv_usec as f64) / 1000.0 };
+        Some((to_ms(&usage.ru_utime), to_ms(&usage.ru_stime)))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+fn cpu_delta(
+    before: Option<(f64, f64)>,
+    after: Option<(f64, f64)>,
+    wall_ms: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let ((u0, s0), (u1, s1)) = (before?, after?);
+    let user_ms = (u1 - u0).max(0.0);
+    let sys_ms = (s1 - s0).max(0.0);
+    let total_ms = user_ms + sys_ms;
+    let share = if wall_ms > 0.0 {
+        total_ms / wall_ms
+    } else {
+        0.0
+    };
+    Some((user_ms, sys_ms, total_ms, share))
+}
 fn hash<T: Serialize>(value: &T) -> Result<String, CliError> {
     engine_core::canonical_hash(value).map_err(crate::runtime_error)
 }
@@ -511,7 +612,7 @@ fn selected_identity(project: &Project) -> Result<Value, CliError> {
     if !crate::toolchain::has_manifest(project.root()) {
         return Ok(json!({"kind":"direct_application"}));
     }
-    let status = crate::toolchain::observe_current_build(project.root())?;
+    let status = crate::toolchain::observe_current_native_build(project.root())?;
     Ok(
         json!({"kind":"project_build","build_id":status["build_id"],"source_hash":status["source_hash"],"profile":status["profile"],"native":status["native"],"web":status["web"]}),
     )
@@ -733,9 +834,11 @@ fn run_pinned(
     let mut equivalent = true;
     let mut scenario_passed = reference["passed"] == true;
     let mut warmups = Vec::new();
+    let mut warmup_prepared = prepared.clone();
+    warmup_prepared.set_validation(request.validation);
     let warmup_start = Instant::now();
     for _ in 0..request.warmup_runs {
-        let result = prepared.execute()?;
+        let result = warmup_prepared.execute()?;
         let matches = matches_reference(&result, &reference);
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
@@ -746,7 +849,13 @@ fn run_pinned(
     let mut validation = ValidationStats::default();
     let mut presentation = PresentationStats::default();
     let mut runs = Vec::new();
+    let mut total_run_wall_ms = 0.0_f64;
+    let mut total_cpu_user_ms = 0.0_f64;
+    let mut total_cpu_sys_ms = 0.0_f64;
+    let mut cpu_available = true;
     for run_index in 0..request.runs {
+        let run_wall_start = Instant::now();
+        let cpu_before = process_cpu_time();
         let result = measure_run(
             &prepared,
             run_index,
@@ -755,11 +864,32 @@ fn run_pinned(
             &mut validation,
             &mut presentation,
         )?;
+        let wall_ms = elapsed(run_wall_start);
+        let cpu_after = process_cpu_time();
+        total_run_wall_ms += wall_ms;
         let replay_start = Instant::now();
         let matches = matches_reference(&result, &reference);
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
-        runs.push(json!({"run":run_index,"matches_reference":matches,"result":evidence(&result)?}));
+        let mut run_row = json!({
+            "run": run_index,
+            "matches_reference": matches,
+            "wall_ms": wall_ms,
+            "result": evidence(&result)?
+        });
+        if let Some((cpu_user_ms, cpu_sys_ms, cpu_ms, cpu_share)) =
+            cpu_delta(cpu_before, cpu_after, wall_ms)
+        {
+            total_cpu_user_ms += cpu_user_ms;
+            total_cpu_sys_ms += cpu_sys_ms;
+            run_row["cpu_user_ms"] = json!(cpu_user_ms);
+            run_row["cpu_sys_ms"] = json!(cpu_sys_ms);
+            run_row["cpu_ms"] = json!(cpu_ms);
+            run_row["cpu_share"] = json!(cpu_share);
+        } else {
+            cpu_available = false;
+        }
+        runs.push(run_row);
         measurements.add(
             "outside_tick.replay_and_evidence".into(),
             elapsed(replay_start),
@@ -832,7 +962,7 @@ fn run_pinned(
             "clock": "native_monotonic_instant",
             "unit": "milliseconds",
             "percentile": "nearest_rank",
-            "scope": "Monotonic elapsed around native work, including preemption and callback blocking; not process CPU accounting, GPU duration or browser timing",
+            "scope": "Per-tick/phase series measure monotonic wall elapsed around native work; each measured run also reports OS process CPU time (cpu_user_ms, cpu_sys_ms, cpu_ms, cpu_share) so host preemption is visible. Does not measure GPU duration or browser timing",
             "instrumentation": "Opt-in clock calls and small profile vectors add overhead; ordinary stepping is the same execution path",
             "series_overlap": "tick.total includes phases and systems; session.step_total includes tick and session phases; do not sum parent and child series",
             "transition_sampling": "session.transition_prepare samples every attempted session step, including zero preparation; session.activation samples every successful session step, including no-op checks. The additive *_event series sample only actual attempts, including failures and zero-duration events; absent when no event occurs. transition_events counts measured attempts/outcomes only, excluding reference and warmups",
@@ -840,6 +970,21 @@ fn run_pinned(
             "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
         },
     });
+    if cpu_available {
+        let total_cpu_ms = total_cpu_user_ms + total_cpu_sys_ms;
+        let cpu_share = if total_run_wall_ms > 0.0 {
+            total_cpu_ms / total_run_wall_ms
+        } else {
+            0.0
+        };
+        report["cpu"] = json!({
+            "wall_ms": total_run_wall_ms,
+            "cpu_user_ms": total_cpu_user_ms,
+            "cpu_sys_ms": total_cpu_sys_ms,
+            "cpu_ms": total_cpu_ms,
+            "cpu_share": cpu_share,
+        });
+    }
     if let Some(pin) = file {
         report["identity"]["scenario_document"] = json!(pin);
     }
@@ -1004,5 +1149,73 @@ mod tests {
         measured.add("system.example".into(), f64::NAN).unwrap();
         assert!(!measured.clock_valid);
         assert_eq!(measured.series["system.example"].len(), 4);
+    }
+
+    #[test]
+    fn process_cpu_time_reports_non_negative_user_and_sys_ms() {
+        let before = process_cpu_time().expect("CPU time available on Windows/Unix");
+        assert!(before.0.is_finite() && before.0 >= 0.0);
+        assert!(before.1.is_finite() && before.1 >= 0.0);
+        let mut acc = 0_u64;
+        for i in 0..200_000_u64 {
+            acc = acc.wrapping_add(std::hint::black_box(i.wrapping_mul(31)));
+        }
+        let _ = std::hint::black_box(acc);
+        let after = process_cpu_time().expect("CPU time available on Windows/Unix");
+        let (user_ms, sys_ms, cpu_ms, cpu_share) =
+            cpu_delta(Some(before), Some(after), 10.0).unwrap();
+        assert!(user_ms >= 0.0 && sys_ms >= 0.0);
+        assert!((cpu_ms - (user_ms + sys_ms)).abs() < 1e-9);
+        assert!((cpu_share - (cpu_ms / 10.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn profile_periodic_warmups_and_cpu_time_report_end_to_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        project.create_scene("test.scene.json", "empty").unwrap();
+        let request: ProfileRequest = serde_json::from_value(json!({
+            "scenario": {
+                "path": "test.scene.json",
+                "ticks": 20,
+                "assertions": [{"path": "/tick", "op": "eq", "value": 20}]
+            },
+            "runs": 2,
+            "warmup_runs": 1,
+            "validation": {"periodic": 7}
+        }))
+        .unwrap();
+        let report = project.profile(request).unwrap();
+        assert_eq!(report["passed"], true, "{report}");
+        assert_eq!(report["validation"]["exact_snapshot_replay"], true);
+        assert_eq!(report["validation_policy"]["reference"], "full");
+        assert_eq!(
+            report["validation_policy"]["warmups"],
+            json!({"periodic": 7})
+        );
+        for run in report["runs"].as_array().unwrap() {
+            assert!(run["wall_ms"].as_f64().is_some_and(|v| v >= 0.0));
+            assert!(run["cpu_user_ms"].as_f64().is_some_and(|v| v >= 0.0));
+            assert!(run["cpu_sys_ms"].as_f64().is_some_and(|v| v >= 0.0));
+            assert!(run["cpu_ms"].as_f64().is_some_and(|v| v >= 0.0));
+            assert!(run["cpu_share"].as_f64().is_some_and(|v| v >= 0.0));
+        }
+        assert!(report["cpu"]["wall_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(
+            report["cpu"]["cpu_user_ms"]
+                .as_f64()
+                .is_some_and(|v| v >= 0.0)
+        );
+        assert!(
+            report["cpu"]["cpu_sys_ms"]
+                .as_f64()
+                .is_some_and(|v| v >= 0.0)
+        );
+        assert!(report["cpu"]["cpu_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(
+            report["cpu"]["cpu_share"]
+                .as_f64()
+                .is_some_and(|v| v >= 0.0)
+        );
     }
 }

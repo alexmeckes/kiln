@@ -35,12 +35,15 @@ impl NumericMode {
     /// Request-time rules: an ordering or equality operator and a valid operand.
     pub(super) fn validate(self, assertion: &Assertion) -> Result<(), CliError> {
         let detail = json!({"path":assertion.path,"op":assertion.op,"numeric":self});
-        if matches!(assertion.op, Operator::Exists) {
+        if matches!(assertion.op, Operator::Exists | Operator::Contains) {
             return Err(CliError::new(
                 "invalid_assertion",
-                "numeric big assertions support eq, lt, lte, gt and gte; exists does not take numeric",
+                "numeric big assertions support eq, ne, lt, lte, gt and gte; exists and contains do not take numeric",
                 detail,
             ));
+        }
+        if assertion.other.is_some() {
+            return Ok(());
         }
         if assertion.value.as_ref().and_then(operand).is_none() {
             return Err(CliError::new(
@@ -60,11 +63,12 @@ impl NumericMode {
         };
         match op {
             Operator::Eq => actual == expected,
+            Operator::Ne => actual != expected,
             Operator::Lt => actual < expected,
             Operator::Lte => actual <= expected,
             Operator::Gt => actual > expected,
             Operator::Gte => actual >= expected,
-            Operator::Exists => false,
+            Operator::Exists | Operator::Contains => false,
         }
     }
 }

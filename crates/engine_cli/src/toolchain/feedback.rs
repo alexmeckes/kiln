@@ -24,13 +24,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Minimum default native feedback worker deadline (30 seconds).
+pub const MIN_DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Base overhead added to per-tick default deadline scaling.
+pub const DEFAULT_TIMEOUT_BASE_MS: u64 = 10_000;
+/// Per-tick allowance for default dev-build worker deadlines.
+pub const DEFAULT_TIMEOUT_MS_PER_TICK: u64 = 50;
+/// Native feedback worker deadline ceiling: 30 min of wall clock over the whole worker.
+pub(crate) const MAX_TIMEOUT_MS: u64 = 1_800_000;
+/// Maximum scenarios in one local `feedback --batch` request.
+pub const MAX_BATCH_CASES: usize = 500;
+/// Maximum combined input ticks across one local `feedback --batch` request.
+pub const MAX_BATCH_TICKS: u64 = 1_000_000;
+
+/// Scale the default feedback deadline with requested ticks (`max(30_000, 10_000 + ticks * 50)`),
+/// clamped to `MAX_TIMEOUT_MS`. Explicit `timeout_ms` / `--timeout-ms` overrides still apply.
+pub fn default_timeout_for_ticks(ticks: u64) -> u64 {
+    DEFAULT_TIMEOUT_BASE_MS
+        .saturating_add(ticks.saturating_mul(DEFAULT_TIMEOUT_MS_PER_TICK))
+        .clamp(MIN_DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct FeedbackRequest {
     pub scenario: ScenarioRequest,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captures: Vec<FeedbackCapture>,
-    #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     /// Validation policy of every scene run (`docs/validation-policy.md`): `"full"`
     /// (default; omitted when serialized) or `{"periodic": N}`, N in 1..=600. A
@@ -38,14 +57,36 @@ pub struct FeedbackRequest {
     #[serde(default, skip_serializing_if = "is_full")]
     pub validation: ValidationPolicy,
 }
+
+impl<'de> Deserialize<'de> for FeedbackRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            scenario: ScenarioRequest,
+            #[serde(default)]
+            captures: Vec<FeedbackCapture>,
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+            #[serde(default)]
+            validation: ValidationPolicy,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let timeout_ms = raw
+            .timeout_ms
+            .unwrap_or_else(|| default_timeout_for_ticks(u64::from(raw.scenario.ticks)));
+        Ok(Self {
+            scenario: raw.scenario,
+            captures: raw.captures,
+            timeout_ms,
+            validation: raw.validation,
+        })
+    }
+}
+
 fn is_full(policy: &ValidationPolicy) -> bool {
     *policy == ValidationPolicy::Full
 }
-fn default_timeout() -> u64 {
-    10_000
-}
-/// Native feedback worker deadline ceiling: 30 min of wall clock over the whole worker.
-pub(crate) const MAX_TIMEOUT_MS: u64 = 1_800_000;
 
 /// One explicit scenario in a batch; IDs are caller-owned result correlation keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -55,12 +96,10 @@ pub struct FeedbackCase {
     pub scenario: ScenarioRequest,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FeedbackBatchRequest {
     pub cases: Vec<FeedbackCase>,
     /// One deadline for registration, admission, all cases and final validation.
-    #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     /// Validation policy of every case; see [`FeedbackRequest::validation`].
     #[serde(default, skip_serializing_if = "is_full")]
@@ -70,6 +109,37 @@ pub struct FeedbackBatchRequest {
     pub compact_passing: bool,
 }
 
+impl<'de> Deserialize<'de> for FeedbackBatchRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            cases: Vec<FeedbackCase>,
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+            #[serde(default)]
+            validation: ValidationPolicy,
+            #[serde(default)]
+            compact_passing: bool,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let total_ticks: u64 = raw
+            .cases
+            .iter()
+            .map(|case| u64::from(case.scenario.ticks))
+            .sum();
+        let timeout_ms = raw
+            .timeout_ms
+            .unwrap_or_else(|| default_timeout_for_ticks(total_ticks));
+        Ok(Self {
+            cases: raw.cases,
+            timeout_ms,
+            validation: raw.validation,
+            compact_passing: raw.compact_passing,
+        })
+    }
+}
+
 impl FeedbackBatchRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         validate_timeout(self.timeout_ms)?;
@@ -77,11 +147,11 @@ impl FeedbackBatchRequest {
             self.validation,
             self.cases.iter().map(|case| &case.scenario),
         )?;
-        if self.cases.is_empty() || self.cases.len() > 50 {
+        if self.cases.is_empty() || self.cases.len() > MAX_BATCH_CASES {
             return Err(CliError::new(
                 "invalid_feedback_batch",
-                "Provide 1–50 cases",
-                json!({}),
+                format!("Provide 1–{MAX_BATCH_CASES} cases"),
+                json!({"maximum": MAX_BATCH_CASES, "actual": self.cases.len()}),
             ));
         }
         let mut ids = BTreeSet::new();
@@ -95,11 +165,11 @@ impl FeedbackBatchRequest {
             }
             crate::scenario::validate_request(&case.scenario)?;
         }
-        if self.total_ticks() > 100_000 {
+        if self.total_ticks() > MAX_BATCH_TICKS {
             return Err(CliError::new(
                 "invalid_ticks",
-                "A feedback batch is limited to 100000 total input ticks",
-                json!({}),
+                format!("A feedback batch is limited to {MAX_BATCH_TICKS} total input ticks"),
+                json!({"maximum": MAX_BATCH_TICKS, "actual": self.total_ticks()}),
             ));
         }
         Ok(())
@@ -179,17 +249,17 @@ pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["scenario"],"properties":{
         "scenario":crate::scenario::request_schema(),
         "captures":capture::schema(),
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000},
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"description":"Worker deadline in ms; defaults to max(30000, 10000 + ticks * 50) capped at 1800000"},
         "validation":validation_schema()}})
 }
 
 pub fn batch_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["cases"],"properties":{
-        "cases":{"type":"array","minItems":1,"maxItems":50,"items":{
+        "cases":{"type":"array","minItems":1,"maxItems":MAX_BATCH_CASES,"items":{
             "type":"object","additionalProperties":false,"required":["id","scenario"],"properties":{
                 "id":{"type":"string","minLength":1,"maxLength":128},
                 "scenario":crate::scenario::request_schema()}}},
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000},
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"description":"Worker deadline in ms; defaults to max(30000, 10000 + total_ticks * 50) capped at 1800000"},
         "validation":validation_schema(),
         "compact_passing":{"type":"boolean","default":false,"description":"Collapse passing batch cases to compact summaries while preserving full evidence for failing cases"}}})
 }
@@ -211,6 +281,10 @@ struct WorkerRequest {
     /// Absent from a coordinator without EN-32; the worker then runs Full.
     #[serde(default)]
     validation: ValidationPolicy,
+    /// Advisory progress file updated by the worker so `debug_timeout` reports
+    /// completed ticks and stage to distinguish slow dev runs from hangs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress_file: Option<PathBuf>,
 }
 
 pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
@@ -370,6 +444,8 @@ fn execute_build(
         verify_executable(native, executable_hash)?;
     }
     integrity_ms += launch_started.elapsed().as_secs_f64() * 1000.;
+    let progress_temp = tempfile::NamedTempFile::new().ok();
+    let progress_file = progress_temp.as_ref().map(|file| file.path().to_path_buf());
     let worker = WorkerRequest {
         project: root.clone(),
         inputs: inputs.clone(),
@@ -380,10 +456,11 @@ fn execute_build(
         batch,
         captures,
         validation,
+        progress_file: progress_file.clone(),
     };
     let execution_started = Instant::now();
-    let result = if let Some(resident) = resident {
-        resident.invoke(executable, &worker, timeout_ms)?
+    let raw_result = if let Some(resident) = resident {
+        resident.invoke(executable, &worker, timeout_ms)
     } else {
         // `native_build::prepare_with_guard` (and `verify_executable` on macOS
         // links) just hashed `executable` under the held BuildSelectionGuard;
@@ -396,8 +473,11 @@ fn execute_build(
             timeout_ms,
             MAX_TIMEOUT_MS,
             Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
-        )?
+        )
     };
+    let result =
+        raw_result.map_err(|error| attach_timeout_progress(error, progress_file.as_deref()))?;
+    drop(progress_temp);
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
     verify_build_boundary(
@@ -620,11 +700,109 @@ fn register_worker(factory: Option<engine_runtime::ApplicationFactory>) -> Resul
     Ok(())
 }
 
+struct WorkerProgressWriter {
+    path: Option<PathBuf>,
+    case_count: usize,
+    last_tick_write: Instant,
+}
+
+impl WorkerProgressWriter {
+    fn new(path: Option<&std::path::Path>, case_count: usize) -> Self {
+        Self {
+            path: path.map(std::path::Path::to_path_buf),
+            case_count,
+            last_tick_write: Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
+        }
+    }
+
+    fn write_payload(&self, payload: &Value) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Ok(bytes) = serde_json::to_vec(payload) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+
+    fn stage(&self, stage: &str, completed_cases: usize) {
+        self.write_payload(&json!({
+            "stage": stage,
+            "case_count": self.case_count,
+            "completed_cases": completed_cases,
+        }));
+    }
+
+    fn tick(
+        &mut self,
+        case_index: usize,
+        case_id: &str,
+        completed_cases: usize,
+        completed_ticks: u32,
+        requested_ticks: u32,
+        force: bool,
+    ) {
+        if self.path.is_none() {
+            return;
+        }
+        if !force
+            && completed_ticks < requested_ticks
+            && self.last_tick_write.elapsed() < std::time::Duration::from_millis(50)
+        {
+            return;
+        }
+        self.last_tick_write = Instant::now();
+        self.write_payload(&json!({
+            "stage": "executing",
+            "case_index": case_index,
+            "case_id": case_id,
+            "case_count": self.case_count,
+            "completed_cases": completed_cases,
+            "completed_ticks": completed_ticks,
+            "requested_ticks": requested_ticks,
+        }));
+    }
+}
+
+fn attach_timeout_progress(
+    mut error: CliError,
+    progress_file: Option<&std::path::Path>,
+) -> CliError {
+    if error.code != "debug_timeout" {
+        return error;
+    }
+    let progress = progress_file
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object);
+    if let Some(progress) = progress {
+        let stage = progress["stage"].as_str().unwrap_or("unknown");
+        let suffix = match (
+            progress["completed_ticks"].as_u64(),
+            progress["requested_ticks"].as_u64(),
+        ) {
+            (Some(done), Some(total)) => format!(
+                " (last progress: stage={stage}, completed {done}/{total} ticks; pass a higher --timeout-ms if the dev build is making steady progress)"
+            ),
+            _ => format!(" (last progress: stage={stage})"),
+        };
+        error.message.push_str(&suffix);
+        if let Some(details) = error.details.as_object_mut() {
+            details.insert("progress".into(), progress);
+        }
+    }
+    error
+}
+
 fn execute_request(
     request: &WorkerRequest,
     observation: &mut Option<NativeObservation>,
     registration_ms: f64,
 ) -> Result<Value, CliError> {
+    let mut progress_writer =
+        WorkerProgressWriter::new(request.progress_file.as_deref(), request.cases.len());
+    progress_writer.stage("admission", 0);
     let admission_started = Instant::now();
     let project = Project::open(&request.project)?;
     let (_, manifest) = manifest(project.root())?;
@@ -689,6 +867,7 @@ fn execute_request(
     // Identity inspection runs the game factory. Let authors edit while it
     // runs, then admit or recheck the original observations under one guard.
     verify_identity()?;
+    progress_writer.stage("preparation", 0);
     let preparation_started = Instant::now();
     let (prepared, applied_validation) = prepare_cases(
         &project,
@@ -712,9 +891,16 @@ fn execute_request(
     // original admission and the complete read set is checked before returning.
     let execution_started = Instant::now();
     let mut captures = capture::Observer::new(&project, &request.captures)?;
-    let cases = execute_cases_observed(&request.cases, &prepared, request.batch, &mut captures)?;
+    let cases = execute_cases_observed(
+        &request.cases,
+        &prepared,
+        request.batch,
+        &mut captures,
+        &mut progress_writer,
+    )?;
     let capture_receipts = captures.finish()?;
     let execution_ms = execution_started.elapsed().as_secs_f64() * 1000.;
+    progress_writer.stage("source_recheck", cases.len());
     let recheck_started = Instant::now();
     // A transaction may have been interrupted during gameplay. Refuse pending
     // recovery before calling the factory, and check again before reporting.
@@ -766,7 +952,8 @@ fn execute_cases(
     batch: bool,
 ) -> Result<Vec<Value>, CliError> {
     let mut observer = capture::Observer::new_disabled();
-    execute_cases_observed(cases, prepared, batch, &mut observer)
+    let mut progress_writer = WorkerProgressWriter::new(None, cases.len());
+    execute_cases_observed(cases, prepared, batch, &mut observer, &mut progress_writer)
 }
 
 fn execute_cases_observed(
@@ -774,6 +961,7 @@ fn execute_cases_observed(
     prepared: &[PreparedScenario],
     batch: bool,
     observer: &mut capture::Observer,
+    progress_writer: &mut WorkerProgressWriter,
 ) -> Result<Vec<Value>, CliError> {
     // The verifier owns this private, per-batch directory. Progress is advisory:
     // source rechecks and the final batch envelope still decide the result.
@@ -784,13 +972,34 @@ fn execute_cases_observed(
     };
     let mut reports = Vec::with_capacity(cases.len());
     let mut evidence_bytes = super::test_suite::EvidenceBytes::default();
-    for (case, scenario) in cases.iter().zip(prepared) {
+    for (case_index, (case, scenario)) in cases.iter().zip(prepared).enumerate() {
+        let completed_cases = reports.len();
+        let requested_ticks = case.scenario.ticks;
+        progress_writer.tick(
+            case_index,
+            &case.id,
+            completed_cases,
+            0,
+            requested_ticks,
+            true,
+        );
         let started = Instant::now();
-        let result = if observer.is_disabled() {
+        let result = if observer.is_disabled() && progress_writer.path.is_none() {
             scenario.execute_selected()
         } else {
             scenario.execute_selected_observed(&mut |boundary, runtime| {
-                observer.observe(boundary, runtime)
+                progress_writer.tick(
+                    case_index,
+                    &case.id,
+                    completed_cases,
+                    boundary,
+                    requested_ticks,
+                    false,
+                );
+                if !observer.is_disabled() {
+                    observer.observe(boundary, runtime)?;
+                }
+                Ok(())
             })
         };
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -1003,6 +1212,7 @@ mod tests {
             batch: false,
             captures: Vec::new(),
             validation: ValidationPolicy::Full,
+            progress_file: None,
         };
         let mut observation = None;
         for _ in 0..2 {
@@ -1025,7 +1235,12 @@ mod tests {
         duplicate.id = "one".into();
         for cases in [
             Vec::new(),
-            vec![valid.clone(); 51],
+            (0..=MAX_BATCH_CASES)
+                .map(|i| FeedbackCase {
+                    id: format!("c{i}"),
+                    ..valid.clone()
+                })
+                .collect(),
             vec![valid.clone(), duplicate],
             vec![FeedbackCase {
                 id: " ".into(),
@@ -1035,16 +1250,12 @@ mod tests {
                 id: "x".repeat(129),
                 ..valid.clone()
             }],
-            vec![
-                FeedbackCase {
-                    id: "a".into(),
-                    scenario: request(60_000, 60_000),
-                },
-                FeedbackCase {
-                    id: "b".into(),
-                    scenario: request(60_000, 60_000),
-                },
-            ],
+            (0..11)
+                .map(|i| FeedbackCase {
+                    id: format!("t{i}"),
+                    scenario: request(100_000, 100_000),
+                })
+                .collect(),
         ] {
             assert!(
                 run_batch(
@@ -1388,5 +1599,114 @@ mod tests {
         assert_eq!(compacted[1]["id"], "assert_fail");
         assert!(compacted[1]["result"]["assertions"].is_array());
         assert_eq!(compacted[2]["error"]["code"], "invalid_scene");
+    }
+
+    #[test]
+    fn default_timeout_scales_with_ticks_and_honors_explicit_overrides() {
+        assert_eq!(default_timeout_for_ticks(0), 30_000);
+        assert_eq!(default_timeout_for_ticks(360), 30_000);
+        assert_eq!(default_timeout_for_ticks(1_000), 60_000);
+        assert_eq!(default_timeout_for_ticks(100_000), MAX_TIMEOUT_MS);
+
+        let single: FeedbackRequest = serde_json::from_value(json!({
+            "scenario": {
+                "path": "main.scene.json",
+                "ticks": 1_000,
+                "assertions": [{"path": "/tick", "op": "eq", "value": 1_000}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(single.timeout_ms, 60_000);
+
+        let explicit: FeedbackRequest = serde_json::from_value(json!({
+            "scenario": {
+                "path": "main.scene.json",
+                "ticks": 1_000,
+                "assertions": [{"path": "/tick", "op": "eq", "value": 1_000}]
+            },
+            "timeout_ms": 5_000
+        }))
+        .unwrap();
+        assert_eq!(explicit.timeout_ms, 5_000);
+
+        let explicit_zero: FeedbackRequest = serde_json::from_value(json!({
+            "scenario": {
+                "path": "main.scene.json",
+                "ticks": 1,
+                "assertions": [{"path": "/tick", "op": "eq", "value": 1}]
+            },
+            "timeout_ms": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            validate_timeout(explicit_zero.timeout_ms).unwrap_err().code,
+            "invalid_timeout"
+        );
+
+        let batch: FeedbackBatchRequest = serde_json::from_value(json!({
+            "cases": [
+                {"id": "a", "scenario": {"path": "main.scene.json", "ticks": 600, "assertions": [{"path": "/tick", "op": "eq", "value": 600}]}},
+                {"id": "b", "scenario": {"path": "main.scene.json", "ticks": 600, "assertions": [{"path": "/tick", "op": "eq", "value": 600}]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(batch.timeout_ms, 70_000);
+    }
+
+    #[test]
+    fn batch_limits_accept_up_to_500_cases_and_1m_ticks() {
+        let cases_120: Vec<FeedbackCase> = (0..120)
+            .map(|i| FeedbackCase {
+                id: format!("case-{i}"),
+                scenario: request(10, 10),
+            })
+            .collect();
+        FeedbackBatchRequest {
+            cases: cases_120,
+            timeout_ms: default_timeout_for_ticks(1_200),
+            validation: ValidationPolicy::Full,
+            compact_passing: false,
+        }
+        .validate()
+        .unwrap();
+
+        let ten_big_cases: Vec<FeedbackCase> = (0..10)
+            .map(|i| FeedbackCase {
+                id: format!("big-{i}"),
+                scenario: request(100_000, 100_000),
+            })
+            .collect();
+        FeedbackBatchRequest {
+            cases: ten_big_cases,
+            timeout_ms: MAX_TIMEOUT_MS,
+            validation: ValidationPolicy::Full,
+            compact_passing: true,
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(
+            batch_schema()["properties"]["cases"]["maxItems"],
+            MAX_BATCH_CASES
+        );
+    }
+
+    #[test]
+    fn timeout_progress_attaches_stage_and_completed_ticks_to_debug_timeout() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = WorkerProgressWriter::new(Some(temp.path()), 2);
+        writer.stage("admission", 0);
+        writer.tick(0, "horde", 0, 145, 360, true);
+        let timeout = CliError::new(
+            "debug_timeout",
+            "Game worker exceeded its deadline",
+            json!({"timeout_ms": 30_000}),
+        );
+        let enriched = attach_timeout_progress(timeout, Some(temp.path()));
+        assert_eq!(enriched.code, "debug_timeout");
+        assert!(enriched.message.contains("completed 145/360 ticks"));
+        assert_eq!(enriched.details["progress"]["stage"], "executing");
+        assert_eq!(enriched.details["progress"]["case_id"], "horde");
+        assert_eq!(enriched.details["progress"]["completed_ticks"], 145);
+        assert_eq!(enriched.details["progress"]["requested_ticks"], 360);
     }
 }
