@@ -391,6 +391,9 @@ pub enum Command {
         project: PathBuf,
         #[arg(long, value_enum, default_value = "release")]
         profile: toolchain::BuildProfile,
+        /// Build and publish only the native runtime (skips Wasm compilation and wasm-bindgen).
+        #[arg(long)]
+        native_only: bool,
     },
     /// Check authored scenes and target prerequisites without building or running startup.
     Doctor {
@@ -892,9 +895,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
-            let scenario = serde_json::from_slice(&bytes).map_err(|error| {
-                request_deserialization_error("invalid_request", "feedback", error)
-            })?;
+            let scenario: scenario::ScenarioRequest =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    request_deserialization_error("invalid_request", "feedback", error)
+                })?;
             let captures = captures
                 .map(|path| {
                     serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?).map_err(
@@ -903,10 +907,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 })
                 .transpose()?
                 .unwrap_or_default();
+            let timeout_ms = timeout_ms.unwrap_or_else(|| {
+                toolchain::feedback::default_timeout_for_ticks(u64::from(scenario.ticks))
+            });
             project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
                 scenario,
                 captures,
-                timeout_ms: timeout_ms.unwrap_or(10_000),
+                timeout_ms,
                 validation: validation.unwrap_or_default(),
             })
         }
@@ -1078,7 +1085,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             };
             project::Project::open(&project)?.prefab_operation(&operation, args)
         }
-        Command::Build { project, profile } => toolchain::build_with_profile(&project, profile),
+        Command::Build {
+            project,
+            profile,
+            native_only,
+        } => {
+            if native_only {
+                toolchain::build_native_only(&project, profile)
+            } else {
+                toolchain::build_with_profile(&project, profile)
+            }
+        }
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),

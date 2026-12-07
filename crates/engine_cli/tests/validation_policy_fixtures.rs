@@ -144,7 +144,15 @@ fn profile_request_validation_field() {
     assert_eq!(policy["full_steps"], 16);
     assert_eq!(policy["partial_steps"], 104);
     assert_eq!(policy["reasons"], json!({"schedule": 16}));
-    assert_eq!(policy["reference_and_warmups"], "full");
+    assert_eq!(policy["reference"], "full");
+    assert_eq!(policy["warmups"], json!({"periodic": 7}));
+    for run in periodic["runs"].as_array().unwrap() {
+        assert!(run["wall_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(run["cpu_user_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(run["cpu_sys_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(run["cpu_ms"].as_f64().is_some_and(|v| v >= 0.0));
+        assert!(run["cpu_share"].as_f64().is_some_and(|v| v >= 0.0));
+    }
     assert!(
         policy["notes"]
             .as_str()

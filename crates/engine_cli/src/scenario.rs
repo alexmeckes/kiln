@@ -56,6 +56,45 @@ pub struct ScenarioRequest {
     pub response: Option<ScenarioResponse>,
 }
 
+/// Validate structural/wire bounds of a scenario `InputState` without
+/// hardcoding `[-1, 1]` on action values, so registered custom action ranges
+/// (e.g. `[0.0, 2048.0]`) are validated by `Engine::step` against the game's
+/// action registry rather than rejected prematurely during scenario admission.
+fn validate_scenario_input_state(state: &InputState) -> Result<(), String> {
+    if state.messages.len() > 32 {
+        return Err("Input admits at most 32 ordered messages per tick".into());
+    }
+    let mut bytes = 0usize;
+    for message in &state.messages {
+        if message.channel.is_empty()
+            || message.channel.len() > 96
+            || message.channel.chars().any(char::is_control)
+            || !engine_model::is_canonical_uuid(&message.entity)
+        {
+            return Err("Input messages need bounded channels and canonical entity UUIDs".into());
+        }
+        engine_core::canonical_hash(&message.payload)?;
+        bytes += crate::store::json_byte_len(&message.payload).map_err(|e| e.message)?;
+        if bytes > 64 * 1024 {
+            return Err("Input message payloads exceed 64 KiB".into());
+        }
+    }
+    if state.actions.len() > 128
+        || state
+            .actions
+            .iter()
+            .any(|(k, v)| k.is_empty() || k.len() > 96 || !v.is_finite())
+    {
+        return Err(
+            "Input actions must have non-empty names (<= 96 bytes) and finite values; at most 128 named actions.".into(),
+        );
+    }
+    if crate::store::json_byte_len(state).map_err(|e| e.message)? > 64 * 1024 {
+        return Err("Input envelope exceeds 64 KiB".into());
+    }
+    Ok(())
+}
+
 /// Expand compact holds once at admission. Messages are boundary events, so a
 /// held frame delivers them only on its first tick, exactly like Engine::advance.
 fn deserialize_actions<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<InputState>, D::Error> {
@@ -84,7 +123,7 @@ fn deserialize_actions<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<InputS
             actions: frame.actions,
             messages: frame.messages,
         };
-        state.validate().map_err(serde::de::Error::custom)?;
+        validate_scenario_input_state(&state).map_err(serde::de::Error::custom)?;
         let first_bytes =
             crate::store::json_byte_len(&state).map_err(|e| serde::de::Error::custom(e.message))?;
         let held = InputState {
@@ -152,6 +191,9 @@ pub struct Assertion {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+    /// Optional second JSON pointer in the same snapshot to compare against instead of `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
     /// Compare as big numbers (`"big"`); see `docs/big-numbers.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numeric: Option<NumericMode>,
@@ -164,11 +206,13 @@ fn present_value<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Value>, D
 #[serde(rename_all = "snake_case")]
 pub enum Operator {
     Eq,
+    Ne,
     Lt,
     Lte,
     Gt,
     Gte,
     Exists,
+    Contains,
 }
 
 /// Pin authored inputs once so repeated measurements cannot silently observe a
@@ -263,8 +307,7 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
     validate_assertions(&request.assertions)?;
     ui::validate(request)?;
     for action in &request.actions {
-        action
-            .validate()
+        validate_scenario_input_state(action)
             .map_err(|error| CliError::new("invalid_actions", error, json!({})))?;
     }
     Ok(())
@@ -791,6 +834,10 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
     prepared.execute_selected()
 }
 
+fn valid_pointer(path: &str) -> bool {
+    path.len() <= 4096 && (path.is_empty() || path.starts_with('/')) && valid_escapes(path)
+}
+
 pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {
     if assertions.is_empty() || assertions.len() > 128 {
         return Err(CliError::new(
@@ -800,29 +847,54 @@ pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliErr
         ));
     }
     for assertion in assertions {
-        if assertion.path.len() > 4096
-            || (!assertion.path.is_empty() && !assertion.path.starts_with('/'))
-            || !valid_escapes(&assertion.path)
-        {
+        if !valid_pointer(&assertion.path) {
             return Err(CliError::new(
                 "invalid_assertion",
                 "Assertion path must be a JSON pointer of at most 4096 bytes",
                 json!({"path":assertion.path}),
             ));
         }
+        if let Some(other) = &assertion.other {
+            if assertion.value.is_some() {
+                return Err(CliError::new(
+                    "invalid_assertion",
+                    "Assertion cannot specify both value and other",
+                    json!({"path":assertion.path,"op":assertion.op,"other":other}),
+                ));
+            }
+            if matches!(assertion.op, Operator::Exists) {
+                return Err(CliError::new(
+                    "invalid_assertion",
+                    "exists does not accept an other pointer",
+                    json!({"path":assertion.path,"op":assertion.op,"other":other}),
+                ));
+            }
+            if !valid_pointer(other) {
+                return Err(CliError::new(
+                    "invalid_assertion",
+                    "Assertion other path must be a JSON pointer of at most 4096 bytes",
+                    json!({"path":assertion.path,"other":other}),
+                ));
+            }
+        }
         if let Some(mode) = assertion.numeric {
             mode.validate(assertion)?;
             continue;
         }
+        if assertion.other.is_some() {
+            continue;
+        }
         let valid = match assertion.op {
             Operator::Exists => assertion.value.as_ref().is_none_or(Value::is_boolean),
-            Operator::Eq => assertion.value.is_some(),
-            _ => assertion.value.as_ref().is_some_and(Value::is_number),
+            Operator::Eq | Operator::Ne | Operator::Contains => assertion.value.is_some(),
+            Operator::Lt | Operator::Lte | Operator::Gt | Operator::Gte => {
+                assertion.value.as_ref().is_some_and(Value::is_number)
+            }
         };
         if !valid {
             return Err(CliError::new(
                 "invalid_assertion",
-                "eq requires a value; numeric comparisons require a number; exists accepts an optional boolean",
+                "eq, ne and contains require a value or other pointer; numeric comparisons require a number or other pointer; exists accepts an optional boolean",
                 json!({"path":assertion.path,"op":assertion.op}),
             ));
         }
@@ -839,18 +911,47 @@ pub(crate) fn evaluate_assertions(
         .iter()
         .map(|assertion| {
             let actual = snapshot.pointer(&assertion.path);
-            let expected = match assertion.op {
-                Operator::Exists => assertion.value.clone().unwrap_or(json!(true)),
-                _ => assertion.value.clone().unwrap_or(Value::Null),
+            let other_actual = assertion
+                .other
+                .as_deref()
+                .map(|other| snapshot.pointer(other));
+            let expected = match (&assertion.other, other_actual) {
+                (Some(_), Some(value)) => value.cloned().unwrap_or(Value::Null),
+                _ => match assertion.op {
+                    Operator::Exists => assertion.value.clone().unwrap_or(json!(true)),
+                    _ => assertion.value.clone().unwrap_or(Value::Null),
+                },
+            };
+            let rhs: Option<&Value> = match other_actual {
+                Some(found) => found,
+                None => Some(&expected),
             };
             let matches = match assertion.numeric {
-                Some(mode) => mode.holds(actual, &expected, &assertion.op),
+                Some(mode) => rhs.is_some_and(|rhs| mode.holds(actual, rhs, &assertion.op)),
                 None => match assertion.op {
                     Operator::Exists => actual.is_some() == expected.as_bool().unwrap(),
-                    Operator::Eq => actual.is_some_and(|value| semantic_equal(value, &expected)),
-                    _ => actual
+                    Operator::Eq => actual
+                        .zip(rhs)
+                        .is_some_and(|(actual, expected)| semantic_equal(actual, expected)),
+                    Operator::Ne => actual
+                        .zip(rhs)
+                        .is_some_and(|(actual, expected)| !semantic_equal(actual, expected)),
+                    Operator::Contains => {
+                        actual
+                            .zip(rhs)
+                            .is_some_and(|(actual, needle)| match actual {
+                                Value::Array(items) => {
+                                    items.iter().any(|item| semantic_equal(item, needle))
+                                }
+                                Value::String(haystack) => {
+                                    needle.as_str().is_some_and(|sub| haystack.contains(sub))
+                                }
+                                _ => false,
+                            })
+                    }
+                    Operator::Lt | Operator::Lte | Operator::Gt | Operator::Gte => actual
                         .and_then(Value::as_f64)
-                        .zip(expected.as_f64())
+                        .zip(rhs.and_then(Value::as_f64))
                         .is_some_and(|(actual, expected)| match assertion.op {
                             Operator::Lt => actual < expected,
                             Operator::Lte => actual <= expected,
@@ -868,6 +969,10 @@ pub(crate) fn evaluate_assertions(
                 "actual_exists": actual.is_some(),
                 "passed": !faulted && matches,
             });
+            if let Some(other) = &assertion.other {
+                row["other"] = json!(other);
+                row["other_exists"] = json!(other_actual.flatten().is_some());
+            }
             if let Some(mode) = assertion.numeric {
                 row["numeric"] = json!(mode);
             }
@@ -893,6 +998,135 @@ pub fn request_schema() -> Value {
     );
     actions["items"]["properties"]["hold"] =
         json!({"type":"integer","minimum":1,"maximum":100000,"default":1});
+    let assertions_schema = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 128,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "path",
+                "op"
+            ],
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "maxLength": 4096,
+                    "description": "JSON pointer into generic snapshot, e.g. /scene/entities/<uuid>/components/engine.transform3d@1/translation/1"
+                },
+                "op": {
+                    "enum": [
+                        "eq",
+                        "ne",
+                        "lt",
+                        "lte",
+                        "gt",
+                        "gte",
+                        "exists",
+                        "contains"
+                    ]
+                },
+                "value": {
+                },
+                "other": {
+                    "type": "string",
+                    "maxLength": 4096,
+                    "description": "Optional second JSON pointer in the same snapshot to compare against instead of a literal value (supported for eq, ne, lt, lte, gt, gte, contains)."
+                },
+                "numeric": {
+                    "enum": ["big"],
+                    "description": "Compare as engine.bignum@1 values (eq, ne, lt, lte, gt, gte). The operand is a value string like 1.5e300 (at most 64 characters, within BigNum range), a non-negative number, or an other JSON pointer."
+                }
+            },
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "op": {
+                                "enum": ["eq", "ne", "contains"]
+                            }
+                        }
+                    },
+                    "then": {
+                        "oneOf": [
+                            {"required": ["value"]},
+                            {"required": ["other"]}
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "op": {
+                                "enum": [
+                                    "lt",
+                                    "lte",
+                                    "gt",
+                                    "gte"
+                                ]
+                            }
+                        },
+                        "not": {"required": ["numeric"]}
+                    },
+                    "then": {
+                        "oneOf": [
+                            {
+                                "required": ["value"],
+                                "properties": {
+                                    "value": {
+                                        "type": "number"
+                                    }
+                                }
+                            },
+                            {
+                                "required": ["other"]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "if": {"required": ["numeric"]},
+                    "then": {
+                        "properties": {
+                            "op": {"enum": ["eq", "ne", "lt", "lte", "gt", "gte"]}
+                        },
+                        "oneOf": [
+                            {
+                                "required": ["value"],
+                                "properties": {
+                                    "value": {"oneOf": [
+                                        {"type": "string", "maxLength": 64, "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"},
+                                        {"type": "number", "minimum": 0}
+                                    ]}
+                                }
+                            },
+                            {
+                                "required": ["other"]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "op": {
+                                "const": "exists"
+                            }
+                        }
+                    },
+                    "then": {
+                        "not": {"required": ["other"]},
+                        "properties": {
+                            "value": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
     let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
@@ -949,108 +1183,7 @@ pub fn request_schema() -> Value {
                 }}
             },
             "actions": actions,
-            "assertions": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 128,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "path",
-                        "op"
-                    ],
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "maxLength": 4096,
-                            "description": "JSON pointer into generic snapshot, e.g. /scene/entities/<uuid>/components/engine.transform3d@1/translation/1"
-                        },
-                        "op": {
-                            "enum": [
-                                "eq",
-                                "lt",
-                                "lte",
-                                "gt",
-                                "gte",
-                                "exists"
-                            ]
-                        },
-                        "value": {
-                        },
-                        "numeric": {
-                            "enum": ["big"],
-                            "description": "Compare as engine.bignum@1 values (eq, lt, lte, gt, gte). The value is a string like 1.5e300 (at most 64 characters, within BigNum range) or a non-negative number; the actual value at the path is read the same way."
-                        }
-                    },
-                    "allOf": [
-                        {
-                            "if": {
-                                "properties": {
-                                    "op": {
-                                        "const": "eq"
-                                    }
-                                }
-                            },
-                            "then": {
-                                "required": ["value"]
-                            }
-                        },
-                        {
-                            "if": {
-                                "properties": {
-                                    "op": {
-                                        "enum": [
-                                            "lt",
-                                            "lte",
-                                            "gt",
-                                            "gte"
-                                        ]
-                                    }
-                                },
-                                "not": {"required": ["numeric"]}
-                            },
-                            "then": {
-                                "required": ["value"],
-                                "properties": {
-                                    "value": {
-                                        "type": "number"
-                                    }
-                                }
-                            }
-                        },
-                        {
-                            "if": {"required": ["numeric"]},
-                            "then": {
-                                "required": ["value"],
-                                "properties": {
-                                    "op": {"enum": ["eq", "lt", "lte", "gt", "gte"]},
-                                    "value": {"oneOf": [
-                                        {"type": "string", "maxLength": 64, "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"},
-                                        {"type": "number", "minimum": 0}
-                                    ]}
-                                }
-                            }
-                        },
-                        {
-                            "if": {
-                                "properties": {
-                                    "op": {
-                                        "const": "exists"
-                                    }
-                                }
-                            },
-                            "then": {
-                                "properties": {
-                                    "value": {
-                                        "type": "boolean"
-                                    }
-                                }
-                            }
-                        }
-                    ]
-                }
-            }
+            "assertions": assertions_schema
         }
     });
     let mut assertions = schema["properties"]["assertions"].clone();
@@ -1309,5 +1442,82 @@ mod tests {
             };
             assert_eq!(simulation.engine().validation_policy(), policy);
         }
+    }
+
+    #[test]
+    fn assertions_support_ne_contains_and_pointer_to_pointer_other() {
+        let snapshot = json!({
+            "tick": 10,
+            "seed": 42,
+            "prev_seed": 7,
+            "count": 12,
+            "cap": 20,
+            "offer": ["sword", "shield", "potion"],
+            "numbers": [1, 2.0, 3],
+            "title": "Kinetic Workshop",
+            "big_a": "1.5e100",
+            "big_b": "2.0e100",
+        });
+        let assertions: Vec<Assertion> = serde_json::from_value(json!([
+            {"path": "/seed", "op": "ne", "value": 7},
+            {"path": "/seed", "op": "ne", "other": "/prev_seed"},
+            {"path": "/seed", "op": "ne", "value": 42},
+            {"path": "/count", "op": "lte", "other": "/cap"},
+            {"path": "/cap", "op": "lt", "other": "/count"},
+            {"path": "/offer", "op": "contains", "value": "shield"},
+            {"path": "/offer", "op": "contains", "value": "banished"},
+            {"path": "/numbers", "op": "contains", "value": 2},
+            {"path": "/title", "op": "contains", "value": "Workshop"},
+            {"path": "/big_a", "op": "lt", "other": "/big_b", "numeric": "big"},
+            {"path": "/big_a", "op": "ne", "other": "/big_b", "numeric": "big"},
+            {"path": "/count", "op": "eq", "other": "/missing_field"},
+        ]))
+        .unwrap();
+        validate_assertions(&assertions).unwrap();
+        let rows = evaluate_assertions(&snapshot, &assertions, false);
+        let passed: Vec<bool> = rows
+            .iter()
+            .map(|r| r["passed"].as_bool().unwrap())
+            .collect();
+        assert_eq!(
+            passed,
+            vec![
+                true, true, false, true, false, true, false, true, true, true, true, false
+            ]
+        );
+        assert_eq!(rows[3]["other"], "/cap");
+        assert_eq!(rows[3]["other_exists"], true);
+        assert_eq!(rows[3]["expected"], 20);
+        assert_eq!(rows[11]["other_exists"], false);
+
+        // Reject invalid combinations: both value & other, exists with other, bad pointer.
+        for bad in [
+            json!([{"path": "/a", "op": "eq", "value": 1, "other": "/b"}]),
+            json!([{"path": "/a", "op": "exists", "other": "/b"}]),
+            json!([{"path": "/a", "op": "lte", "other": "no_leading_slash"}]),
+            json!([{"path": "/a", "op": "contains", "value": "x", "numeric": "big"}]),
+        ] {
+            let parsed: Vec<Assertion> = serde_json::from_value(bad).unwrap();
+            assert_eq!(
+                validate_assertions(&parsed).unwrap_err().code,
+                "invalid_assertion"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_admission_allows_custom_finite_action_ranges_beyond_unit_interval() {
+        let request: ScenarioRequest = serde_json::from_value(json!({
+            "path": "main.scene.json",
+            "ticks": 2,
+            "actions": [
+                {"actions": {"spawn_count": 500.0}, "hold": 2}
+            ],
+            "assertions": [{"path": "/tick", "op": "eq", "value": 2}]
+        }))
+        .unwrap();
+        validate_request(&request).unwrap();
+        assert_eq!(request.actions.len(), 2);
+        assert_eq!(request.actions[0].action("spawn_count"), 500.0);
     }
 }

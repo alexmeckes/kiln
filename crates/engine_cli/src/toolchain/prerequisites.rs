@@ -32,39 +32,88 @@ pub(crate) fn bindgen_path(manifest: &Manifest) -> PathBuf {
         })
 }
 
+pub(crate) fn bindgen_install_command(manifest: &Manifest) -> Vec<String> {
+    vec![
+        "cargo".into(),
+        rust_selector().into(),
+        "install".into(),
+        "wasm-bindgen-cli".into(),
+        "--version".into(),
+        BINDGEN_VERSION.into(),
+        "--locked".into(),
+        "--root".into(),
+        manifest.engine_path.join(".tools").display().to_string(),
+    ]
+}
+
 pub(crate) fn bindgen_missing(manifest: &Manifest, reason: impl std::fmt::Display) -> CliError {
+    let install_cmd = format!(
+        "cargo install wasm-bindgen-cli --version {BINDGEN_VERSION} --locked --root .tools"
+    );
     CliError::new(
         "bindgen_missing",
         format!(
-            "Cannot execute wasm-bindgen at {}: {reason}",
+            "Cannot execute wasm-bindgen at {} (or matching wasm-bindgen {BINDGEN_VERSION} on PATH): {reason}. Run `{install_cmd}` inside the engine checkout, or use --native-only for native-only work.",
             bindgen_path(manifest).display()
         ),
         json!({
             "executable": bindgen_path(manifest),
             "expected_version": BINDGEN_VERSION,
             "override_variable": "WASM_BINDGEN",
-            "command": ["cargo", rust_selector(), "install", "wasm-bindgen-cli", "--version",
-                BINDGEN_VERSION, "--locked", "--root", manifest.engine_path.join(".tools")],
-            "hint": "Install the pinned tool, or point WASM_BINDGEN at that executable, then retry."
+            "command": bindgen_install_command(manifest),
+            "install_command": install_cmd,
+            "hint": "Install the pinned tool (`cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools`), put a matching wasm-bindgen on PATH, point WASM_BINDGEN at it, or pass --native-only for native-only commands."
         }),
     )
 }
 
-pub(crate) fn check_bindgen(manifest: &Manifest) -> Result<PathBuf, CliError> {
-    let path = bindgen_path(manifest);
-    let output = Command::new(&path)
-        .arg("--version")
-        .output()
-        .map_err(|error| bindgen_missing(manifest, error))?;
+fn check_bindgen_candidate(
+    path: &std::path::Path,
+) -> Result<Result<PathBuf, (String, Option<i32>)>, std::io::Error> {
+    let output = Command::new(path).arg("--version").output()?;
     let actual = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success() || actual != format!("wasm-bindgen {BINDGEN_VERSION}") {
-        let mut error = bindgen_missing(manifest, "installed version does not match the SDK");
-        error.code = "bindgen_version".into();
-        error.details["actual"] = json!(actual);
-        error.details["exit_code"] = json!(output.status.code());
-        return Err(error);
+    if output.status.success() && actual == format!("wasm-bindgen {BINDGEN_VERSION}") {
+        Ok(Ok(path.to_path_buf()))
+    } else {
+        Ok(Err((actual, output.status.code())))
     }
-    Ok(path)
+}
+
+pub(crate) fn check_bindgen(manifest: &Manifest) -> Result<PathBuf, CliError> {
+    let explicit_override = std::env::var_os("WASM_BINDGEN").is_some();
+    let path = bindgen_path(manifest);
+    match check_bindgen_candidate(&path) {
+        Ok(Ok(verified)) => Ok(verified),
+        Ok(Err((actual, exit_code))) => {
+            let mut error = bindgen_missing(manifest, "installed version does not match the SDK");
+            error.code = "bindgen_version".into();
+            error.details["actual"] = json!(actual);
+            error.details["exit_code"] = json!(exit_code);
+            Err(error)
+        }
+        Err(primary_err) => {
+            if !explicit_override {
+                let on_path = PathBuf::from(executable_name("wasm-bindgen"));
+                if let Ok(outcome) = check_bindgen_candidate(&on_path) {
+                    return match outcome {
+                        Ok(verified) => Ok(verified),
+                        Err((actual, exit_code)) => {
+                            let mut error = bindgen_missing(
+                                manifest,
+                                "wasm-bindgen on PATH does not match the SDK version",
+                            );
+                            error.code = "bindgen_version".into();
+                            error.details["executable"] = json!(on_path);
+                            error.details["actual"] = json!(actual);
+                            error.details["exit_code"] = json!(exit_code);
+                            Err(error)
+                        }
+                    };
+                }
+            }
+            Err(bindgen_missing(manifest, primary_err))
+        }
+    }
 }
 
 pub(super) fn start_error(code: &str, command: &Command, error: std::io::Error) -> CliError {
@@ -80,4 +129,35 @@ pub(super) fn start_error(code: &str, command: &Command, error: std::io::Error) 
             "hint": "Install Rust with rustup and put its bin directory (normally ~/.cargo/bin) on PATH."
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bindgen_missing_includes_exact_install_remediation_and_native_only_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            name: "fixture".into(),
+            entry_scene: "main.scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: dir.path().to_path_buf(),
+            tests: vec![],
+            build: Default::default(),
+        };
+        let err = bindgen_missing(&manifest, "not found");
+        assert_eq!(err.code, "bindgen_missing");
+        assert_eq!(err.details["expected_version"], BINDGEN_VERSION);
+        let install = err.details["install_command"].as_str().unwrap();
+        assert_eq!(
+            install,
+            format!(
+                "cargo install wasm-bindgen-cli --version {BINDGEN_VERSION} --locked --root .tools"
+            )
+        );
+        assert!(err.message.contains(install));
+        assert!(err.message.contains("--native-only"));
+    }
 }
