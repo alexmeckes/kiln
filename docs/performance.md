@@ -2953,3 +2953,74 @@ In a release comparison on macOS against `f6b9e57c`, editing fell from
 Each operation requested 1,508,509 fewer bytes. These counts cover candidate
 construction on this fixture. Use `runtime_hotpaths_bench` for wall-clock
 measurements across entity counts and hierarchy depths.
+
+## Horde-scale moving sprite entities
+
+To measure CPU tick cost above the 64-actor composition fixture and 1,000-entity
+microbenchmarks, run the deterministic horde-scale benchmark in release mode:
+
+```sh
+cargo run --release -p engine_features --example horde_bench --locked -j2
+```
+
+Pass `--table` for a Markdown summary table instead of JSON, or customize
+`--counts 500,2000,4000`, `--warmup 60`, and `--ticks 300`.
+
+### Workload and protocol
+
+- **Scene**: `N = 500`, `2,000`, and `4,000` flat entities (within
+  `MAX_ENTITIES = 4096`), each carrying `engine.transform3d@1` and
+  `engine.sprite@1`, with the full `FeaturesPlugin` registered.
+- **Per-tick work**: one deterministic system (`bench.horde_move`) updates
+  every entity's `Transform.translation` on every tick.
+- **Modes compared**: `ValidationPolicy::Full` vs
+  `ValidationPolicy::Periodic { every: 300 }`, both with
+  `PresentationMode::DirtyRows`. Each case runs 60 warmup ticks followed by 300
+  measured ticks via `Engine::step_profiled`, and verifies identical
+  `final_state_hash` between `Full` and `Periodic { every: 300 }`.
+- **Scope**: native CPU simulation, validation, and presentation maintenance
+  only; excludes GPU submission, windowing, and browser frame timing.
+
+### Measured baseline (2026-12-07)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+commit `b8310c68`. Note: concurrent background Cargo builds were active on the
+host during this run, so absolute wall times reflect loaded-machine upper bounds
+rather than an isolated quiet-CPU floor.
+
+| Entities | Validation | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | Other median (ms) | Full / partial steps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | `full` | `2.942` / `3.883` / `4.161` | `0.193` | `0.712` / `1.047` | `1.997` | `0.019` | `360 / 0` |
+| 500 | `periodic_300` | `2.185` / `3.195` / `3.567` | `0.170` | `0.086` / `1.049` | `1.900` | `0.016` | `1 / 359` |
+| 2,000 | `full` | `16.147` / `17.513` / `21.242` | `0.785` | `3.012` / `4.273` | `12.207` | `0.032` | `360 / 0` |
+| 2,000 | `periodic_300` | `13.371` / `19.472` / `37.223` | `0.798` | `0.356` / `5.172` | `12.260` | `0.034` | `1 / 359` |
+| 4,000 | `full` | `37.073` / `42.784` / `53.729` | `1.633` | `8.360` / `14.219` | `26.991` | `0.038` | `360 / 0` |
+| 4,000 | `periodic_300` | `29.670` / `37.521` / `52.864` | `1.653` | `0.764` / `15.160` | `27.191` | `0.041` | `1 / 359` |
+
+Key phase observations from this split:
+
+- **Validation (`component_validation + world_validation + restore_validation`)**:
+  switching from `Full` to `Periodic { every: 300 }` cuts steady-state median
+  validation time by **88.0%–90.9%** (`0.712 → 0.086 ms` at 500, `3.012 → 0.356 ms`
+  at 2,000, `8.360 → 0.764 ms` at 4,000). On the 299 partial ticks, only
+  `component_validation` runs (`0.086` / `0.356` / `0.764 ms` median, with
+  `world_validation` and `restore_validation` at `0.000 ms`), while the single
+  scheduled full pass per 300 ticks appears directly in validation `max`
+  (`1.049` / `5.172` / `15.160 ms`).
+- **Presentation (`phase.presentation`)**: under `Periodic { every: 300 }`,
+  `presentation` accounts for **87%–92%** of median tick time across 500–4,000
+  moving sprites. Even with transform-only dirty-row patching in
+  `OnDemandPresentation`, `FeaturesPlugin` registers three scoped presentation
+  modifiers (`engine.sprite_animation.presentation@1`,
+  `engine.tile_animation.presentation@1`, and
+  `engine.chunked_level_map.animation@1`), which require cloning each dirty
+  `RenderEntity` before modifier dispatch.
+- **Systems & other phases**: `bench.horde_move` scales linearly
+  (`0.17` / `0.80` / `1.65 ms` median for 500 / 2,000 / 4,000 `Transform`
+  writes), and all remaining engine phases (`input_admission`,
+  `deferred_commands`, `runtime_jobs`, `time_domains`) stay under `0.05 ms`.
+- **Determinism**: every count produced the exact same `final_state_hash`
+  under both `Full` and `Periodic { every: 300 }`. See also
+  [Runtime composition and scaling](composition-scaling.md) for the multi-system
+  8/32/64-actor benchmark.
