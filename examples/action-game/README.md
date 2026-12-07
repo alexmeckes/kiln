@@ -40,6 +40,22 @@ node examples/action-game/tools/check_conformance.mjs
 node examples/action-game/tools/check_campaign_conformance.mjs
 ```
 
+To profile the District mission after a dev build, run this from the SDK root
+with `jq` installed.
+
+```sh
+jq '{scenario: {path, seed, ticks, actions, assertions}, runs: 2, warmup_runs: 0, restore_validators: true}' \
+  examples/action-game/tests/mission.scenario.json | \
+  target/debug/engine --compact profile --project examples/action-game --request - | \
+  jq -e 'select(.ok and .result.passed) | .result.timings | with_entries(select(.key | startswith("restore_validator.signal.")))'
+```
+
+Each entry names a game invariant. For example,
+`restore_validator.signal.spawn_definitions` checks whether saved drone groups
+can be restored in the live scene. Its time is included in
+`phase.restore_validation`. See the [CPU profiling contract](../../docs/performance-api.md)
+for the timing fields and replay checks.
+
 `game/src/lib.rs` declares typed contracts and scheduling; `rules.rs` implements
 movement intent, combat and progression; `view.rs` follows the resolved capsule
 and updates material state. `animation.rs` supplies typed speed, grounded,

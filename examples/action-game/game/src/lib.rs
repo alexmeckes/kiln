@@ -212,7 +212,7 @@ impl Plugin for SignalPlugin {
         progress::register(builder)?;
         effects::register(builder)?;
         audio::register(builder)?;
-        builder.add_restore_validator(validate_spawn_definitions);
+        builder.add_named_restore_validator("signal.spawn_definitions", validate_spawn_definitions)?;
         Ok(())
     }
 }

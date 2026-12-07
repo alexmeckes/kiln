@@ -170,7 +170,7 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             .writes(NAVIGATION_READOUT),
         readout,
     )?;
-    builder.add_restore_validator(validate_state);
+    builder.add_named_restore_validator("signal.navigation", validate_state)?;
     Ok(())
 }
 
