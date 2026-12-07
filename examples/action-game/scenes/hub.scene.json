@@ -147165,7 +147165,7 @@
             0,
             0,
             470,
-            34
+            30
           ],
           "text": "",
           "visible": true,
@@ -147174,7 +147174,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 34
+            "value": 30
           },
           "order": 0,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -147212,7 +147212,7 @@
             0,
             0,
             520,
-            30
+            22
           ],
           "text": "TWO SECTORS. ONE NETWORK.",
           "visible": true,
@@ -147221,7 +147221,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 30
+            "value": 22
           },
           "order": 1,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -147263,7 +147263,7 @@
             0,
             0,
             560,
-            30
+            26
           ],
           "text": "",
           "visible": true,
@@ -147272,7 +147272,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 30
+            "value": 26
           },
           "order": 2,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -147314,7 +147314,7 @@
             0,
             0,
             630,
-            44
+            38
           ],
           "text": "",
           "visible": true,
@@ -147323,7 +147323,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 44
+            "value": 38
           },
           "order": 3,
           "parent": "30000000-0000-4000-8000-000000008000",
@@ -147361,7 +147361,7 @@
             0,
             0,
             340,
-            62
+            54
           ],
           "text": "01 / DISTRICT · [1]\nRestore three relay checkpoints",
           "visible": true,
@@ -147370,7 +147370,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 62
+            "value": 54
           },
           "order": 0,
           "parent": "30000000-0000-4000-8000-000000008001",
@@ -147408,7 +147408,7 @@
             0,
             0,
             340,
-            62
+            54
           ],
           "text": "02 / RELAY YARD · [2]\nFour sentinels · requires District clear",
           "visible": true,
@@ -147417,7 +147417,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 62
+            "value": 54
           },
           "order": 1,
           "parent": "30000000-0000-4000-8000-000000008001",
@@ -148654,7 +148654,7 @@
             0,
             0,
             320,
-            188
+            180
           ],
           "visible": true,
           "z_index": 0
@@ -148662,21 +148662,21 @@
         "engine.ui_layout@1": {
           "align": "stretch",
           "direction": "column",
-          "gap": 4,
+          "gap": 2,
           "height": {
             "kind": "percent",
-            "value": 36
+            "value": 47
           },
           "max_size": [
             640,
-            188
+            136
           ],
           "overflow": "scroll",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            6,
+            6,
+            6,
+            6
           ],
           "parent": null,
           "width": {
@@ -148718,21 +148718,21 @@
         "engine.ui_layout@1": {
           "align": "stretch",
           "direction": "column",
-          "gap": 8,
+          "gap": 4,
           "height": {
             "kind": "percent",
             "value": 48
           },
           "max_size": [
             520,
-            202
+            170
           ],
           "overflow": "scroll",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            8,
+            8,
+            8,
+            8
           ],
           "parent": null,
           "width": {
