@@ -62,7 +62,17 @@ function requireFullResult(result, request) {
   }
 }
 
-export function loadNativeEvidence({ path, digest, build, suite, nativeSha256, project }) {
+export function loadNativeEvidence(options) {
+  return loadEvidence(options, (result) => result);
+}
+
+// The Rust test coordinator needs assertion verdicts and their provenance.
+// Admit every snapshot and continuation before releasing their large payloads.
+export function loadNativeVerdicts(options) {
+  return loadEvidence(options, (result) => ({ passed: result.passed }));
+}
+
+function loadEvidence({ path, digest, build, suite, nativeSha256, project }, retainResult) {
   if (!path && !digest) return { find: () => null, verifySources: () => {} };
   assert(path && /^[a-f0-9]{64}$/.test(digest), 'Native evidence requires its coordinator digest');
   let total = 0;
@@ -98,6 +108,10 @@ export function loadNativeEvidence({ path, digest, build, suite, nativeSha256, p
     Array.isArray(index.batches) && index.batches.length <= 128,
     'Invalid native evidence batches',
   );
+  // A different executable is a legitimate miss, even if source identities match.
+  // Never accept merely similar behavior, compiler flags or snapshot hashes.
+  const compatible =
+    index.source_hash === build.source_hash && index.native_sha256 === nativeSha256;
   const cases = new Map();
   const files = new Set();
   function attachment(name, hash) {
@@ -130,11 +144,17 @@ export function loadNativeEvidence({ path, digest, build, suite, nativeSha256, p
       assert.equal(row.outcome, 'passed');
       const scenario = request.cases[i].scenario;
       requireFullResult(row.result, scenario);
-      cases.set(row.id, {
-        request: scenario,
-        result: row.result,
-        evidence: { batch: batch.result, id: row.id, sha256: batch.result_sha256 },
-      });
+      // Keep every admitted ID for the completeness check, even for a publication miss.
+      cases.set(
+        row.id,
+        compatible
+          ? {
+              request: scenario,
+              result: retainResult(row.result),
+              evidence: { batch: batch.result, id: row.id, sha256: batch.result_sha256 },
+            }
+          : null,
+      );
     }
   }
   assert.deepEqual(
@@ -142,10 +162,6 @@ export function loadNativeEvidence({ path, digest, build, suite, nativeSha256, p
     index.cases.map((row) => row.id),
     'Incomplete native evidence',
   );
-  // A different executable is a legitimate miss, even if source identities match.
-  // Never accept merely similar behavior, compiler flags or snapshot hashes.
-  const compatible =
-    index.source_hash === build.source_hash && index.native_sha256 === nativeSha256;
   return {
     sources: index.sources,
     verifySources() {
@@ -160,7 +176,7 @@ export function loadNativeEvidence({ path, digest, build, suite, nativeSha256, p
         (row) => row.path === item.path && row.revision === item.revision,
       );
       const found = declaration && cases.get(declaration.id);
-      return compatible && found && isDeepStrictEqual(found.request, request) ? found : null;
+      return found && isDeepStrictEqual(found.request, request) ? found : null;
     },
   };
 }

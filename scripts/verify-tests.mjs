@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadNativeEvidence, evidenceHash } from './native-verification-evidence.mjs';
+import { loadNativeVerdicts, evidenceHash } from './native-verification-evidence.mjs';
 import {
   verifySuiteSources,
   fullEvidenceRequest,
@@ -43,7 +43,7 @@ async function main() {
     report.suite_id = suite.suite_id;
     verifySuiteSources(project, suite);
     const nativeSha256 = evidenceHash(readFileSync(confined(project, build.native)));
-    const evidence = loadNativeEvidence({
+    const evidence = loadNativeVerdicts({
       project,
       path: options.get('native-evidence'),
       digest: options.get('native-evidence-sha256'),
