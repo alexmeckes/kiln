@@ -350,11 +350,47 @@ pub struct InputMessage {
     pub entity: String,
     pub payload: Value,
 }
+/// Built-in opt-in resource name for checkpointing previous-tick non-zero action values.
+pub const PREVIOUS_ACTIONS: &str = "engine.previous_actions@1";
+
+/// Checkpointed previous-tick non-zero action values for edge detection across restores.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousActions {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, f32>,
+}
+
+fn validate_previous_actions(value: &PreviousActions) -> Result<(), String> {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    if value.actions.len() > 128
+        || value.actions.iter().any(|(k, v)| {
+            k.is_empty() || k.len() > 96 || !v.is_finite() || *v == 0. || f64::from(*v).abs() > SAFE
+        })
+    {
+        return Err(
+            "Previous actions must contain at most 128 bounded non-zero finite values".into(),
+        );
+    }
+    Ok(())
+}
+
 impl InputState {
     pub fn action(&self, name: &str) -> f32 {
         self.actions.get(name).copied().unwrap_or(0.)
     }
+    /// Rising-edge helper against a prior tick's action map:
+    /// `self.action(name) > 0.5 && previous <= 0.5`.
+    pub fn pressed_since(&self, previous: &BTreeMap<String, f32>, name: &str) -> bool {
+        self.action(name) > 0.5 && previous.get(name).copied().unwrap_or(0.) <= 0.5
+    }
+    /// Falling-edge helper against a prior tick's action map:
+    /// `self.action(name) <= 0.5 && previous > 0.5`.
+    pub fn released_since(&self, previous: &BTreeMap<String, f32>, name: &str) -> bool {
+        self.action(name) <= 0.5 && previous.get(name).copied().unwrap_or(0.) > 0.5
+    }
     pub fn validate(&self) -> Result<(), String> {
+        const SAFE: f64 = 9_007_199_254_740_991.0;
         if self.messages.len() > 32 {
             return Err("Input admits at most 32 ordered messages per tick".into());
         }
@@ -376,17 +412,38 @@ impl InputState {
             }
         }
         if self.actions.len() > 128
-            || self
-                .actions
-                .iter()
-                .any(|(k, v)| k.is_empty() || k.len() > 96 || !v.is_finite() || v.abs() > 1.)
+            || self.actions.iter().any(|(k, v)| {
+                k.is_empty() || k.len() > 96 || !v.is_finite() || f64::from(*v).abs() > SAFE
+            })
         {
-            Err("Input actions must be finite in [-1,1]; at most128 named actions.".into())
+            Err("Input actions must be finite wire-safe numbers; at most 128 named actions.".into())
         } else if canonical_hash::json_byte_len(self)? > 64 * 1024 {
             Err("Input envelope exceeds 64 KiB".into())
         } else {
             Ok(())
         }
+    }
+    /// Validate envelope bounds plus per-action ranges against `registered`, falling
+    /// back to `[-1, 1]` for unregistered action names.
+    pub fn validate_with_actions(
+        &self,
+        registered: &BTreeMap<String, ActionDescriptor>,
+    ) -> Result<(), String> {
+        self.validate()?;
+        for (name, value) in &self.actions {
+            if let Some(action) = registered.get(name) {
+                if *value < action.minimum || *value > action.maximum {
+                    return Err(format!(
+                        "Input action {name} is outside its registered range"
+                    ));
+                }
+            } else if value.abs() > 1. {
+                return Err(format!(
+                    "Input action {name} is outside its default range [-1,1]"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1026,7 +1083,8 @@ impl EngineBuilder {
     pub fn action_names(&self) -> impl Iterator<Item = &str> {
         self.registry.actions.keys().map(String::as_str)
     }
-    /// Register a logical input action. Missing actions read as zero.
+    /// Register a logical input action with an explicit finite `[minimum, maximum]`
+    /// range. Missing actions read as zero.
     pub fn register_action(
         &mut self,
         name: &str,
@@ -1034,28 +1092,46 @@ impl EngineBuilder {
         minimum: f32,
         maximum: f32,
     ) -> Result<&mut Self, String> {
+        const SAFE: f64 = 9_007_199_254_740_991.0;
         if name.is_empty()
             || name.len() > 96
             || self.registry.actions.contains_key(name)
             || !minimum.is_finite()
             || !maximum.is_finite()
-            || minimum < -1.
-            || maximum > 1.
-            || minimum > 0.
-            || maximum < 0.
+            || f64::from(minimum).abs() > SAFE
+            || f64::from(maximum).abs() > SAFE
+            || minimum > maximum
         {
-            return Err("Action must have a unique bounded name and a finite range containing zero within [-1,1]".into());
+            return Err(
+                "Action must have a unique bounded name and a finite range with minimum <= maximum"
+                    .into(),
+            );
         }
+        let default = if minimum <= 0. && maximum >= 0. {
+            0.
+        } else {
+            minimum
+        };
         self.registry.actions.insert(
             name.into(),
             ActionDescriptor {
                 description: description.into(),
                 minimum,
                 maximum,
-                default: 0.,
+                default,
             },
         );
         Ok(self)
+    }
+    /// Opt into checkpointing previous-tick action values (`engine.previous_actions@1`)
+    /// so `EngineWorld::previous_action`, `action_pressed`, and `action_released` continue
+    /// identically across save/restore boundaries.
+    pub fn enable_action_edges(&mut self) -> Result<&mut Self, String> {
+        self.register_resource(
+            PREVIOUS_ACTIONS,
+            PreviousActions::default(),
+            validate_previous_actions,
+        )
     }
     pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<&mut Self, String> {
         let before = self.clone();
@@ -1578,6 +1654,9 @@ pub struct EngineWorld {
     tick_dirty: tick_dirty::TickDirty,
     // Cached membership of CHANGE_TRACKING in `self.resources` (invariant per world).
     change_tracking_enabled: bool,
+    // Non-zero action values from the previous gameplay tick (mirrors `PreviousActions`
+    // resource when `enable_action_edges()` is enabled).
+    previous_actions: BTreeMap<String, f32>,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -1624,6 +1703,7 @@ impl EngineWorld {
             presentation_entity_versions: BTreeMap::new(),
             tick_dirty,
             change_tracking_enabled,
+            previous_actions: BTreeMap::new(),
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_setup);
@@ -1762,6 +1842,7 @@ impl EngineWorld {
             presentation_entity_versions: BTreeMap::new(),
             tick_dirty,
             change_tracking_enabled: self.change_tracking_enabled,
+            previous_actions: self.previous_actions.clone(),
         };
         cloned.rebuild_hierarchy();
         cloned
@@ -1812,6 +1893,7 @@ impl EngineWorld {
             presentation_entity_versions: BTreeMap::new(),
             tick_dirty,
             change_tracking_enabled: self.change_tracking_enabled,
+            previous_actions: BTreeMap::new(),
         };
         for (id, definition) in replace {
             staged.insert_entity(&id, definition)?;
@@ -2086,6 +2168,40 @@ impl EngineWorld {
     }
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+    /// Non-zero action values admitted on the previous gameplay tick (empty on tick 0).
+    pub fn previous_actions(&self) -> &BTreeMap<String, f32> {
+        if let Some(saved) = self.resource::<PreviousActions>() {
+            &saved.actions
+        } else {
+            &self.previous_actions
+        }
+    }
+    /// Previous gameplay tick's value for `name` (`0.0` if absent or on tick 0).
+    pub fn previous_action(&self, name: &str) -> f32 {
+        self.previous_actions().get(name).copied().unwrap_or(0.)
+    }
+    /// Rising-edge check: `input.action(name) > 0.5 && self.previous_action(name) <= 0.5`.
+    pub fn action_pressed(&self, input: &InputState, name: &str) -> bool {
+        input.pressed_since(self.previous_actions(), name)
+    }
+    /// Falling-edge check: `input.action(name) <= 0.5 && self.previous_action(name) > 0.5`.
+    pub fn action_released(&self, input: &InputState, name: &str) -> bool {
+        input.released_since(self.previous_actions(), name)
+    }
+    pub(crate) fn record_previous_actions(&mut self, actions: &BTreeMap<String, f32>) {
+        let next: BTreeMap<String, f32> = actions
+            .iter()
+            .filter(|(_, value)| **value != 0.)
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        if let Some(saved) = self.resource::<PreviousActions>() {
+            if saved.actions != next {
+                self.resource_mut::<PreviousActions>().unwrap().actions = next;
+            }
+        } else {
+            self.previous_actions = next;
+        }
     }
     pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
@@ -2881,6 +2997,18 @@ impl EngineWorld {
             .map(|(id, meta)| self.presentation_row(id, meta))
             .collect()
     }
+    /// Compute only the world matrix and decomposed transform for `id`, matching
+    /// `presentation_row`'s exact transform calculation without reading or cloning
+    /// any non-transform component.
+    pub(crate) fn presentation_transform(
+        &self,
+        id: &str,
+        meta: &EntityMeta,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        let matrix = self.cached_world_matrix_for(id, meta.entity)?;
+        let transform = Self::decompose_world_matrix(id, matrix)?;
+        Ok((transform, matrix.to_cols_array_2d()))
+    }
     /// One entity's row before any modifier: a pure function of its own components, its
     /// world matrix and its skin joints' or sprite bones' world matrices. The full build and
     /// the dirty-row step both call this, so their bytes cannot drift.
@@ -3429,6 +3557,10 @@ impl Engine {
                 return Err(self.fault.clone().unwrap());
             }
         }
+        if gameplay_admitted {
+            self.world
+                .record_previous_actions(&gameplay_context.input.actions);
+        }
         // Validation policy (docs/validation-policy.md): complete-world validation at
         // every forced point, component-local checks of this step's writes otherwise.
         let marks = self.validation.read_marks(&self.world);
@@ -3540,6 +3672,18 @@ impl Engine {
             return Err("Advance exceeds tick limits".into());
         }
         input.validate()?;
+        for (name, value) in &input.actions {
+            let action = self
+                .registry
+                .actions
+                .get(name)
+                .ok_or_else(|| format!("Unknown input action: {name}"))?;
+            if *value < action.minimum || *value > action.maximum {
+                return Err(format!(
+                    "Input action {name} is outside its registered range"
+                ));
+            }
+        }
         for _ in 0..ticks {
             self.step(input.clone())?;
             input.messages.clear();
@@ -4180,5 +4324,142 @@ mod sprite_live_validation_tests {
         )
         .unwrap();
         assert_eq!(mixed_live_err, mixed_json_err);
+    }
+
+    #[test]
+    fn transform_only_dirty_rows_patch_in_place_with_exact_parity() {
+        const ROOT: &str = "15200000-0000-4000-8000-000000000001";
+        const CHILD: &str = "15200000-0000-4000-8000-000000000002";
+        const LONE: &str = "15200000-0000-4000-8000-000000000003";
+
+        let mut builder = EngineBuilder::new();
+        builder
+            .register_action("mode", "Step action mode", 0., 10.)
+            .unwrap();
+        builder
+            .add_system(SystemDescriptor::new("move_entities"), |world, ctx| {
+                let mode = ctx.input.action("mode") as u32;
+                match mode {
+                    1 => {
+                        // Transform-only edit on root + lone; child moves via parent.
+                        world.get_mut::<Transform>(ROOT).unwrap().translation[0] += 1.5;
+                        world.get_mut::<Transform>(LONE).unwrap().translation[1] -= 0.75;
+                    }
+                    2 => {
+                        // Non-transform edit on LONE + transform edit on ROOT.
+                        world.get_mut::<Transform>(ROOT).unwrap().scale = [1.25, 1.25, 1.0];
+                        world.get_mut::<Sprite>(LONE).unwrap().flip_x = true;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "15200000-0000-4000-8000-000000000000".into(),
+            label: "Transform patch test".into(),
+            entities: BTreeMap::from([
+                (
+                    ROOT.into(),
+                    EntityDef {
+                        label: "Root".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                            (
+                                "engine.sprite@1".into(),
+                                json!(Sprite {
+                                    texture: "a".repeat(64),
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    CHILD.into(),
+                    EntityDef {
+                        label: "Child".into(),
+                        parent: Some(ROOT.into()),
+                        components: BTreeMap::from([
+                            (
+                                engine_model::TRANSFORM.into(),
+                                json!(Transform {
+                                    translation: [2.0, 0.0, 0.0],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.sprite@1".into(),
+                                json!(Sprite {
+                                    texture: "b".repeat(64),
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+                (
+                    LONE.into(),
+                    EntityDef {
+                        label: "Lone".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                            (
+                                "engine.sprite@1".into(),
+                                json!(Sprite {
+                                    texture: "c".repeat(64),
+                                    ..Default::default()
+                                }),
+                            ),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        let mut dirty = builder.clone().build(scene.clone(), 1).unwrap();
+        let mut per_tick = builder.build(scene, 1).unwrap();
+        per_tick.set_presentation_mode(PresentationMode::PerTick);
+
+        // Step 0 closes the initial world_swapped boundary so subsequent steps run incrementally.
+        dirty.step(InputState::default()).unwrap();
+        per_tick.step(InputState::default()).unwrap();
+        let baseline_full_passes = dirty.presentation_receipt().full_passes;
+
+        // Step 1: transform-only on ROOT (+ propagated CHILD) and LONE -> all 3 transform-patched!
+        let step1 = InputState {
+            actions: BTreeMap::from([("mode".into(), 1.0)]),
+            messages: Vec::new(),
+        };
+        dirty.step(step1.clone()).unwrap();
+        per_tick.step(step1).unwrap();
+        assert_eq!(
+            dirty.presentation_receipt().full_passes,
+            baseline_full_passes
+        );
+        assert_eq!(dirty.presentation.transform_patched_last_step, 3);
+        assert_eq!(dirty.presentation_ref(), per_tick.presentation_ref());
+        assert_eq!(
+            dirty.presentation_ref(),
+            dirty.world().presentation().unwrap().as_slice()
+        );
+
+        // Step 2: ROOT (+ propagated CHILD) transform-only, LONE sprite changed -> 2 patched, 1 full.
+        let step2 = InputState {
+            actions: BTreeMap::from([("mode".into(), 2.0)]),
+            messages: Vec::new(),
+        };
+        dirty.step(step2.clone()).unwrap();
+        per_tick.step(step2).unwrap();
+        assert_eq!(
+            dirty.presentation_receipt().full_passes,
+            baseline_full_passes
+        );
+        assert_eq!(dirty.presentation.transform_patched_last_step, 2);
+        assert_eq!(dirty.presentation_ref(), per_tick.presentation_ref());
     }
 }
