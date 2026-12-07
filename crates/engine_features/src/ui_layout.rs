@@ -734,7 +734,10 @@ impl<'a> Tree<'a> {
                     let stretched = length.is_none()
                         && node.layout.align == UiAlign::Stretch
                         && match node.layout.direction {
-                            UiDirection::Row => axis == 1 && !node.layout.wrap,
+                            // Horizontal rows with auto height + stretch resolve in two passes:
+                            // measure each child's natural height, compute the row's max height,
+                            // then stretch children to it.
+                            UiDirection::Row => false,
                             UiDirection::Column => axis == 0 && !node.layout.wrap,
                             UiDirection::Grid => axis == 0,
                             UiDirection::Overlay => false,
@@ -972,59 +975,66 @@ fn height_at_width(
         // Auto height is independent of the offered height. Memoization bounds
         // repeated flow basis/allocation queries across deep nested containers.
         let key = (node.memo_index, width.to_bits());
-        if let Some(height) = tree.heights.borrow().get(&key) {
-            return Ok(*height);
-        }
-        let inner_width =
-            (width - node.layout.padding[1] - node.layout.padding[3]).clamp(0., MAX_SIZE);
-        let text_height = node
-            .text
-            .as_ref()
-            .map(|text| {
-                measure_text_metrics(
-                    text,
-                    &node.plain_text,
-                    node.ui.font_size,
-                    node.ui.color,
-                    inner_width,
-                    node.font.as_ref(),
-                    node.bitmap_font.as_deref(),
-                )
-                .map(|report| report.size[1])
-            })
-            .transpose()?
-            .unwrap_or(0.);
-        // Measurement ignores alignment/justification surplus and overlay anchors:
-        // those position content after its natural size is known.
-        let child_height = if node.layout.direction == UiDirection::Overlay {
-            let mut height: f32 = 0.;
-            for id in &node.children {
-                let child = &tree.nodes[id];
-                let child_width = dimension(child, 0, inner_width, false);
-                height = height.max(
-                    height_at_width(tree, child, 0., child_width, false)?
-                        + child.ui.rect[1].max(0.),
-                );
-            }
+        let height = if let Some(&height) = tree.heights.borrow().get(&key) {
             height
         } else {
-            let align_override =
-                (node.layout.direction == UiDirection::Row).then_some(UiAlign::Start);
-            child_rects(
-                tree,
-                node,
-                [0., 0., inner_width, 0.],
-                align_override,
-                Some(UiJustify::Start),
-            )?
-            .into_iter()
-            .map(|(_, rect)| rect[1] + rect[3])
-            .fold(0., f32::max)
+            let inner_width =
+                (width - node.layout.padding[1] - node.layout.padding[3]).clamp(0., MAX_SIZE);
+            let text_height = node
+                .text
+                .as_ref()
+                .map(|text| {
+                    measure_text_metrics(
+                        text,
+                        &node.plain_text,
+                        node.ui.font_size,
+                        node.ui.color,
+                        inner_width,
+                        node.font.as_ref(),
+                        node.bitmap_font.as_deref(),
+                    )
+                    .map(|report| report.size[1])
+                })
+                .transpose()?
+                .unwrap_or(0.);
+            // Measurement ignores alignment/justification surplus and overlay anchors:
+            // those position content after its natural size is known.
+            let child_height = if node.layout.direction == UiDirection::Overlay {
+                let mut height: f32 = 0.;
+                for id in &node.children {
+                    let child = &tree.nodes[id];
+                    let child_width = dimension(child, 0, inner_width, false);
+                    height = height.max(
+                        height_at_width(tree, child, 0., child_width, false)?
+                            + child.ui.rect[1].max(0.),
+                    );
+                }
+                height
+            } else {
+                let align_override =
+                    (node.layout.direction == UiDirection::Row).then_some(UiAlign::Start);
+                child_rects(
+                    tree,
+                    node,
+                    [0., 0., inner_width, 0.],
+                    align_override,
+                    Some(UiJustify::Start),
+                )?
+                .into_iter()
+                .map(|(_, rect)| rect[1] + rect[3])
+                .fold(0., f32::max)
+            };
+            let height =
+                (text_height.max(child_height) + node.layout.padding[0] + node.layout.padding[2])
+                    .clamp(node.layout.min_size[1], node.layout.max_size[1]);
+            tree.heights.borrow_mut().insert(key, height);
+            height
         };
-        let height =
-            (text_height.max(child_height) + node.layout.padding[0] + node.layout.padding[2])
-                .clamp(node.layout.min_size[1], node.layout.max_size[1]);
-        tree.heights.borrow_mut().insert(key, height);
+        if stretch {
+            return Ok(height
+                .max(available)
+                .clamp(node.layout.min_size[1], node.layout.max_size[1]));
+        }
         Ok(height)
     } else {
         Ok(dimension(node, 1, available, stretch))
@@ -1191,7 +1201,7 @@ fn flow_rects<'node>(
                 }
             }
         }
-        let cross_sizes: Vec<f32> = line
+        let mut cross_sizes: Vec<f32> = line
             .iter()
             .enumerate()
             .map(|(index, id)| {
@@ -1204,7 +1214,23 @@ fn flow_rects<'node>(
             })
             .collect::<Result<_, String>>()?;
         let line_cross = if wrapped {
-            cross_sizes.iter().copied().fold(0., f32::max)
+            let max_cross = cross_sizes.iter().copied().fold(0., f32::max);
+            if cross == 1 && align == UiAlign::Stretch {
+                for (index, id) in line.iter().enumerate() {
+                    let child = &tree.nodes[id];
+                    let stretchable = child.layout.height.is_none()
+                        || child
+                            .layout
+                            .height
+                            .is_some_and(|l| l.kind == UiLengthKind::Auto);
+                    if stretchable {
+                        cross_sizes[index] = cross_sizes[index]
+                            .max(max_cross)
+                            .clamp(child.layout.min_size[1], child.layout.max_size[1]);
+                    }
+                }
+            }
+            max_cross
         } else {
             inner[cross + 2]
         };

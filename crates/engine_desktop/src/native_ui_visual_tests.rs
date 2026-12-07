@@ -342,3 +342,71 @@ fn view_images_erase_lower_panels_only_within_their_shared_mask() {
     assert_eq!(ui.hit([181., 21.], true), None);
     assert_eq!(ui.hit([240., 70.], true), Some(surfaces::BUTTON.into()));
 }
+
+#[test]
+fn nine_slice_image_paints_over_background_and_under_progress_fill_and_text() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let texture = "b".repeat(64);
+    let scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "d4000000-0000-4000-8000-000000000000",
+        "label": "Framed progress bar fixture",
+        "entities": {
+            ID: {
+                "label": "HpBar",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "text": "HP",
+                        "rect": [10, 10, 100, 30],
+                        "color": [1, 1, 1, 1],
+                        "background": [0, 0, 1, 1]
+                    },
+                    UI_IMAGE: {
+                        "texture": texture,
+                        "size": [4, 4],
+                        "source": [0, 0, 4, 4],
+                        "insets": [1, 1, 1, 1],
+                        "tint": [1, 1, 1, 1]
+                    },
+                    "engine.ui_progress@1": {
+                        "value": 0.5,
+                        "color": [1, 0, 0, 1]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    // 4x4 nine-slice with opaque green outer border and transparent center.
+    let mut rgba = vec![0u8; 4 * 4 * 4];
+    for y in 0..4 {
+        for x in 0..4 {
+            let i = (y * 4 + x) * 4;
+            if x == 0 || y == 0 || x == 3 || y == 3 {
+                rgba[i..i + 4].copy_from_slice(&[0, 200, 0, 255]);
+            }
+        }
+    }
+    let images = BTreeMap::from([(
+        texture,
+        std::sync::Arc::new(NativeUiImage {
+            width: 4,
+            height: 4,
+            rgba,
+        }),
+    )]);
+    let mut ui = NativeUi::new();
+    let frame = ui
+        .render_with_images(engine.world(), 160, 60, &images)
+        .unwrap();
+    let pixel = |x: usize, y: usize| &frame.rgba[(y * 160 + x) * 4..(y * 160 + x) * 4 + 4];
+    // Left half (progress fill): red fill paints OVER the nine-slice image.
+    assert_eq!(pixel(30, 25), [255, 0, 0, 255]);
+    // Right half center (unfilled, transparent nine-slice center): blue background acts as plate.
+    assert_eq!(pixel(80, 25), [0, 0, 255, 255]);
+    // Right half top edge (unfilled, opaque nine-slice border): green border paints OVER background.
+    assert_eq!(pixel(80, 10), [0, 200, 0, 255]);
+}

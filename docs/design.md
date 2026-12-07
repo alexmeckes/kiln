@@ -68,7 +68,7 @@ Before declaring the engine generally usable, build a second game: a 2D turn-bas
 | Public preview | Both reference games, usable editor, bounded agent tools, mobile and compatibility profiles, migration fixtures, documentation, and published evaluation results |
 | Later extensions | More sophisticated animation tools, richer materials, additional authoring automation, optional scripting, and remote collaboration |
 
-Authoritative multiplayer, MMO infrastructure, console platforms, photorealistic rendering, advanced cinematic tooling, an asset marketplace, and a hosted model orchestration service are outside the initial releases. A future networking layer can consume explicit inputs and snapshots, but rollback networking is not an early compatibility promise.
+MMO infrastructure, hosted accounts/matchmaking/relay/WebSocket transport, console platforms, photorealistic rendering, advanced cinematic tooling, an asset marketplace, and a hosted model orchestration service remain outside scope. While authoritative multiplayer was originally outside the initial releases, a bounded 8-peer loopback/same-host HTTP authoritative multiplayer protocol (browser clients, 512 replicated view entities; no native-player co-op or rollback promise) has since been implemented—see [authoritative multiplayer](multiplayer.md) and [implementation status](implementation-status.md#authoritative-multiplayer).
 
 ## System architecture
 

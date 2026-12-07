@@ -1120,6 +1120,9 @@ impl NativeUi {
                     continue;
                 }
                 canvas.rect(face_rect, paint_clip, node.ui.background);
+                if !face_layers && let Some(image) = &node.resolved.image {
+                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
+                }
                 if let Some(progress) = &node.resolved.progress {
                     let [x, y, w, h] = progress.rect;
                     canvas.rect(
@@ -1127,9 +1130,6 @@ impl NativeUi {
                         node.resolved.clip,
                         progress.color,
                     );
-                }
-                if !face_layers && let Some(image) = &node.resolved.image {
-                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
                 }
                 if node.resolved.viewport.is_some() {
                     canvas.clear_region(node.resolved.rect, node.resolved.clip);

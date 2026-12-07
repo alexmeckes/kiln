@@ -122,7 +122,7 @@ exact replay.
 | Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Pass `entity_ids` (up to 256) or `diagnostics_only:true` on `ui-layout` / `ui_layout_batch` to scope resolved boxes while preserving revisions and diagnostics. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
 | What does the state look like? | Use [native feedback captures](native-feedback-capture.md) for a manifest game or [scene capture](scene-capture.md) for an engine-only fixture. |
 | Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
-| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite). |
+| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite) (native-only runs and `feedback --batch` do not require `wasm-bindgen`; full `verify` and Wasm targets do). |
 | Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native window on macOS. Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
 | Is a package ready? | Run full `verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |
 

@@ -1865,6 +1865,8 @@ mod tests {
             fault: None,
             failed_phase: None,
             clock_valid: true,
+            world_validation_stages: Vec::new(),
+            restore_validators: Vec::new(),
         }
     }
 

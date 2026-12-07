@@ -976,6 +976,8 @@ export class GameHostUi {
       values.progressNode = document.createElement('div');
       values.progressNode.style.position = 'absolute';
       values.progressNode.style.pointerEvents = 'none';
+      values.progressNode.style.zIndex = '-1';
+      node.style.isolation = 'isolate';
       node.prepend(values.progressNode);
     }
     if (values.progressNode.parentNode !== node) node.prepend(values.progressNode);
@@ -1016,7 +1018,7 @@ export class GameHostUi {
         height: '100%',
         pointerEvents: 'none',
         overflow: 'hidden',
-        zIndex: '-1',
+        zIndex: '-2',
       });
       node.style.isolation = 'isolate';
       const defs = document.createElementNS(namespace, 'defs');

@@ -110,8 +110,10 @@ UI parent UUIDs through the existing declared-reference machinery. See
   descendants. Scroll offsets clamp to the available content extent.
 - Row/column `wrap:true` starts another line when the next child's basis will not
   fit. Fill children use their minimum as a basis and divide each line's remainder.
-  Wrapped lines use their children's measured cross size rather than stretching
-  each line to the entire container. `gap` separates both children and lines.
+  Wrapped lines size each line to its children's measured cross extent (with
+  `align:"stretch"` on a wrapped horizontal row stretching `auto` and unstated-height
+  children to their own line's tallest sibling rather than the whole container).
+  `gap` separates both children and lines.
 - Grid `columns:[1,2,1]` defines 1–32 positive fractional column weights. Children
   fill cells in order, with each row as high as its tallest measured child. Gap,
   padding, min/max sizes, alignment and overflow remain explicit; no cell spans.
@@ -135,10 +137,15 @@ queries remain read-only: they neither advance animation/gameplay nor write UI
 sizes into authored data or saves.
 
 Circular sizing is rejected explicitly rather than solved by repeated guesses.
-On a parent's auto axis, a direct child's percentage/fill length or implicit
-parent-driven stretch is invalid. Use an explicit child size, an intrinsic child,
-or a definite parent size. Wrapped columns require non-auto width and height;
-wrapped rows can use auto height at a definite width. Overlay intrinsic measurement uses natural
+Horizontal rows (`direction:"row"`) with `height:{"kind":"auto","value":0}` and
+`align:"stretch"` resolve in two passes: each child's natural (`auto` or unstated)
+height is measured first, the row (or wrapped line) takes the maximum cross height,
+and then `auto` and unstated-height children stretch to that height within their
+own `min_size`/`max_size` bounds (explicit `px` child heights keep their fixed size).
+Other parent-dependent lengths on an auto axis—such as `percent` or `fill` children
+on any auto axis, or stretched/unstated widths inside an auto-width column—remain
+invalid. Wrapped columns require non-auto width and height; wrapped rows can use
+auto height at a definite width. Overlay intrinsic measurement uses natural
 child sizes; anchoring and alignment apply afterward and may produce overflow.
 Existing geometry/overflow reports remain the source of truth.
 
@@ -468,7 +475,25 @@ alignment are separate authored properties.
 ## Progress fills
 
 Add `engine.ui_progress@1` to an ordinary UI element for a noninteractive fill.
-The element background is its track; `color` paints the fill beneath its text.
+
+### Intra-element draw order
+
+Both native desktop and browser adapters paint a single element's layers in this
+fixed order (bottom to top):
+
+1. `engine.ui@1` `background` (or resolved `engine.ui_style@1` `background`)
+2. `engine.ui_image@1` (stretched icon or nine-slice panel)
+3. `engine.ui_progress@1` fill (`color`)
+4. Style border (and optional stylized `face_image` when `engine.ui_style@1` uses face layers)
+5. Text (`engine.ui@1` / `engine.ui_text@1`)
+
+Because `background` paints underneath `engine.ui_image@1`, an outline nine-slice
+frame with a transparent or translucent center can set the element's `background`
+as its opaque or tinted plate without adding a second entity. Because
+`engine.ui_progress@1` paints above `engine.ui_image@1` and beneath text, a framed
+HP or XP bar with both a nine-slice image and a progress component on the same
+element displays its fill cleanly on top of the frame plate.
+
 `value`, `min` and `max` are finite numbers bounded to ±1e12, with `max > min`.
 The shared solver clamps the displayed fraction to 0..1; it does not change the
 underlying value. `direction` is `right` (default), `left`, `up` or `down`.
