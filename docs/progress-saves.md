@@ -232,7 +232,11 @@ Progress uses a dedicated game-ID namespace within the current project/app scope
 Scene UUIDs, world revisions and build hashes do not form its storage identity.
 Web storage is still origin-scoped. Desktop storage uses the stable application
 ID, so changing the shell's loopback port or moving the package does not change
-the save location. Exact checkpoint slots remain separate.
+the save location. Exact checkpoint slots remain separate. On the native desktop
+player, games can also trigger named exact checkpoint saves (`host.save`) and write
+bounded auxiliary JSON documents such as run logs or settings (`host.write_document`,
+stored under `<data_dir>/documents/<name>.json`, separate from checkpoint and
+progress slots); see [game-raised desktop host requests](native-player.md#game-raised-desktop-host-requests).
 
 Loading rechecks the observed slot revision and runtime owner, supplies the
 reviewed preparation hash, admits candidate assets and a first draw, then swaps

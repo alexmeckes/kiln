@@ -239,17 +239,41 @@ impl PlayerRuntime {
         store.execute(self.slot_save(app_id)?.into_put()?)?;
         Ok(())
     }
+    /// Run full-world validation (F7) and atomically save the current state to a named slot.
+    pub fn write_named_slot(
+        &mut self,
+        store: &SaveStore,
+        app_id: &str,
+        slot: &str,
+        label: &str,
+    ) -> Result<()> {
+        validate_slot_name(slot)?;
+        self.validate_full()?;
+        store.execute(self.slot_save_named(app_id, slot, label)?.into_put()?)?;
+        Ok(())
+    }
     /// Capture the quick slot on the engine thread: the typed save and its slot identity only.
     /// Serialization (`SlotSave::into_put`) may run on any thread.
     pub fn slot_save(&self, app_id: &str) -> Result<SlotSave> {
+        self.slot_save_named(app_id, "quick", "Quick save")
+    }
+    /// Capture a named exact checkpoint slot on the engine thread.
+    pub fn slot_save_named(&self, app_id: &str, slot: &str, label: &str) -> Result<SlotSave> {
+        validate_slot_name(slot)?;
+        let clean_label = if label.is_empty() || label.len() > 64 {
+            return Err("Save label must be 1..64 bytes".into());
+        } else {
+            label
+        };
         let save = match self {
-            Self::Scene(s) => QuickSave::Scene(Box::new(s.save_game("Quick save")?)),
+            Self::Scene(s) => QuickSave::Scene(Box::new(s.save_game(clean_label)?)),
             Self::World(w) => QuickSave::World(Box::new(
-                w.save_game("Quick save").map_err(|e| e.to_string())?,
+                w.save_game(clean_label).map_err(|e| e.to_string())?,
             )),
         };
         Ok(SlotSave {
-            id: self.quick_slot_id(app_id),
+            id: self.named_slot_id(app_id, slot)?,
+            slot: slot.to_owned(),
             tick: self.engine().tick(),
             save,
         })
@@ -269,21 +293,33 @@ impl PlayerRuntime {
     }
 
     pub fn read_slot(&self, store: &SaveStore, app_id: &str) -> Result<Self> {
+        self.read_named_slot(store, app_id, "quick")
+    }
+
+    pub fn read_named_slot(&self, store: &SaveStore, app_id: &str, slot: &str) -> Result<Self> {
         let item = store.execute(StorageRequest::Get {
-            id: self.quick_slot_id(app_id),
+            id: self.named_slot_id(app_id, slot)?,
         })?;
-        let text = item["json"].as_str().ok_or("No quick save exists")?;
+        let text = item["json"]
+            .as_str()
+            .ok_or_else(|| format!("No save exists in slot '{slot}'"))?;
         self.restored(serde_json::from_str(text).map_err(|e| e.to_string())?)
     }
 
     pub(crate) fn quick_slot_id(&self, app_id: &str) -> String {
+        self.named_slot_id(app_id, "quick")
+            .expect("built-in 'quick' slot name is always valid")
+    }
+
+    pub(crate) fn named_slot_id(&self, app_id: &str, slot: &str) -> Result<String> {
+        validate_slot_name(slot)?;
         // Match the WebView player's scene/world namespace so changing the
-        // presentation backend does not orphan an application's quick save.
+        // presentation backend does not orphan an application's saves.
         let namespace = match self {
             Self::Scene(scene) => scene.engine().world().scene_id().to_owned(),
             Self::World(world) => format!("world:{}", world.world_id()),
         };
-        format!("desktop:{app_id}:{namespace}:quick")
+        Ok(format!("desktop:{app_id}:{namespace}:{slot}"))
     }
 }
 
@@ -315,9 +351,25 @@ enum QuickSave {
     World(Box<engine_runtime::session::SessionSave>),
 }
 
-/// A quick-slot save captured from the world, not yet serialized.
+/// Validate a desktop checkpoint slot name (`1..=64` ASCII `[A-Za-z0-9_-]`).
+pub fn validate_slot_name(slot: &str) -> Result<()> {
+    if slot.is_empty()
+        || slot.len() > 64
+        || !slot
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err(format!(
+            "Invalid save slot '{slot}': expected 1..64 ASCII [A-Za-z0-9_-]"
+        ));
+    }
+    Ok(())
+}
+
+/// A slot save captured from the world, not yet serialized.
 pub struct SlotSave {
     id: String,
+    slot: String,
     tick: u64,
     save: QuickSave,
 }
@@ -331,7 +383,7 @@ impl SlotSave {
         .map_err(|e| e.to_string())?;
         let mut item = json!({
             "id": self.id,
-            "slot": "quick",
+            "slot": self.slot,
             "label": save["label"],
             "format": save["format"],
             "tick": save["checkpoint"]["tick"],

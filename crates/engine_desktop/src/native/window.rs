@@ -1,6 +1,6 @@
 use super::{
-    Options, PageLoader, PlayerRuntime, PresentModeOption, TraceMode, WindowMode, data_dir,
-    resources::Resources,
+    DesktopHostStats, Options, PageLoader, PlayerRuntime, PresentModeOption, TraceMode, WindowMode,
+    count_events_at_tick, data_dir, dispatch_desktop_host_requests, resources::Resources,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -98,6 +98,18 @@ fn scene_binds_escape(world: &engine_core::EngineWorld) -> bool {
                 })
             })
     })
+}
+
+fn native_wgpu_instance() -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(target_os = "windows")]
+    {
+        // Prefer DX12 for Windows native windows: Windows Vulkan swapchains can hit
+        // VK_ERROR_DEVICE_LOST during windowed presentation on AMD GPUs. WGPU_BACKEND
+        // still overrides this via with_env() when explicitly set.
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    wgpu::Instance::new(descriptor.with_env())
 }
 
 fn requested_present_mode(option: PresentModeOption) -> Option<wgpu::PresentMode> {
@@ -349,6 +361,43 @@ struct PendingRecord {
     paths: Vec<String>,
 }
 
+/// Wraps `SceneRenderer` so `recover_renderer` can drop the lost swapchain surface
+/// before creating a replacement on platforms whose HWND permits only one swapchain
+/// (Windows DXGI/DX12), while keeping fallible exit reporting panic-free if recovery fails.
+struct RendererSlot(Option<SceneRenderer>);
+
+impl RendererSlot {
+    fn new(renderer: SceneRenderer) -> Self {
+        Self(Some(renderer))
+    }
+    fn as_ref(&self) -> Option<&SceneRenderer> {
+        self.0.as_ref()
+    }
+    fn take(&mut self) -> Option<SceneRenderer> {
+        self.0.take()
+    }
+    fn replace(&mut self, renderer: SceneRenderer) {
+        self.0 = Some(renderer);
+    }
+}
+
+impl std::ops::Deref for RendererSlot {
+    type Target = SceneRenderer;
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("active renderer is present during normal window operations")
+    }
+}
+
+impl std::ops::DerefMut for RendererSlot {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .as_mut()
+            .expect("active renderer is present during normal window operations")
+    }
+}
+
 struct Player {
     resources: Resources,
     pages: PageLoader,
@@ -358,7 +407,7 @@ struct Player {
     runtime: PlayerRuntime,
     presentation: engine_runtime::presentation::PresentationHistory,
     presentation_alpha: f32,
-    renderer: SceneRenderer,
+    renderer: RendererSlot,
     window: Arc<Window>,
     present_mode: PresentModeOption,
     game_owns_escape_flag: bool,
@@ -407,6 +456,7 @@ struct Player {
     physical_clicks: u64,
     rejected_save_controls: u64,
     last_save_error: Option<String>,
+    host_requests: DesktopHostStats,
 }
 
 impl Player {
@@ -570,10 +620,21 @@ impl Player {
                 .sample(self.runtime.engine().world(), ui, self.ui.input_captured())?;
         let skipped = self.host_paused && self.runtime.engine().player_controls().is_none();
         if !skipped {
+            let tick_before = self.runtime.engine().tick();
+            let pre_tick_events = count_events_at_tick(&self.runtime, tick_before);
             let tick_start = Instant::now();
             self.runtime.step(mapped.clone())?;
             self.perf_overlay
                 .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
+            dispatch_desktop_host_requests(
+                &mut self.runtime,
+                &self.store,
+                &self.app_id,
+                tick_before,
+                pre_tick_events,
+                &mut self.host_requests,
+                self.strict_trace,
+            )?;
             self.activate_pending_world()?;
             self.presentation.observe(self.runtime.engine());
         }
@@ -1256,7 +1317,11 @@ impl Player {
         }
         self.device_recoveries += 1;
         let physical = window_surface(&self.window, self.pinned_surface);
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let camera_json = self.renderer.camera_json();
+        // Drop the lost swapchain surface before creating a new one: Windows DXGI
+        // permits only one active swapchain per HWND.
+        drop(self.renderer.take());
+        let instance = native_wgpu_instance();
         let surface = instance
             .create_surface(self.window.clone())
             .map_err(|e| e.to_string())?;
@@ -1265,7 +1330,7 @@ impl Player {
         candidate.set_present_mode(requested_present_mode(self.present_mode));
         candidate.set_grid(false);
         candidate.set_gizmos(false);
-        candidate.set_camera(&self.renderer.camera_json())?;
+        candidate.set_camera(&camera_json)?;
         candidate.set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
         self.resources.reconstruct_gpu(&mut candidate)?;
         pollster::block_on(
@@ -1275,7 +1340,7 @@ impl Player {
             return Err("Replacement GPU was lost during admission".into());
         }
         // No runtime, input, audio, UI capture or save object is replaced.
-        self.renderer = candidate;
+        self.renderer.replace(candidate);
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         Ok(())
@@ -1948,15 +2013,16 @@ impl HostLoop {
         if let Some(path) = &self.options.report {
             let report = json!({
                 "passed":failure.is_none(), "error":failure, "runtime":"native", "app_id":self.player.app_id,
-                "frames":self.frames, "presented_frames":self.player.renderer.frame_count(),
+                "frames":self.frames, "presented_frames":self.player.renderer.as_ref().map_or(0, SceneRenderer::frame_count),
                 "device_recoveries":self.player.device_recoveries,
-                "renderer":serde_json::from_str::<Value>(&self.player.renderer.capabilities_json()).unwrap_or(Value::Null),
+                "renderer":self.player.renderer.as_ref().and_then(|r| serde_json::from_str::<Value>(&r.capabilities_json()).ok()).unwrap_or(Value::Null),
                 "ui":NativeUi::capabilities(), "ui_stats":self.player.ui.stats(), "audio":self.player.audio.stats(), "trace":self.player.trace,
                 "trace_bytes":self.player.trace_bytes, "trace_truncated":self.player.trace_truncated,
                 "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.engine().player_controls().is_none(),
                 "controllers":{"backend":"gilrs","initialized":true,"hardware_tested":false,"connected":self.player.gamepads.connections(),"last_output_error":self.player.gamepads.last_output_error,"rumble_platform_supported":cfg!(target_os = "windows")},
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
+                "host_requests":self.player.host_requests,
                 "max_backlog_seconds":self.max_backlog_seconds,
                 "pointer_locked":self.player.pointer_locked,
                 "window":window_report(&self.player),
@@ -1992,7 +2058,10 @@ impl HostLoop {
 /// window the display constrained from the surface it asked for.
 fn window_report(player: &Player) -> Value {
     let inner = player.window.inner_size();
-    let mapping = serde_json::from_str::<Value>(&player.renderer.viewport_mapping_json())
+    let mapping = player
+        .renderer
+        .as_ref()
+        .and_then(|r| serde_json::from_str::<Value>(&r.viewport_mapping_json()).ok())
         .unwrap_or(Value::Null);
     json!({
         "inner_px":[inner.width, inner.height],
@@ -2000,8 +2069,8 @@ fn window_report(player: &Player) -> Value {
         "surface_px":mapping["surface"],
         "pinned_surface":player.pinned_surface,
         "fullscreen":player.window.fullscreen().is_some(),
-        "present_mode":present_mode_label(player.renderer.present_mode()),
-        "ui_overlay_uploads":player.renderer.ui_overlay_uploads(),
+        "present_mode":player.renderer.as_ref().map(|r| present_mode_label(r.present_mode())),
+        "ui_overlay_uploads":player.renderer.as_ref().map_or(0, SceneRenderer::ui_overlay_uploads),
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();
             json!({"size_px":[size.width, size.height], "scale":monitor.scale_factor()})
@@ -2380,7 +2449,7 @@ pub(super) fn run(
     let surface_size = window.inner_size();
     let scale = window.scale_factor();
     let size = logical_size(surface_size.width, surface_size.height, scale)?;
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = native_wgpu_instance();
     let surface = instance
         .create_surface(window.clone())
         .map_err(|error| error.to_string())?;
@@ -2429,7 +2498,7 @@ pub(super) fn run(
         runtime,
         presentation: Default::default(),
         presentation_alpha: 1.,
-        renderer,
+        renderer: RendererSlot::new(renderer),
         window: window.clone(),
         present_mode: options.present_mode,
         game_owns_escape_flag: options.game_owns_escape,
@@ -2474,6 +2543,7 @@ pub(super) fn run(
         physical_clicks: 0,
         rejected_save_controls: 0,
         last_save_error: None,
+        host_requests: DesktopHostStats::default(),
     };
     if let Some(preferences) = player.store.input_preferences()? {
         player

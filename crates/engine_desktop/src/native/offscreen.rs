@@ -1,7 +1,9 @@
 //! Fixed-tick headless native captures. Never constructs a Tao window/event loop.
-use super::{Options, PlayerRuntime};
+use super::{
+    DesktopHostStats, Options, PlayerRuntime, count_events_at_tick, dispatch_desktop_host_requests,
+};
 use crate::{
-    Result, VerifiedPackage,
+    Result, SaveStore, VerifiedPackage,
     native_capture::{CaptureAsset, CaptureAssetProvider, CaptureRequest, NativeCapture},
 };
 use engine_core::InputState;
@@ -185,6 +187,12 @@ pub(super) fn run(
             _ => None,
         })
         .unwrap();
+    let store = options
+        .data_dir
+        .as_deref()
+        .map(|dir| SaveStore::open(dir, &package.config.app_id))
+        .transpose()?;
+    let mut host_requests = DesktopHostStats::default();
     let mut capture = NativeCapture::new(size)?;
     let assets = PackageAssets::new(&package)?;
     let mut history = PresentationHistory::default();
@@ -193,8 +201,21 @@ pub(super) fn run(
     for operation in script {
         match operation {
             Operation::Step { input } => {
+                let tick_before = runtime.engine().tick();
+                let pre_tick_events = count_events_at_tick(&runtime, tick_before);
                 runtime.step(input)?;
                 admitted(&runtime)?;
+                if let Some(store) = &store {
+                    dispatch_desktop_host_requests(
+                        &mut runtime,
+                        store,
+                        &package.config.app_id,
+                        tick_before,
+                        pre_tick_events,
+                        &mut host_requests,
+                        true,
+                    )?;
+                }
                 history.observe(runtime.engine());
             }
             Operation::Capture {
@@ -238,7 +259,7 @@ pub(super) fn run(
             }
         }
     }
-    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
+    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"host_requests":host_requests,"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("Offscreen report exceeds 32 MiB".into());

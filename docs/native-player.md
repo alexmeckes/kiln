@@ -127,7 +127,9 @@ verifies all packaged pages and admits initial geometry before opening the windo
 
 - **F5** writes the `quick` slot without changing the running/paused state.
 - **F9** validates and loads that slot, then leaves the game paused.
-- **Escape** cancels pending travel/save/page loading first. When paused, it resumes without dismissing an active modal. While running, an active modal consumes it and receives its `back_action` pulse; otherwise it releases UI focus first, then pauses.
+- **Escape** cancels pending travel/save/page loading first. When paused, it resumes without dismissing an active modal. While running, an active modal consumes it and receives its `back_action` pulse; otherwise it releases UI focus first, then pauses. Pass `--game-owns-escape` (or bind `"Escape"` in the scene's `engine.input_map@1`) to opt out of host Escape pause so the game's own pause menu handles Escape while keeping UI interactive.
+- **Alt+Enter** toggles borderless fullscreen in interactive play (launch with `--fullscreen`, `--borderless`, or `--present-mode fifo|mailbox|immediate|auto`).
+- **F3** toggles the opt-in host performance overlay (FPS, frame time, tick time, entity count; or launch with `--fps-overlay`). The overlay is host-drawn presentation only and never enters simulation state.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an
@@ -144,12 +146,35 @@ the browser fallback; their simulation, including independent clocks, stops
 entirely while paused. Register player controls to retain domain-aware paused
 stepping and checkpointed pause state.
 
-Save directories are `~/Library/Application Support/APP_ID/saves/` on macOS and
-`%LOCALAPPDATA%/APP_ID/saves/` on Windows. Keep `app_id` stable. The native controls
-currently expose one quick-save slot, using the existing store's bounded records
-and atomic replacement. Exact saves retain their simulation/catalog/content
-compatibility checks; this is not checkpoint migration or a new durable-progress
-UI. See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
+Save directories are `~/Library/Application Support/APP_ID/saves/` on macOS,
+`%LOCALAPPDATA%/APP_ID/saves/` on Windows, and `$XDG_DATA_HOME/APP_ID/saves/` (or
+`~/.local/share/APP_ID/saves/`) on Linux. Keep `app_id` stable. Exact saves retain
+their simulation/catalog/content compatibility checks and run full-world validation
+(F7) before writing; this is not checkpoint migration or a new durable-progress UI.
+See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
+
+### Game-raised desktop host requests
+
+Deterministic game systems cannot open files directly, so the native desktop player
+processes two opt-in post-tick `GameEvent` requests (up to 8 per tick) strictly
+after simulation stepping without mutating world or checkpoint state:
+
+- **`host.save`**: emit `world.emit("host.save", entity_id, None, message)` where
+  `message` is either a slot name (`"autosave"`, or `""` for `"quick"`) or JSON
+  `{"slot": "autosave", "label": "Run End"}` (`slot`: `1..64` ASCII `[A-Za-z0-9_-]`,
+  `label`: optional `1..64` bytes). The host runs full-world validation and writes
+  an atomic checkpoint save to that slot in `SaveStore`.
+- **`host.write_document`**: emit `world.emit("host.write_document", entity_id, None, message)`
+  with JSON `{"name": "run-log", "document": { ... }}`. The host atomically writes
+  the bounded JSON document (at most 1 MiB per file, 64 documents max, safe ASCII
+  `[A-Za-z0-9._-]` stem with path traversal and Windows reserved names rejected) to
+  `<data_dir>/documents/<name>.json` via `SaveStore::write_document`, isolated from
+  the 64 checkpoint save slots.
+
+Both requests run in interactive windowed play and in `--offscreen` runs when
+`--data-dir` is explicitly supplied; offscreen runs without `--data-dir` remain
+read-only with respect to save storage. Invalid requests increment
+`host_requests.failed` in the report without corrupting simulation state.
 
 Native host integrations expose runtime rebinding through
 `NativeInput::rebind(world, InputPreferences)`. Populate each override with its
