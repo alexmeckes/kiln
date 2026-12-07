@@ -10,7 +10,7 @@ fn eq(field: &str, value: Value) -> Value {
 fn record(name: &str, game: Harness, assertions: Vec<Value>) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../tests/{name}.scenario.json"));
-    let value = json!({"path":"scenes/main.scene.json","seed":17,"ticks":game.tape.len(),"actions":game.tape,"assertions":assertions});
+    let value = json!({"path":"scenes/main.scene.json","seed":17,"ticks":game.tape.len(),"checkpoint_at":game.tape.len()/2,"actions":game.tape,"assertions":assertions});
     std::fs::write(path, serde_json::to_string_pretty(&value).unwrap() + "\n").unwrap();
     println!(
         "{name}: {} ticks, {:?}",

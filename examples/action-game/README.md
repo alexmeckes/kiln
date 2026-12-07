@@ -73,10 +73,17 @@ After intentionally regenerating the original mission, run this campaign author
 again to restore its campaign settings and travel controls. Source generation is
 not a multi-document transaction; publish settled scenes before building/exporting.
 
+Mission tests and recorders load the current authored scenes from disk through
+`game/test_support/scene.rs`. Editing mission geometry or HUD data can reuse the
+compiled native and Wasm players.
+
 `game/test_support/mod.rs` drives logical inputs and records the acceptance route.
-`game/examples/record_scenarios.rs` writes the reviewed scenario tapes. The mission
-test cannot teleport the player, change health, mark relays complete or bypass
-collision. Native/Wasm conformance also exercises saves during a jump/crossfade.
+`game/examples/record_scenarios.rs` writes the reviewed scenario tapes. Both
+recorders set a save boundary halfway through each tape so the verifier can
+reuse the native checkpoint and continuation when comparing the same request
+in Wasm. The mission test drives the player through collisions, combat and
+relay activation with logical inputs. Native/Wasm conformance also exercises
+saves during a jump/crossfade.
 The separate `game/test_support/campaign.rs` drives both missions and return trips
 through `WorldSession`. `record_campaign.rs` records the campaign tape without
 rewriting historical single-scene tapes. Session assertions use `/active/...` for

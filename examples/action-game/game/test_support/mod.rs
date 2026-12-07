@@ -1,5 +1,7 @@
 //! Logical-input playthrough; no teleportation, direct world edits or assertion bypasses.
 #![allow(dead_code)]
+mod scene;
+
 use engine_core::{Engine, InputState};
 use game::{PLAYER, Phase, SignalState};
 use glam::Vec3;
@@ -18,7 +20,7 @@ impl Default for Harness {
 impl Harness {
     pub fn new() -> Self {
         let builder = game::build().unwrap();
-        let scene = game::scene(&builder).unwrap();
+        let scene = scene::load(&builder, "main");
         Self {
             engine: builder.build(scene, 17).unwrap(),
             tape: Vec::new(),
@@ -36,7 +38,8 @@ impl Harness {
                 .iter()
                 .map(|(key, value)| (key.to_string(), *value))
                 .collect(),
-         messages: Vec::new(),};
+            messages: Vec::new(),
+        };
         self.engine.step(input.clone()).unwrap();
         self.tape.push(input);
     }

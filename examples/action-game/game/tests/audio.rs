@@ -1,20 +1,21 @@
-use engine_core::InputState;
+#[path = "../test_support/scene.rs"]
+mod scene;
+
+#[path = "../test_support/tape.rs"]
+mod tape;
 use engine_features::AudioMixerState;
 use std::collections::BTreeSet;
 
 #[test]
 fn mission_audio_is_optional_and_relay_history_never_replays() {
     let builder = game::build().unwrap();
-    let scene = game::scene(&builder).unwrap();
+    let scene = scene::load(&builder, "main");
     let mut silent_scene = scene.clone();
     silent_scene.entities.remove(game::audio::MIXER);
     let mut audible = builder.build(scene, 17).unwrap();
     let mut silent = game::build().unwrap().build(silent_scene, 17).unwrap();
-    let tape: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/mission.scenario.json")).unwrap();
     let mut pickups = BTreeSet::new();
-    for frame in tape["actions"].as_array().unwrap() {
-        let input: InputState = serde_json::from_value(frame.clone()).unwrap();
+    for input in tape::mission() {
         audible.step(input.clone()).unwrap();
         silent.step(input).unwrap();
         for receipt in &audible

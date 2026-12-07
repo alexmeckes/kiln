@@ -359,6 +359,7 @@
       "value": "playing"
     }
   ],
+  "checkpoint_at": 35,
   "path": "scenes/main.scene.json",
   "seed": 17,
   "ticks": 71

@@ -1,5 +1,11 @@
 //! Campaign acceptance drives only registered logical inputs through WorldSession.
 #![allow(dead_code)]
+#[path = "scene.rs"]
+pub mod scene;
+
+#[path = "tape.rs"]
+mod tape;
+
 use engine_core::InputState;
 use engine_runtime::session::{WorldBundle, WorldSession};
 use game::{PLAYER, Phase, SignalState};
@@ -12,14 +18,9 @@ pub fn project() -> PathBuf {
 }
 pub fn bundle() -> WorldBundle {
     let builder = game::build().unwrap();
-    let load = |name| {
-        let text =
-            std::fs::read_to_string(project().join(format!("scenes/{name}.scene.json"))).unwrap();
-        engine_model::Scene::from_json_with_registry(&text, builder.model_registry()).unwrap()
-    };
-    let hub = load("hub");
-    let district = load("main");
-    let yard = load("relay-yard");
+    let hub = scene::load(&builder, "hub");
+    let district = scene::load(&builder, "main");
+    let yard = scene::load(&builder, "relay-yard");
     WorldBundle {
         format: "engine-world".into(),
         version: 1,
@@ -37,7 +38,8 @@ pub fn input(actions: &[(&str, f32)]) -> InputState {
             .iter()
             .map(|(name, value)| ((*name).into(), *value))
             .collect(),
-     messages: Vec::new(),}
+        messages: Vec::new(),
+    }
 }
 pub struct CampaignHarness {
     pub session: WorldSession,
@@ -75,12 +77,8 @@ impl CampaignHarness {
     }
     pub fn district(&mut self) {
         self.button("mission_district");
-        let scenario: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(project().join("tests/mission.scenario.json")).unwrap(),
-        )
-        .unwrap();
-        for frame in scenario["actions"].as_array().unwrap() {
-            self.frame(serde_json::from_value(frame.clone()).unwrap());
+        for input in tape::mission() {
+            self.frame(input);
         }
         assert_eq!(self.state().phase, Phase::Complete);
         assert_eq!(self.state().relays, 3);
