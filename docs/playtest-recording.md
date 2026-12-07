@@ -65,21 +65,29 @@ Write explicit desired assertions, for example `expected.json`:
 [{"path":"/resources/my_game.state@1/door_open","op":"eq","value":true}]
 ```
 
-Promote the recording while the original compatible runtime is still available:
+For a recording downloaded from a packaged player or project Studio, pass the
+project that retains its original build:
 
 ```sh
 node /absolute/engine/scripts/playtest-regression.mjs \
-  --recording playtest.json --path scenes/main.scene.json \
-  --assertions expected.json --start fresh \
-  --pkg /absolute/game/.engine/builds/ORIGINAL_BUILD/web/pkg \
-  --output door.scenario.json
+  --project /absolute/game --recording playtest.json \
+  --assertions expected.json --start fresh --output door.scenario.json
 ```
 
-For a bundled SDK fixture, `--pkg /absolute/engine/web/pkg` selects its Wasm.
-The helper first restores and exactly replays the recording in that module.
-`--start fresh` additionally requires the recorded initial snapshot to equal a
-fresh startup of the original scene and seed. It rejects mid-session recordings,
-including tick-zero state that was edited or paused after startup. The resulting
+The helper uses the recorded scene path and exact publication ID, verifies the
+retained package, and replays a private copy of its bindings. It works when a
+newer project build is selected. The result includes `recorded_build_id`.
+Use `--path` to set the emitted scenario's project-relative scene path explicitly.
+For an offline or bundled recording, or when you retained compatible bindings
+separately, pass `--pkg /absolute/path/to/pkg` in place of `--project`.
+A bundled SDK fixture can use `--pkg /absolute/engine/web/pkg`.
+
+In `--start fresh` mode the helper first compares the recorded initial snapshot
+with fresh startup of the original scene and seed. A mid-session recording
+produces a compact diagnostic with the first differing JSON pointer. This check
+also detects tick-zero state that was edited or paused after startup.
+After admitting the start mode, the helper restores the original checkpoint and
+verifies every recorded boundary and the complete final snapshot. The fresh
 case omits the old checkpoint/hashes and executes current source from startup, so
 an intended gameplay change can pass without carrying old simulation authority.
 Startup runs trusted game callbacks; this helper is not a sandbox.

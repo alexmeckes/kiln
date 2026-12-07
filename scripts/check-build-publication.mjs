@@ -14,6 +14,8 @@ import {
   stageVerifiedWeb,
 } from './verify-build-publication.mjs';
 
+import { recordedScenePath, withPlaytestBindings } from './playtest-bindings.mjs';
+
 const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
 const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
 const checks = [];
@@ -26,7 +28,12 @@ async function fixture(name, nativeCapture = false) {
     ['player-runtime.js', Buffer.from('export const fixture = true;\n')],
     ['style.css', Buffer.from('body { color: red; }\n')],
     ['pkg/package.json', Buffer.from('{"type":"module"}\n')],
-    ['pkg/engine_web.js', Buffer.from('export const fixture = true;\n')],
+    [
+      'pkg/engine_web.js',
+      Buffer.from(
+        'export const fixture = true; export function initSync({ module }) { if (!module.byteLength) throw new Error("Empty fixture bytes"); }\n',
+      ),
+    ],
     ['pkg/engine_web_bg.wasm', Buffer.from('fake Wasm fixture, never executed')],
   ]);
   const native = Buffer.from('fake native fixture, never executed');
@@ -170,6 +177,41 @@ try {
   assert.equal(verified.files.size, valid.files.size);
   assert.equal(verified.webHash, valid.provenance.payloads.web);
   checks.push('Valid complete format2 publication admitted');
+
+  await writeFile(join(valid.project, 'engine.toml'), '');
+  const metadata = { path: 'scenes/main.scene.json', build_id: valid.buildId };
+  assert.equal(recordedScenePath(metadata), metadata.path);
+  assert.throws(() => recordedScenePath({ path: '../other' }), /project-relative scene path/);
+  await writeFile(
+    join(valid.project, '.engine/build-status-dev.json'),
+    JSON.stringify({ build_id: '0'.repeat(64) }),
+  );
+  assert.equal(
+    await withPlaytestBindings({ project: valid.project, metadata }, (module) =>
+      assert(module.fixture),
+    ),
+    valid.buildId,
+  );
+  await assert.rejects(
+    withPlaytestBindings(
+      { project: valid.project, metadata: { ...metadata, build_id: '0'.repeat(64) } },
+      () => assert.fail('Absent publication executed'),
+    ),
+    /missing or incomplete/,
+  );
+  await assert.rejects(
+    withPlaytestBindings(
+      {
+        project: valid.project,
+        metadata: { build: { build_id: valid.buildId, source_hash: '0'.repeat(64) } },
+      },
+      () => assert.fail('Different publication executed'),
+    ),
+    /source hash differs/,
+  );
+  checks.push(
+    'Playtest uses its verified original publication while a different build is selected',
+  );
 
   const capable = await fixture('capture-capable', true);
   await verifyBuildPublication(request(capable));
