@@ -227,7 +227,9 @@ nonlooping completion, whereas `finished_event` reports completion in the prior 
 stores up to two frames per producer and 256 distinct occurrences per frame;
 duplicate identical occurrences report presence once, and overflow faults explicitly.
 Restarting or selecting a clip during the current behavior tick preserves the prior
-frame for other observers. Existing producer semantics are preserved: sprite
+frame for other observers. When a respawned producer resumes after a gap, its
+first update starts a fresh frame. Observers cannot consume markers from before
+the gap. Existing producer semantics are preserved: sprite
 restart/clip selection can emit an initial-frame marker, while rig/controller
 seek or reset does not invent crossed markers. Playback streams validate their
 source, clip/marker names and clocks on restore.
