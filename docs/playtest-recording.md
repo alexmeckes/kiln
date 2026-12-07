@@ -30,6 +30,11 @@ is explicit, and no screenshot is claimed for a stopped capture. A replacement
 runtime or an unrecorded state mutation stops the tape rather than combining
 incompatible histories. Reporting does not step, restore or modify gameplay.
 
+Exact replay reads the same authoritative digest at each input boundary via
+`WasmSimulation.state_hash()`. The helper also works with older game builds
+that expose the digest through `state_json()`. Initial and final snapshots and
+save-continuation comparisons still cover complete state.
+
 ## Reproduce and establish the expectation
 
 Use the original project and compatible compiled application:

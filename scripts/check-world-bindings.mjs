@@ -36,7 +36,11 @@ const bundle = {
 const duplicate = JSON.stringify(bundle).replace('"version":1', '"version":1,"version":1');
 assert.throws(() => new WasmSimulation(duplicate, 17), /duplicate/i);
 const make = () => new WasmSimulation(JSON.stringify(bundle), 17);
-const state = (simulation) => JSON.parse(simulation.state_json());
+const state = (simulation) => {
+  const snapshot = JSON.parse(simulation.state_json());
+  assert.equal(simulation.state_hash(), snapshot.state_hash);
+  return snapshot;
+};
 const status = (simulation) => JSON.parse(simulation.session_status_json());
 const owner = make(),
   foreign = make();
