@@ -3,7 +3,7 @@ import { PlaytestRecorder } from '../web/playtest-recorder.js';
 // expectation -> guarded speed repair -> native/Wasm/save-continuation proof.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { staticServer, launchBrowser } from './performance-browser.mjs';
@@ -23,10 +23,14 @@ const write = (name, value) => {
   writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
   return file;
 };
-function call(args) {
-  const envelope = JSON.parse(
-    execFileSync(engine, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }),
-  );
+function invoke(args, expectedStatus) {
+  const run = spawnSync(engine, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  if (run.error) throw run.error;
+  assert.equal(run.status, expectedStatus, run.stderr || run.stdout.slice(0, 1500));
+  return JSON.parse(run.stdout);
+}
+function call(args, expectedStatus = 0) {
+  const envelope = invoke(args, expectedStatus);
   assert.equal(envelope.ok, true, JSON.stringify(envelope));
   return envelope.result;
 }
@@ -288,7 +292,7 @@ try {
     compatible_checkpoint_passed: true,
     existing_output_preserved: true,
   };
-  const before = call(['scenario', '--project', project, '--request', regression]);
+  const before = call(['scenario', '--project', project, '--request', regression], 1);
   assert.equal(before.passed, false, 'Expectation must detect the injected slow movement');
   write('before.json', before);
   const repairedAt = performance.now();
@@ -313,16 +317,21 @@ try {
     assertion: assertions[0],
   };
   // An old exact checkpoint must not be repinned onto changed authored content.
-  assert.throws(
-    () =>
-      call([
-        'scenario',
-        '--project',
-        project,
-        '--request',
-        join(out, 'webgpu-playtest-exact.scenario.json'),
-      ]),
-    /./,
+  const stale = invoke(
+    [
+      'scenario',
+      '--project',
+      project,
+      '--request',
+      join(out, 'webgpu-playtest-exact.scenario.json'),
+    ],
+    1,
+  );
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error.code, 'simulation_error');
+  assert.match(
+    stale.error.message,
+    /Checkpoint scene or registration\/schedule fingerprint mismatch/,
   );
   report.source_sha256 = Object.fromEntries(
     ['web/playtest-recorder.js', 'web/playtest-panel.js', 'crates/engine_cli/src/scenario.rs'].map(

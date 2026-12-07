@@ -1,6 +1,10 @@
 // Device-side evidence only. Recording never drives simulation or owns saves.
 export const PLAYTEST_LIMITS = Object.freeze({ frames: 3600, pauses: 256, bytes: 8 * 1024 * 1024 });
-const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+const encoder = new TextEncoder();
+const bytes = (value) => encoder.encode(JSON.stringify(value)).length;
+const reportReason = 'reported moment';
+const noImage = { screenshot: null, screenshot_scope: 'Unavailable: capture byte limit' };
+const appendBytes = (array, value) => bytes(value) + (array.length === 0 ? 0 : 1);
 const copy = (value) => structuredClone(value);
 const stateOf = (simulation) => JSON.parse(simulation.state_json());
 
@@ -35,19 +39,45 @@ export class PlaytestRecorder {
       timings_ms: [],
       stop_reason: null,
     };
-    // Reserve space for the final snapshot and screenshot. Assets remain hash references.
-    if (bytes(tape) > this.limits.bytes / 2)
+    // Count stable fields once. Include a small no-image report so the last
+    // admitted prefix can always be exported, even when a screenshot cannot fit.
+    const fixedBytes =
+      bytes({
+        ...tape,
+        final_snapshot: null,
+        stop_reason: reportReason,
+        note: '',
+        presentation: noImage,
+      }) - bytes(null);
+    const snapshotBytes = bytes(snapshot);
+    if (fixedBytes + snapshotBytes > this.limits.bytes)
       throw new Error('Initial playtest state exceeds the recording budget.');
     this.owner = simulation;
     this.tape = tape;
-    this.used = bytes(tape);
+    this.fixedBytes = fixedBytes;
+    this.snapshotBytes = snapshotBytes;
     this.active = true;
     this.onStatus('Recording — report the moment when you see an issue.');
   }
   stop(reason = 'stopped') {
     this.active = false;
-    if (this.tape) this.tape.stop_reason = reason;
+    if (this.tape) {
+      const total = this.fixedBytes + this.snapshotBytes - bytes(reportReason) + bytes(reason);
+      this.tape.stop_reason = total <= this.limits.bytes ? reason : 'budget reached';
+    }
     this.onStatus(`Recording stopped: ${reason}`);
+  }
+  // Replace the prior final snapshot; only input, hash, timing and pause arrays grow.
+  admitBoundary(snapshot, growth) {
+    const snapshotBytes = bytes(snapshot);
+    if (this.fixedBytes + growth + snapshotBytes > this.limits.bytes) {
+      this.stop('recording byte budget reached; previous boundary retained');
+      return false;
+    }
+    this.fixedBytes += growth;
+    this.snapshotBytes = snapshotBytes;
+    this.tape.final_snapshot = snapshot;
+    return true;
   }
   observe(simulation) {
     if (!this.active) return false;
@@ -79,8 +109,7 @@ export class PlaytestRecorder {
     const recording = this.guard(() => this.observe(simulation));
     if (
       recording &&
-      (this.tape.actions.length >= this.limits.frames ||
-        this.used + bytes(input) + 200 > this.limits.bytes / 2)
+      (this.tape.actions.length >= this.limits.frames || bytes(input) > this.limits.bytes)
     )
       this.stop('input budget reached; recorded prefix retained');
     const frame = this.active && recording ? copy(input) : null;
@@ -88,12 +117,23 @@ export class PlaytestRecorder {
     try {
       simulation.action_step(1, JSON.stringify(input));
     } catch (error) {
-      if (frame)
-        this.tape.failure = {
+      if (frame) {
+        const failure = {
           input: frame,
           boundary: this.tape.actions.length,
           error: String(error).slice(0, 300),
         };
+        const fieldBytes = ',"failure":'.length;
+        const remaining = this.limits.bytes - this.fixedBytes - this.snapshotBytes - fieldBytes;
+        if (bytes(failure) > remaining) failure.error = '';
+        const size = bytes(failure);
+        if (size <= remaining) {
+          this.tape.failure = failure;
+          this.fixedBytes += fieldBytes + size;
+        } else {
+          this.stop('failed input exceeded recording budget; previous boundary retained');
+        }
+      }
       if (this.active) this.stop(`runtime step failed: ${String(error).slice(0, 300)}`);
       throw error;
     }
@@ -101,15 +141,14 @@ export class PlaytestRecorder {
     if (frame)
       this.guard(() => {
         const snapshot = stateOf(simulation);
-        if (bytes(snapshot) > this.limits.bytes / 4) {
-          this.stop('snapshot budget reached; recorded prefix retained');
-          return;
-        }
+        const growth =
+          appendBytes(this.tape.actions, frame) +
+          appendBytes(this.tape.hashes, snapshot.state_hash) +
+          appendBytes(this.tape.timings_ms, elapsed);
+        if (!this.admitBoundary(snapshot, growth)) return;
         this.tape.actions.push(frame);
         this.tape.hashes.push(snapshot.state_hash);
         this.tape.timings_ms.push(elapsed);
-        this.tape.final_snapshot = snapshot;
-        this.used += bytes(frame) + 200;
       });
   }
   pause(simulation, paused) {
@@ -120,20 +159,35 @@ export class PlaytestRecorder {
     if (recording && this.active)
       this.guard(() => {
         const snapshot = stateOf(simulation);
-        this.tape.pauses.push({ at: this.tape.actions.length, paused });
-        this.tape.hashes[this.tape.actions.length] = snapshot.state_hash;
-        this.tape.final_snapshot = snapshot;
+        const pause = { at: this.tape.actions.length, paused };
+        const growth =
+          appendBytes(this.tape.pauses, pause) +
+          bytes(snapshot.state_hash) -
+          bytes(this.tape.hashes[pause.at]);
+        if (!this.admitBoundary(snapshot, growth)) return;
+        this.tape.pauses.push(pause);
+        this.tape.hashes[pause.at] = snapshot.state_hash;
       });
   }
   capture(note = '', presentation = {}) {
     if (!this.tape) throw new Error('Start a recording first.');
-    const bundle = {
-      ...copy(this.tape),
-      note: String(note).slice(0, 2000),
-      presentation: copy(presentation),
+    const noteText = String(note).slice(0, 2000);
+    // The report panel stamps an active capture with this stop reason before export.
+    const envelope = {
+      ...this.tape,
+      stop_reason: this.tape.stop_reason ?? reportReason,
+      note: noteText,
+      presentation: null,
     };
-    if (bytes(bundle) > this.limits.bytes) throw new Error('Capture exceeds the 8 MiB budget.');
-    return bundle;
+    const available = this.limits.bytes - (bytes(envelope) - bytes(null));
+    let selected = presentation;
+    if (bytes(selected) > available && presentation && Object.hasOwn(presentation, 'screenshot')) {
+      selected = { ...presentation, ...noImage, screenshot_matches_recorded_state: false };
+      if (bytes(selected) > available) selected = noImage;
+    }
+    if (bytes(selected) > available)
+      throw new Error('Capture exceeds the recording budget; shorten the note or presentation.');
+    return copy({ ...this.tape, note: noteText, presentation: selected });
   }
 }
 

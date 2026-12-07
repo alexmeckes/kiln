@@ -93,7 +93,11 @@ success does not replace full target/device acceptance.
 ## Bounds and coverage
 
 - At most 3,600 input frames, 256 ordered pause controls and 8 MiB per capture.
-  Snapshot/input budgets can stop earlier. Limits retain a reproducible prefix;
+  The recorder counts encoded UTF-8 bytes and replaces the previous final
+  snapshot when admitting a boundary. If a step or pause would exceed the cap,
+  gameplay continues and the tape keeps the previous valid boundary. A report
+  that cannot fit its screenshot records the omission and keeps the note when
+  space permits. Limits retain a reproducible prefix;
   this first recorder is not an always-on rolling history. Timings exclude the
   recorder's snapshot/hash work and are observations, not a performance budget.
 - IndexedDB retains at most three recent unpinned captures (24 MiB total). Opening
