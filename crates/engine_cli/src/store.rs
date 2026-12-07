@@ -830,17 +830,30 @@ fn validate_contextual_catalog(request: &ApplyRequest, receipt: &Receipt) -> Res
     Ok(())
 }
 
-fn load_source_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
-    let text = std::str::from_utf8(&bytes)
+fn source_json(bytes: &[u8]) -> Result<Value, CliError> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
-    let value = engine_model::parse_unique_json(text, engine_model::MAX_JSON_BYTES)
-        .map_err(|error| CliError::new("invalid_scene", error, Value::Null))?;
-    let model: Scene = serde_json::from_value(value.clone())
+    engine_model::parse_unique_json(text, engine_model::MAX_JSON_BYTES)
+        .map_err(|error| CliError::new("invalid_scene", error, Value::Null))
+}
+
+fn source_scene_model(value: Value, bytes: &[u8]) -> Result<LoadedSceneModel, CliError> {
+    let model: Scene = serde_json::from_value(value)
         .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
-    Ok(LoadedScene {
+    Ok(LoadedSceneModel {
         document_id: model.id.clone(),
-        document_revision: digest(&bytes),
+        document_revision: digest(bytes),
         model,
+    })
+}
+
+fn load_source_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
+    let value = source_json(&bytes)?;
+    let loaded = source_scene_model(value.clone(), &bytes)?;
+    Ok(LoadedScene {
+        document_id: loaded.document_id,
+        document_revision: loaded.document_revision,
+        model: loaded.model,
         value,
         bytes,
     })
@@ -959,6 +972,13 @@ impl SceneStore {
             &self.scene_path,
             engine_model::MAX_JSON_BYTES as u64,
         )?)
+    }
+
+    /// Read the same authored structure as source inspection, consuming the JSON
+    /// tree when the caller only needs model metadata. No runtime registry is consulted.
+    pub(crate) fn read_source_scene_model(&self) -> Result<LoadedSceneModel, CliError> {
+        let bytes = read_bounded(&self.scene_path, engine_model::MAX_JSON_BYTES as u64)?;
+        source_scene_model(source_json(&bytes)?, &bytes)
     }
 
     /// Replay only the exact contextual request. A durable matching decision is

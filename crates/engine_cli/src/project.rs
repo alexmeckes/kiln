@@ -2,7 +2,8 @@
 pub(crate) mod package;
 use crate::export::WebShell;
 use crate::store::{
-    ApplyRequest, SceneStore, atomic_write_new, catalog_revision, digest, read_bounded,
+    ApplyRequest, LoadedSceneModel, SceneStore, atomic_write_new, catalog_revision, digest,
+    read_bounded,
 };
 use crate::{Cli, CliError, Command, execute, wire_value};
 use engine_legacy::sample_scene;
@@ -33,6 +34,23 @@ const ASSET_EXTENSIONS: [&str; 13] = [
     "terrain",
     "instances",
 ];
+
+fn describe_scene(path: &str, loaded: LoadedSceneModel) -> Value {
+    let world_root = loaded
+        .model
+        .entities
+        .values()
+        .any(|entity| entity.components.contains_key(engine_features::WORLD));
+    json!({
+        "path": path,
+        "valid": true,
+        "world_root": world_root,
+        "document_id": loaded.document_id,
+        "label": loaded.model.label,
+        "document_revision": loaded.document_revision,
+        "scene_revision": loaded.model.revision(),
+    })
+}
 
 #[derive(Clone)]
 pub struct Project {
@@ -179,26 +197,9 @@ impl Project {
             // Keep the same scene validation and recovery rules as source inspection.
             // Listing only needs the document summary; it never returns a per-scene catalog.
             let observed =
-                SceneStore::open_for_observation(&path).and_then(|store| store.read_scene());
+                SceneStore::open_for_observation(&path).and_then(|store| store.read_scene_model());
             match observed {
-                Ok(loaded) => {
-                    let world_root = loaded.value["entities"]
-                        .as_object()
-                        .is_some_and(|entities| {
-                            entities.values().any(|entity| {
-                                entity["components"].get(engine_features::WORLD).is_some()
-                            })
-                        });
-                    scenes.push(json!({
-                        "path": name,
-                        "valid": true,
-                        "world_root": world_root,
-                        "document_id": loaded.document_id,
-                        "label": loaded.value["label"],
-                        "document_revision": loaded.document_revision,
-                        "scene_revision": loaded.model.revision(),
-                    }));
-                }
+                Ok(loaded) => scenes.push(describe_scene(&name, loaded)),
                 Err(error) => scenes.push(json!({"path":name,"valid":false,"error":error})),
             }
         }
@@ -248,27 +249,14 @@ impl Project {
                 ));
             }
             let name = relative_string(&self.root, &path)?;
-            let observed =
-                SceneStore::open_for_observation(&path).and_then(|store| store.read_source_scene());
+            let observed = SceneStore::open_for_observation(&path)
+                .and_then(|store| store.read_source_scene_model());
             match observed {
                 Ok(loaded) => {
-                    let entities = loaded.value["entities"].as_object();
-                    let entity_count = entities.map_or(0, serde_json::Map::len);
-                    let world_root = entities.is_some_and(|map| {
-                        map.values().any(|entity| {
-                            entity["components"].get(engine_features::WORLD).is_some()
-                        })
-                    });
-                    scenes.push(json!({
-                        "path": name,
-                        "valid": true,
-                        "world_root": world_root,
-                        "document_id": loaded.document_id,
-                        "label": loaded.value["label"],
-                        "document_revision": loaded.document_revision,
-                        "scene_revision": loaded.model.revision(),
-                        "entity_count": entity_count,
-                    }));
+                    let entity_count = loaded.model.entities.len();
+                    let mut scene = describe_scene(&name, loaded);
+                    scene["entity_count"] = json!(entity_count);
+                    scenes.push(scene);
                 }
                 Err(error) => scenes.push(json!({"path": name, "valid": false, "error": error})),
             }
