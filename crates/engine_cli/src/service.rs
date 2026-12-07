@@ -442,8 +442,8 @@ impl ProjectService {
                 Ok(Reply::Json(self.project.progress(body)?))
             }
             ("POST", "/api/profile") => {
-                let body: crate::profile::ProfileRequest = read_json(request)?;
-                Ok(Reply::Json(self.project.profile(body)?))
+                let body = read_json(request)?;
+                Ok(Reply::Json(self.project.profile_input(body)?))
             }
             ("POST", "/api/simulate") => {
                 let body: SimulateBody = read_json(request)?;

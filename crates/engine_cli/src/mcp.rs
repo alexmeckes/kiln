@@ -449,7 +449,7 @@ impl McpAdapter {
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
                     .map_err(|e| req_err("invalid_arguments", "scenario", e))?,
             ),
-            "engine_profile" => self.project.profile(
+            "engine_profile" => self.project.profile_input(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
                     .map_err(|e| req_err("invalid_arguments", "profile", e))?,
             ),

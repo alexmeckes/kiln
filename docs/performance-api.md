@@ -13,7 +13,20 @@ engine build --project /path/to/game --profile release
 engine profile --project /path/to/game --request profile-request.json
 ```
 
-A request embeds the existing scenario format:
+To profile a saved scenario, pass its project-relative filename. This uses the
+same actions, assertions and limits as an inline request.
+
+```sh
+engine --compact profile --project examples/action-game --request-json '{"scenario":"tests/mission.scenario.json","runs":2,"warmup_runs":0,"restore_validators":true}'
+```
+
+CLI, MCP and HTTP accept the same request. The engine reads the file before
+running gameplay. The report records its path and exact-byte SHA-256 in
+`identity.scenario_document`. The engine rechecks the file after the measured runs. Different
+bytes invalidate the measurement. The resolved request and input digests match those from
+embedding the same scenario directly.
+
+An inline request uses the existing scenario format:
 
 ```json
 {
