@@ -5,8 +5,9 @@ use bevy_ecs::{
     prelude::{Entity, World as EcsWorld},
 };
 pub use engine_model::{
-    AssetKind, AssetPathSegment, AssetReferenceDeclaration, ResolvedAssetReference,
-    asset_reference_limits,
+    AssetKind, AssetPathSegment, AssetReferenceDeclaration, MAX_SPRITE_BATCHES2D,
+    MAX_SPRITE_TINT_RGB, ResolvedAssetReference, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d,
+    SpriteBlend, SpriteInstance2d, asset_reference_limits, interpolate_sprite_batches,
 };
 use engine_model::{ComponentRegistry, EntityDef, Scene};
 use glam::{Mat4, Quat, Vec3};
@@ -1133,6 +1134,15 @@ impl EngineBuilder {
             validate_previous_actions,
         )
     }
+    /// Opt into the game-owned 2D sprite batch resource (`engine.sprite_batches@1`),
+    /// allowing up to `MAX_2D_QUADS` (65,536) batched 2D sprites outside the 4,096-entity cap.
+    pub fn enable_sprite_batches(&mut self) -> Result<&mut Self, String> {
+        self.register_resource(
+            SPRITE_BATCHES2D,
+            SpriteBatches2d::default(),
+            SpriteBatches2d::validate,
+        )
+    }
     pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<&mut Self, String> {
         let before = self.clone();
         if let Err(error) = plugin.build(self) {
@@ -2166,6 +2176,14 @@ impl EngineWorld {
     pub fn tick(&self) -> u64 {
         self.tick
     }
+    /// Borrow the opt-in `engine.sprite_batches@1` resource if registered.
+    pub fn sprite_batches(&self) -> Option<&SpriteBatches2d> {
+        self.resource::<SpriteBatches2d>()
+    }
+    /// Mutably borrow the opt-in `engine.sprite_batches@1` resource if registered.
+    pub fn sprite_batches_mut(&mut self) -> Option<&mut SpriteBatches2d> {
+        self.resource_mut::<SpriteBatches2d>()
+    }
     pub fn seed(&self) -> u64 {
         self.seed
     }
@@ -3148,6 +3166,10 @@ impl Engine {
     pub fn tick(&self) -> u64 {
         self.world.tick
     }
+    /// Borrow the opt-in `engine.sprite_batches@1` resource if registered.
+    pub fn sprite_batches(&self) -> Option<&SpriteBatches2d> {
+        self.world.sprite_batches()
+    }
     pub fn seed(&self) -> u64 {
         self.world.seed
     }
@@ -3962,6 +3984,7 @@ fn sprite_runtime_eligible(s: &Sprite) -> bool {
         depth: _,
         alpha: _,
         outline_ids: _,
+        blend: _,
     } = s;
     size.iter()
         .chain(anchor)
@@ -4194,6 +4217,9 @@ fn encode_sprite_checked(
     }
     if !s.outline_ids {
         map.insert("outline_ids".into(), Value::Bool(false));
+    }
+    if !s.blend.is_default() {
+        map.insert("blend".into(), Value::String("additive".into()));
     }
     Ok(Some(Value::Object(map)))
 }

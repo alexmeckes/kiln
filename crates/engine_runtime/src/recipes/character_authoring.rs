@@ -161,7 +161,8 @@ pub fn prepare_character_entities(
                         json!(Camera2d {
                             height: 12.,
                             minimum_width: 0.,
-                            viewport_insets: [0.; 4]
+                            viewport_insets: [0.; 4],
+                            offset: [0.; 2],
                         }),
                     ),
                 ]),

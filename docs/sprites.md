@@ -81,6 +81,56 @@ sprite animation so a runtime frame cannot silently override the prepared UVs.
 Use the named-frame animation preview below for animated sprites; frame UVs use
 the same explicit left/top/right/bottom convention.
 
+## Color space, blend modes, filtering, and 2D camera offset
+
+- **Linear RGBA tint & HDR range:** `engine.sprite@1`, `engine.tilemap@1`, and
+  `SpriteInstance2d` tint values `[r, g, b, a]` are multiplied directly in linear
+  light space against the sRGB-decoded texture sample (`texture * tint`). RGB
+  channels accept finite values in `[0.0, 16.0]` so sprites can drive HDR bloom
+  without custom shaders; alpha stays in `[0.0, 1.0]`.
+- **Per-sprite blend mode:** `engine.sprite@1` accepts an optional `blend` field:
+  `"alpha"` (default, omitted during serialization) for standard alpha blending,
+  or `"additive"` (`SrcAlpha, One` color blend preserving destination alpha) for
+  glows, beams, and impact flashes. Adjacent quads only batch when blend modes
+  match, preserving painter order.
+- **Texture filtering & mipmap padding:** `filter: "nearest"` clamps sampling to
+  mip level 0 (`lod_max_clamp = 0`) for crisp pixel art. `filter: "linear"`
+  samples the uploaded sRGB mip chain with trilinear mipmap filtering using
+  pre-clamp UV gradients, preventing aliasing when sprites scale down or zoom
+  out. Because hardware mip levels average neighboring texels, leave at least
+  2–4 pixels of extruded or transparent padding around frames in linear-filtered
+  atlases (or use the [atlas packer](atlas-packing.md), which adds deterministic
+  edge padding automatically).
+- **2D camera offset:** `engine.camera2d@1` accepts an optional `offset: [x, y]`
+  in world units (`[-4000, 4000]`, default `[0, 0]`, omitted at default). The
+  renderer applies `offset` to the 2D camera viewport center at presentation time
+  without mutating entity transforms or hierarchy state, making it safe for
+  screen shake and lookahead.
+
+## Game-owned 2D sprite batches
+
+Dense 2D populations such as bullet curtains, pickups, and crowd props can exceed
+the scene's 4,096-entity cap (`MAX_ENTITIES = 4096`) without creating one ECS
+entity per sprite. `SpriteBatches2d` (containing up to 256 `SpriteBatch2d` groups
+of `SpriteInstance2d`, bounded to the shared `MAX_2D_QUADS = 65_536` 2D quad
+budget across scene sprites, tilemaps, and batches) submits directly to the
+renderer:
+
+- **Renderer submission:** Call `SceneRenderer::set_sprite_batches(batches)`,
+  `SceneRenderer::set_interpolated_sprite_batches(prev, curr, alpha)`, or
+  `SceneRenderer::clear_sprite_batches()`. Batch quads participate in frustum
+  culling, painter ordering (`layer`, Z depth, batch submission order), additive
+  blending, linear mipmapping, and HDR tinting alongside scene sprites.
+- **Fixed-tick simulation & 2-tick interpolation:** Opt into the deterministic
+  resource `engine.sprite_batches@1` (`SPRITE_BATCHES2D`) via
+  `EngineBuilder::enable_sprite_batches()`, update it from fixed-tick systems via
+  `EngineWorld::sprite_batches_mut()`, and sample smooth sub-tick frames via
+  `PresentationHistory::sprite_batches(engine, alpha)` (or standalone
+  `interpolate_sprite_batches(prev, curr, alpha)`). Instances with a non-zero
+  `id` match by `id`; instances with `id == 0` match positionally when counts
+  agree; unmatched spawns snap cleanly. `position` interpolates linearly and
+  `rotation` follows the shortest angular arc.
+
 ## Pixel sprites in 3D
 
 For pixel-art sprites placed in a 3D pixel-mode scene, `engine.sprite@1` takes
@@ -197,7 +247,9 @@ render-work reduction, not world streaming or occlusion culling. Note that this
 65,536-quad renderer budget covers combined standalone sprites and tilemap cells
 (`engine.tilemap@1` packs many tile cells onto one entity), whereas each
 standalone `engine.sprite@1` requires its own entity and shares the scene's
-4,096-entity cap (`MAX_ENTITIES = 4096`).
+4,096-entity cap (`MAX_ENTITIES = 4096`). Games that need more than 4,096
+simultaneous 2D sprites can use [game-owned 2D sprite batches](#game-owned-2d-sprite-batches)
+to draw up to 65,536 instances outside the entity cap.
 
 `ArenaRenderer.capabilities_json().sprites.visibility` reports `source_cells`,
 `visited_tile_cells`, `skipped_tile_cells`, `tested_quads`, `emitted_quads` and

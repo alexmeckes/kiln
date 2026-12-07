@@ -195,14 +195,6 @@ impl PendingUpload {
             } => {
                 renderer.check_texture_budget(bytes, 3)?;
                 let view = &self.views[&(0, true)];
-                let sampler = |linear| texture::Sampler {
-                    u: texture::Wrap::Clamp,
-                    v: texture::Wrap::Clamp,
-                    mag_linear: linear,
-                    min_linear: linear,
-                    mip_linear: false,
-                    mipmaps: false,
-                };
                 let asset = TextureAsset {
                     size,
                     environment,
@@ -219,13 +211,13 @@ impl PendingUpload {
                         &renderer.device,
                         &renderer.texture_layout,
                         view,
-                        sampler(false),
+                        texture::Sampler::sprite(false),
                     ),
                     sprite_linear: texture_gpu::bind(
                         &renderer.device,
                         &renderer.texture_layout,
                         view,
-                        sampler(true),
+                        texture::Sampler::sprite(true),
                     ),
                 };
                 renderer.textures.insert(self.id, asset);

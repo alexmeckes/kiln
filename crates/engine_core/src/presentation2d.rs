@@ -1,6 +1,6 @@
 //! Serializable 2D presentation. Sprites use XY local space; tile rows advance down (-Y).
 use crate::Component;
-use engine_model::{SpriteAlpha, SpriteDepth, SpriteOrientation};
+use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -34,6 +34,9 @@ pub struct Sprite {
     pub alpha: SpriteAlpha,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub outline_ids: bool,
+    /// Per-sprite blend mode (`alpha` or `additive`); omitted at default (`alpha`).
+    #[serde(default, skip_serializing_if = "SpriteBlend::is_default")]
+    pub blend: SpriteBlend,
 }
 impl Sprite {
     /// Any pixel-sprite field differs from its default.
@@ -61,6 +64,7 @@ impl Default for Sprite {
             depth: SpriteDepth::default(),
             alpha: SpriteAlpha::default(),
             outline_ids: true,
+            blend: SpriteBlend::default(),
         }
     }
 }
@@ -120,6 +124,10 @@ fn nearest() -> String {
     "nearest".into()
 }
 
+fn is_zero_vec2(value: &[f32; 2]) -> bool {
+    value[0] == 0. && value[1] == 0.
+}
+
 /// An authored flat XY camera. Transform translation is its world-space center.
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -130,4 +138,8 @@ pub struct Camera2d {
     /// Reserved CSS pixels, ordered top, right, bottom, left.
     #[serde(default)]
     pub viewport_insets: [f32; 4],
+    /// Presentation-time XY world-space offset (e.g., screen shake) applied without
+    /// mutating the entity's simulation Transform. Omitted when `[0, 0]`.
+    #[serde(default, skip_serializing_if = "is_zero_vec2")]
+    pub offset: [f32; 2],
 }

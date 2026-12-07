@@ -140,12 +140,14 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
     }
     let effect = _engine_material(MaterialInput(input.tint,vec3(0.),normal,input.uv,input.world,_engine_camera.lights_info.z));
     let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
-    // Sampling mip zero and clamping inside the selected frame prevents adjacent _engine_atlas bleed.
+    // Clamp inside the selected frame to prevent adjacent _engine_atlas bleed.
+    // Pre-clamp gradients enable trilinear mip selection for linear samplers while
+    // nearest samplers clamp lod_max to 0 for crisp mip-0 pixel art.
     let frame_min = min(input.uv_rect.xy,input.uv_rect.zw);
     let frame_max = max(input.uv_rect.xy,input.uv_rect.zw);
     let inset = min(texel,(frame_max-frame_min)*0.5);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
-    let color = textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.) * effect.base_color;
+    let color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv)) * effect.base_color;
     let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
     return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting,effect.normal)+effect.emission),color.a*fade);
 }
