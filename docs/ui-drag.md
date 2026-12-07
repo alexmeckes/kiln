@@ -130,13 +130,15 @@ oracle and real browser check reuse the SDK build and write a fresh evidence
 directory; they do not create another game or compiler cache.
 
 ```sh
-cargo build -p engine_runtime --example ui_drag --locked -j 2
+cargo build -p engine_runtime --features bundled-arena --example ui_drag --locked -j2
 node scripts/check-ui-drag.mjs test-results/NEW_DRAG
 node scripts/check-ui-drag-browser.mjs --proof test-results/NEW_DRAG --output test-results/NEW_BROWSER
 ```
 
-Rebuild the matching SDK CLI and browser Wasm first. The oracle compares full
-checkpoints and shared recognition, including save continuation and repeated
+Rebuild the matching SDK CLI and browser Wasm first. The native example uses the
+SDK Wasm's bundled arena registry so both targets accept the same checkpoints.
+The oracle compares full checkpoints and shared recognition, including drag
+feedback, save continuation and repeated
 input rejection. Browser checks exercise real pointer input on WebGPU/WebGL;
 focus-loss injection is a separate adapter check. The native player fixture
 also checks its device adapter and compares recorded state with Wasm. Mobile
