@@ -2583,22 +2583,108 @@
       "label": "Query hit receipt",
       "parent": null
     },
-    "8c000000-0000-4000-8000-000000000210": {
+    "8c000000-0000-4000-8000-000000000208": {
       "components": {
         "engine.ui@1": {
           "anchor": "bottom_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kind": "panel",
+          "rect": [
+            0,
+            12,
+            316,
+            42
+          ]
+        },
+        "engine.ui_layout@1": {
+          "direction": "row",
+          "gap": 4,
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "max_size": [
+            316,
+            42
+          ],
+          "padding": [
+            0,
+            6,
+            0,
+            6
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 65
+          }
+        }
+      },
+      "label": "Movement controls",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000209": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_right",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "kind": "panel",
+          "rect": [
+            0,
+            12,
+            164,
+            42
+          ]
+        },
+        "engine.ui_layout@1": {
+          "direction": "row",
+          "gap": 4,
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "max_size": [
+            164,
+            42
+          ],
+          "padding": [
+            0,
+            6,
+            0,
+            6
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 35
+          }
+        }
+      },
+      "label": "Combat controls",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000210": {
+      "components": {
+        "engine.ui@1": {
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            18,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2608,6 +2694,18 @@
           "action": "lab.platform_move",
           "kind": "hold",
           "value": -1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 0,
+          "parent": "8c000000-0000-4000-8000-000000000208",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "LEFT",
@@ -2616,19 +2714,17 @@
     "8c000000-0000-4000-8000-000000000211": {
       "components": {
         "engine.ui@1": {
-          "anchor": "bottom_left",
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            96,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2638,6 +2734,18 @@
           "action": "lab.platform_move",
           "kind": "hold",
           "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 1,
+          "parent": "8c000000-0000-4000-8000-000000000208",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "RIGHT",
@@ -2646,19 +2754,17 @@
     "8c000000-0000-4000-8000-000000000212": {
       "components": {
         "engine.ui@1": {
-          "anchor": "bottom_left",
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            174,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2668,6 +2774,18 @@
           "action": "lab.platform_jump",
           "kind": "hold",
           "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 2,
+          "parent": "8c000000-0000-4000-8000-000000000208",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "JUMP",
@@ -2676,19 +2794,17 @@
     "8c000000-0000-4000-8000-000000000213": {
       "components": {
         "engine.ui@1": {
-          "anchor": "bottom_left",
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            252,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2698,6 +2814,18 @@
           "action": "lab.platform_drop",
           "kind": "hold",
           "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 3,
+          "parent": "8c000000-0000-4000-8000-000000000208",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "DROP",
@@ -2706,19 +2834,17 @@
     "8c000000-0000-4000-8000-000000000214": {
       "components": {
         "engine.ui@1": {
-          "anchor": "bottom_right",
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            18,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2728,6 +2854,18 @@
           "action": "lab.mechanics_fire",
           "kind": "hold",
           "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 1,
+          "parent": "8c000000-0000-4000-8000-000000000209",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "FIRE",
@@ -2736,19 +2874,17 @@
     "8c000000-0000-4000-8000-000000000215": {
       "components": {
         "engine.ui@1": {
-          "anchor": "bottom_right",
           "background": [
             0.1,
             0.19,
             0.29,
             0.95
           ],
-          "fit_viewport": true,
           "font_size": 14,
           "kind": "button",
           "rect": [
-            96,
-            12,
+            0,
+            0,
             70,
             42
           ],
@@ -2758,6 +2894,18 @@
           "action": "lab.mechanics_melee",
           "kind": "hold",
           "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 0,
+          "parent": "8c000000-0000-4000-8000-000000000209",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
       },
       "label": "MELEE",

@@ -135,17 +135,30 @@ def course(map_entity):
     text(201, 'Instructions', 'A/D move   Space jump   S drop   E fire   F melee   R restart rider', [18, 54, 820, 28])
     text(202, 'Course stations', 'Targets → compound crate → slopes → one-way ledges → hinge / slider / spring', [18, 86, 900, 26])
     text(203, 'Query hit receipt', '', [18, 68, 950, 28], binding=True, anchor='bottom_left')
-    for number, label, action, value, x, anchor in [
-        (210, 'LEFT', 'lab.platform_move', -1, 18, 'bottom_left'),
-        (211, 'RIGHT', 'lab.platform_move', 1, 96, 'bottom_left'),
-        (212, 'JUMP', 'lab.platform_jump', 1, 174, 'bottom_left'),
-        (213, 'DROP', 'lab.platform_drop', 1, 252, 'bottom_left'),
-        (214, 'FIRE', 'lab.mechanics_fire', 1, 18, 'bottom_right'),
-        (215, 'MELEE', 'lab.mechanics_melee', 1, 96, 'bottom_right'),
+    # Bound each group on wide screens and share the available width on phones.
+    for number, label, anchor, percent, maximum in [
+        (208, 'Movement controls', 'bottom_left', 65, 316),
+        (209, 'Combat controls', 'bottom_right', 35, 164),
     ]:
         entity(number, label, **{
-            'engine.ui@1': {'kind': 'button', 'text': label, 'rect': [x, 12, 70, 42], 'anchor': anchor,
-                           'fit_viewport': True, 'font_size': 14, 'background': [.1, .19, .29, .95]},
+            'engine.ui@1': {'kind': 'panel', 'anchor': anchor, 'rect': [0, 12, maximum, 42],
+                            'background': [0, 0, 0, 0]},
+            'engine.ui_layout@1': {'direction': 'row', 'width': {'kind': 'percent', 'value': percent},
+                                   'height': {'kind': 'px', 'value': 42}, 'max_size': [maximum, 42],
+                                   'padding': [0, 6, 0, 6], 'gap': 4}})
+    for number, label, action, value, group, order in [
+        (210, 'LEFT', 'lab.platform_move', -1, 208, 0),
+        (211, 'RIGHT', 'lab.platform_move', 1, 208, 1),
+        (212, 'JUMP', 'lab.platform_jump', 1, 208, 2),
+        (213, 'DROP', 'lab.platform_drop', 1, 208, 3),
+        (214, 'FIRE', 'lab.mechanics_fire', 1, 209, 1),
+        (215, 'MELEE', 'lab.mechanics_melee', 1, 209, 0),
+    ]:
+        entity(number, label, **{
+            'engine.ui@1': {'kind': 'button', 'text': label, 'rect': [0, 0, 70, 42],
+                            'font_size': 14, 'background': [.1, .19, .29, .95]},
+            'engine.ui_layout@1': {'parent': identity(group), 'order': order,
+                                   'width': {'kind': 'fill', 'value': 1}, 'height': {'kind': 'px', 'value': 42}},
             'engine.ui_control@1': {'kind': 'hold', 'action': action, 'value': value}})
     return {'schema_version': 1, 'id': identity(999), 'label': '14 · Slopes, query combat and jointed mechanisms', 'entities': entities}
 
