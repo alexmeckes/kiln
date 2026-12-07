@@ -410,3 +410,119 @@ fn nine_slice_image_paints_over_background_and_under_progress_fill_and_text() {
     // Right half top edge (unfilled, opaque nine-slice border): green border paints OVER background.
     assert_eq!(pixel(80, 10), [0, 200, 0, 255]);
 }
+
+#[test]
+fn ui_image_overlays_paint_in_order_over_base_and_under_progress_and_text() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let frame_tex = "c".repeat(64);
+    let icon_tex = "d".repeat(64);
+    let badge_tex = "e".repeat(64);
+    let scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "d4000000-0000-4000-8000-000000000000",
+        "label": "Multi-layer UI image slot fixture",
+        "entities": {
+            ID: {
+                "label": "WeaponSlot",
+                "parent": null,
+                "components": {
+                    UI: {
+                        "text": "",
+                        "rect": [10, 10, 100, 40],
+                        "background": [0, 0, 0, 1]
+                    },
+                    UI_IMAGE: {
+                        "texture": frame_tex,
+                        "size": [4, 4],
+                        "source": [0, 0, 4, 4],
+                        "insets": [1, 1, 1, 1],
+                        "tint": [1, 1, 1, 1],
+                        "overlays": [
+                            {
+                                "texture": icon_tex,
+                                "size": [2, 2],
+                                "source": [0, 0, 2, 2],
+                                "rect": [20, 10, 60, 20],
+                                "tint": [1, 1, 1, 1]
+                            },
+                            {
+                                "texture": badge_tex,
+                                "size": [2, 2],
+                                "source": [0, 0, 2, 2],
+                                "rect": [60, 15, 20, 10],
+                                "tint": [1, 1, 1, 1]
+                            }
+                        ]
+                    },
+                    "engine.ui_progress@1": {
+                        "value": 0.4,
+                        "color": [1, 0, 0, 1]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    // All 3 textures are reported by ui_texture_ids for admission.
+    let declared = engine_features::ui_texture_ids(engine.world());
+    assert!(declared.contains(&frame_tex));
+    assert!(declared.contains(&icon_tex));
+    assert!(declared.contains(&badge_tex));
+
+    let mut ui = NativeUi::new();
+    // Missing overlay texture must fail admission.
+    let partial = BTreeMap::from([(
+        frame_tex.clone(),
+        std::sync::Arc::new(NativeUiImage {
+            width: 4,
+            height: 4,
+            rgba: [20, 20, 200, 255].repeat(16),
+        }),
+    )]);
+    assert!(
+        ui.render_with_images(engine.world(), 160, 60, &partial)
+            .unwrap_err()
+            .contains("not admitted")
+    );
+
+    let images = BTreeMap::from([
+        (
+            frame_tex,
+            std::sync::Arc::new(NativeUiImage {
+                width: 4,
+                height: 4,
+                rgba: [20, 20, 200, 255].repeat(16),
+            }),
+        ),
+        (
+            icon_tex,
+            std::sync::Arc::new(NativeUiImage {
+                width: 2,
+                height: 2,
+                rgba: [0, 220, 0, 255].repeat(4),
+            }),
+        ),
+        (
+            badge_tex,
+            std::sync::Arc::new(NativeUiImage {
+                width: 2,
+                height: 2,
+                rgba: [250, 240, 0, 255].repeat(4),
+            }),
+        ),
+    ]);
+    let frame = ui
+        .render_with_images(engine.world(), 160, 60, &images)
+        .unwrap();
+    let pixel = |x: usize, y: usize| &frame.rgba[(y * 160 + x) * 4..(y * 160 + x) * 4 + 4];
+    // (15, 25) is inside element [10..110, 10..50] and progress [10..50]: red progress paints over base & overlays.
+    assert_eq!(pixel(35, 25), [255, 0, 0, 255]);
+    // (55, 25) is outside progress [10..50], inside icon overlay [30..90, 20..40], outside badge [70..90, 25..35]: green icon.
+    assert_eq!(pixel(55, 25), [0, 220, 0, 255]);
+    // (75, 30) is inside both icon and badge overlays: badge (overlay 1) paints over icon (overlay 0): yellow.
+    assert_eq!(pixel(75, 30), [250, 240, 0, 255]);
+    // (95, 15) is outside progress and overlays: base blue frame paints over background.
+    assert_eq!(pixel(95, 15), [20, 20, 200, 255]);
+}

@@ -273,7 +273,7 @@ fn authored_tree_limit_precedes_decoding_the_first_excess_element() {
     }
     assert_eq!(
         resolve_ui_layout(&scene, &request([320., 568.], [0., 0.])).unwrap_err(),
-        "UI popup tree exceeds 256 elements"
+        "UI popup tree exceeds 1024 elements"
     );
 }
 
@@ -465,9 +465,59 @@ fn world_anchor_live_references_require_explicit_target_cleanup() {
     assert!(
         validate_ui_world_anchor(&UiWorldAnchor {
             target: "wrong".into(),
+            position: None,
             offset: [0.; 3],
             pivot: [0.5, 1.]
         })
         .is_err()
     );
+    // Reject specifying neither target nor position, or specifying both.
+    assert!(
+        validate_ui_world_anchor(&UiWorldAnchor {
+            target: String::new(),
+            position: None,
+            offset: [0.; 3],
+            pivot: [0.5, 1.]
+        })
+        .is_err()
+    );
+    assert!(
+        validate_ui_world_anchor(&UiWorldAnchor {
+            target: BUTTON.into(),
+            position: Some([1., 2., 3.]),
+            offset: [0.; 3],
+            pivot: [0.5, 1.]
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn world_anchor_direct_position_projects_floating_text_without_target_entity() {
+    let mut scene = fixture();
+    scene.entities.get_mut(LEGACY).unwrap().components.insert(
+        UI_WORLD_ANCHOR.into(),
+        json!({"position": [12.5, 3.0, -4.0], "offset": [0.0, 0.5, 0.0], "pivot": [0.5, 0.5]}),
+    );
+    let engine = builder().build(scene, 17).unwrap();
+    let points = ui_world_anchor_points(engine.world(), None).unwrap();
+    assert_eq!(points[LEGACY], Some([12.5, 3.5, -4.0]));
+    let projected = resolve_world_ui_layout_projected(
+        engine.world(),
+        &request([400., 200.], [0., 0.]),
+        &UiWorldProjections::from([(LEGACY.into(), Some([0.5, 0.25]))]),
+    )
+    .unwrap();
+    assert!(projected.elements[LEGACY].visible);
+    // Projected to [200, 50] with pivot [0.5, 0.5] and LEGACY fixture rect [7.5, 5.25, 320, 24]:
+    // x = 200 - 320 * 0.5 + 7.5 = 47.5, y = 50 - 24 * 0.5 + 5.25 = 43.25.
+    assert_eq!(projected.elements[LEGACY].rect, [47.5, 43.25, 320., 24.]);
+    // Behind-camera (None) hides the floating label cleanly.
+    let hidden = resolve_world_ui_layout_projected(
+        engine.world(),
+        &request([400., 200.], [0., 0.]),
+        &UiWorldProjections::from([(LEGACY.into(), None)]),
+    )
+    .unwrap();
+    assert!(!hidden.elements[LEGACY].visible);
 }

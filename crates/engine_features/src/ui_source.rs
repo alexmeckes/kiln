@@ -335,6 +335,10 @@ impl UiComponent for crate::UiStyle {
 }
 impl UiComponent for crate::UiImage {
     fn numbers_are_finite(&self) -> bool {
-        true
+        self.tint.iter().all(|v| v.is_finite())
+            && self
+                .overlays
+                .iter()
+                .all(|o| o.rect.iter().chain(&o.tint).all(|v| v.is_finite()))
     }
 }

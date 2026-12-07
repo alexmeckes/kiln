@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const UI_IMAGE: &str = "engine.ui_image@1";
 pub const UI_THEME: &str = "engine.ui_theme@1";
 pub const UI_STYLE: &str = "engine.ui_style@1";
+pub const MAX_UI_IMAGE_OVERLAYS: usize = 8;
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -113,6 +114,23 @@ pub struct UiStyle {
     pub overrides: UiStyleRule,
     pub disabled: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiImageOverlay {
+    pub texture: String,
+    /// Actual immutable image dimensions. Devices verify these at admission.
+    pub size: [u32; 2],
+    /// Atlas source x/y/width/height in pixels.
+    pub source: [u32; 4],
+    /// Local CSS pixel rectangle `[x, y, width, height]` inside the element's box.
+    pub rect: [f32; 4],
+    /// Top/right/bottom/left. Zero gives one stretched image; otherwise nine-slice.
+    #[serde(default)]
+    pub insets: [u32; 4],
+    /// Multiplicative encoded-sRGB color and opacity, matching other UI paint.
+    #[serde(default = "white_tint")]
+    pub tint: [f32; 4],
+}
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UiImage {
@@ -127,6 +145,10 @@ pub struct UiImage {
     /// Multiplicative encoded-sRGB color and opacity, matching other UI paint.
     #[serde(default = "white_tint")]
     pub tint: [f32; 4],
+    /// Optional additional icon/overlay layers (at most 8) painted in order after
+    /// the base image and before progress fills, borders and text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<UiImageOverlay>,
 }
 fn white_tint() -> [f32; 4] {
     [1.; 4]
@@ -143,6 +165,8 @@ pub struct UiImageReport {
     pub size: [u32; 2],
     pub quads: Vec<UiImageQuad>,
     pub tint: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<UiImageReport>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiVisualReport {
@@ -380,27 +404,31 @@ pub fn validate_ui_style(style: &UiStyle) -> Result<(), String> {
     }
     validate_rule(&style.overrides)
 }
-pub fn validate_ui_image(image: &UiImage) -> Result<(), String> {
-    if !image
-        .tint
+fn validate_image_slice(
+    texture: &str,
+    size: [u32; 2],
+    source: [u32; 4],
+    insets: [u32; 4],
+    tint: [f32; 4],
+) -> Result<(), String> {
+    if !tint
         .iter()
         .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
     {
         return Err("UI image tint must be finite RGBA within [0,1]".into());
     }
-    let [x, y, w, h] = image.source;
-    let [t, r, b, l] = image.insets;
-    if image.texture.len() != 64
-        || !image
-            .texture
+    let [x, y, w, h] = source;
+    let [t, r, b, l] = insets;
+    if texture.len() != 64
+        || !texture
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || image.size.iter().any(|s| !(1..=4096).contains(s))
-        || u64::from(image.size[0]) * u64::from(image.size[1]) > 4_194_304
+        || size.iter().any(|s| !(1..=4096).contains(s))
+        || u64::from(size[0]) * u64::from(size[1]) > 4_194_304
         || w == 0
         || h == 0
-        || u64::from(x) + u64::from(w) > u64::from(image.size[0])
-        || u64::from(y) + u64::from(h) > u64::from(image.size[1])
+        || u64::from(x) + u64::from(w) > u64::from(size[0])
+        || u64::from(y) + u64::from(h) > u64::from(size[1])
         || u64::from(l) + u64::from(r) >= u64::from(w)
         || u64::from(t) + u64::from(b) >= u64::from(h)
     {
@@ -408,41 +436,112 @@ pub fn validate_ui_image(image: &UiImage) -> Result<(), String> {
     }
     Ok(())
 }
-impl UiImage {
-    pub fn resolve(&self, size: [f32; 2]) -> UiImageReport {
-        let [x, y, w, h] = self.source.map(|v| v as f32);
-        let [t, r, b, l] = self.insets.map(|v| v as f32);
-        let horizontal = (size[0] / (l + r).max(1.)).min(1.);
-        let vertical = (size[1] / (t + b).max(1.)).min(1.);
-        let sx = [x, x + l, x + w - r, x + w];
-        let sy = [y, y + t, y + h - b, y + h];
-        let dx = [0., l * horizontal, size[0] - r * horizontal, size[0]];
-        let dy = [0., t * vertical, size[1] - b * vertical, size[1]];
-        let mut quads = Vec::new();
-        for row in 0..3 {
-            for col in 0..3 {
-                let source = [
-                    sx[col],
-                    sy[row],
-                    sx[col + 1] - sx[col],
-                    sy[row + 1] - sy[row],
-                ];
-                let rect = [
-                    dx[col],
-                    dy[row],
-                    dx[col + 1] - dx[col],
-                    dy[row + 1] - dy[row],
-                ];
-                if source[2] > 0. && source[3] > 0. && rect[2] > 0. && rect[3] > 0. {
-                    quads.push(UiImageQuad { source, rect });
-                }
+pub fn validate_ui_image(image: &UiImage) -> Result<(), String> {
+    validate_image_slice(
+        &image.texture,
+        image.size,
+        image.source,
+        image.insets,
+        image.tint,
+    )?;
+    if image.overlays.len() > MAX_UI_IMAGE_OVERLAYS {
+        return Err(format!(
+            "UI image allows at most {MAX_UI_IMAGE_OVERLAYS} overlay layers"
+        ));
+    }
+    for overlay in &image.overlays {
+        validate_image_slice(
+            &overlay.texture,
+            overlay.size,
+            overlay.source,
+            overlay.insets,
+            overlay.tint,
+        )?;
+        let [rx, ry, rw, rh] = overlay.rect;
+        if !rx.is_finite()
+            || !ry.is_finite()
+            || rx.abs() > 16384.
+            || ry.abs() > 16384.
+            || !rw.is_finite()
+            || !rh.is_finite()
+            || rw <= 0.
+            || rh <= 0.
+            || rw > 8192.
+            || rh > 8192.
+        {
+            return Err(
+                "UI image overlay rect requires finite origin within +/-16384 and size in (0,8192]"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+fn slice_quads(
+    source: [u32; 4],
+    insets: [u32; 4],
+    origin: [f32; 2],
+    size: [f32; 2],
+) -> Vec<UiImageQuad> {
+    let [x, y, w, h] = source.map(|v| v as f32);
+    let [t, r, b, l] = insets.map(|v| v as f32);
+    let horizontal = (size[0] / (l + r).max(1.)).min(1.);
+    let vertical = (size[1] / (t + b).max(1.)).min(1.);
+    let sx = [x, x + l, x + w - r, x + w];
+    let sy = [y, y + t, y + h - b, y + h];
+    let dx = [0., l * horizontal, size[0] - r * horizontal, size[0]];
+    let dy = [0., t * vertical, size[1] - b * vertical, size[1]];
+    let mut quads = Vec::new();
+    for row in 0..3 {
+        for col in 0..3 {
+            let source = [
+                sx[col],
+                sy[row],
+                sx[col + 1] - sx[col],
+                sy[row + 1] - sy[row],
+            ];
+            let rect = [
+                origin[0] + dx[col],
+                origin[1] + dy[row],
+                dx[col + 1] - dx[col],
+                dy[row + 1] - dy[row],
+            ];
+            if source[2] > 0. && source[3] > 0. && rect[2] > 0. && rect[3] > 0. {
+                quads.push(UiImageQuad { source, rect });
             }
         }
+    }
+    quads
+}
+impl UiImage {
+    pub fn texture_declarations(&self) -> impl Iterator<Item = (&str, [u32; 2])> {
+        std::iter::once((self.texture.as_str(), self.size))
+            .chain(self.overlays.iter().map(|o| (o.texture.as_str(), o.size)))
+    }
+    pub fn resolve(&self, size: [f32; 2]) -> UiImageReport {
+        let quads = slice_quads(self.source, self.insets, [0., 0.], size);
+        let overlays = self
+            .overlays
+            .iter()
+            .map(|overlay| UiImageReport {
+                texture: overlay.texture.clone(),
+                size: overlay.size,
+                quads: slice_quads(
+                    overlay.source,
+                    overlay.insets,
+                    [overlay.rect[0], overlay.rect[1]],
+                    [overlay.rect[2], overlay.rect[3]],
+                ),
+                tint: overlay.tint,
+                overlays: Vec::new(),
+            })
+            .collect();
         UiImageReport {
             texture: self.texture.clone(),
             size: self.size,
             quads,
             tint: self.tint,
+            overlays,
         }
     }
 }
@@ -523,11 +622,14 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
     }))
 }
 pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
-    let mut ids = world
-        .query::<UiImage>()
-        .iter()
-        .filter_map(|id| world.get::<UiImage>(id).map(|i| i.texture.clone()))
-        .collect::<BTreeSet<_>>();
+    let mut ids = BTreeSet::new();
+    for id in world.query::<UiImage>() {
+        if let Some(image) = world.get::<UiImage>(&id) {
+            for (texture, _) in image.texture_declarations() {
+                ids.insert(texture.to_owned());
+            }
+        }
+    }
     for id in world.query::<crate::UiWidget>() {
         if let Some(crate::UiWidget {
             control: crate::UiWidgetKind::Collection { collection },
@@ -535,27 +637,35 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
         }) = world.get::<crate::UiWidget>(&id)
             && let Some(p) = &collection.presentation
         {
-            ids.extend(p.images().map(|image| image.texture.clone()));
+            for image in p.images() {
+                for (texture, _) in image.texture_declarations() {
+                    ids.insert(texture.to_owned());
+                }
+            }
         }
     }
     for id in world.query::<UiTheme>() {
         if let Some(theme) = world.get::<UiTheme>(&id) {
             for rule in theme.styles.values() {
-                ids.extend(
-                    rule.paints()
-                        .filter_map(|p| p.face_image.as_ref().map(|i| i.texture.clone())),
-                );
+                for image in rule.paints().filter_map(|p| p.face_image.as_ref()) {
+                    for (texture, _) in image.texture_declarations() {
+                        ids.insert(texture.to_owned());
+                    }
+                }
             }
         }
     }
     for id in world.query::<UiStyle>() {
         if let Some(style) = world.get::<UiStyle>(&id) {
-            ids.extend(
-                style
-                    .overrides
-                    .paints()
-                    .filter_map(|p| p.face_image.as_ref().map(|i| i.texture.clone())),
-            );
+            for image in style
+                .overrides
+                .paints()
+                .filter_map(|p| p.face_image.as_ref())
+            {
+                for (texture, _) in image.texture_declarations() {
+                    ids.insert(texture.to_owned());
+                }
+            }
         }
     }
     for id in world.query::<crate::UiBitmapFont>() {
@@ -569,16 +679,26 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiImage>(
         UI_IMAGE,
         engine_model::parse_static_json(
-            r#"{"requires":["engine.ui@1"],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}"#,
+            r#"{"requires":["engine.ui@1"],"description":"Atlas image or nine-slice panel with optional overlay layers (0..8); texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]},"overlays":{"type":"array","max_items":8,"default":[],"items":{"type":"object","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"rect":{"type":"float_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}}}}"#,
         ),
         validate_ui_image,
     )?;
     builder.register_component_asset_references(
         UI_IMAGE,
-        vec![AssetReferenceDeclaration::new(
-            AssetKind::Texture,
-            vec![AssetPathSegment::field("texture")],
-        )],
+        vec![
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![AssetPathSegment::field("texture")],
+            ),
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![
+                    AssetPathSegment::optional_field("overlays"),
+                    AssetPathSegment::array_items(MAX_UI_IMAGE_OVERLAYS as u32),
+                    AssetPathSegment::field("texture"),
+                ],
+            ),
+        ],
     )?;
     let paint = engine_model::parse_static_json(
         r#"{"type":"object","fields":{"color":{"type":"float_array_or_null","length":4,"range":[0,1]},"background":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_color":{"type":"float_array_or_null","length":4,"range":[0,1]},"border_width":{"type":"number_or_null","range":[0,32]},"face_image":{"type":"object_or_null","description":"UiImage nine-slice face"},"face_offset":{"type":"float_array_or_null","length":2,"range":[-64,64]},"face_inset":{"type":"float_array_or_null","length":4,"range":[-64,64]},"text_outline":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"width":{"type":"integer","range":[0,2],"default":1},"shape":{"type":"enum","values":["square","diamond"],"default":"square"}}},"text_shadow":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"offset":{"type":"integer_array","length":2,"range":[-4,4],"default":[0,1]}}}}}"#,
@@ -627,8 +747,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "released",
         ]
         .into_iter()
-        .map(|state| {
-            let mut path = if component == UI_THEME {
+        .flat_map(|state| {
+            let mut base = if component == UI_THEME {
                 vec![
                     AssetPathSegment::field("styles"),
                     AssetPathSegment::object_values(64),
@@ -636,12 +756,22 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             } else {
                 vec![AssetPathSegment::optional_field("overrides")]
             };
-            path.extend([
+            base.extend([
                 AssetPathSegment::optional_field(state),
                 AssetPathSegment::optional_field("face_image"),
+            ]);
+            let mut main = base.clone();
+            main.push(AssetPathSegment::field("texture"));
+            let mut overlays = base;
+            overlays.extend([
+                AssetPathSegment::optional_field("overlays"),
+                AssetPathSegment::array_items(MAX_UI_IMAGE_OVERLAYS as u32),
                 AssetPathSegment::field("texture"),
             ]);
-            AssetReferenceDeclaration::new(AssetKind::Texture, path)
+            [
+                AssetReferenceDeclaration::new(AssetKind::Texture, main),
+                AssetReferenceDeclaration::new(AssetKind::Texture, overlays),
+            ]
         })
         .collect();
         builder.register_component_asset_references(component, references)?;

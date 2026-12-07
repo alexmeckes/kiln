@@ -712,14 +712,17 @@ impl NativeUi {
                 ui.background = paint.background.unwrap();
             }
             if let Some(image) = &resolved.image {
-                let pixels = images
-                    .get(&image.texture)
-                    .ok_or("UI image was not admitted")?;
-                if !pixels.is_placeholder()
-                    && (image.size != [pixels.width, pixels.height]
-                        || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4)
-                {
-                    return Err("UI image dimensions differ from immutable texture".into());
+                for layer in std::iter::once(image).chain(image.overlays.iter()) {
+                    let pixels = images
+                        .get(&layer.texture)
+                        .ok_or("UI image was not admitted")?;
+                    if !pixels.is_placeholder()
+                        && (layer.size != [pixels.width, pixels.height]
+                            || pixels.rgba.len()
+                                != pixels.width as usize * pixels.height as usize * 4)
+                    {
+                        return Err("UI image dimensions differ from immutable texture".into());
+                    }
                 }
             }
             for image in resolved
@@ -728,11 +731,13 @@ impl NativeUi {
                 .flat_map(|v| v.paints())
                 .filter_map(|p| p.face_image.as_ref())
             {
-                let pixels = images
-                    .get(&image.texture)
-                    .ok_or("UI face image was not admitted")?;
-                if !pixels.is_placeholder() && image.size != [pixels.width, pixels.height] {
-                    return Err("UI face image dimensions differ".into());
+                for (texture, size) in image.texture_declarations() {
+                    let pixels = images
+                        .get(texture)
+                        .ok_or("UI face image was not admitted")?;
+                    if !pixels.is_placeholder() && size != [pixels.width, pixels.height] {
+                        return Err("UI face image dimensions differ".into());
+                    }
                 }
             }
             if let Some(bitmap) = resolved.text.as_ref().and_then(|t| t.bitmap.as_ref()) {
@@ -1114,14 +1119,14 @@ impl NativeUi {
                     })
                 });
                 if face_layers && let Some(image) = &node.resolved.image {
-                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
+                    canvas.image_layers(image, images, base_rect, paint_clip);
                 }
                 if face_rect[2] <= 0. || face_rect[3] <= 0. {
                     continue;
                 }
                 canvas.rect(face_rect, paint_clip, node.ui.background);
                 if !face_layers && let Some(image) = &node.resolved.image {
-                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
+                    canvas.image_layers(image, images, base_rect, paint_clip);
                 }
                 if let Some(progress) = &node.resolved.progress {
                     let [x, y, w, h] = progress.rect;
@@ -1147,9 +1152,9 @@ impl NativeUi {
                     }
                 }
                 if let Some(image) = node.paint.as_ref().and_then(|p| p.face_image.as_ref()) {
-                    canvas.image(
+                    canvas.image_layers(
                         &image.resolve([face_rect[2], face_rect[3]]),
-                        &images[&image.texture],
+                        images,
                         face_rect,
                         paint_clip,
                     );
@@ -1205,14 +1210,20 @@ impl NativeUi {
                         if let Some(image) = &p.paint.face_image {
                             let mut image = image.resolve([w, h]);
                             image.tint[3] *= p.opacity;
-                            canvas.image(&image, &images[&image.texture], face, clip);
+                            for overlay in &mut image.overlays {
+                                overlay.tint[3] *= p.opacity;
+                            }
+                            canvas.image_layers(&image, images, face, clip);
                         }
                         let offset = p.paint.face_offset.unwrap_or([0.; 2]);
                         let content = [r[0] + offset[0], r[1] + offset[1], r[2], r[3]];
                         if let Some(image) = &p.image {
                             let mut image = image.clone();
                             image.tint[3] *= p.opacity;
-                            canvas.image(&image, &images[&image.texture], content, clip);
+                            for overlay in &mut image.overlays {
+                                overlay.tint[3] *= p.opacity;
+                            }
+                            canvas.image_layers(&image, images, content, clip);
                         }
                         for part in &p.texts {
                             let mut text = part.text.clone();
@@ -2366,6 +2377,19 @@ impl Canvas<'_> {
                 .clamp(0., 1.);
                 self.pixel(px, py, color, horizontal * vertical);
             }
+        }
+    }
+
+    fn image_layers(
+        &mut self,
+        report: &engine_features::UiImageReport,
+        images: &NativeUiImages,
+        origin: [f32; 4],
+        clip: [f32; 4],
+    ) {
+        self.image(report, &images[&report.texture], origin, clip);
+        for overlay in &report.overlays {
+            self.image(overlay, &images[&overlay.texture], origin, clip);
         }
     }
 

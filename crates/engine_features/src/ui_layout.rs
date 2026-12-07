@@ -19,7 +19,7 @@ use std::{
 };
 
 pub const UI_LAYOUT: &str = "engine.ui_layout@1";
-pub const MAX_UI_ELEMENTS: usize = 256;
+pub const MAX_UI_ELEMENTS: usize = 1024;
 pub const MAX_UI_DEPTH: usize = 32;
 pub const MAX_UI_DIAGNOSTICS: usize = 256;
 const MAX_SIZE: f32 = 32768.;
@@ -136,7 +136,9 @@ impl UiLayoutRequest {
         if !self.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
             || self.scroll.len() > MAX_UI_ELEMENTS
         {
-            return Err("UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests".into());
+            return Err(format!(
+                "UI layout requires viewport dimensions in [1,32768] and at most {MAX_UI_ELEMENTS} scroll requests"
+            ));
         }
         for (id, scroll) in &self.scroll {
             if scroll
@@ -352,6 +354,7 @@ impl<'a> Tree<'a> {
         let mut fonts = BTreeMap::new();
         let mut themes = crate::ui_visual::UiThemes::new();
         let mut bitmap_fonts: BTreeMap<String, Rc<PreparedBitmapFont<'a>>> = BTreeMap::new();
+        let mut bound_resources = BTreeMap::<String, serde_json::Value>::new();
         let mut image_sizes = BTreeMap::new();
         let mut image_bytes = 0u64;
         let mut shaped_labels = 0;
@@ -364,7 +367,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             if nodes.len() == MAX_UI_ELEMENTS {
-                return Err("UI tree exceeds256 elements".into());
+                return Err(format!("UI tree exceeds {MAX_UI_ELEMENTS} elements"));
             }
             let mut ui = source
                 .component::<UiElement>(id, UI)
@@ -423,12 +426,14 @@ impl<'a> Tree<'a> {
                     return Err("UI images require a separate element behind typed widgets".into());
                 }
                 crate::validate_ui_image(image)?;
-                if let Some(size) = image_sizes.insert(image.texture.clone(), image.size) {
-                    if size != image.size {
-                        return Err("Conflicting UI image dimensions".into());
+                for (texture, img_size) in image.texture_declarations() {
+                    if let Some(size) = image_sizes.insert(texture.to_owned(), img_size) {
+                        if size != img_size {
+                            return Err("Conflicting UI image dimensions".into());
+                        }
+                    } else {
+                        image_bytes += u64::from(img_size[0]) * u64::from(img_size[1]) * 4;
                     }
-                } else {
-                    image_bytes += u64::from(image.size[0]) * u64::from(image.size[1]) * 4;
                 }
                 if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
@@ -444,12 +449,14 @@ impl<'a> Tree<'a> {
                             "UI face images require a separate element behind typed widgets".into(),
                         );
                     }
-                    if let Some(size) = image_sizes.insert(image.texture.clone(), image.size) {
-                        if size != image.size {
-                            return Err("Conflicting UI image dimensions".into());
+                    for (texture, img_size) in image.texture_declarations() {
+                        if let Some(size) = image_sizes.insert(texture.to_owned(), img_size) {
+                            if size != img_size {
+                                return Err("Conflicting UI image dimensions".into());
+                            }
+                        } else {
+                            image_bytes += u64::from(img_size[0]) * u64::from(img_size[1]) * 4;
                         }
-                    } else {
-                        image_bytes += u64::from(image.size[0]) * u64::from(image.size[1]) * 4;
                     }
                 }
                 if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
@@ -496,7 +503,30 @@ impl<'a> Tree<'a> {
             if let Some(text) = preview.and_then(|p| p.text.as_ref()) {
                 plain_text.clone_from(text);
             }
-            let text = source.component::<UiText>(id, UI_TEXT)?;
+            let mut text = source.component::<UiText>(id, UI_TEXT)?;
+            if let Some(ui_text) = text.as_ref()
+                && ui_text.spans.iter().any(|s| s.binding.is_some())
+            {
+                crate::validate_ui_text(ui_text)?;
+                if let UiSource::World(world) = source.ui_source() {
+                    let resolved = text.as_mut().unwrap().to_mut();
+                    let mut total_bytes = 0usize;
+                    for span in &mut resolved.spans {
+                        if let Some(binding) = span.binding.take() {
+                            if !bound_resources.contains_key(&binding.resource) {
+                                let json = world.resource_json(&binding.resource)?;
+                                bound_resources.insert(binding.resource.clone(), json);
+                            }
+                            let resource = bound_resources.get(&binding.resource);
+                            span.text = crate::ui::resolve_ui_binding(&binding, resource)?;
+                        }
+                        total_bytes = total_bytes.saturating_add(span.text.len());
+                    }
+                    if total_bytes > 8192 {
+                        return Err("Resolved UI text exceeds 8192 bytes".into());
+                    }
+                }
+            }
             let bitmap_font = match text.as_ref().and_then(|t| t.bitmap.as_ref()) {
                 Some(b) => {
                     if !bitmap_fonts.contains_key(&b.font) {

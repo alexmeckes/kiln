@@ -7,7 +7,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 pub(super) struct UiSelection;
-pub(super) const MAX_ELEMENTS: usize = 256;
+pub(super) const MAX_ELEMENTS: usize = crate::MAX_UI_ELEMENTS;
 
 impl Plugin for UiTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
@@ -31,7 +31,7 @@ impl Plugin for UiTypesPlugin {
                     vec![Diagnostic::new(
                         "ui_capacity",
                         "/entities",
-                        "At most 256 UI elements",
+                        "At most 1024 UI elements",
                     )]
                 } else {
                     Vec::new()

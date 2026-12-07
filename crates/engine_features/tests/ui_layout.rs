@@ -587,19 +587,19 @@ fn ancestry_limit_and_registered_scene_validation_are_enforced() {
 #[test]
 fn diagnostic_and_element_counts_are_bounded() {
     let mut scene = scene();
-    for index in 1..=256 {
+    for index in 1..=MAX_UI_ELEMENTS {
         add(&mut scene, index, [0., 0., 20., 20.], None);
         component(&mut scene, index, UI)["kind"] = json!("button");
         component(&mut scene, index, UI)["action"] = json!("select");
     }
     let report = resolve(&scene, [100., 100.]);
-    assert_eq!(report.elements.len(), 256);
-    assert_eq!(report.diagnostics.len(), 256);
+    assert_eq!(report.elements.len(), MAX_UI_ELEMENTS);
+    assert_eq!(report.diagnostics.len(), MAX_UI_DIAGNOSTICS);
     assert_eq!(
         report.diagnostics.last().unwrap().code,
         "ui_diagnostics_truncated"
     );
-    add(&mut scene, 257, [0., 0., 20., 20.], None);
+    add(&mut scene, MAX_UI_ELEMENTS + 1, [0., 0., 20., 20.], None);
     assert!(
         resolve_ui_layout(
             &scene,
@@ -610,7 +610,7 @@ fn diagnostic_and_element_counts_are_bounded() {
             }
         )
         .unwrap_err()
-        .contains("256")
+        .contains("1024")
     );
 }
 

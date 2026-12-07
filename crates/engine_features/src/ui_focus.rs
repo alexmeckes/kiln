@@ -141,7 +141,7 @@ fn routing_for_ids(source: UiSource<'_>, ids: &[&str]) -> Result<UiFocusRouting,
     let mut scopes = vec![];
     for (index, id) in ids.iter().copied().enumerate() {
         if index >= crate::MAX_UI_ELEMENTS {
-            return Err("UI focus routing exceeds 256 elements".into());
+            return Err("UI focus routing exceeds 1024 elements".into());
         }
         if let Some(scope) = source.component::<UiFocusScope>(id, UI_FOCUS_SCOPE)? {
             validate_ui_focus_scope(&scope)?;

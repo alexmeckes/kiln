@@ -15,7 +15,16 @@ Add this component beside `engine.ui@1`:
   "size": [128, 128],
   "source": [0, 0, 128, 128],
   "insets": [12, 12, 12, 12],
-  "tint": [1, 1, 1, 1]
+  "tint": [1, 1, 1, 1],
+  "overlays": [
+    {
+      "texture": "ICON_SHA256",
+      "size": [64, 64],
+      "source": [0, 0, 32, 32],
+      "rect": [8, 8, 32, 32],
+      "tint": [1, 1, 1, 1]
+    }
+  ]
 }
 ```
 
@@ -28,6 +37,14 @@ nearest; use appropriately sized source art. `tint` defaults to white and
 multiplies encoded-sRGB image RGB and alpha independently, matching UI paint.
 All four channels must be finite within 0–1. For a fade, lower tint alpha; the
 rectangle, hit geometry and asset ownership remain unchanged.
+
+Optional `overlays` (at most 8 per `engine.ui_image@1`) layer additional icons,
+swatches, badges or nine-slice accents onto the same element without adding extra
+UI entities. Each overlay supplies `texture`, `size`, `source`, a local CSS-pixel
+`rect: [x, y, width, height]` inside the element box, optional nine-slice
+`insets`, and optional `tint`. Overlays paint in array order immediately after
+the base image and before progress fills, borders and text, and participate in
+the same asset dependency, admission and 128-texture / 32 MiB UI texture budgets.
 
 Measured `engine.ui_text@1` supports `vertical_align: "start" | "center" | "end"`
 (default `start`). It aligns the complete measured block inside the element's

@@ -28,6 +28,7 @@ pub fn install(sim: &mut Simulation) -> Result<(), String> {
                             source: [0, 0, 2, 2],
                             insets: [0; 4],
                             tint: [1.; 4],
+                            overlays: Vec::new(),
                         }),
                     },
                 );
