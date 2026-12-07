@@ -193,7 +193,11 @@ only adjacent compatible materials/textures are batched. Picking still queries
 the complete geometry. Camera visibility does not unload assets, relax source
 capacity limits, hide missing textures/programs or bypass surface validation.
 The complete active source remains limited to 65,536 sprite/tile cells; this is
-render-work reduction, not world streaming or occlusion culling.
+render-work reduction, not world streaming or occlusion culling. Note that this
+65,536-quad renderer budget covers combined standalone sprites and tilemap cells
+(`engine.tilemap@1` packs many tile cells onto one entity), whereas each
+standalone `engine.sprite@1` requires its own entity and shares the scene's
+4,096-entity cap (`MAX_ENTITIES = 4096`).
 
 `ArenaRenderer.capabilities_json().sprites.visibility` reports `source_cells`,
 `visited_tile_cells`, `skipped_tile_cells`, `tested_quads`, `emitted_quads` and

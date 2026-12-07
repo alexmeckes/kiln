@@ -37,7 +37,12 @@ text retains its leading edge and scroll range; automatic height still follows
 measured content. These are shared layout operations, not CSS-only adjustments.
 
 The runtime produces at most nine local rectangles, and both adapters apply
-ancestor clipping. Images paint behind text. Typed form widgets use a separate image element
+ancestor clipping. Intra-element draw order is consistent across desktop and
+browser adapters: `background` → `engine.ui_image@1` → `engine.ui_progress@1`
+fill → border → text. Setting `background` on the element therefore acts as an
+opaque or tinted interior plate behind a transparent-center nine-slice frame,
+while progress fills paint cleanly over a nine-slice bar plate and beneath text.
+Typed form widgets use a separate image element
 behind them; an image attached directly to a form widget is rejected. Virtual collections instead support bounded per-item images through [cell presentation](ui-collections.md#reusable-cell-presentation). Source rectangles must be inside
 the image and retain a nonempty center. Dimensions are 1–4096 with at most 4,194,304 pixels per texture, at most 128
 distinct UI textures and 32 MiB of decoded RGBA across the complete UI.

@@ -70,7 +70,11 @@ full-surface composition target. `pixel` and `resolution` are alternative primar
 size policies; authoring rejects a pipeline that specifies both.
 
 `post.tone_mapping` is `aces` (default) or `none`, which is `clamp(color · exposure ·
-tint)` with saturation and contrast in their usual order. `post.lut` grades the display
+tint)` with saturation and contrast in their usual order. Without
+`"tone_mapping": "none"`, the default ACES curve compresses linear white (`1.0`)
+to roughly `232/255` in display sRGB, which visibly dims and shifts painted 2D
+art; 2D or palette-sensitive games should explicitly set
+`"post": { "tone_mapping": "none" }`. `post.lut` grades the display
 image after tone mapping with an `N² × N` texture strip (`size` 16 or 32, `nearest` or
 `linear`, optionally crossfaded to `blend_to` by a 4×4 Bayer `dither` or a `mix`);
 both strips are declared `texture` references and the renderer rejects a strip that is
@@ -80,6 +84,15 @@ round-trips byte for byte; `capabilities_json().tone` reports `accumulation` and
 `palette_exact`. That scene format has no pipelines for authored material programs,
 GPU particles, custom post effects or weighted transparency, which are refused at
 admission with the reason. Use HDR auto or ACES when those paths are required.
+
+`engine.render_pipeline@1` is an ordinary runtime-writable component: mutating
+`RenderPipeline.post` through `world.get_mut::<RenderPipeline>` is re-read by
+the renderer every frame at the cost of one dirty component write per tick.
+`exposure`, `saturation`, `contrast`, `tint`, `bloom`, `fxaa`, `tone_mapping`
+and `lut` blend weights are all safe to animate at runtime (for example, dimming
+and desaturating the world while a modal is open and restoring them on close);
+switching `post.lut.texture` or `post.lut.blend_to` requires the referenced
+strip texture asset to already be admitted.
 
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and

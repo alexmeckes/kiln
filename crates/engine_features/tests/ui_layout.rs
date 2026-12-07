@@ -999,3 +999,190 @@ fn viewport_binding_pointer_mapping_resize_and_source_validation() {
         .contains("missing named view")
     );
 }
+
+#[test]
+fn horizontal_row_auto_height_stretch_matches_tallest_auto_sibling() {
+    let mut s = scene();
+    let auto = json!({"kind":"auto","value":0});
+    let fill = json!({"kind":"fill","value":1});
+    // Row with auto height + stretch padding [6, 6, 6, 6] and gap 10.
+    add(
+        &mut s,
+        1,
+        [0., 0., 1., 1.],
+        Some(json!({
+            "direction": "row",
+            "width": {"kind": "px", "value": 320},
+            "height": auto,
+            "align": "stretch",
+            "padding": [6, 6, 6, 6],
+            "gap": 10
+        })),
+    );
+    // Card 2: short 1-line text.
+    add(
+        &mut s,
+        2,
+        [0., 0., 1., 1.],
+        Some(json!({"parent": id(1), "width": fill, "height": auto, "padding": [4, 4, 4, 4]})),
+    );
+    component(&mut s, 2, UI)["text"] = json!("Short");
+    s.entities
+        .get_mut(&id(2))
+        .unwrap()
+        .components
+        .insert(UI_TEXT.into(), json!({"wrap": "word"}));
+    // Card 3: long wrapped text (tallest sibling).
+    add(
+        &mut s,
+        3,
+        [0., 0., 1., 1.],
+        Some(json!({"parent": id(1), "width": fill, "height": auto, "padding": [4, 4, 4, 4]})),
+    );
+    component(&mut s, 3, UI)["text"] = json!(
+        "This card has several wrapped lines of description text so it is much taller than its siblings"
+    );
+    s.entities
+        .get_mut(&id(3))
+        .unwrap()
+        .components
+        .insert(UI_TEXT.into(), json!({"wrap": "word"}));
+    // Card 4: medium text.
+    add(
+        &mut s,
+        4,
+        [0., 0., 1., 1.],
+        Some(json!({"parent": id(1), "width": fill, "height": auto, "padding": [4, 4, 4, 4]})),
+    );
+    component(&mut s, 4, UI)["text"] = json!("Medium card description");
+    s.entities
+        .get_mut(&id(4))
+        .unwrap()
+        .components
+        .insert(UI_TEXT.into(), json!({"wrap": "word"}));
+
+    let report = resolve(&s, [400., 300.]);
+    let tallest = report.elements[&id(3)].rect[3];
+    assert!(tallest > 40., "expected wrapped tall card, got {tallest}");
+    assert_eq!(report.elements[&id(2)].rect[3], tallest);
+    assert_eq!(report.elements[&id(4)].rect[3], tallest);
+    assert_eq!(report.elements[&id(1)].rect[3], tallest + 12.);
+
+    // Respect child max_size when stretching.
+    component(&mut s, 2, UI_LAYOUT)["max_size"] = json!([32768, 30]);
+    let clamped = resolve(&s, [400., 300.]);
+    assert_eq!(clamped.elements[&id(2)].rect[3], 30.);
+    assert_eq!(clamped.elements[&id(3)].rect[3], tallest);
+    assert_eq!(clamped.elements[&id(4)].rect[3], tallest);
+}
+
+#[test]
+fn horizontal_row_auto_height_stretch_supports_unstated_child_height_and_wrapped_lines() {
+    // Unwrapped auto-height stretched row with unstated (None) child heights.
+    let mut s = scene();
+    let auto = json!({"kind":"auto","value":0});
+    add(
+        &mut s,
+        1,
+        [0., 0., 1., 1.],
+        Some(json!({
+            "direction": "row",
+            "width": {"kind": "px", "value": 200},
+            "height": auto,
+            "align": "stretch",
+            "gap": 4
+        })),
+    );
+    add(
+        &mut s,
+        2,
+        [0., 0., 60., 20.],
+        Some(json!({"parent": id(1)})),
+    );
+    add(
+        &mut s,
+        3,
+        [0., 0., 60., 50.],
+        Some(json!({"parent": id(1)})),
+    );
+    let report = resolve(&s, [320., 240.]);
+    assert_eq!(report.elements[&id(1)].rect[3], 50.);
+    assert_eq!(report.elements[&id(2)].rect[3], 50.);
+    assert_eq!(report.elements[&id(3)].rect[3], 50.);
+
+    // Wrapped auto-height stretched row stretches each line to that line's max height.
+    let mut w = scene();
+    add(
+        &mut w,
+        1,
+        [0., 0., 1., 1.],
+        Some(json!({
+            "direction": "row",
+            "wrap": true,
+            "width": {"kind": "px", "value": 100},
+            "height": auto,
+            "align": "stretch",
+            "gap": 4
+        })),
+    );
+    add(
+        &mut w,
+        2,
+        [0., 0., 45., 18.],
+        Some(json!({"parent": id(1)})),
+    );
+    add(
+        &mut w,
+        3,
+        [0., 0., 45., 40.],
+        Some(json!({"parent": id(1)})),
+    );
+    add(
+        &mut w,
+        4,
+        [0., 0., 45., 12.],
+        Some(json!({"parent": id(1)})),
+    );
+    add(
+        &mut w,
+        5,
+        [0., 0., 45., 24.],
+        Some(json!({"parent": id(1)})),
+    );
+    let wrapped = resolve(&w, [320., 240.]);
+    assert_eq!(wrapped.elements[&id(1)].rect[3], 40. + 4. + 24.);
+    assert_eq!(wrapped.elements[&id(2)].rect[3], 40.);
+    assert_eq!(wrapped.elements[&id(3)].rect[3], 40.);
+    assert_eq!(wrapped.elements[&id(4)].rect[3], 24.);
+    assert_eq!(wrapped.elements[&id(5)].rect[3], 24.);
+
+    // Percent and fill heights inside an auto-height row remain rejected as circular.
+    for circular in [
+        json!({"kind": "percent", "value": 50}),
+        json!({"kind": "fill", "value": 1}),
+    ] {
+        let mut c = scene();
+        add(
+            &mut c,
+            1,
+            [0., 0., 1., 1.],
+            Some(json!({"direction": "row", "height": auto, "align": "stretch"})),
+        );
+        add(
+            &mut c,
+            2,
+            [0., 0., 40., 20.],
+            Some(json!({"parent": id(1), "height": circular})),
+        );
+        let err = resolve_ui_layout(
+            &c,
+            &UiLayoutRequest {
+                device: None,
+                viewport: [320., 240.],
+                scroll: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains(&id(1)) && err.contains("axis 1"), "{err}");
+    }
+}

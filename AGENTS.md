@@ -26,7 +26,7 @@ changes rather than widening the allowlist just to make the check pass.
 - `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection, deterministic animation resampling and portable material-program validation. No gameplay dependencies or source-asset-specific branches.
 - `engine_model`: engine-only authored scenes, UUIDs, schemas, validation and source revisions.
 - `engine_legacy`: explicit legacy input/snapshot wire adapters; opt-in `arena-schema` owns old arena/physics authoring contracts. Never install these implicitly in a generic application.
-- `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
+- `engine_core`: generic typed components/resources, plugins, logical input actions (scalar/axis input channels, not a gameplay command layer), serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
 - `engine_physics2d`: dedicated XY Rapier plugin, planar hierarchy validation, filtered queries and complete solver checkpoints. Keep 2D and 3D transform authority separate.
 - `engine_features`: prefabs, animation, sprites/level maps, particles, audio mixing, UI/resource bindings, input maps and bounded navigation.
