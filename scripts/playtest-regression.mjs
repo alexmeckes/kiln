@@ -1,5 +1,5 @@
 // Promote intent explicitly; never turn the observed buggy state into an expectation.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
@@ -15,11 +15,19 @@ for (let i = 2; i < process.argv.length; i += 2) {
 }
 for (const key of ['recording', 'path', 'assertions', 'output'])
   assert(options.has(key), `Missing --${key}`);
+const output = options.get('output');
+if (lstatSync(output, { throwIfNoEntry: false }))
+  throw new Error(`EEXIST: Output already exists: ${output}`);
+const assertionBytes = readFileSync(options.get('assertions'));
+assert(assertionBytes.length <= 64 * 1024, 'Assertions exceed 64 KiB');
+const assertions = JSON.parse(assertionBytes);
 const raw = readFileSync(options.get('recording'));
 assert(raw.length <= 8 * 1024 * 1024, 'Recording exceeds 8 MiB');
 const bundle = JSON.parse(raw);
-validateRecording(bundle);
 const start = options.get('start') || 'checkpoint';
+// Validate the requested promotion before loading Wasm or replaying any inputs.
+// This builds the candidate in memory; verification below still gates publication.
+const request = playtestScenario(bundle, { path: options.get('path'), assertions, start });
 const pkg = resolve(options.get('pkg') || 'web/pkg');
 const module = await import(pathToFileURL(join(pkg, 'engine_web.js')));
 module.initSync({ module: readFileSync(join(pkg, 'engine_web_bg.wasm')) });
@@ -49,6 +57,24 @@ try {
     bundle.final_snapshot,
     'Final snapshot mismatch',
   );
+  // A failed step may partially mutate or quarantine the runtime. Confirm
+  // the valid prefix first, then attempt the recorded input on this disposable replay.
+  if (bundle.failure) {
+    const { boundary, input, error: recordedError } = bundle.failure;
+    assert.throws(
+      () => replay.action_step(1, JSON.stringify(input)),
+      (error) => {
+        if (recordedError)
+          assert.equal(
+            String(error).slice(0, 300),
+            recordedError,
+            `Recorded failure differed at input boundary ${boundary}`,
+          );
+        return true;
+      },
+      `Recorded failed input succeeded at boundary ${boundary}`,
+    );
+  }
 } finally {
   replay.free();
 }
@@ -64,14 +90,8 @@ if (start === 'fresh') {
     fresh.free();
   }
 }
-const assertionBytes = readFileSync(options.get('assertions'));
-assert(assertionBytes.length <= 64 * 1024, 'Assertions exceed 64 KiB');
-const request = playtestScenario(bundle, {
-  path: options.get('path'),
-  assertions: JSON.parse(assertionBytes),
-  start,
-});
-writeFileSync(options.get('output'), JSON.stringify(request) + '\n', { flag: 'wx' });
+// Recheck at publication if another process created the path during replay.
+writeFileSync(output, JSON.stringify(request) + '\n', { flag: 'wx' });
 console.log(
   JSON.stringify({
     passed: true,
