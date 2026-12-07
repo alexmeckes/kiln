@@ -112,7 +112,7 @@ fn ancestry(source: UiSource<'_>, id: &str) -> Result<Vec<String>, String> {
 
 pub(crate) fn validate_source(source: UiSource<'_>, ids: &[&str]) -> Result<(), String> {
     if ids.len() > crate::MAX_UI_ELEMENTS {
-        return Err("UI popup tree exceeds 256 elements".into());
+        return Err("UI popup tree exceeds 1024 elements".into());
     }
     let mut popups = BTreeMap::new();
     for id in ids {

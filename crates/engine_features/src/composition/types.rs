@@ -111,7 +111,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
         errors.push(Diagnostic::new(
             "feature_capacity",
             "/entities",
-            "At most256 UI elements,128 audio sources,256 input maps",
+            "At most 1024 UI elements, 128 audio sources, 256 input maps",
         ));
     }
     errors

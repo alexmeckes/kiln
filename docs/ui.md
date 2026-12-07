@@ -67,7 +67,7 @@ visible cell pool, with saved selection and scroll anchors identified by item ID
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent
 of the transform hierarchy. A parent must itself have `engine.ui@1`. Cycles,
-missing parents, depth above 32 and more than 256 UI elements are rejected.
+missing parents, depth above 32 and more than 1,024 UI elements are rejected.
 
 Prefab capture defaults to transform descendants. Use `hierarchy: "ui"` on the
 existing guarded `capture` operation to include the complete UI subtree and its
@@ -164,13 +164,21 @@ paint; see [UI visuals](ui-visuals.md).
 Add `engine.ui_text@1` to opt into shared Rust font metrics and text layout. Plain
 legacy UI remains unchanged. Empty `spans` measure current bound `engine.ui_state@1`
 text, falling back to authored `engine.ui@1` text. Explicit spans replace plain
-text and cannot coexist with a resource binding.
+text and cannot coexist with a top-level `engine.ui@1` `binding`, but individual
+spans may carry their own optional `binding: {"resource": "...", "pointer": "/...", "format": "{value}"}`
+so mixed-style rich text can bind live resource values per span (using each
+span's authored `text` as the offline scene-preview fallback).
 
 ```json
 {
   "spans": [
     { "text": "Objective: ", "bold": true },
-    { "text": "Reach the exit", "color": [0.3, 0.8, 1, 1], "italic": true }
+    {
+      "text": "Reach the exit",
+      "binding": { "resource": "game.hud@1", "pointer": "/objective", "format": "{value}" },
+      "color": [0.3, 0.8, 1, 1],
+      "italic": true
+    }
   ],
   "wrap": "word",
   "align": "start",
@@ -482,7 +490,7 @@ Both native desktop and browser adapters paint a single element's layers in this
 fixed order (bottom to top):
 
 1. `engine.ui@1` `background` (or resolved `engine.ui_style@1` `background`)
-2. `engine.ui_image@1` (stretched icon or nine-slice panel)
+2. `engine.ui_image@1` (stretched icon or nine-slice panel, followed by its optional `overlays` in order)
 3. `engine.ui_progress@1` fill (`color`)
 4. Style border (and optional stylized `face_image` when `engine.ui_style@1` uses face layers)
 5. Text (`engine.ui@1` / `engine.ui_text@1`)
@@ -506,14 +514,17 @@ fraction, viewport or device state is added to checkpoints.
 
 ## World-space roots
 
-`engine.ui_world_anchor@1` places a UI root at an explicit target's composed
-world origin plus a world-axis `offset` in meters. `pivot` defaults to `[0.5,1]`
+`engine.ui_world_anchor@1` places a UI root at either an explicit target entity's
+composed world origin (`target: "<uuid>"`) or a direct world-space coordinate
+(`position: [x, y, z]`, e.g. for floating damage numbers or world-space labels
+without a target entity), plus a world-axis `offset` in meters. Exactly one of
+`target` or `position` must be supplied. `pivot` defaults to `[0.5,1]`
 (bottom center); the root's `UiElement.rect` x/y become pixel offsets from that
 point. Its width, height, padding and descendants retain the ordinary UI layout.
 World roots keep their attachment when they leave the viewport; `fit_viewport`
 does not pin them to an unrelated screen edge.
 
-The target is an ordinary declared live UUID reference. Remove or rebind the
+When using `target`, it is an ordinary declared live UUID reference. Remove or rebind the
 anchor in the same guarded edit or runtime batch when removing its target.
 Validation rejects dangling references. A defensive query of an intermediate
 absent target hides its subtree. Replacing a target under the same UUID uses the

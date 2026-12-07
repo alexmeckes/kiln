@@ -73,6 +73,7 @@ impl Canvas<'_> {
                         glyph.source[3] as f32 * f32::from(text.scale),
                     ],
                 }],
+                overlays: Vec::new(),
             };
             self.image_mask(&report, atlas, [origin[0], origin[1], 0., 0.], clip, solid);
         }

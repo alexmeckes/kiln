@@ -10,8 +10,15 @@ pub const UI_WORLD_ANCHOR: &str = "engine.ui_world_anchor@1";
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UiWorldAnchor {
+    /// Target entity UUID whose composed world origin anchors this UI root.
+    /// Mutually exclusive with `position`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
-    /// World-axis offset from the target's composed origin, in meters.
+    /// Explicit world-space `[x, y, z]` coordinate in meters (for floating
+    /// damage numbers / world labels without a target entity). Mutually exclusive with `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 3]>,
+    /// World-axis offset from the target origin (or `position`), in meters.
     #[serde(default)]
     pub offset: [f32; 3],
     /// Fraction of this UI root's rectangle placed on the projected point.
@@ -25,11 +32,33 @@ fn default_pivot() -> [f32; 2] {
 /// This map is an observation for one render; it is never saved.
 pub type UiWorldProjections = BTreeMap<String, Option<[f32; 2]>>;
 pub fn validate_ui_world_anchor(anchor: &UiWorldAnchor) -> Result<(), String> {
-    if !uuid::Uuid::parse_str(&anchor.target).is_ok_and(|id| id.to_string() == anchor.target)
-        || anchor
-            .offset
+    let has_target = !anchor.target.is_empty();
+    let has_position = anchor.position.is_some();
+    if has_target == has_position {
+        return Err(
+            "World UI anchor requires exactly one of a target UUID or an explicit world position"
+                .into(),
+        );
+    }
+    if has_target
+        && !uuid::Uuid::parse_str(&anchor.target).is_ok_and(|id| id.to_string() == anchor.target)
+    {
+        return Err(
+            "World UI anchor requires a target UUID, finite offset within +/-100000 and pivot 0..1"
+                .into(),
+        );
+    }
+    if let Some(position) = anchor.position
+        && position
             .iter()
             .any(|v| !v.is_finite() || v.abs() > 100_000.)
+    {
+        return Err("World UI anchor position must be finite within +/-100000".into());
+    }
+    if anchor
+        .offset
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 100_000.)
         || anchor
             .pivot
             .iter()
@@ -44,7 +73,12 @@ pub fn validate_ui_world_anchor(anchor: &UiWorldAnchor) -> Result<(), String> {
 }
 impl crate::ui_source::UiComponent for UiWorldAnchor {
     fn numbers_are_finite(&self) -> bool {
-        self.offset.iter().chain(&self.pivot).all(|v| v.is_finite())
+        self.position
+            .iter()
+            .flatten()
+            .chain(&self.offset)
+            .chain(&self.pivot)
+            .all(|v| v.is_finite())
     }
 }
 pub(crate) fn read(source: UiSource<'_>, id: &str) -> Result<Option<UiWorldAnchor>, String> {
@@ -54,6 +88,7 @@ pub(crate) fn read(source: UiSource<'_>, id: &str) -> Result<Option<UiWorldAncho
     if let Some(anchor) = &anchor {
         validate_ui_world_anchor(anchor)?;
         if let UiSource::Scene(scene) = source
+            && !anchor.target.is_empty()
             && !scene.entities.contains_key(&anchor.target)
         {
             return Err(format!(
@@ -72,8 +107,9 @@ pub(crate) fn read(source: UiSource<'_>, id: &str) -> Result<Option<UiWorldAncho
     }
     Ok(anchor)
 }
-/// Read target origins from the same sampled matrices used for drawing. A
-/// disappeared target hides its label; it never silently binds a different UUID.
+/// Read target origins (or explicit world positions) from the same sampled matrices
+/// used for drawing. A disappeared target hides its label; it never silently binds
+/// a different UUID.
 pub fn ui_world_anchor_points(
     world: &EngineWorld,
     matrices: Option<&BTreeMap<String, Mat4>>,
@@ -82,7 +118,13 @@ pub fn ui_world_anchor_points(
     for id in world.query::<UiWorldAnchor>() {
         let anchor = world.get::<UiWorldAnchor>(&id).unwrap();
         validate_ui_world_anchor(anchor)?;
-        let point = if world.contains(&anchor.target) {
+        let point = if let Some(position) = anchor.position {
+            let point = Vec3::from_array(position) + Vec3::from_array(anchor.offset);
+            if !point.is_finite() || point.abs().max_element() > 100_000. {
+                return Err("World UI position exceeds projection bounds +/-100000".into());
+            }
+            Some(point.to_array())
+        } else if world.contains(&anchor.target) {
             let matrix = match matrices {
                 Some(values) => values
                     .get(&anchor.target)
@@ -103,6 +145,6 @@ pub fn ui_world_anchor_points(
     Ok(points)
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiWorldAnchor>(UI_WORLD_ANCHOR,json!({"requires":[UI],"entity_references":["/target"],"description":"UI root projected from an explicit world target. Viewport/camera projections are read-only host observations; clipped/absent targets hide the subtree. rect x/y are pixel offsets; pivot selects the point within the root.","fields":{"target":{"type":"string","format":"uuid"},"offset":{"type":"float_array","length":3,"default":[0,0,0],"range":[-100000,100000]},"pivot":{"type":"float_array","length":2,"default":[0.5,1],"range":[0,1]}}}),validate_ui_world_anchor)?;
+    builder.register_component::<UiWorldAnchor>(UI_WORLD_ANCHOR,json!({"requires":[UI],"entity_references":["/target"],"description":"UI root projected from an explicit world target UUID or a direct world-space [x,y,z] position. Viewport/camera projections are read-only host observations; clipped/absent targets hide the subtree. rect x/y are pixel offsets; pivot selects the point within the root.","fields":{"target":{"type":"string","format":"uuid","optional":true},"position":{"type":"float_array","length":3,"optional":true,"range":[-100000,100000]},"offset":{"type":"float_array","length":3,"default":[0,0,0],"range":[-100000,100000]},"pivot":{"type":"float_array","length":2,"default":[0.5,1],"range":[0,1]}}}),validate_ui_world_anchor)?;
     Ok(())
 }

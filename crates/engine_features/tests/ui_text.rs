@@ -367,3 +367,210 @@ fn vertical_alignment_uses_padded_space_without_changing_size_or_overflow() {
         start_text.fragments[0].position[1]
     );
 }
+
+#[test]
+fn rich_text_spans_support_per_span_resource_bindings_with_mixed_styles() {
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct CardStats {
+        title: String,
+        damage: f32,
+        warning: String,
+    }
+
+    let mut scene = fixture();
+    let components = &mut scene.entities.get_mut(&id(1)).unwrap().components;
+    components.get_mut(UI_LAYOUT).unwrap()["width"] = json!({"kind":"px","value":260});
+    components.get_mut(UI_LAYOUT).unwrap()["height"] = json!({"kind":"auto","value":0});
+    components.insert(
+        UI_TEXT.into(),
+        json!({
+            "spans": [
+                {
+                    "text": "Preview Title",
+                    "binding": {"resource": "game.card@1", "pointer": "/title", "format": "{value}"},
+                    "color": [1.0, 0.85, 0.2, 1.0],
+                    "font_size": 22.0,
+                    "bold": true
+                },
+                {
+                    "text": "\nDMG: ",
+                    "color": [0.8, 0.8, 0.8, 1.0]
+                },
+                {
+                    "text": "0",
+                    "binding": {"resource": "game.card@1", "pointer": "/damage", "format": "+{value:.0}"},
+                    "color": [0.2, 0.9, 0.3, 1.0],
+                    "bold": true
+                },
+                {
+                    "text": "",
+                    "binding": {"resource": "game.card@1", "pointer": "/warning", "format": "\n{value}"},
+                    "color": [1.0, 0.2, 0.2, 1.0],
+                    "italic": true
+                }
+            ]
+        }),
+    );
+
+    // Offline scene resolution uses each span's authored preview text without live resources.
+    let authored = resolve(&scene);
+    let authored_text = authored.elements[&id(1)].text.as_ref().unwrap();
+    assert_eq!(authored_text.plain_text, "Preview Title\nDMG: 0");
+
+    // Live world resolution substitutes each bound span while keeping per-span styles.
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_resource(
+            "game.card@1",
+            CardStats {
+                title: "Solar Lance".into(),
+                damage: 42.6,
+                warning: "Costs 10 HP".into(),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let mut engine = builder.build(scene.clone(), 1).unwrap();
+    let live = resolve_world_ui_layout(
+        engine.world(),
+        &UiLayoutRequest {
+            device: None,
+            viewport: [320., 240.],
+            scroll: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    let text = live.elements[&id(1)].text.as_ref().unwrap();
+    assert_eq!(text.plain_text, "Solar Lance\nDMG: +43\nCosts 10 HP");
+    assert!(text.fragments.iter().any(|f| {
+        f.text == "Solar Lance" && f.bold && f.font_size == 22.0 && f.color == [1.0, 0.85, 0.2, 1.0]
+    }));
+    assert!(
+        text.fragments
+            .iter()
+            .any(|f| f.text == "+43" && f.bold && f.color == [0.2, 0.9, 0.3, 1.0])
+    );
+    assert!(
+        text.fragments
+            .iter()
+            .any(|f| f.text == "Costs 10 HP" && f.italic && f.color == [1.0, 0.2, 0.2, 1.0])
+    );
+
+    // Mutating the resource dynamically updates the bound spans on the next observation.
+    engine = engine
+        .edited_candidate(|world| {
+            let stats = world.resource_mut::<CardStats>().unwrap();
+            stats.title = "Frost Nova".into();
+            stats.damage = 128.0;
+            Ok(())
+        })
+        .unwrap();
+    let updated = resolve_world_ui_layout(
+        engine.world(),
+        &UiLayoutRequest {
+            device: None,
+            viewport: [320., 240.],
+            scroll: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    assert!(
+        updated.elements[&id(1)]
+            .text
+            .as_ref()
+            .unwrap()
+            .plain_text
+            .starts_with("Frost Nova\nDMG: +128")
+    );
+
+    // Invalid span binding format is rejected by validation.
+    let bad_span = UiText {
+        spans: vec![UiTextSpan {
+            text: String::new(),
+            binding: Some(UiBinding {
+                resource: "game.card@1".into(),
+                pointer: "/damage".into(),
+                format: "no-token".into(),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(validate_ui_text(&bad_span).is_err());
+
+    // Serialization omits `binding` when None for backwards compatibility.
+    let plain_span = serde_json::to_value(UiTextSpan {
+        text: "plain".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(plain_span.get("binding").is_none());
+}
+
+#[test]
+fn ui_image_overlays_validate_resolve_and_declare_asset_references() {
+    let base_tex = "a".repeat(64);
+    let icon_tex = "b".repeat(64);
+    let image = UiImage {
+        texture: base_tex.clone(),
+        size: [16, 16],
+        source: [0, 0, 16, 16],
+        insets: [2, 2, 2, 2],
+        tint: [1., 1., 1., 1.],
+        overlays: vec![UiImageOverlay {
+            texture: icon_tex.clone(),
+            size: [8, 8],
+            source: [0, 0, 8, 8],
+            rect: [6., 4., 24., 24.],
+            insets: [0; 4],
+            tint: [0.5, 1., 1., 0.8],
+        }],
+    };
+    validate_ui_image(&image).unwrap();
+    let report = image.resolve([64., 32.]);
+    assert_eq!(report.overlays.len(), 1);
+    assert_eq!(report.overlays[0].texture, icon_tex);
+    assert_eq!(report.overlays[0].quads.len(), 1);
+    assert_eq!(report.overlays[0].quads[0].rect, [6., 4., 24., 24.]);
+    assert_eq!(report.overlays[0].tint, [0.5, 1., 1., 0.8]);
+
+    // More than 8 overlays is rejected.
+    let mut too_many = image.clone();
+    too_many.overlays = vec![image.overlays[0].clone(); MAX_UI_IMAGE_OVERLAYS + 1];
+    assert!(validate_ui_image(&too_many).is_err());
+
+    // Invalid overlay rect (non-positive size) is rejected.
+    let mut bad_rect = image.clone();
+    bad_rect.overlays[0].rect = [0., 0., 0., 10.];
+    assert!(validate_ui_image(&bad_rect).is_err());
+
+    // Serialization omits overlays when empty for backwards compatibility.
+    let plain_img = UiImage {
+        overlays: Vec::new(),
+        ..image.clone()
+    };
+    assert!(
+        serde_json::to_value(&plain_img)
+            .unwrap()
+            .get("overlays")
+            .is_none()
+    );
+
+    // Asset references include both base and overlay textures.
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let mut s = fixture();
+    s.entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .insert(UI_IMAGE.into(), serde_json::to_value(&image).unwrap());
+    let refs = builder
+        .model_registry()
+        .entity_asset_references(&s.entities[&id(1)])
+        .unwrap();
+    let ids: Vec<&str> = refs.iter().map(|r| r.asset_id.as_str()).collect();
+    assert!(ids.contains(&base_tex.as_str()), "{ids:?}");
+    assert!(ids.contains(&icon_tex.as_str()), "{ids:?}");
+}

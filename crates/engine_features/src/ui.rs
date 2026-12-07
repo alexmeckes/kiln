@@ -97,13 +97,18 @@ pub fn validate_ui(element: &UiElement) -> Result<(), String> {
     {
         return Err("Only UI buttons may declare a bounded action name".into());
     }
-    if let Some(binding) = &element.binding
-        && (binding.resource.is_empty()
-            || binding.resource.len() > 128
-            || binding.pointer.len() > 512
-            || (!binding.pointer.is_empty() && !binding.pointer.starts_with('/'))
-            || binding.format.len() > 4096
-            || binding_tokens(&binding.format).is_err())
+    if let Some(binding) = &element.binding {
+        validate_ui_binding(binding)?;
+    }
+    Ok(())
+}
+pub(crate) fn validate_ui_binding(binding: &UiBinding) -> Result<(), String> {
+    if binding.resource.is_empty()
+        || binding.resource.len() > 128
+        || binding.pointer.len() > 512
+        || (!binding.pointer.is_empty() && !binding.pointer.starts_with('/'))
+        || binding.format.len() > 4096
+        || binding_tokens(&binding.format).is_err()
     {
         return Err(
             "UI binding needs bounded resource/JSON pointer and a format containing {value}, {value:.0} through {value:.6}, {value:big}, or {value:big.N}, {value:sci.N}, {value:eng.N} or {value:letters.N} with N 1 through 6".into(),
@@ -195,6 +200,12 @@ pub fn resolve_ui_text(element: &UiElement, resource: Option<&Value>) -> Result<
     let Some(binding) = &element.binding else {
         return Ok(element.text.clone());
     };
+    resolve_ui_binding(binding, resource)
+}
+pub(crate) fn resolve_ui_binding(
+    binding: &UiBinding,
+    resource: Option<&Value>,
+) -> Result<String, String> {
     let value = resource
         .ok_or("UI binding resource is missing")?
         .pointer(&binding.pointer)

@@ -218,11 +218,13 @@ impl UiCollection {
         let mut result = BTreeMap::new();
         if let Some(p) = &self.presentation {
             for image in p.images() {
-                if result
-                    .insert(image.texture.clone(), image.size)
-                    .is_some_and(|size| size != image.size)
-                {
-                    return Err("Conflicting collection image dimensions".into());
+                for (texture, img_size) in image.texture_declarations() {
+                    if result
+                        .insert(texture.to_owned(), img_size)
+                        .is_some_and(|size| size != img_size)
+                    {
+                        return Err("Conflicting collection image dimensions".into());
+                    }
                 }
             }
         }
