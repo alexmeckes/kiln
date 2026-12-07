@@ -2,7 +2,8 @@
 //! hierarchy; decomposing a world matrix would destroy inherited shear. These
 //! samples never enter an Engine snapshot, checkpoint, resource or system.
 use crate::network::NetworkOwner;
-use engine_core::{Engine, RenderEntity, Skin, SpriteSkin2d, Transform};
+pub use engine_core::interpolate_sprite_batches;
+use engine_core::{Engine, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Transform};
 use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view};
 use glam::{Mat4, Quat, Vec3};
 use serde::Serialize;
@@ -34,6 +35,7 @@ struct PoseFrame {
     poses: BTreeMap<String, LocalPose>,
     joints: BTreeMap<String, Vec<String>>,
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
+    sprite_batches: Option<SpriteBatches2d>,
     owners: BTreeMap<String, String>,
     camera_id: Option<String>,
     camera_override: bool,
@@ -98,6 +100,7 @@ impl PoseFrame {
                     (id, skin)
                 })
                 .collect(),
+            sprite_batches: world.sprite_batches().cloned(),
             owners: world
                 .query::<NetworkOwner>()
                 .into_iter()
@@ -532,6 +535,27 @@ impl PresentationHistory {
         })
     }
 
+    /// Sample game-owned 2D sprite batches (`engine.sprite_batches@1`) for presentation at `alpha`.
+    /// Returns `Ok(None)` when the engine did not opt into `enable_sprite_batches()`.
+    pub fn sprite_batches(
+        &self,
+        engine: &Engine,
+        alpha: f32,
+    ) -> Result<Option<SpriteBatches2d>, String> {
+        checked_alpha(alpha)?;
+        let Some(live) = engine.sprite_batches() else {
+            return Ok(None);
+        };
+        if let Some((previous, current)) = self.pair(engine, alpha)
+            && let (Some(prev_batches), Some(curr_batches)) =
+                (&previous.sprite_batches, &current.sprite_batches)
+        {
+            return interpolate_sprite_batches(prev_batches, curr_batches, alpha).map(Some);
+        }
+        live.validate()?;
+        Ok(Some(live.clone()))
+    }
+
     pub fn camera(&self, engine: &Engine, alpha: f32) -> Result<Option<FollowCameraView>, String> {
         checked_alpha(alpha)?;
         // A completed physics sweep protects one sampled ray, not the curve between
@@ -764,6 +788,7 @@ mod tests {
                 .collect(),
             joints: BTreeMap::new(),
             sprite_skins: BTreeMap::new(),
+            sprite_batches: None,
             owners: BTreeMap::new(),
             camera_id: None,
             camera_override: false,
@@ -1659,5 +1684,83 @@ mod tests {
         a.reset_epoch = 2;
         network.push(a, 1);
         assert_eq!(network.frames.len(), 1);
+    }
+
+    #[test]
+    fn sprite_batches_history_interpolates_two_ticks_over_entity_cap_and_snaps_on_reset() {
+        use engine_core::{
+            EngineBuilder, EngineWorld, InputState, SpriteBatch2d, SpriteBlend, SpriteInstance2d,
+            SystemDescriptor, TickContext,
+        };
+        use engine_model::Scene;
+
+        fn move_batches(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+            let tick = (ctx.tick + 1) as f32;
+            let batches = world.sprite_batches_mut().expect("sprite batches enabled");
+            batches.batches.clear();
+            let mut instances = Vec::with_capacity(5000);
+            for i in 0..5000u32 {
+                instances.push(SpriteInstance2d {
+                    id: i + 1,
+                    position: [i as f32 + tick * 2.0, tick * 4.0, 0.0],
+                    rotation: if tick <= 1.0 { 3.0 } else { -3.0 },
+                    tint: [2.0, 1.0, 0.5, 1.0],
+                    ..Default::default()
+                });
+            }
+            batches.batches.push(SpriteBatch2d {
+                texture: "b".repeat(64),
+                filter: "linear".into(),
+                layer: 1,
+                blend: SpriteBlend::Additive,
+                instances,
+            });
+            Ok(())
+        }
+
+        let mut builder = EngineBuilder::new();
+        builder.enable_sprite_batches().unwrap();
+        builder
+            .add_system(SystemDescriptor::new("move_batches"), move_batches)
+            .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "33000000-0000-4000-8000-000000000098".into(),
+            label: "Sprite batch presentation".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+
+        let mid = history
+            .sprite_batches(&engine, 0.5)
+            .unwrap()
+            .expect("batches present");
+        assert_eq!(mid.batches.len(), 1);
+        assert_eq!(mid.batches[0].instances.len(), 5000);
+        let first = &mid.batches[0].instances[0];
+        // Tick 1: x = 2.0, y = 4.0; Tick 2: x = 4.0, y = 8.0 -> midpoint (3.0, 6.0)
+        assert!((first.position[0] - 3.0).abs() < 1e-4);
+        assert!((first.position[1] - 6.0).abs() < 1e-4);
+        assert!((first.rotation - std::f32::consts::PI).abs() < 1e-4);
+
+        // Snap clears previous bracket so alpha 0.25 returns current tick pose without blending.
+        history.snap(&engine);
+        let snapped = history
+            .sprite_batches(&engine, 0.25)
+            .unwrap()
+            .expect("batches present");
+        assert!((snapped.batches[0].instances[0].position[0] - 4.0).abs() < 1e-4);
+
+        // Checkpoint/restore roundtrip preserves the registered resource cleanly.
+        let checkpoint = engine.checkpoint().unwrap();
+        engine.restore(checkpoint).unwrap();
+        assert_eq!(engine.sprite_batches().unwrap().total_instances(), 5000);
     }
 }

@@ -33,6 +33,19 @@ pub struct Sprite {
     pub alpha: SpriteAlpha,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub outline_ids: bool,
+    /// Per-sprite blend mode (`alpha` or `additive`). Omitted at default (`alpha`) so
+    /// existing scenes keep their exact bytes.
+    #[serde(default, skip_serializing_if = "SpriteBlend::is_default")]
+    pub blend: SpriteBlend,
+}
+/// `Alpha` is standard straight-alpha blending; `Additive` adds `src.rgb * src.a` onto
+/// the destination color while preserving destination alpha.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteBlend {
+    #[default]
+    Alpha,
+    Additive,
 }
 /// Where the quad lies: the entity's local XY plane (today's behaviour) or the plane
 /// spanned by the primary camera's right and up vectors through the entity.
@@ -68,12 +81,21 @@ macro_rules! default_check {
         }
     })*};
 }
-default_check!(SpriteOrientation, SpriteDepth, SpriteAlpha);
+default_check!(SpriteOrientation, SpriteDepth, SpriteAlpha, SpriteBlend);
 fn is_false(value: &bool) -> bool {
     !*value
 }
 fn is_true(value: &bool) -> bool {
     *value
+}
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.
+}
+fn is_zero_vec2(value: &[f32; 2]) -> bool {
+    value[0] == 0. && value[1] == 0.
 }
 fn yes() -> bool {
     true
@@ -104,6 +126,7 @@ impl Default for Sprite {
             depth: SpriteDepth::default(),
             alpha: SpriteAlpha::default(),
             outline_ids: true,
+            blend: SpriteBlend::default(),
         }
     }
 }
@@ -155,7 +178,26 @@ fn nearest() -> String {
 }
 
 pub const MAX_2D_QUADS: usize = 65_536;
+pub const MAX_SPRITE_BATCHES2D: usize = 256;
+pub const SPRITE_BATCHES2D: &str = "engine.sprite_batches@1";
 const MAX_TILE_CELLS: usize = 16_384;
+/// Maximum linear HDR RGB channel multiplier for 2D sprite and tilemap tints.
+pub const MAX_SPRITE_TINT_RGB: f32 = 16.0;
+
+pub(crate) fn validate_sprite_tint(tint: &[f32; 4]) -> Result<(), String> {
+    if tint[0..3]
+        .iter()
+        .any(|v| !v.is_finite() || !(0.0..=MAX_SPRITE_TINT_RGB).contains(v))
+        || !tint[3].is_finite()
+        || !(0.0..=1.0).contains(&tint[3])
+    {
+        return Err(
+            "Tint must contain finite linear RGBA channels with RGB in [0,16] and alpha in [0,1]"
+                .into(),
+        );
+    }
+    Ok(())
+}
 
 fn validate_common(texture: &str, tint: &[f32; 4], layer: i32, filter: &str) -> Result<(), String> {
     if texture.len() != 64
@@ -165,12 +207,7 @@ fn validate_common(texture: &str, tint: &[f32; 4], layer: i32, filter: &str) -> 
     {
         return Err("Texture must be a lowercase SHA256 content ID".into());
     }
-    if tint
-        .iter()
-        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-    {
-        return Err("Tint must contain four finite linear RGBA channels in [0,1]".into());
-    }
+    validate_sprite_tint(tint)?;
     if !(-32768..=32767).contains(&layer) || !matches!(filter, "nearest" | "linear") {
         return Err("Layer must fit signed16-bit; filter must be nearest or linear".into());
     }
@@ -359,6 +396,11 @@ fn validate_sprite_borrowed(value: &serde_json::Value, path: &str) -> Vec<crate:
                     return fallback();
                 }
             }
+            "blend" => {
+                if !matches!(val.as_str(), Some("alpha" | "additive")) {
+                    return fallback();
+                }
+            }
             _ => return fallback(),
         }
     }
@@ -383,7 +425,7 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
         .register::<Camera2d>(
             "engine.camera2d@1",
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Authored flat XY camera. Height and minimum_width fit inside the viewport after reserved top/right/bottom/left CSS pixels; world translation appears at that area's center. At most one active camera; engine.presentation@1.active=false disables it.","fields":{"height":{"type":"number","minimum":0.1,"maximum":4000},"minimum_width":{"type":"number","minimum":0,"maximum":4000,"default":0},"viewport_insets":{"type":"number_array","length":4,"minimum":0,"maximum":4096,"default":[0,0,0,0]}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Authored flat XY camera. Height and minimum_width fit inside the viewport after reserved top/right/bottom/left CSS pixels; world translation plus presentation offset appears at that area's center. At most one active camera; engine.presentation@1.active=false disables it.","fields":{"height":{"type":"number","minimum":0.1,"maximum":4000},"minimum_width":{"type":"number","minimum":0,"maximum":4000,"default":0},"viewport_insets":{"type":"number_array","length":4,"minimum":0,"maximum":4096,"default":[0,0,0,0]},"offset":{"type":"number_array","length":2,"minimum":-4000,"maximum":4000,"default":[0,0]}}}"#,
             ),
             |camera| {
                 if camera.height.is_finite()
@@ -394,10 +436,14 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
                         .viewport_insets
                         .iter()
                         .all(|v| v.is_finite() && (0.0..=4096.).contains(v))
+                    && camera
+                        .offset
+                        .iter()
+                        .all(|v| v.is_finite() && (-4000.0..=4000.0).contains(v))
                 {
                     Ok(())
                 } else {
-                    Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], and viewport_insets within [0,4096] CSS pixels".into())
+                    Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], viewport_insets within [0,4096] CSS pixels, and offset within [-4000,4000]".into())
                 }
             },
         )
@@ -406,7 +452,7 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
         .register::<Sprite>(
             "engine.sprite@1",
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000,"default":[1,1]},"anchor":{"type":"number_array","length":2,"minimum":0,"maximum":1,"default":[0.5,0.5]},"uv_rect":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]},"flip_x":{"type":"boolean","default":false},"flip_y":{"type":"boolean","default":false},"orientation":{"enum":["xy","camera_plane"],"default":"xy"},"pixel_scale":{"type":"boolean","default":false},"depth":{"enum":["quad","pivot"],"default":"quad"},"alpha":{"enum":["blend","cutout"],"default":"blend"},"outline_ids":{"type":"boolean","default":true}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Tint is linear RGBA with HDR RGB in [0,16] and alpha in [0,1]. Blend defaults to alpha; additive adds src.rgb * src.a to destination color. Nearest by default; linear samples mipmaps with frame-edge UV clamping. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":16,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000,"default":[1,1]},"anchor":{"type":"number_array","length":2,"minimum":0,"maximum":1,"default":[0.5,0.5]},"uv_rect":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]},"flip_x":{"type":"boolean","default":false},"flip_y":{"type":"boolean","default":false},"orientation":{"enum":["xy","camera_plane"],"default":"xy"},"pixel_scale":{"type":"boolean","default":false},"depth":{"enum":["quad","pivot"],"default":"quad"},"alpha":{"enum":["blend","cutout"],"default":"blend"},"outline_ids":{"type":"boolean","default":true},"blend":{"enum":["alpha","additive"],"default":"alpha"}}}"#,
             ),
             Sprite::validate,
         )
@@ -416,7 +462,7 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
         .register::<Tilemap>(
             "engine.tilemap@1",
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Row-major atlas tilemap. Local top-left outer corner is (0,0); columns advance +X, rows -Y. Empty cells are null. Tilemap cells share the entity layer and batch with adjacent equal-texture sprites.","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"tile_size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000},"atlas_columns":{"type":"integer","minimum":1,"maximum":256},"atlas_rows":{"type":"integer","minimum":1,"maximum":256},"columns":{"type":"integer","minimum":1,"maximum":256},"tiles":{"type":"array","max_length":16384,"items":"atlas frame index or null; row major"}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Row-major atlas tilemap. Local top-left outer corner is (0,0); columns advance +X, rows -Y. Empty cells are null. Tilemap cells share the entity layer and batch with adjacent equal-texture sprites. Tint is linear RGBA with HDR RGB in [0,16] and alpha in [0,1].","fields":{"texture":{"type":"string","format":"sha256","asset_kind":"texture"},"tint":{"type":"number_array","length":4,"minimum":0,"maximum":16,"default":[1,1,1,1]},"layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":0},"filter":{"enum":["nearest","linear"],"default":"nearest"},"tile_size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000},"atlas_columns":{"type":"integer","minimum":1,"maximum":256},"atlas_rows":{"type":"integer","minimum":1,"maximum":256},"columns":{"type":"integer","minimum":1,"maximum":256},"tiles":{"type":"array","max_length":16384,"items":"atlas frame index or null; row major"}}}"#,
             ),
             Tilemap::validate,
         )
@@ -555,4 +601,498 @@ pub struct Camera2d {
     /// Reserved CSS pixels, ordered top, right, bottom, left.
     #[serde(default)]
     pub viewport_insets: [f32; 4],
+    /// Presentation-time XY world-space offset (e.g., screen shake) applied without
+    /// mutating the entity's simulation Transform. Omitted when `[0, 0]`.
+    #[serde(default, skip_serializing_if = "is_zero_vec2")]
+    pub offset: [f32; 2],
+}
+
+/// One sprite quad in a game-owned `SpriteBatch2d`, outside the 4,096-entity cap.
+/// When `id != 0`, 2-tick presentation interpolation matches instances by `id` within
+/// compatible batches; otherwise instances match positionally when lengths agree.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteInstance2d {
+    /// Stable caller-chosen identifier for 2-tick interpolation (`0` = positional).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub id: u32,
+    /// World-space `[x, y, z]` position (XY plane plus painter depth Z).
+    pub position: [f32; 3],
+    /// Z-axis rotation in radians.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub rotation: f32,
+    #[serde(default = "unit_size")]
+    pub size: [f32; 2],
+    #[serde(default = "center_anchor")]
+    pub anchor: [f32; 2],
+    #[serde(default = "full_uv")]
+    pub uv_rect: [f32; 4],
+    #[serde(default = "white")]
+    pub tint: [f32; 4],
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_x: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_y: bool,
+}
+
+impl Default for SpriteInstance2d {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            position: [0.; 3],
+            rotation: 0.,
+            size: unit_size(),
+            anchor: center_anchor(),
+            uv_rect: full_uv(),
+            tint: white(),
+            flip_x: false,
+            flip_y: false,
+        }
+    }
+}
+
+impl SpriteInstance2d {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .position
+            .iter()
+            .any(|v| !v.is_finite() || !(-100_000.0..=100_000.0).contains(v))
+        {
+            return Err("Sprite instance position must be finite within [-100000,100000]".into());
+        }
+        if !self.rotation.is_finite() || !(-100_000.0..=100_000.0).contains(&self.rotation) {
+            return Err("Sprite instance rotation must be finite within [-100000,100000]".into());
+        }
+        validate_sprite_tint(&self.tint)?;
+        validate_sprite_geometry(&self.size, &self.anchor, &self.uv_rect)
+    }
+}
+
+/// Homogeneous batch of 2D sprite instances sharing a texture, filter, layer, and blend mode.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteBatch2d {
+    pub texture: String,
+    #[serde(default = "nearest")]
+    pub filter: String,
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default, skip_serializing_if = "SpriteBlend::is_default")]
+    pub blend: SpriteBlend,
+    #[serde(default)]
+    pub instances: Vec<SpriteInstance2d>,
+}
+
+impl Default for SpriteBatch2d {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            filter: nearest(),
+            layer: 0,
+            blend: SpriteBlend::default(),
+            instances: Vec::new(),
+        }
+    }
+}
+
+impl SpriteBatch2d {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_common(&self.texture, &[1.; 4], self.layer, &self.filter)?;
+        if self.instances.len() > MAX_2D_QUADS {
+            return Err(format!(
+                "Sprite batch exceeds {MAX_2D_QUADS} instance limit"
+            ));
+        }
+        for instance in &self.instances {
+            instance.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Game-owned collection of 2D sprite batches outside the 4,096-entity cap, sharing the
+/// 65,536-quad 2D renderer budget (`MAX_2D_QUADS`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteBatches2d {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<SpriteBatch2d>,
+}
+
+impl SpriteBatches2d {
+    pub fn total_instances(&self) -> usize {
+        self.batches.iter().map(|b| b.instances.len()).sum()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.batches.len() > MAX_SPRITE_BATCHES2D {
+            return Err(format!(
+                "Sprite batches exceed {MAX_SPRITE_BATCHES2D}-batch limit"
+            ));
+        }
+        let mut total = 0usize;
+        for batch in &self.batches {
+            batch.validate()?;
+            total = total
+                .checked_add(batch.instances.len())
+                .ok_or("Sprite batch count overflow")?;
+            if total > MAX_2D_QUADS {
+                return Err(format!(
+                    "Sprite batches exceed {MAX_2D_QUADS} total instances"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn shortest_angle_2d(delta: f32) -> f32 {
+    let wrapped =
+        (delta + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if wrapped == -std::f32::consts::PI {
+        std::f32::consts::PI
+    } else {
+        wrapped
+    }
+}
+
+fn batch_key(batch: &SpriteBatch2d) -> (&str, &str, i32, SpriteBlend) {
+    (&batch.texture, &batch.filter, batch.layer, batch.blend)
+}
+
+fn interpolate_instance(
+    previous: &SpriteInstance2d,
+    current: &SpriteInstance2d,
+    alpha: f32,
+) -> SpriteInstance2d {
+    let mut out = current.clone();
+    for i in 0..3 {
+        out.position[i] =
+            previous.position[i] + (current.position[i] - previous.position[i]) * alpha;
+    }
+    out.rotation =
+        previous.rotation + shortest_angle_2d(current.rotation - previous.rotation) * alpha;
+    out
+}
+
+/// Interpolate two validated [`SpriteBatches2d`] snapshots for presentation at `alpha` in `[0, 1]`.
+///
+/// Batches match by `(texture, filter, layer, blend)` (fast-pathing identical indices, then
+/// matching by occurrence rank). Within a matched batch, instances with a non-zero `id` match
+/// uniquely by `id`; instances with `id == 0` match positionally when batch lengths agree.
+/// Unmatched instances snap cleanly to `current`. `position` interpolates linearly and `rotation`
+/// follows the shortest angular arc.
+pub fn interpolate_sprite_batches(
+    previous: &SpriteBatches2d,
+    current: &SpriteBatches2d,
+    alpha: f32,
+) -> Result<SpriteBatches2d, String> {
+    if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+        return Err("Sprite batch interpolation alpha must be finite within 0..1".into());
+    }
+    current.validate()?;
+    if alpha >= 1.0 || previous.batches.is_empty() {
+        return Ok(current.clone());
+    }
+    previous.validate()?;
+    let mut seen_ranks = std::collections::HashMap::<(&str, &str, i32, SpriteBlend), usize>::new();
+    let mut out_batches = Vec::with_capacity(current.batches.len());
+    for (batch_idx, curr_batch) in current.batches.iter().enumerate() {
+        let key = batch_key(curr_batch);
+        let rank = {
+            let entry = seen_ranks.entry(key).or_insert(0);
+            let current_rank = *entry;
+            *entry += 1;
+            current_rank
+        };
+        let prev_batch = previous
+            .batches
+            .get(batch_idx)
+            .filter(|candidate| batch_key(candidate) == key)
+            .or_else(|| {
+                previous
+                    .batches
+                    .iter()
+                    .filter(|candidate| batch_key(candidate) == key)
+                    .nth(rank)
+            });
+        let Some(prev_batch) = prev_batch else {
+            out_batches.push(curr_batch.clone());
+            continue;
+        };
+        let any_prev_id = prev_batch.instances.iter().any(|i| i.id != 0);
+        let any_curr_id = curr_batch.instances.iter().any(|i| i.id != 0);
+        let prev_by_id = if any_prev_id && any_curr_id {
+            let mut map = std::collections::HashMap::<u32, Option<usize>>::with_capacity(
+                prev_batch.instances.len(),
+            );
+            for (idx, inst) in prev_batch.instances.iter().enumerate() {
+                if inst.id != 0 {
+                    map.entry(inst.id)
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(idx));
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+        let positional_ok = prev_batch.instances.len() == curr_batch.instances.len();
+        let mut instances = Vec::with_capacity(curr_batch.instances.len());
+        for (idx, curr) in curr_batch.instances.iter().enumerate() {
+            let matched = if curr.id != 0 {
+                prev_by_id
+                    .as_ref()
+                    .and_then(|map| map.get(&curr.id).copied().flatten())
+                    .map(|prev_idx| &prev_batch.instances[prev_idx])
+            } else if positional_ok {
+                let candidate = &prev_batch.instances[idx];
+                (candidate.id == 0).then_some(candidate)
+            } else {
+                None
+            };
+            instances.push(match matched {
+                Some(prev) => interpolate_instance(prev, curr, alpha),
+                None => curr.clone(),
+            });
+        }
+        out_batches.push(SpriteBatch2d {
+            texture: curr_batch.texture.clone(),
+            filter: curr_batch.filter.clone(),
+            layer: curr_batch.layer,
+            blend: curr_batch.blend,
+            instances,
+        });
+    }
+    Ok(SpriteBatches2d {
+        batches: out_batches,
+    })
+}
+
+#[cfg(test)]
+mod wave2_tests {
+    use super::*;
+    use crate::ComponentRegistry;
+
+    fn built_in_2d_registry() -> ComponentRegistry {
+        let mut registry = ComponentRegistry::new();
+        register(&mut registry);
+        registry
+    }
+
+    fn sample_sprite_json() -> serde_json::Value {
+        serde_json::json!({
+            "texture": "a".repeat(64),
+            "size": [1.0, 1.0],
+            "anchor": [0.5, 0.5],
+            "uv_rect": [0.0, 0.0, 1.0, 1.0],
+            "tint": [1.0, 1.0, 1.0, 1.0],
+            "layer": 0,
+            "filter": "nearest"
+        })
+    }
+
+    #[test]
+    fn sprite_blend_defaults_omitted_and_additive_roundtrips() {
+        let sprite = Sprite {
+            texture: "a".repeat(64),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&sprite).unwrap();
+        assert!(encoded.get("blend").is_none());
+
+        let additive = Sprite {
+            texture: "a".repeat(64),
+            blend: SpriteBlend::Additive,
+            ..Default::default()
+        };
+        let encoded_add = serde_json::to_value(&additive).unwrap();
+        assert_eq!(
+            encoded_add.get("blend"),
+            Some(&serde_json::json!("additive"))
+        );
+        let decoded: Sprite = serde_json::from_value(encoded_add.clone()).unwrap();
+        assert_eq!(decoded.blend, SpriteBlend::Additive);
+
+        let registry = built_in_2d_registry();
+        assert!(
+            registry
+                .validate_component("engine.sprite@1", &encoded_add)
+                .is_empty()
+        );
+
+        let mut bad = sample_sprite_json();
+        bad["blend"] = serde_json::json!("multiply");
+        assert!(
+            !registry
+                .validate_component("engine.sprite@1", &bad)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn hdr_linear_tint_bounds_on_sprite_tilemap_and_batch_instance() {
+        let registry = built_in_2d_registry();
+
+        let mut hdr = sample_sprite_json();
+        hdr["tint"] = serde_json::json!([2.5, 16.0, 0.0, 1.0]);
+        assert!(
+            registry
+                .validate_component("engine.sprite@1", &hdr)
+                .is_empty()
+        );
+
+        hdr["tint"] = serde_json::json!([16.1, 1.0, 1.0, 1.0]);
+        assert!(
+            !registry
+                .validate_component("engine.sprite@1", &hdr)
+                .is_empty()
+        );
+
+        hdr["tint"] = serde_json::json!([1.0, 1.0, 1.0, 1.05]);
+        assert!(
+            !registry
+                .validate_component("engine.sprite@1", &hdr)
+                .is_empty()
+        );
+
+        let mut tilemap = serde_json::json!({
+            "texture": "b".repeat(64),
+            "columns": 1,
+            "tile_size": [1.0, 1.0],
+            "atlas_columns": 1,
+            "atlas_rows": 1,
+            "tiles": [0],
+            "tint": [4.0, 2.0, 0.5, 0.8]
+        });
+        assert!(
+            registry
+                .validate_component("engine.tilemap@1", &tilemap)
+                .is_empty()
+        );
+        tilemap["tint"] = serde_json::json!([4.0, 2.0, 0.5, 1.5]);
+        assert!(
+            !registry
+                .validate_component("engine.tilemap@1", &tilemap)
+                .is_empty()
+        );
+
+        let mut inst = SpriteInstance2d {
+            tint: [3.5, 1.0, 0.25, 0.9],
+            ..Default::default()
+        };
+        assert!(inst.validate().is_ok());
+        inst.tint = [17.0, 1.0, 1.0, 1.0];
+        assert!(inst.validate().is_err());
+    }
+
+    #[test]
+    fn camera2d_offset_omitted_at_zero_and_bounded() {
+        let default_cam = Camera2d {
+            height: 10.0,
+            minimum_width: 0.0,
+            viewport_insets: [0.0; 4],
+            offset: [0.0; 2],
+        };
+        let encoded = serde_json::to_value(&default_cam).unwrap();
+        assert!(encoded.get("offset").is_none());
+
+        let registry = built_in_2d_registry();
+        let shifted = serde_json::json!({
+            "height": 10.0,
+            "offset": [1.5, -2.25]
+        });
+        assert!(
+            registry
+                .validate_component("engine.camera2d@1", &shifted)
+                .is_empty()
+        );
+        let decoded: Camera2d = serde_json::from_value(shifted).unwrap();
+        assert_eq!(decoded.offset, [1.5, -2.25]);
+
+        let out_of_bounds = serde_json::json!({
+            "height": 10.0,
+            "offset": [4001.0, 0.0]
+        });
+        assert!(
+            !registry
+                .validate_component("engine.camera2d@1", &out_of_bounds)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn sprite_batches_support_over_entity_cap_and_interpolate_by_id_and_position() {
+        let mut prev_instances = Vec::with_capacity(5000);
+        let mut curr_instances = Vec::with_capacity(5000);
+        for i in 0..5000u32 {
+            let id = i + 1;
+            prev_instances.push(SpriteInstance2d {
+                id,
+                position: [i as f32, 0.0, 0.0],
+                rotation: 3.0,
+                ..Default::default()
+            });
+            curr_instances.push(SpriteInstance2d {
+                id,
+                position: [i as f32 + 2.0, 4.0, 1.0],
+                rotation: -3.0,
+                ..Default::default()
+            });
+        }
+        // Reverse order in current to verify ID matching rather than positional matching.
+        curr_instances.reverse();
+        // Add a newly spawned instance (id 9999) that must snap to current.
+        curr_instances.push(SpriteInstance2d {
+            id: 9999,
+            position: [42.0, -7.0, 0.5],
+            rotation: 0.25,
+            ..Default::default()
+        });
+
+        let prev = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: "b".repeat(64),
+                blend: SpriteBlend::Additive,
+                instances: prev_instances,
+                ..Default::default()
+            }],
+        };
+        let curr = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: "b".repeat(64),
+                blend: SpriteBlend::Additive,
+                instances: curr_instances,
+                ..Default::default()
+            }],
+        };
+        assert_eq!(curr.total_instances(), 5001);
+        assert!(curr.validate().is_ok());
+
+        let mid = interpolate_sprite_batches(&prev, &curr, 0.5).unwrap();
+        assert_eq!(mid.batches.len(), 1);
+        assert_eq!(mid.batches[0].instances.len(), 5001);
+        // First element in reversed curr is id 5000 (i = 4999)
+        let first = &mid.batches[0].instances[0];
+        assert_eq!(first.id, 5000);
+        assert!((first.position[0] - 5000.0).abs() < 1e-4);
+        assert!((first.position[1] - 2.0).abs() < 1e-4);
+        assert!((first.position[2] - 0.5).abs() < 1e-4);
+        // Shortest arc from 3.0 to -3.0 crosses +PI (~3.14159)
+        assert!((first.rotation - std::f32::consts::PI).abs() < 1e-4);
+        // Newly spawned instance snaps directly to current
+        let spawned = mid.batches[0].instances.last().unwrap();
+        assert_eq!(spawned.id, 9999);
+        assert_eq!(spawned.position, [42.0, -7.0, 0.5]);
+
+        // Exceeding MAX_2D_QUADS is rejected.
+        let too_many = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: "b".repeat(64),
+                instances: vec![SpriteInstance2d::default(); MAX_2D_QUADS + 1],
+                ..Default::default()
+            }],
+        };
+        assert!(too_many.validate().is_err());
+    }
 }

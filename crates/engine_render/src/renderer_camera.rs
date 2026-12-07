@@ -288,3 +288,33 @@ fn vector_bounded(value: &Value, limit: f64) -> Result<Vec3, String> {
     }
     Ok(Vec3::from_array(result))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_2d_offset_shifts_camera_target_in_xy_only() {
+        let base = Camera::authored_2d(
+            Vec3::new(3.0, -2.0, 5.0),
+            10.0,
+            10.0,
+            [0.0; 4],
+            [800.0, 600.0],
+            800.0 / 600.0,
+        );
+        let offset = [1.25_f32, -0.75_f32];
+        let shifted = Camera::authored_2d(
+            Vec3::new(3.0, -2.0, 5.0) + Vec3::new(offset[0], offset[1], 0.0),
+            10.0,
+            10.0,
+            [0.0; 4],
+            [800.0, 600.0],
+            800.0 / 600.0,
+        );
+        assert!((shifted.target.x - (base.target.x + 1.25)).abs() < 1e-5);
+        assert!((shifted.target.y - (base.target.y - 0.75)).abs() < 1e-5);
+        assert_eq!(shifted.target.z, base.target.z);
+        assert_eq!(shifted.ortho_height, base.ortho_height);
+    }
+}

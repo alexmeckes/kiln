@@ -916,6 +916,7 @@ pub struct SceneRenderer {
     sprite_count: u32,
     sprite_batch_count: u32,
     sprite_visibility: sprites::VisibilityStatistics,
+    sprite_batches: Rc<engine_model::SpriteBatches2d>,
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
@@ -1607,6 +1608,7 @@ impl SceneRenderer {
             sprite_count: 0,
             sprite_batch_count: 0,
             sprite_visibility: Default::default(),
+            sprite_batches: Rc::new(engine_model::SpriteBatches2d::default()),
             post_passes,
             render_cache,
             hdr_supported,
@@ -4579,6 +4581,36 @@ impl SceneRenderer {
         self.presentation_time = seconds;
         Ok(())
     }
+    /// Replace game-owned 2D sprite batches drawn alongside scene sprites and tilemaps.
+    /// Batches live outside the 4,096-entity cap and share the 65,536-quad 2D budget.
+    pub fn set_sprite_batches(
+        &mut self,
+        batches: engine_model::SpriteBatches2d,
+    ) -> Result<(), RenderError> {
+        batches.validate().map_err(error)?;
+        self.sprite_batches = Rc::new(batches);
+        Ok(())
+    }
+    /// Interpolate and install two game-owned 2D sprite batch snapshots at `alpha` in `[0, 1]`.
+    pub fn set_interpolated_sprite_batches(
+        &mut self,
+        previous: &engine_model::SpriteBatches2d,
+        current: &engine_model::SpriteBatches2d,
+        alpha: f32,
+    ) -> Result<(), RenderError> {
+        let sampled =
+            engine_model::interpolate_sprite_batches(previous, current, alpha).map_err(error)?;
+        self.sprite_batches = Rc::new(sampled);
+        Ok(())
+    }
+    /// Clear any staged game-owned 2D sprite batches from subsequent draws.
+    pub fn clear_sprite_batches(&mut self) {
+        self.sprite_batches = Rc::new(engine_model::SpriteBatches2d::default());
+    }
+    /// Read the currently staged game-owned 2D sprite batches.
+    pub fn sprite_batches(&self) -> &engine_model::SpriteBatches2d {
+        &self.sprite_batches
+    }
     fn fill_post_materials(
         &self,
         settings: &engine_model::PostProcessSettings,
@@ -5650,7 +5682,8 @@ impl SceneRenderer {
             logical[1] * resolved.viewport[3] as f32 / self.config.height as f32,
         ];
         self.camera = Camera::authored_2d(
-            entity_matrix(entity).transform_point3(Vec3::ZERO),
+            entity_matrix(entity).transform_point3(Vec3::ZERO)
+                + Vec3::new(settings.offset[0], settings.offset[1], 0.),
             settings.height,
             settings.minimum_width,
             settings.viewport_insets,
@@ -6131,12 +6164,29 @@ impl SceneRenderer {
         }
         // Validate the complete lighting candidate before writing any frame buffers.
         let lighting2d = lighting2d::extract(entities).map_err(error)?;
+        let sprite_batches = Rc::clone(&self.sprite_batches);
         let sprite_frame = {
             #[cfg(feature = "allocation-tracing")]
             let _preparation = crate::allocation_probe::PreparationScope::new(0);
-            sprites::extract_visible_quads(entities, self.effective_camera().matrix(self.aspect()))
-                .map_err(error)?
+            let view_projection = self.effective_camera().matrix(self.aspect());
+            let mut frame =
+                sprites::extract_visible_quads(entities, view_projection).map_err(error)?;
+            if !sprite_batches.batches.is_empty() {
+                sprites::append_batch_quads(&sprite_batches, Some(view_projection), &mut frame)
+                    .map_err(error)?;
+            }
+            frame
         };
+        for batch in &sprite_batches.batches {
+            if batch.instances.iter().any(|inst| inst.tint[3] > 0.)
+                && !self.textures.contains_key(&batch.texture)
+            {
+                return Err(error(format!(
+                    "Quad texture {} is not loaded",
+                    batch.texture
+                )));
+            }
+        }
         self.sprite_visibility = sprite_frame.statistics;
         let mut sprite_quads = sprite_frame.quads;
         let sprite_materials = &mut staging.containers.sprite_materials;
@@ -6972,8 +7022,8 @@ impl SceneRenderer {
         }
         #[cfg(feature = "allocation-tracing")]
         work.stage(5);
-        let mut resolve_sprite_material = |surface: Option<&'a engine_model::SurfaceDefinition>,
-                                           normal: Option<&'a str>|
+        let mut resolve_sprite_material = |surface: Option<&engine_model::SurfaceDefinition>,
+                                           normal: Option<&str>|
          -> Result<usize, RenderError> {
             let normal_id = match normal {
                 Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {

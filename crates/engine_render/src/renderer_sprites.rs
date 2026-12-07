@@ -117,7 +117,7 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
             .light2d_receiver
             .as_ref()
             .and_then(|r| r.normal_texture.as_deref()),
-        additive: false,
+        additive: sprite.blend == engine_model::SpriteBlend::Additive,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
         depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
@@ -311,6 +311,97 @@ pub(super) fn extract_visible_quads(
     view_projection: Mat4,
 ) -> Result<Frame<'_>, String> {
     assemble(entities, Some(view_projection))
+}
+
+/// Append validated game-owned 2D sprite batches into an assembled 2D frame, sharing the
+/// `MAX_2D_QUADS` (65,536) renderer budget while bypassing the 4,096-entity cap.
+pub(super) fn append_batch_quads<'a>(
+    batches: &'a engine_model::SpriteBatches2d,
+    view_projection: Option<Mat4>,
+    frame: &mut Frame<'a>,
+) -> Result<(), String> {
+    if batches.batches.is_empty() {
+        return Ok(());
+    }
+    batches.validate()?;
+    let batch_instances = batches.total_instances();
+    let total_cells = frame
+        .statistics
+        .source_cells
+        .checked_add(batch_instances)
+        .ok_or("2D quad count overflow")?;
+    if total_cells > engine_model::MAX_2D_QUADS {
+        return Err("2D presentation exceeds 65,536 sprite/tile/batch quads".into());
+    }
+    frame.statistics.source_cells = total_cells;
+    frame.quads.reserve(if view_projection.is_some() {
+        batch_instances.min(4096)
+    } else {
+        batch_instances
+    });
+    let mut quad_index = 0usize;
+    for batch in &batches.batches {
+        let additive = batch.blend == engine_model::SpriteBlend::Additive;
+        let linear = batch.filter == "linear";
+        let texture = Some(batch.texture.as_str());
+        for inst in &batch.instances {
+            let current_index = quad_index;
+            quad_index += 1;
+            if inst.tint[3] <= 0. {
+                continue;
+            }
+            let (sin, cos) = inst.rotation.sin_cos();
+            let ox = -inst.anchor[0] * inst.size[0];
+            let oy = -inst.anchor[1] * inst.size[1];
+            let model = Mat4::from_cols(
+                glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
+                glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
+                glam::Vec4::Z,
+                glam::Vec4::new(
+                    inst.position[0] + cos * ox - sin * oy,
+                    inst.position[1] + sin * ox + cos * oy,
+                    inst.position[2],
+                    1.,
+                ),
+            );
+            frame.statistics.tested_quads += 1;
+            if view_projection
+                .is_some_and(|view| !ClipTransform::new(view, model).visible([0., 0.], [1., 1.]))
+            {
+                frame.statistics.culled_sprites += 1;
+                continue;
+            }
+            let mut uv_rect = inst.uv_rect;
+            if inst.flip_x {
+                uv_rect.swap(0, 2);
+            }
+            if inst.flip_y {
+                uv_rect.swap(1, 3);
+            }
+            frame.quads.push(Quad {
+                entity: "",
+                texture,
+                surface: None,
+                normal_texture: None,
+                additive,
+                linear,
+                layer: batch.layer,
+                depth: inst.position[2],
+                index: current_index,
+                instance: Instance {
+                    model: model.to_cols_array_2d(),
+                    uv_rect,
+                    tint: inst.tint,
+                    lighting: [0.; 4],
+                    triangle_uv01: [0.; 4],
+                    triangle_uv2: [0.; 4],
+                    pixel: [0.; 4],
+                },
+            });
+        }
+    }
+    frame.statistics.emitted_quads = frame.quads.len();
+    Ok(())
 }
 
 /// Complete raw-presentation admission, including hidden weighted geometry.
@@ -636,4 +727,139 @@ pub(super) fn pick<'a>(quads: &[Quad<'a>], origin: Vec3, direction: Vec3) -> Opt
             && (quad.instance.triangle_uv2[2] == 0. || point.x + point.y <= 1.))
             .then_some(quad.entity)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_sprite_entity(
+        id: &str,
+        layer: i32,
+        blend: &str,
+        tint: [f32; 4],
+    ) -> engine_core::RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": "Sprite",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "sprite": {
+                "texture": "a".repeat(64),
+                "layer": layer,
+                "blend": blend,
+                "tint": tint
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sprite_blend_additive_and_hdr_tint_propagate_to_quad_batches() {
+        let entities = vec![
+            test_sprite_entity("a", 0, "alpha", [1.0, 1.0, 1.0, 1.0]),
+            test_sprite_entity("b", 0, "additive", [3.0, 1.5, 0.25, 0.8]),
+            test_sprite_entity("c", 0, "additive", [2.0, 2.0, 2.0, 1.0]),
+        ];
+        let quads = quads(&entities).unwrap();
+        assert_eq!(quads.len(), 3);
+        assert!(!quads[0].additive);
+        assert!(quads[1].additive);
+        assert!(quads[2].additive);
+        assert_eq!(quads[1].instance.tint, [3.0, 1.5, 0.25, 0.8]);
+
+        let grouped = batches(&quads);
+        assert_eq!(grouped.len(), 2);
+        assert!(!grouped[0].additive);
+        assert_eq!((grouped[0].start, grouped[0].end), (0, 1));
+        assert!(grouped[1].additive);
+        assert_eq!((grouped[1].start, grouped[1].end), (1, 3));
+    }
+
+    #[test]
+    fn append_batch_quads_handles_over_entity_cap_culling_and_budget() {
+        let mut instances = Vec::with_capacity(5001);
+        for i in 0..5000 {
+            instances.push(engine_model::SpriteInstance2d {
+                id: i + 1,
+                position: [
+                    (i % 50) as f32 * 0.02 - 0.5,
+                    (i / 50) as f32 * 0.01 - 0.5,
+                    0.0,
+                ],
+                size: [0.2, 0.2],
+                tint: [2.5, 1.0, 0.5, 1.0],
+                ..Default::default()
+            });
+        }
+        // One far-offscreen sprite that should be frustum-culled.
+        instances.push(engine_model::SpriteInstance2d {
+            id: 99999,
+            position: [500.0, 500.0, 0.0],
+            size: [1.0, 1.0],
+            ..Default::default()
+        });
+        let batch_set = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: "b".repeat(64),
+                filter: "linear".into(),
+                layer: 2,
+                blend: engine_model::SpriteBlend::Additive,
+                instances,
+            }],
+        };
+
+        let camera = super::super::camera::Camera::authored_2d(
+            Vec3::ZERO,
+            10.0,
+            10.0,
+            [0.0; 4],
+            [800.0, 600.0],
+            800.0 / 600.0,
+        );
+        let vp = camera.matrix(800.0 / 600.0);
+        let mut frame = extract_visible_quads(&[], vp).unwrap();
+        append_batch_quads(&batch_set, Some(vp), &mut frame).unwrap();
+
+        assert_eq!(frame.statistics.source_cells, 5001);
+        assert_eq!(frame.statistics.culled_sprites, 1);
+        assert_eq!(frame.statistics.emitted_quads, 5000);
+        assert_eq!(frame.quads.len(), 5000);
+        assert!(frame.quads[0].additive);
+        assert!(frame.quads[0].linear);
+        assert_eq!(frame.quads[0].instance.tint, [2.5, 1.0, 0.5, 1.0]);
+
+        sort_quads(&mut frame.quads);
+        let grouped = batches(&frame.quads);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!((grouped[0].start, grouped[0].end), (0, 5000));
+
+        // Combined budget enforcement: existing 1 scene sprite + 65,536 batch sprites exceeds 65,536.
+        let one_entity = vec![test_sprite_entity("scene", 0, "alpha", [1.0; 4])];
+        let mut over_frame = extract_visible_quads(&one_entity, vp).unwrap();
+        let full_batch = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: "b".repeat(64),
+                instances: vec![
+                    engine_model::SpriteInstance2d::default();
+                    engine_model::MAX_2D_QUADS
+                ],
+                ..Default::default()
+            }],
+        };
+        assert!(append_batch_quads(&full_batch, Some(vp), &mut over_frame).is_err());
+    }
+
+    #[test]
+    fn sprite_shader_uses_gradient_sampling_for_mipmaps() {
+        let src = include_str!("sprites.wgsl");
+        assert!(src.contains("textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv))"));
+        // Cutout outline prepass stays on mip 0.
+        assert!(src.contains("textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.).a"));
+    }
 }

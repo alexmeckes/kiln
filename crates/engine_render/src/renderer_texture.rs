@@ -50,6 +50,16 @@ impl Default for Sampler {
     }
 }
 impl Sampler {
+    pub fn sprite(linear: bool) -> Self {
+        Self {
+            u: Wrap::Clamp,
+            v: Wrap::Clamp,
+            mag_linear: linear,
+            min_linear: linear,
+            mip_linear: linear,
+            mipmaps: linear,
+        }
+    }
     pub fn from_gltf(s: gltf::texture::Sampler<'_>) -> Self {
         use gltf::texture::{MagFilter, MinFilter, WrappingMode};
         let wrap = |v| match v {
@@ -202,4 +212,38 @@ fn from_rgba_with_encoding(width: u32, height: u32, rgba: Vec<u8>, srgb: bool) -
         });
     }
     Image { levels, has_alpha }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sprite_sampler_enables_mipmaps_only_for_linear_filter() {
+        let linear = Sampler::sprite(true);
+        assert_eq!(linear.u, Wrap::Clamp);
+        assert_eq!(linear.v, Wrap::Clamp);
+        assert!(linear.mag_linear);
+        assert!(linear.min_linear);
+        assert!(linear.mip_linear);
+        assert!(linear.mipmaps);
+
+        let nearest = Sampler::sprite(false);
+        assert_eq!(nearest.u, Wrap::Clamp);
+        assert_eq!(nearest.v, Wrap::Clamp);
+        assert!(!nearest.mag_linear);
+        assert!(!nearest.min_linear);
+        assert!(!nearest.mip_linear);
+        assert!(!nearest.mipmaps);
+    }
+
+    #[test]
+    fn decoded_sprite_image_generates_full_srgb_mip_chain() {
+        let rgba = vec![255u8; 8 * 8 * 4];
+        let image = from_rgba(8, 8, rgba);
+        // 8x8 -> 4x4 -> 2x2 -> 1x1
+        assert_eq!(image.levels.len(), 4);
+        assert_eq!((image.levels[0].width, image.levels[0].height), (8, 8));
+        assert_eq!((image.levels[3].width, image.levels[3].height), (1, 1));
+    }
 }

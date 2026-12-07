@@ -92,8 +92,9 @@ use validation_helpers::{check_number, parse_component};
 #[cfg(test)]
 mod validation_equivalence;
 pub use presentation2d::{
-    Camera2d, MAX_2D_QUADS, Sprite, SpriteAlpha, SpriteDepth, SpriteOrientation, Tilemap,
-    validate_sprite_geometry,
+    Camera2d, MAX_2D_QUADS, MAX_SPRITE_BATCHES2D, MAX_SPRITE_TINT_RGB, SPRITE_BATCHES2D, Sprite,
+    SpriteAlpha, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteDepth, SpriteInstance2d,
+    SpriteOrientation, Tilemap, interpolate_sprite_batches, validate_sprite_geometry,
 };
 pub use validation::{RuntimeValidationValues, ValidationContext};
 
@@ -1525,12 +1526,7 @@ pub fn validate_sprite_fields(
     {
         return Err("Texture must be a lowercase SHA256 content ID".into());
     }
-    if tint
-        .iter()
-        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-    {
-        return Err("Tint must contain four finite linear RGBA channels in [0,1]".into());
-    }
+    presentation2d::validate_sprite_tint(tint)?;
     if !(-32768..=32767).contains(&layer) || !matches!(filter, "nearest" | "linear") {
         return Err("Layer must fit signed16-bit; filter must be nearest or linear".into());
     }
