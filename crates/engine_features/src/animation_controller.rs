@@ -325,6 +325,15 @@ fn validate_mapping(
     validate_animation_controller(controller)?;
     crate::animation_machine::validate_parameters(parameters)?;
     crate::rig::validate_rig(rig)?;
+    validate_bindings(controller, rig, parameters, joints)
+}
+
+fn validate_bindings(
+    controller: &AnimationController,
+    rig: &Rig,
+    parameters: &AnimationParameters,
+    joints: &BTreeSet<&str>,
+) -> Result<(), String> {
     for graph in controller.graphs.values() {
         crate::animation_blend::validate_mapping(graph, rig, parameters, joints)?;
     }
