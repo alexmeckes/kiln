@@ -47,9 +47,13 @@ impl WasmSimulation {
         let runtime = match &self.runtime {
             BrowserRuntime::Scene(_) => {
                 let scene = engine_runtime::parse_scene(&self.scene_json).map_err(scene_error)?;
-                BrowserRuntime::Scene(Box::new(
-                    progress::candidate_scene(scene, save, preparation_hash).map_err(error)?,
-                ))
+                let mut simulation =
+                    progress::candidate_scene(scene, save, preparation_hash).map_err(error)?;
+                simulation
+                    .engine_mut()
+                    .set_validation_policy(self.simulation().engine().validation_policy())
+                    .map_err(error)?;
+                BrowserRuntime::Scene(Box::new(simulation))
             }
             BrowserRuntime::World(_) => {
                 let bundle = engine_runtime::session::WorldBundle::from_json(&self.scene_json)

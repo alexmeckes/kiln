@@ -120,6 +120,16 @@ impl BrowserRuntime {
     }
 }
 
+fn apply_build_validation_policy(simulation: &mut Simulation) -> Result<(), JsValue> {
+    // Release browser builds use `Periodic { every: 300 }` validation,
+    // matching `engine_desktop` and mobile hosts; debug/dev builds and editor
+    // previews stay `Full` (`docs/validation-policy.md`).
+    simulation
+        .engine_mut()
+        .set_validation_policy(engine_core::ValidationPolicy::for_build())
+        .map_err(error)
+}
+
 impl WasmSimulation {
     /// A prepared destination cannot run until its owning session admits it.
     pub(crate) fn simulation(&self) -> &Simulation {
@@ -165,14 +175,16 @@ impl WasmSimulation {
                 .map_err(error);
         }
         let scene = engine_runtime::parse_scene(json).map_err(scene_error)?;
-        let simulation = if editor {
+        let mut simulation = if editor {
             Simulation::preview(scene, seed)
         } else {
             Simulation::new(scene, seed)
-        };
-        simulation
-            .map(|simulation| BrowserRuntime::Scene(Box::new(simulation)))
-            .map_err(error)
+        }
+        .map_err(error)?;
+        if !editor {
+            apply_build_validation_policy(&mut simulation)?;
+        }
+        Ok(BrowserRuntime::Scene(Box::new(simulation)))
     }
 }
 
@@ -206,7 +218,8 @@ impl WasmSimulation {
             engine_model::parse_unique_json(checkpoint_json, 8 * 1024 * 1024).map_err(error)?;
         let checkpoint: Checkpoint = serde_json::from_value(value).map_err(error)?;
         let seed = checkpoint.seed;
-        let simulation = Simulation::from_checkpoint(scene, checkpoint).map_err(error)?;
+        let mut simulation = Simulation::from_checkpoint(scene, checkpoint).map_err(error)?;
+        apply_build_validation_policy(&mut simulation)?;
         Ok(Self {
             runtime: BrowserRuntime::Scene(Box::new(simulation)),
             scene_json: scene_json.to_owned(),
@@ -1297,4 +1310,59 @@ impl WasmSimulation {
 pub fn link_application() {
     initialize();
     std::hint::black_box(WasmSimulation::new as fn(&str, u32) -> Result<WasmSimulation, JsValue>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::ValidationPolicy;
+
+    fn sample_scene_json() -> String {
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "label": "Policy Test",
+            "entities": {}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn wasm_scene_runtime_applies_build_validation_policy_and_preserves_across_save() {
+        let scene_json = sample_scene_json();
+        let mut runtime = WasmSimulation::new(&scene_json, 1).ok().unwrap();
+        assert_eq!(
+            runtime.simulation().engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
+
+        let checkpoint_json = runtime.checkpoint_json().ok().unwrap();
+        let restored = WasmSimulation::from_checkpoint(&scene_json, &checkpoint_json)
+            .ok()
+            .unwrap();
+        assert_eq!(
+            restored.simulation().engine().validation_policy(),
+            ValidationPolicy::for_build()
+        );
+
+        let periodic = ValidationPolicy::Periodic { every: 300 };
+        if let BrowserRuntime::Scene(simulation) = &mut runtime.runtime {
+            simulation
+                .engine_mut()
+                .set_validation_policy(periodic)
+                .unwrap();
+        }
+        let save_json = runtime.save_game("slot-1").ok().unwrap();
+        let candidate = runtime.saved_candidate(&save_json).ok().unwrap();
+        assert_eq!(
+            candidate.simulation().engine().validation_policy(),
+            periodic
+        );
+
+        let editor = WasmSimulation::editor(&scene_json, 1).ok().unwrap();
+        assert_eq!(
+            editor.simulation().engine().validation_policy(),
+            ValidationPolicy::Full
+        );
+    }
 }
