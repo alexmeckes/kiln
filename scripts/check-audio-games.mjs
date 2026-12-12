@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { loadGamePublication } from './game-conformance.mjs';
 import { argumentsMap } from './performance-browser.mjs';
-import { snapshotWriter } from './verification-snapshots.mjs';
+import { componentReader, snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
@@ -25,19 +27,9 @@ mkdirSync(dirname(output), { recursive: true });
 mkdirSync(output);
 const record = (name, value) =>
   writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n');
-const envelope = JSON.parse(
-  execFileSync(resolve(root, 'target/debug/engine'), ['build-status', '--project', project]),
-);
-assert.equal(envelope.ok, true);
-const build = envelope.result;
-assert.equal(build.status, 'ready');
-assert.equal(build.stale, false, 'Rebuild the project first');
+const { build, WasmSimulation } = await loadGamePublication(project);
 const path = game === 'lab' ? 'scenes/sprites.scene.json' : 'scenes/main.scene.json';
 const source = readFileSync(resolve(project, path), 'utf8');
-const { initSync, WasmSimulation } = await import(
-  pathToFileURL(resolve(build.web, 'pkg/engine_web.js'))
-);
-initSync({ module: readFileSync(resolve(build.web, 'pkg/engine_web_bg.wasm')) });
 const sim = new WasmSimulation(source, 17);
 const hero = '89000000-0000-4000-8000-000000000002';
 const mixerId =
@@ -52,7 +44,7 @@ let peakVoices = 0,
   savedOverlap = false,
   savedFade = false;
 const snapshot = () => JSON.parse(sim.state_json());
-const mixer = (state) => state.scene.entities[mixerId].components['engine.audio_mixer_state@1'];
+const mixer = componentReader(sim, mixerId, 'engine.audio_mixer_state@1');
 
 function courierInput(state) {
   const course = state.resources['lab.course_state@1'];
@@ -66,8 +58,8 @@ function courierInput(state) {
   return { actions: { 'lab.move': move, 'lab.jump': Number(jump) } };
 }
 
-function capture(label) {
-  const expected = snapshot();
+function capture(label, expected = snapshot()) {
+  const audio = mixer.check(expected);
   const request = {
     path,
     seed: 17,
@@ -83,7 +75,7 @@ function capture(label) {
       { maxBuffer: 64 * 1024 * 1024 },
     ),
   );
-  assert.equal(native.ok, true, JSON.stringify(native));
+  if (native.ok !== true) assert.fail(JSON.stringify(native));
   assert.equal(native.result.passed, true);
   assert.deepEqual(native.result.snapshot, expected, `${label}: complete native/Wasm state`);
   const nativePath = snapshots.write(resolve(output, `${label}.native.json`), native);
@@ -95,13 +87,13 @@ function capture(label) {
     for (const frame of tape) original.action_step(1, JSON.stringify(frame));
     assert.deepEqual(JSON.parse(original.checkpoint_json()), JSON.parse(sim.checkpoint_json()));
     assert.deepEqual(JSON.parse(restored.checkpoint_json()), JSON.parse(sim.checkpoint_json()));
+    let uninterrupted = game === 'lab' ? JSON.parse(original.state_json()) : undefined;
     for (let tick = 0; tick < 60; tick++) {
-      const input = JSON.stringify(
-        game === 'lab' ? courierInput(JSON.parse(original.state_json())) : { actions: {} },
-      );
+      const input = JSON.stringify(game === 'lab' ? courierInput(uninterrupted) : { actions: {} });
       original.action_step(1, input);
       restored.action_step(1, input);
-      assert.deepEqual(JSON.parse(restored.state_json()), JSON.parse(original.state_json()));
+      uninterrupted = JSON.parse(original.state_json());
+      assert.deepEqual(JSON.parse(restored.state_json()), uninterrupted);
       assert.deepEqual(
         JSON.parse(restored.checkpoint_json()),
         JSON.parse(original.checkpoint_json()),
@@ -116,12 +108,13 @@ function capture(label) {
     native: nativePath,
     tick: tape.length,
     state_hash: expected.state_hash,
-    active_voices: mixer(expected).voices.length,
+    active_voices: audio.voices.length,
     save_continuation_ticks: 60,
   });
 }
 
 try {
+  assertLoadedApplicationIdentity(JSON.parse(sim.catalog_json()).application_identity, build);
   const scenario =
     game === 'lab'
       ? null
@@ -135,13 +128,17 @@ try {
           ),
         );
   const limit = scenario?.ticks || 900;
+  // The live courier controller needs both course resources and components.
+  // Reuse its last full observation until the next step.
+  let courseState = game === 'lab' ? snapshot() : undefined;
   for (let tick = 0; tick < limit; tick++) {
-    const input =
-      game === 'lab' ? courierInput(snapshot()) : scenario.actions[tick] || { actions: {} };
+    const input = courseState
+      ? courierInput(courseState)
+      : scenario.actions[tick] || { actions: {} };
     tape.push(input);
     sim.action_step(1, JSON.stringify(input));
-    const state = snapshot(),
-      audio = mixer(state);
+    if (courseState) courseState = snapshot();
+    const audio = courseState ? mixer.fromSnapshot(courseState) : mixer.read();
     peakVoices = Math.max(peakVoices, audio.voices.length);
     audio.decisions.forEach((decision) => {
       if (decision.reason === 'accepted') cues.add(decision.cue);
@@ -149,7 +146,7 @@ try {
     music.add(audio.music.current);
     ducked ||= audio.ducks.some((fade) => fade.target < 1);
     if (!savedOverlap && audio.voices.filter((voice) => !voice.music_layer).length >= 2) {
-      capture('overlap');
+      capture('overlap', courseState);
       savedOverlap = true;
     }
     if (
@@ -158,16 +155,16 @@ try {
         (fade) => fade.elapsed > 0 && fade.elapsed < fade.duration,
       )
     ) {
-      capture('music-fade');
+      capture('music-fade', courseState);
       savedFade = true;
     }
-    if (game === 'lab' && state.resources['lab.course_state@1'].won) break;
+    if (courseState?.resources['lab.course_state@1'].won) break;
   }
   // Every workload must reach the actual victory state and finish its fade.
   for (let tail = 0; tail < 60; tail++) {
     tape.push({ actions: {} });
     sim.action_step(1, JSON.stringify({ actions: {} }));
-    const audio = mixer(snapshot());
+    const audio = mixer.read();
     music.add(audio.music.current);
     if (
       !savedFade &&
@@ -187,18 +184,17 @@ try {
   assert.ok(savedOverlap && savedFade, 'Save during overlapping effects and a music crossfade');
   assert.ok(music.has('exploration') && music.has('victory'), [...music].join(','));
   const final = snapshot();
-  assert.equal(mixer(final).music.current, 'victory');
-  assert.equal(mixer(final).music.pending, null);
-  assert.ok(
-    Object.values(mixer(final).music.layers).every((fade) => fade.elapsed === fade.duration),
-  );
+  const finalMusic = mixer.fromSnapshot(final).music;
+  assert.equal(finalMusic.current, 'victory');
+  assert.equal(finalMusic.pending, null);
+  assert.ok(Object.values(finalMusic.layers).every((fade) => fade.elapsed === fade.duration));
   assert.equal(
     game === 'lab'
       ? final.resources['lab.course_state@1'].won
       : final.resources[game === 'signal' ? 'signal.state@1' : 'tactics.state@1'].phase,
     game === 'lab' ? true : 'complete',
   );
-  capture('complete');
+  capture('complete', final);
   record('tape.json', { path, seed: 17, ticks: tape.length, actions: tape });
   const report = {
     ok: true,
@@ -210,6 +206,7 @@ try {
     ducked,
     cues: [...cues].sort(),
     music_states: [...music].sort(),
+    mixer_observation: mixer.stats,
     snapshot_storage: snapshots.stats,
     captures,
   };

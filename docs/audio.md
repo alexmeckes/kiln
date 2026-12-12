@@ -316,7 +316,11 @@ project transactions.
 
 Run audio Rust tests, `verify_audio_mixer.mjs`, the host/panel checks, real browser
 audio output checks, and `check-audio-games.mjs --game lab|signal|tactics --output
-NEW_DIRECTORY` after matching native/Wasm builds. Game evidence compares complete
+NEW_DIRECTORY [--gzip-snapshots]` after matching native/Wasm builds. The probe
+can [read just the mixer](game-verification.md#reading-one-live-component)
+between comparisons. See `mixer_observation` in its report. The Lab controller
+also needs a course resource and reuses the last complete observation for input.
+Game evidence compares complete
 native/Wasm snapshots and saved continuation during overlapping effects and music
 fades. Real browser checks complement deterministic tests; mocks alone cannot
 establish audio output.

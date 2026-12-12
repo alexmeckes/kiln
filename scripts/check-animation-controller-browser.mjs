@@ -91,6 +91,19 @@ window.ready = (async () => {
   host.configure(JSON.parse(source));
   host.enabled=true;
   const state = () => JSON.parse(sim.state_json());
+  const player = ${JSON.stringify(PLAYER)};
+  const rig = ${JSON.stringify(RIG)};
+  const transform = ${JSON.stringify(TRANSFORM)};
+  let componentChecks = 0;
+  const checkComponent = (target, snapshot) => {
+    if (typeof target.component_json !== 'function') return;
+    const actual = JSON.parse(target.component_json(player, transform));
+    equal(actual, snapshot.scene.entities[player].components[transform], 'Player transform differs from snapshot');
+    if (target.component_json(rig, 'engine.character_motor@1') !== undefined) {
+      throw new Error('Rig unexpectedly owns a character motor');
+    }
+    componentChecks++;
+  };
   const draw = (target=sim) => {
     configureGameCamera(renderer,target);
     host.update(JSON.parse(target.game_host_state_json()), {
@@ -100,6 +113,7 @@ window.ready = (async () => {
   };
   const observation = () => {
     const before = state(), checkpoint = sim.checkpoint_json();
+    checkComponent(sim, before);
     draw(); renderer.draw_interpolated(sim,0.35); draw();
     equal(state(),before,'Rendering changed complete authoritative state');
     if (sim.checkpoint_json()!==checkpoint) throw new Error('Rendering changed checkpoint bytes');
@@ -132,19 +146,22 @@ window.ready = (async () => {
     const candidate = sim.saved_candidate(saved);
     try {
       equal(JSON.parse(candidate.state_json()),before,'Save candidate differs from full original state');
+      checkComponent(candidate, before);
       if(candidate.checkpoint_json()!==checkpoint) throw new Error('Save candidate checkpoint differs');
       draw(candidate);
       if(candidate.checkpoint_json()!==checkpoint) throw new Error('Candidate drawing mutated checkpoint');
       equal(state(),before,'Candidate drawing changed original owner');
       const trace=[];
+      let continued=before;
       for(let tick=0;tick<frames.length;tick++) {
         const frame=JSON.stringify({actions:frames[tick]});
         sim.action_step(1,frame); candidate.action_step(1,frame);
-        equal(JSON.parse(candidate.state_json()),state(),'Restored full-state continuation differs at '+tick);
+        continued=state();
+        equal(JSON.parse(candidate.state_json()),continued,'Restored full-state continuation differs at '+tick);
+        checkComponent(candidate, continued);
         if(candidate.checkpoint_json()!==sim.checkpoint_json()) throw new Error('Restored checkpoint differs at '+tick);
-        trace.push({tick:state().tick,state_hash:state().state_hash});
+        trace.push({tick:continued.tick,state_hash:continued.state_hash});
       }
-      const continued=state();
       const invalid=JSON.parse(saved);
       invalid.checksum='0'.repeat(64);
       let rejected=false;
@@ -162,7 +179,7 @@ window.ready = (async () => {
     advance,
     observation,
     savedContinuation,
-    metrics: () => ({ frameWorkMs, phases, wasmMemoryBytes: wasm.memory.buffer.byteLength }),
+    metrics: () => ({ frameWorkMs, phases, componentChecks, wasmMemoryBytes: wasm.memory.buffer.byteLength }),
   };
   return { catalog:JSON.parse(sim.catalog_json()),...observation() };
 })();
@@ -515,6 +532,8 @@ try {
         run.frame_phases_ms[phase] = stats;
       }
       run.wasm_linear_memory_bytes = metrics.wasmMemoryBytes;
+      run.component_checks = metrics.componentChecks;
+      if (run.component_checks > 0) run.checks.push('component_reads_match_complete_snapshots');
       run.measurement_scope =
         'Input, one Wasm step, UI and draw submission per sampled frame. Excludes RAF waits, GPU completion, screenshots and save probes. Memory is final Wasm capacity.';
       assert.deepEqual(await page.evaluate(() => window.hostErrors), []);

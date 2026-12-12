@@ -142,11 +142,15 @@ before transmission. Full regeneration also installs the same controller through
 Focused acceptance for the current controller:
 
 ```sh
-node scripts/check-signal-animation.mjs --output test-results/signal-animation
+node scripts/check-signal-animation.mjs --output test-results/signal-animation --gzip-snapshots
 node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all --gzip-snapshots
 ```
 
-Use fresh output directories. These checks include typed transition decisions,
+Use fresh output directories. The animation and navigation probes
+[poll a single component](../../docs/game-verification.md#reading-one-live-component)
+while waiting for a transition. They compare each component with the complete
+snapshot at named phases. See `component_observations` in each report.
+These checks include typed transition decisions,
 phase handoff, physical controls and complete saved continuation during interrupted
 blends. The browser check records HUD labels, frame work on the browser thread
 and Wasm memory capacity. Full mission and campaign scenarios still exercise
@@ -186,7 +190,7 @@ The separate `scenes/navigation.scene.json` course stays outside the campaign gr
 Keys **1**, **2**, **3** request a wall detour, a disconnected island and return home;
 **B** toggles a physical corridor barrier. Enable Studio's **Routes** overlay to
 inspect the planned route and progress. `node scripts/check-signal-navigation.mjs
---output NEW_DIRECTORY` from the SDK root checks complete native/Wasm snapshots
+--output NEW_DIRECTORY --gzip-snapshots` from the SDK root checks complete native/Wasm snapshots
 and saved route continuation; `scripts/check-navigation-browser.mjs` exercises
 physical controls, both GPU backends and the shipped overlay. See
 [engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.

@@ -362,6 +362,8 @@ covers successive scene edits, HUD assertions, frame captures and target accepta
 Use [isolated debugger experiments](docs/debugger.md) to inspect runtime state,
 [promote a playtest recording](docs/playtest-recording.md) for a reproducible bug,
 or [batch captures](docs/batch-capture.md) when you need many frames.
+When polling a running simulation, [read one component](docs/game-verification.md#reading-one-live-component)
+with `component_json(entityId, name)` to avoid serializing the entire world every tick.
 
 ## Capabilities
 

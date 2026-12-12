@@ -182,7 +182,8 @@ filesystem quota or a promise that concurrent writers cannot exceed the limit.
 No preflight deletes evidence automatically.
 
 For repeated Signal Run checks, pass `--gzip-snapshots` to
-`check-animation-controller-browser.mjs`, `check-audio-games.mjs` or
+`check-animation-controller-browser.mjs`, `check-audio-games.mjs`,
+`check-signal-animation.mjs` or
 `check-signal-navigation.mjs`. They keep the complete observations and
 continuation traces in `.json.gz` files. Reports, screenshots, requests
 and action tapes keep their usual formats. Without the flag, the snapshot
