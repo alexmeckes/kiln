@@ -440,6 +440,40 @@ rendering. Separate WebGPU and WebGL input runs overlapped different machine
 loads and took longer than the previous session, so they establish visual and
 save parity only. All 18 PNGs and four save continuations matched.
 
+### Reusing a projected scene during restore validation
+
+The next comparison used `0fff9012` as the baseline. Signal Run now opts in
+to [one read-only projection reuse](engine-contracts.md) on full steps. The
+drone check replaces entities by ID and validates the resulting scene again.
+Only scene construction is shared. The release benchmark above alternated
+the same District mission in three pairs on December 12.
+
+| Simulation only, milliseconds per step | Median before → after | p95 before → after |
+| --- | ---: | ---: |
+| Node 24.15, release Wasm | 6.35 → 5.91 | 8.91 → 8.22 |
+| Headless Chromium 158, release Wasm | 6.1 → 5.7 | 7.8 → 7.1 |
+| Native, reuse disabled → enabled in one process | 3.72 → 3.35 | 5.26 → 4.71 |
+
+Every pair improved its median. The instrumented Node pair measured mean
+restore validation at 2.80 → 2.51 ms and mean total step time at 6.49 →
+6.01 ms. The Chromium comparison loaded both builds in one tab and used
+the same warmup and input order. Checkpoint and final hashes matched across
+both hosts. These timings exclude rendering and do not measure displayed FPS.
+
+Separate native CLI profiles had different machine loads and gave a slower
+median overall (2.20 → 2.39 ms). To isolate the effect, a local native probe
+linked the same release libraries for both sides, installed the same plugins
+as `game::build` and toggled only `enable_restore_overlay_reuse`. It alternated
+the two engines every 12 inputs and compared complete snapshots and checkpoints
+at ticks 533 and 1,067. The three paired medians fell by 9–10%. A fourth
+instrumented pair measured the mean `signal.spawn_definitions` callback at
+1.03 → 0.84 ms. Compare within pairs because absolute times varied widely.
+
+All seven scenarios matched native and Wasm state and the prior release's
+final snapshot hashes. Each run checked same-build save continuation and
+loading a native save in Wasm. Separate WebGPU and WebGL input checks matched
+all 18 captured states and PNGs and four save continuations across releases.
+
 ## Borrowed layout traversal — 2026-11-13
 
 Child sorting compares borrowed IDs instead of constructing owned sort keys.

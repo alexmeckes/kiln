@@ -29,6 +29,16 @@ with the exact captured registration. Keep checking scene bindings and
 sampled state. No validation result is cached across calls. See the
 [live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
 
+An application may call `EngineBuilder::enable_restore_overlay_reuse()` after
+installing its plugins if all component values and codecs stay stable and
+side-effect-free throughout read-only validation. Adding a component binding
+resets this opt-in. A full step can then pass its projected scene to the first
+`validate_scene_overlay` call during restore validation. Rebind only the exact
+withheld slots on surviving entities. If incoming definitions introduce a
+reader that needs any withheld payload, project the survivors again. Always
+run the complete candidate scene checks. Drop the projection when the restore
+callbacks finish or fail. Standalone checks and checkpoint loads start fresh.
+
 Discard-only component projection admission has no scene consumer. It preserves
 ordinary/custom codec calls and wire-error order while omitting only payloads
 covered by the same pure, exact-registration adapter and eligibility proof. It

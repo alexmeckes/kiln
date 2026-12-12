@@ -516,6 +516,7 @@ struct Registry {
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
+    reuse_restore_projection: bool,
     resources: BTreeMap<String, ResourceBinding>,
     // Derived lookup indexes only. Catalogs, snapshots and callbacks retain the
     // ordered name maps; a Rust type can have exactly one registered name.
@@ -588,6 +589,7 @@ impl EngineBuilder {
                 extensions: BTreeMap::new(),
                 big_numbers: false,
                 host_channels: Default::default(),
+                reuse_restore_projection: false,
             },
             authoring_identity: None,
             systems: vec![],
@@ -787,6 +789,8 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate component name or Rust type: {name}"));
         }
+        // Never extend the application's codec promise to a later plugin.
+        self.registry.reuse_restore_projection = false;
         self.registry.components.insert(
             name.into(),
             ComponentBinding {
@@ -1554,10 +1558,17 @@ impl<'a> EntityView<'a> {
         self.world.entity_generation_live(self.id)
     }
 }
+enum ValidationOutput<'a> {
+    Discard,
+    Complete,
+    Restore(&'a mut Option<entity_lifecycle::ProjectedScene>),
+}
+
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     typed_query_cache: typed_queries::QueryCache,
+    restore_projection: entity_lifecycle::RestoreProjection,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
@@ -1604,6 +1615,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities: BTreeMap::new(),
             resources: registry
@@ -1746,6 +1758,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities,
             resources,
@@ -1796,6 +1809,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities,
             resources: BTreeMap::new(),
@@ -2685,27 +2699,22 @@ impl EngineWorld {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_stages(None)
+        self.validate_world_inner(None, ValidationOutput::Discard)
+            .map(|_| ())
     }
 
     pub(crate) fn validate_and_scene(&self) -> Result<Scene, String> {
-        self.validate_world_inner(None, true)
+        self.validate_world_inner(None, ValidationOutput::Complete)
             .map(|scene| scene.expect("Materialized validated scene"))
-    }
-
-    fn validate_stages(
-        &self,
-        profiler: Option<&mut profiling::TickProfiler<'_>>,
-    ) -> Result<(), String> {
-        self.validate_world_inner(profiler, false).map(|_| ())
     }
 
     fn validate_world_inner(
         &self,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
-        need_scene: bool,
+        output: ValidationOutput<'_>,
     ) -> Result<Option<Scene>, String> {
         use profiling::observe_world_stage;
+        let need_scene = matches!(output, ValidationOutput::Complete);
         observe_world_stage(&mut profiler, "invariants", || {
             self.validate_lifecycle()?;
             jobs::validate_world(self)?;
@@ -2792,6 +2801,10 @@ impl EngineWorld {
             };
             let had_live = !live.is_empty();
             if errors.is_empty() {
+                if let ValidationOutput::Restore(slot) = output {
+                    *slot = Some(entity_lifecycle::ProjectedScene::new(scene, &live));
+                    return Ok(None);
+                }
                 Ok(need_scene.then_some((scene, had_live)))
             } else {
                 Err(serde_json::to_string(&errors).unwrap())
@@ -3425,11 +3438,19 @@ impl Engine {
             .validation
             .decide(&marks, self.world.tick, gameplay_admitted, host_message);
         let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
+        let mut projection = None;
         if full.is_some() {
             if periodic {
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
-            if let Err(error) = profiling::observe_world_validation(&mut profiler, &self.world) {
+            let output = if self.world.registry.reuse_restore_projection {
+                ValidationOutput::Restore(&mut projection)
+            } else {
+                ValidationOutput::Discard
+            };
+            if let Err(error) =
+                profiling::observe_world_validation(&mut profiler, &self.world, output)
+            {
                 self.fault = Some(error.clone());
                 return Err(error);
             }
@@ -3451,12 +3472,14 @@ impl Engine {
             self.world.tick += 1;
         }
         if full.is_some() {
-            let restored = profiling::observe_restore_validation(
-                &mut profiler,
-                &self.restore_validators,
-                &self.restore_validator_names,
-                &self.world,
-            );
+            let restored = self.world.restore_projection.with_scene(projection, || {
+                profiling::observe_restore_validation(
+                    &mut profiler,
+                    &self.restore_validators,
+                    &self.restore_validator_names,
+                    &self.world,
+                )
+            });
             if let Err(error) = restored {
                 self.fault = Some(error.clone());
                 return Err(error);

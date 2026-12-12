@@ -40,6 +40,91 @@ pub(crate) struct PreparedEntityBatch {
     generation: Option<u64>,
     presentation_changed: Vec<String>,
 }
+impl EngineBuilder {
+    /// Trust the currently installed component codecs for one read-only
+    /// projection reuse between full step validation and a restore overlay.
+    /// All component values and their serialization must be stable and free
+    /// of side effects during validation. Adding another binding resets this
+    /// opt-in. No validators, save encodes or public observations are skipped.
+    #[doc(hidden)]
+    pub fn enable_restore_overlay_reuse(&mut self) -> &mut Self {
+        self.registry.reuse_restore_projection = true;
+        self
+    }
+}
+
+// The tick advances between world and restore validation, so live ECS borrows
+// cannot cross that boundary. Carry only the document and exact omitted keys.
+pub(super) struct ProjectedScene {
+    scene: Scene,
+    withheld: Vec<(String, String)>,
+}
+
+impl ProjectedScene {
+    pub(super) fn new(scene: Scene, live: &engine_model::RuntimeValidationValues<'_>) -> Self {
+        Self {
+            scene,
+            withheld: live
+                .slots()
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .collect(),
+        }
+    }
+
+    fn rebind<'a>(
+        self,
+        world: &'a EngineWorld,
+        replacements: &BTreeMap<String, EntityDef>,
+        allowed: Option<&BTreeSet<String>>,
+    ) -> Option<(Scene, engine_model::RuntimeValidationValues<'a>)> {
+        let mut live = engine_model::RuntimeValidationValues::with_capacity(self.withheld.len());
+        for (id, name) in self.withheld {
+            if replacements.contains_key(&id) {
+                continue;
+            }
+            // An incoming component can introduce new payload readers.
+            // Fall back to a fresh projection if they need an omitted slot.
+            if !allowed?.contains(&name) {
+                return None;
+            }
+            let (id, meta) = world.entities.get_key_value(&id)?;
+            let (name, binding) = world.registry.components.get_key_value(&name)?;
+            live.insert(id, name, (binding.read)(&world.ecs, meta.entity)?);
+        }
+        Some((self.scene, live))
+    }
+}
+
+// Restore validators receive &EngineWorld. Never hold the lock across user code,
+// and drop any unused projection even on an error or unwind.
+#[derive(Default)]
+pub(super) struct RestoreProjection(std::sync::Mutex<Option<Box<ProjectedScene>>>);
+
+impl RestoreProjection {
+    fn take(&self) -> Option<Box<ProjectedScene>> {
+        self.0.lock().unwrap().take()
+    }
+
+    pub(super) fn with_scene<T>(
+        &self,
+        scene: Option<ProjectedScene>,
+        validate: impl FnOnce() -> T,
+    ) -> T {
+        let Some(scene) = scene else {
+            return validate();
+        };
+        struct Clear<'a>(&'a RestoreProjection);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                self.0.take();
+            }
+        }
+        *self.0.lock().unwrap() = Some(Box::new(scene));
+        let _clear = Clear(self);
+        validate()
+    }
+}
+
 impl EngineWorld {
     /// Incarnation is stable through saves, changes only on committed creation.
     pub fn entity_generation(&self, id: &str) -> Option<u64> {
@@ -197,8 +282,16 @@ impl EngineWorld {
         definitions: &BTreeMap<String, EntityDef>,
     ) -> Result<Vec<engine_model::Diagnostic>, String> {
         let live_names = self.overlay_live_components(definitions.values());
-        let (mut scene, live) =
-            self.project_untouched_entities(&BTreeSet::new(), definitions, live_names.as_ref())?;
+        let reused = self
+            .restore_projection
+            .take()
+            .and_then(|projection| projection.rebind(self, definitions, live_names.as_ref()));
+        let (mut scene, live) = match reused {
+            Some(pair) => pair,
+            None => {
+                self.project_untouched_entities(&BTreeSet::new(), definitions, live_names.as_ref())?
+            }
+        };
         scene.entities.extend(definitions.clone());
         Ok(if live.is_empty() {
             scene.validate_with_registry(&self.registry.model)

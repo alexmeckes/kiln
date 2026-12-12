@@ -435,6 +435,9 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsCameraPlugin)?;
     builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
     builder.add_plugin(SignalPlugin)?;
+    // All installed component serializers are stable across read-only validation.
+    // The saved drone overlay still runs the complete scene validator set.
+    builder.enable_restore_overlay_reuse();
     Ok(builder)
 }
 

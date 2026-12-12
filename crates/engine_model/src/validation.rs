@@ -59,6 +59,14 @@ impl<'world> RuntimeValidationValues<'world> {
         }
     }
 
+    /// Exact withheld slots. A serialized JSON null alone is not evidence of omission.
+    #[doc(hidden)]
+    pub fn slots(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.values
+            .iter()
+            .map(|&(entity, component, _)| (entity, component))
+    }
+
     pub(crate) fn get_hinted(
         &self,
         hint: &Cell<usize>,

@@ -130,9 +130,12 @@ pub(crate) fn observe_phase<T>(
 pub(crate) fn observe_world_validation(
     profiler: &mut Option<&mut TickProfiler<'_>>,
     world: &EngineWorld,
+    output: crate::ValidationOutput<'_>,
 ) -> Result<(), String> {
     observe_nested(profiler, SampleKind::Phase, "world_validation", |parent| {
-        world.validate_stages(parent.filter(|p| p.options.world_validation_stages))
+        world
+            .validate_world_inner(parent.filter(|p| p.options.world_validation_stages), output)
+            .map(|_| ())
     })
 }
 
