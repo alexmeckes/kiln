@@ -378,6 +378,42 @@ replays the remaining inputs to the same final snapshot. A passing report
 establishes valid comparisons. Inspect the timings separately and confirm
 browser performance with the controller check above.
 
+### Comparing retained native releases
+
+Use `--release-builds` to compare the two trusted publication directories
+from the Wasm benchmark. Stage just the mission and scene outside a manifest
+project so the selected project worker cannot intercept both invocations.
+For Signal Run, these commands create a fresh local evidence directory and
+reuse the existing binaries. Run them from the repository root after builds
+and competing benchmarks finish.
+
+```sh
+mkdir -p test-results
+run=$(mktemp -d test-results/signal-profile.XXXXXX)
+mkdir -p "$run/fixture/scenes" "$run/fixture/tests"
+cp examples/action-game/scenes/main.scene.json "$run/fixture/scenes/"
+cp examples/action-game/tests/mission.scenario.json "$run/fixture/tests/"
+echo '{"scenario":"tests/mission.scenario.json","runs":1,"warmup_runs":0,"world_validation_stages":true,"restore_validators":true}' > "$run/request.json"
+python3 scripts/compare-profile-performance.py --release-builds \
+  --baseline BEFORE_BUILD_DIR --candidate AFTER_BUILD_DIR \
+  --project "$run/fixture" --request "$run/request.json" --output "$run/native"
+```
+
+The helper checks release provenance, distinct native binary hashes, matching
+application and build options, and direct execution with full step validation.
+Simulation hashes can change across builds. Each side must match its own
+publication and retain its exact catalog digest throughout all pairs.
+The complete runtime catalogs must agree after removing just the verified
+`application_identity`. Source revisions, input digests, schedules, profiler
+contracts, reference snapshots and sample counts must agree across both sides.
+
+Read `report.json` and the raw profiles in the output directory. Positive
+`median_paired_reduction_percent` means less elapsed time. Compare the
+individual pairs when machine load varies. These profiles measure elapsed
+native simulation time with instrumentation. They exclude rendering and
+window presentation. Run `python3 scripts/check-profile-performance.py` to
+check the comparison rules without compiling or opening devices.
+
 Full world validation and Signal Run's drone restoration check both used to
 serialize the player's animation tracks on every tick. Eligible rigs now lend
 their tracks directly to the rig, controller, machine and blend validators.
@@ -1470,8 +1506,8 @@ rejects manifest projects, which would dispatch both CLIs to the same selected
 worker. It checks actual executable hashes, workload/catalog/schedule identity,
 complete reference snapshot digests and all profiler validation results. A
 passing report establishes equivalent execution and valid samples; inspect the
-individual paired results before claiming an improvement. Its four evidence
-tests run with `python3 scripts/check-profile-performance.py`.
+individual paired results before claiming an improvement. For compiled games
+use the [release comparison](#comparing-retained-native-releases).
 
 After idle-cache cleanup and rebuilding the normal CLI, SDK `target` is 6.3 GiB,
 down from 7.7 GiB at the start. Task evidence occupies about 282 MiB; reports,
