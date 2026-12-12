@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Alternate retained release executables; reject changed complete runtime state."""
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -155,18 +156,87 @@ def summarize(reports):
     return result
 
 
+def execution_order(pair, candidate_first=False):
+    order = ("candidate", "baseline") if candidate_first else ("baseline", "candidate")
+    return order if pair % 2 == 0 else order[::-1]
+
+
+def paired_timings(summary):
+    """Compare like stages in each pair before summarizing noisy process timings."""
+    before, after = summary["baseline"], summary["candidate"]
+    require(len(before) == len(after) > 0, "Different or empty stage lists")
+    result = []
+    for base, candidate in zip(before, after):
+        require(all(base[key] == candidate[key] for key in ("actors", "stage")),
+                "Mismatched actor count or lifecycle stage")
+        left, right = base["per_process"], candidate["per_process"]
+        require(len(left) == len(right) > 0, "Different or empty process counts")
+        row = {"actors": base["actors"], "stage": base["stage"]}
+        for field in ("tick_median_ms", "tick_p95_ms"):
+            # A clock can legitimately report zero for a short step. Signed
+            # differences preserve that sample without dividing by the baseline.
+            deltas = [new[field] - old[field] for old, new in zip(left, right)]
+            row[field] = {
+                "median_delta_ms": statistics.median(deltas),
+                "faster": sum(d < 0 for d in deltas),
+                "slower": sum(d > 0 for d in deltas),
+                "tied": deltas.count(0),
+            }
+        result.append(row)
+    return result
+
+
+def retain_samples(output, expected, compress):
+    """Pack verified raw reports after the last timed process has exited."""
+    sources = {stem: output / f"{stem}.json" for stem in expected}
+    archives = []
+    json_bytes = 0
+    try:
+        for stem, source in sources.items():
+            raw = source.read_bytes()
+            require(hashlib.sha256(raw).hexdigest() == expected[stem],
+                    f"Process report changed after validation: {stem}")
+            json_bytes += len(raw)
+            if not compress:
+                continue
+            packed = output / f"{stem}.json.gz"
+            with packed.open("xb") as stream:
+                archives.append(packed)
+                stream.write(gzip.compress(raw, compresslevel=1, mtime=0))
+            require(gzip.decompress(packed.read_bytes()) == raw,
+                    f"Compressed bytes differ for {stem}")
+    except BaseException:
+        # Never delete a pre-existing archive on an exclusive-open failure.
+        for packed in archives:
+            packed.unlink(missing_ok=True)
+        raise
+    stored_bytes = json_bytes
+    if compress:
+        stored_bytes = sum(packed.stat().st_size for packed in archives)
+        for source in sources.values():
+            source.unlink()
+    return {"encoding": "gzip" if compress else "identity", "files": len(sources),
+            "json_bytes": json_bytes, "stored_bytes": stored_bytes}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pairs", type=int, default=3, choices=range(1, 6))
+    parser.add_argument("--candidate-first", action="store_true",
+                        help="Reverse the starting order while preserving baseline and candidate labels")
+    parser.add_argument("--gzip-snapshots", action="store_true",
+                        help="Compress raw process reports after successful comparison")
     args = parser.parse_args()
     executables = {name: getattr(args, name).resolve() for name in ("baseline", "candidate")}
     identities = {name: digest(path) for name, path in executables.items()}
     output = args.output.resolve()
     output.mkdir(parents=False, exist_ok=False)
     report = {"passed": False, "executable_sha256": identities, "pairs": args.pairs,
+              "same_executable": identities["baseline"] == identities["candidate"],
+              "sample_sha256": {},
               "platform": platform.platform(), "order": [], "scope":
               "Native release CPU fixture only. Alternating retained binaries, one warmup and "
               "one measured round per actor count/process. Each round separates wall time, "
@@ -178,8 +248,7 @@ def main():
         collected = {name: [] for name in executables}
         oracle = None
         for pair in range(args.pairs):
-            names = ["baseline", "candidate"] if pair % 2 == 0 else ["candidate", "baseline"]
-            for name in names:
+            for name in execution_order(pair, args.candidate_first):
                 require(digest(executables[name]) == identities[name], "Executable changed")
                 stem = f"{name}-{pair + 1}"
                 print(f"Pair {pair + 1}/{args.pairs}: {name}", flush=True)
@@ -187,16 +256,21 @@ def main():
                         (output / f"{stem}.log").open("w") as stderr:
                     subprocess.run([str(executables[name]), "--runs", "1"], cwd=ROOT,
                                    stdout=stdout, stderr=stderr, check=True, timeout=900)
-                current = json.loads((output / f"{stem}.json").read_text())
+                raw = (output / f"{stem}.json").read_bytes()
+                current = json.loads(raw)
                 actual = validate(current)
                 if oracle is None:
                     oracle = actual
                 require(actual == oracle, "Complete per-tick state or semantic assertions changed")
                 require(digest(executables[name]) == identities[name], "Executable changed")
+                report["sample_sha256"][stem] = hashlib.sha256(raw).hexdigest()
                 collected[name].append(current)
                 report["order"].append(stem)
         report["summary"] = {name: summarize(reports) for name, reports in collected.items()}
+        report["paired_timings"] = paired_timings(report["summary"])
         report["complete_state_equal"] = True
+        report["snapshot_storage"] = retain_samples(
+            output, report["sample_sha256"], args.gzip_snapshots)
         report["passed"] = True
     except Exception as error:
         report["error"] = str(error)

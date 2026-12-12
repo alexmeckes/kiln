@@ -65,6 +65,7 @@ before running:
 python3 scripts/compare-composition-scaling.py \
   --baseline /absolute/retained-baseline \
   --candidate /absolute/retained-candidate \
+  --gzip-snapshots \
   --output test-results/NEW_COMPOSITION_COMPARISON
 ```
 
@@ -74,8 +75,28 @@ fixed for that round. The helper rejects failed/debug workloads, incomplete
 samples, invalid clocks, missing attribution and changed authoritative state.
 It compares every tick's complete-state digest and the complete final state,
 checks executable hashes before and after execution, and retains raw reports.
-Summary values are medians of per-process statistics, not confidence intervals.
-`passed` means valid comparable evidence; it does not assert a speedup.
+`passed` means the evidence is comparable. A slower candidate can still pass.
+
+Use `--pairs 4` for two runs in each order, or `--candidate-first` to reverse
+the starting order on a repeat. On a busy machine, pass the same executable
+for both paths in a separate directory to measure noise. The report flags
+identical binary hashes with `same_executable: true`.
+
+Read `paired_timings` by actor count and lifecycle stage. For each pair the
+helper subtracts the baseline time from the candidate time. It reports the
+median of those differences in milliseconds and counts faster, slower and
+tied pairs. Negative values favor the candidate. For example, if three of
+four pairs improve but the difference is comparable to the same-binary
+control, repeat on a quieter machine before attributing a gain to code.
+`summary` keeps the separate per-process measurements for each binary.
+
+`--gzip-snapshots` compresses the process reports only after all timed runs
+and state comparisons pass. Allow space for the plain files during the run.
+The helper checks every decompressed file byte for byte before removing
+any plain copies. `sample_sha256` covers the original process output in
+both modes. `snapshot_storage` reports the byte counts.
+The top-level `report.json` and logs remain readable. Omit the flag for
+plain JSON throughout.
 
 The native fixture lives in
 [`examples/support/composition_scaling.rs`](../crates/engine_physics2d/examples/support/composition_scaling.rs).
