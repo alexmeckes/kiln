@@ -750,11 +750,61 @@ cases or explicit boundaries for moving physics, held buttons, pause, active
 effects and world travel. A midpoint alone does not cover every save state. Seeds
 must fit the Wasm API's unsigned 32-bit range; unsupported seeds fail explicitly.
 
-This proves final-state parity for the declared traces and one checkpoint per
-case in the selected development build. It does not compare every intermediate
-native tick, import Wasm saves back into native, prove arbitrary gameplay, or
-establish release-build parity. The separately built release package is checked
-in a real browser. Save files in evidence may contain game progress.
+The `engine verify` coordinator checks these traces and one checkpoint per
+case in the selected development build. It checks the exported player separately.
+To compare the native and Wasm simulations used by a release, run the replay
+below. Both checks compare final state and immediate restore state. They leave
+intermediate native ticks and Wasm-to-native save import untested. Evidence
+can include game progress.
+
+## Replay the selected release
+
+Use this after a release build to check gameplay and saves without switching
+profiles or paying for a second compilation. From the SDK checkout, with a
+current `target/debug/engine` and Node installed, choose a fresh output directory.
+
+```sh
+PROJECT="$PWD/examples/action-game"
+mkdir -p test-results
+node scripts/verify-simulation.mjs --current-release --project "$PROJECT" \
+  --output test-results/release-replay --gzip-snapshots
+```
+
+The command reads `build-status` and `test-suite` itself. A stale, missing or
+unselected release stops the check. When you want to build and select a new
+release, run `target/debug/engine build --project "$PROJECT" --profile release`
+first. The replay never builds, exports or reuses earlier native verdicts.
+It runs every declared case against the native worker at its verified
+publication path. Node loads a private copy of the verified Wasm bindings.
+Use regular verification for Rust tests, project diagnostics,
+packaging and browser or native player coverage.
+
+The worker runs against a temporary copy of the authored inputs. Omitting
+`engine.toml` from that copy prevents a concurrent build from redirecting the
+request to another worker. The original manifest remains part of the source
+checks. Replay rejects symlinks in authored inputs and limits the copy to
+512 MiB, 10,000 files and 64 MiB per file. The system temporary directory must
+be outside manifest projects. Generated directories and hidden files stay out
+of the copy. Keep evidence outside the game or under its `.engine/evidence/`
+or `test-results/` directory. After replay the verifier rechecks both sets of
+inputs, the selected publication and the suite, then removes the private copy.
+On POSIX systems, stopping a replay with SIGINT or SIGTERM lets the verifier
+remove the copy and record the signal in `report.json` under `interrupted`.
+This can wait for the active native command or Wasm case. A forced kill
+cannot run cleanup.
+
+Read `passed` in `report.json` and the command's exit status. On failure check
+`cases[].stage`, `diagnostic`, `error` and `not_run`. Reports, requests and logs
+stay readable. `--gzip-snapshots` compresses successful native replies, world
+bundles and Wasm saves to `.json.gz` and records byte counts in
+`snapshot_storage`. A failed native command keeps its original stdout in
+`case-NNN-native.json`, even when the process stopped partway through writing.
+Omit the flag for plain JSON throughout.
+
+To [compare releases on the same suite](performance.md#compare-retained-releases),
+retain each publication along with this output. The case rows pin the SHA-256
+of each native reply and world bundle before compression. Keep `suite.json`,
+`build.json` and the case files together.
 
 ## Browser readiness and game-specific checks
 

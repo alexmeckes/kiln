@@ -347,19 +347,66 @@ animation-frame waits, GPU completion, save probes and screenshots. Compare
 matching build profiles and machine load before drawing conclusions about
 release performance.
 
+## Compare retained releases
+
+Run [the selected release check](game-verification.md#replay-the-selected-release)
+when each build is current. Set `$BEFORE` and `$AFTER` to the two replay
+output directories. Keep both complete publications at their original
+`$PROJECT/.engine/builds/<build_id>/` paths recorded in `build.json`.
+The comparison accepts up to 100,000 total input frames per side across
+the entire suite. The game manifest, scenario files and
+referenced scenes must still match the captured inputs. Use a trusted checkout
+and trusted builds. This comparison loads both sets of generated bindings.
+
+```sh
+node scripts/compare-runtime-replay.mjs --project "$PROJECT" \
+  --baseline "$BEFORE/build.json" --baseline-evidence "$BEFORE" \
+  --candidate "$AFTER/build.json" --candidate-evidence "$AFTER" \
+  --output test-results/replay-pairs --pairs 3
+```
+
+The comparison checks both complete release publications and uses their
+verified bytes. It reads the original native replies and world bundles in
+plain or gzip form, validates session members and replays the resolved input
+tape for scenarios with a platform mock. Each side must reproduce its own
+accepted snapshot, live UI observations and save continuation. Both sides
+must agree on the input tape, complete native final snapshot and UI evidence.
+Previously captured development evidence still supports single-scene cases
+with directly executed native scenarios.
+
+Follow `runtime_replay` events on stderr to see which build and scenario are
+loading, profiling or replaying. Case indices start at one. The `pair` field
+starts at zero and matches the completed timings on stdout. Replay timing
+starts after the progress event.
+
+The report separates Wasm profiling from paired Node replay times. Each run
+includes runtime construction, stepping, observations, checkpoint checks and
+the restored runs. Check `same_wasm` before interpreting the numbers. An
+identical pair can exercise the harness but cannot establish an optimization.
+This check uses historical publications and leaves today's selection alone.
+Rerun the selected release check to establish current gameplay results.
+
 ## Signal Run simulation
 
 Use two trusted release publications of `examples/action-game` on the same
-machine. Run the first command on each revision and retain the parent of
-`result.web` from each response. Keep the mission and scene unchanged.
+machine. Run the first command on each revision and retain the complete
+parent directory of `result.web` under its original build ID. Keep the
+mission and scene unchanged.
 
 ```sh
 target/debug/engine --compact build --project examples/action-game --profile release
 node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases --chromium --reads
 ```
 
-The benchmark loads the published bindings in Node and checks the Wasm digest
-and simulation identity. It warms each build for 120 inputs, then times one
+The benchmark verifies both complete publications before executing either
+factory, then checks their integrity again after the run. It requires the
+same build configuration (except job count), Cargo configuration files,
+profile overrides and native capture setting. An editor edit can reuse the existing executables under a
+new build ID. The comparison rejects identical Wasm payloads and, with
+`--native`, identical native binaries.
+
+Node loads verified copies of the bindings and checks the simulation
+identity. It warms each build for 120 inputs, then times one
 `action_step` per frame of the District mission. Three paired runs switch the
 leading build every 12 frames and reverse the starting order between runs.
 The report takes the median of the three per-run medians and p95s. Startup,
@@ -379,43 +426,65 @@ final state hashes must match Node. Read `summary_ms` for Node and
 `chromium.summary_ms` for the browser. The full mission flags work independently.
 The browser option requires the [local browser tools](../scripts/README.md).
 
-Use `--reads` to measure the cost of observing the candidate in Node with
-[one component](game-verification.md#reading-one-live-component), a digest or
-a full snapshot. This requires a candidate with `component_json`. After the
-simulation benchmarks a fresh runtime replays 32 warmup and 128 measured
-inputs. At each tick it reads all three in alternating order, compares the
-mixer and digest to the full state and discards the snapshot. `reads.ms`
+Use `--reads` to measure the cost of observing the candidate in Node. It
+compares [one mixer component](game-verification.md#reading-one-live-component),
+a digest and a full snapshot. It also reads the mission resource when the
+candidate exposes `resource_json`. The candidate needs `component_json`.
+A fresh runtime replays 32 warmup and 128 measured inputs. At each tick it
+reverses the read order, compares each result to the full state and discards
+the snapshot. `reads.ms`
 includes Wasm calls and JS decoding. `reads.bytes` counts UTF-8 payloads
 over the 128 measured ticks. These numbers exclude the simulation step.
 
 Both builds must produce identical full snapshots at the checkpoint and
-mission completion. On the first pair each build also loads its own save and
-replays the remaining inputs to the same final snapshot. A passing report
+mission completion. On the first pair each build also loads its own save,
+checks the restored state before advancing and replays the remaining inputs
+to the same final snapshot. A passing report
 establishes valid comparisons. Inspect the timings separately and confirm
 browser performance with the controller check above.
 
 ### Timing replay digests
 
 Recorded playtests can check an exact state hash after every input. To
-isolate that cost, run the same releases with `--digests`. Add `--chromium`
-for a second host. This mode runs separately from `--reads` and `--phases`.
+isolate that cost, pass two complete [Signal Run release directories](#signal-run-simulation)
+(each the parent of `result.web`) with `--digests`. Add
+`--chromium` for a second Wasm host and `--native` to execute both
+published binaries on this machine. These options do not build anything.
+Use `--reads` and `--phases` in a separate full mission run.
 
 ```sh
-node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --digests --chromium
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --digests --chromium --native
 ```
 
-Each host runs one pair over the first 160 District inputs. The leading
+Each Wasm host runs one pair over the first 160 District inputs. The leading
 build alternates every tick. Only the first `state_hash()` after each step
-is timed, with 32 warmup ticks and 128 samples per build. Every digest must
-match its own complete snapshot and the other build. Each release restores
-its own tick-80 save and replays to tick 160. Complete snapshots at both
-boundaries and the digest sequence must agree across hosts.
+is timed, with 32 warmup ticks and 128 samples per build. Every digest,
+including tick zero, must match its own complete snapshot and the other
+build. Each release restores its own tick-80 save, checks it before the
+next input and matches every replayed digest through tick 160. Complete
+snapshots at ticks 80 and 160 and the digest sequence must agree across hosts.
 
 Read the medians and p95s in `summary_ms` and `chromium.summary_ms`.
+Both hosts load the same workload bytes. Compare `workload_sha256`,
+`scenario_sha256` and `scene_sha256` across runs.
+`runs[0].initial_state_hash` covers tick zero separately.
 `runs[0].state_hashes_sha256` covers the concatenated lowercase digests for
 ticks 1 through 160, including warmup. This short comparison excludes
 stepping, rendering, snapshot checks and save processing. Use the full
 mission check above for completion and simulation timing.
+
+The optional native check replays the same 160 inputs with all 161 hashes,
+including the initial state. It stages only the scene in a temporary directory
+outside manifest projects. Each native release must reproduce the full Wasm
+endpoint and detect a deliberately changed hash at boundary 11. The native
+scenario round-trips its own JSON save and compares the final state after
+continuation. A separate native process restores the checkpoint extracted
+from that save. It checks tick 80 and all 80 remaining inputs against the
+Wasm hashes. The six timed pairs alternate execution order.
+`native.summary.median_ms` includes process startup, simulation, replay
+checks and output. The extra save and corruption checks run outside the
+timed pairs. Compare the two native releases with each other. The Wasm
+read timings measure a different operation.
 
 ### Comparing retained native releases
 
@@ -438,8 +507,11 @@ python3 scripts/compare-profile-performance.py --release-builds \
   --project "$run/fixture" --request "$run/request.json" --output "$run/native"
 ```
 
-The helper checks release provenance, distinct native binary hashes, matching
-application and build options, and direct execution with full step validation.
+The helper checks the release input index, publication identity, distinct
+native binary hashes, matching application and build options, and direct
+execution with full step validation. It compares compiler settings and Cargo
+configuration files separately from source edits. It reads only the native
+binary and publication metadata. Use the Wasm benchmark to check web payloads.
 Simulation hashes can change across builds. Each side must match its own
 publication and retain its exact catalog digest throughout all pairs.
 The complete runtime catalogs must agree after removing just the verified
@@ -460,6 +532,52 @@ The overlay check validates replacements from their incoming definitions and
 borrows only unchanged components. Opaque validators, declared JSON reads and
 out-of-range numbers retain the full serialization path. The engine still
 runs semantic checks and emits complete snapshots and saves.
+
+### Shared validation and live reads on 2026-12-12
+
+On a busy Apple Silicon Mac, releases `513ed90ff137` and `c4922ccfd8c9`
+replayed the same 1,067 District inputs. Both reached identical full snapshots
+at ticks 533 and 1,067, including after save restoration. This comparison
+starts with the earlier rig validation and restore overlay improvements
+already in place. Treat the historical measurements below as a separate trial.
+
+| Elapsed time per step | Median before → after (ms) | p95 before → after (ms) |
+| --- | ---: | ---: |
+| Native, six instrumented pairs | 3.43 → 2.77 | 4.45 → 3.66 |
+| Wasm in Node, three pairs | 5.28 → 4.48 | 7.18 → 6.09 |
+| Wasm in headless Chromium, three pairs | 4.90 → 4.10 | 5.80 → 5.00 |
+
+The table takes the median of each side's per-run measurements. All paired
+medians improved. The median of the six paired native percentage reductions
+was 18.5%. Native p95 got worse in two of six pairs, so tail latency needs
+more samples on an idle machine. The instrumented Node run attributed most
+of its change to world validation (mean 2.06 → 1.64 ms) and restore
+validation (2.26 → 1.85 ms). The timings include the engine's presentation
+update and exclude rendering and display time.
+
+For 128 candidate observations, Node spent a median 26.23 ms to read and
+decode a complete snapshot, 0.094 ms to read the mixer component and
+0.041 ms to read the mission resource. Total payloads were respectively
+226,127,656, 326,475 and 67,366 bytes. Use targeted reads for a specific
+predicate. Keep exact full-state comparisons at the verification boundaries.
+
+The [digest trial](#timing-replay-digests) uses a later baseline,
+`31a98ac2dddd`, that already has shared scene validation. It compares that
+release with `c4922ccfd8c9` on the first 160 inputs. Three paired Wasm runs
+reversed the starting release in the middle run. The native check alternated
+order over six pairs.
+
+| Replay work | Median before → after | Median paired reduction |
+| --- | ---: | ---: |
+| Node, one digest read | 19.13 → 12.74 ms | 33.4% |
+| Headless Chromium, one digest read | 17.2 → 11.3 ms | 33.0% |
+| Native, complete prefix including process startup | 1,912 → 983 ms | 48.6% |
+
+All 161 boundary hashes agreed with the full snapshots. Both native workers
+also detected a deliberately wrong hash at input 11. The restored runs
+matched at all 81 boundaries starting at tick 80. A single digest is still
+substantially more expensive than a targeted read on this scene. Prefer it
+for replay divergence checks and use component or resource reads for polling.
 
 ### Signal Run measurements on 2026-12-12
 

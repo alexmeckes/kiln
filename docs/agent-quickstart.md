@@ -123,6 +123,7 @@ exact replay.
 | What does the state look like? | Add [`--capture-ui DIR`](native-feedback-capture.md) to `feedback` for screenshots of the scenario's UI observations. Use [scene capture](scene-capture.md) for an engine-only fixture. |
 | Has a character landed or the mission finished? | [Read one component](game-verification.md#reading-one-live-component) by entity UUID and registered name, or [one resource](game-verification.md#reading-one-live-resource) by name. Keep full snapshots for parity checks. |
 | Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
+| Do the already-built release runtimes agree? | From the SDK run [`node scripts/verify-simulation.mjs --current-release --project "$PROJECT" --output NEW_DIR --gzip-snapshots`](game-verification.md#replay-the-selected-release). It checks the selected release without compiling. |
 | Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite). |
 | Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native window on macOS. Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
 | Is a package ready? | Run full `verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |

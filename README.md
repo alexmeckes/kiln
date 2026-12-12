@@ -356,6 +356,9 @@ results. Omit `--compact` when you need the full evidence requested by the scena
 
 Follow with `verify --mode iteration` for matching native/Wasm state and saves,
 then [full target verification](#verify-and-export) for packaging and devices.
+If a current release is already selected, [replay its complete scenario
+suite](docs/game-verification.md#replay-the-selected-release) without compiling
+another build or opening a browser.
 
 The [quickstart check table](docs/agent-quickstart.md#choose-the-smallest-useful-check)
 covers successive scene edits, HUD assertions, frame captures and target acceptance.
