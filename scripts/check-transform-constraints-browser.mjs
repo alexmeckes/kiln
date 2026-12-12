@@ -36,6 +36,9 @@ try {
         '--quiet',
         '-p',
         'engine_runtime',
+        // The stock web/pkg factory restores these complete native checkpoints.
+        '--features',
+        'bundled-arena',
         '--example',
         'transform_constraints_proof',
       ],
