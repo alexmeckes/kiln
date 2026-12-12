@@ -864,6 +864,10 @@ impl Plugin for PhysicsTypesPlugin {
             )],
             Some(&[NAVIGATION_CARRIERS, engine_features::NAVIGATION_MESH]),
         )?;
+        registry.declare_builtin_scene_validator_borrow::<engine_features::NavigationMesh>(
+            "engine.navigation_carriers@1",
+            engine_features::NAVIGATION_MESH,
+        )?;
         registry.declare_builtin_scene_validator_reads(
             "engine.character_platforms@2",
             &[],

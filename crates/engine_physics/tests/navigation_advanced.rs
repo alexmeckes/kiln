@@ -181,6 +181,43 @@ fn carrier_velocity_edits_reconcile_without_advancing_and_restore_exactly() {
 }
 
 #[test]
+fn borrowed_carrier_checks_require_the_registered_mesh_type() {
+    // A project can install physics without the feature types and supply
+    // a wire-compatible component at the same name. It cannot lend &NavigationMesh.
+    #[derive(engine_core::Component, Clone, serde::Deserialize, serde::Serialize)]
+    #[serde(transparent)]
+    struct WrappedMesh(NavigationMesh);
+
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(PhysicsTypesPlugin).unwrap();
+    builder
+        .register_component::<WrappedMesh>(NAVIGATION_MESH, json!({}), |value| {
+            validate_navigation_mesh(&value.0)
+        })
+        .unwrap()
+        .enable_runtime_component_validation::<WrappedMesh>(NAVIGATION_MESH, |value| {
+            validate_navigation_mesh(&value.0).is_ok()
+        })
+        .unwrap();
+    let mut source = scene(false);
+    source.entities.retain(|id, _| id == MESH);
+    let engine = builder.build(source, 1).unwrap();
+    let result = engine.edited_candidate(|world| {
+        let mesh = world.get_mut::<WrappedMesh>(MESH).unwrap();
+        mesh.0.links.get_mut(LINK).unwrap().kind = NavigationLinkKind::Ride;
+        let materialized = world
+            .scene()?
+            .validate_with_registry(world.model_registry());
+        assert!(materialized.iter().any(|d| d.code == "navigation_carriers"));
+        Ok(())
+    });
+    let error = result
+        .err()
+        .expect("live validation accepted an unbound ride");
+    assert!(error.contains("Ride links require explicit physical carrier bindings"));
+}
+
+#[test]
 fn live_mesh_still_rejects_unbound_ride_links_and_retains_wire_failures() {
     let builder = builder().unwrap();
     let registry = builder.model_registry();

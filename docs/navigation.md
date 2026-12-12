@@ -370,10 +370,13 @@ cargo test -p engine_cli --test it --locked -- collider:: navigation::
 node crates/engine_physics/examples/verify_navigation_advanced.mjs
 ```
 
-These are engine-only fixtures: physical jump/drop and head-on avoidance, dynamic
-obstacle closure/reopening, rejected capability/availability, source-frame asset
-preparation and exact midair/crowd checkpoint continuation. They exercise no game
-rules and do not establish general crowd throughput or arbitrary mesh bake quality.
+These engine fixtures cover physical jumps and drops, head-on avoidance,
+dynamic obstacle closure and reopening, rejected capabilities, source-frame asset
+preparation and exact midair and crowd checkpoint continuation. The carrier
+regression checks that changing a jump into a ride without physical bindings
+fails both live and authored validation. That check covers the built-in mesh
+and a custom component with the same serialized representation. These tests
+leave general crowd throughput and arbitrary mesh bake quality unmeasured.
 
 ## Runtime carving
 

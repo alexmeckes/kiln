@@ -20,8 +20,14 @@ adapter bound to the exact component registration. Its pure eligibility check
 must prove deterministic, side-effect-free serde roundtrip equivalence and numeric
 transport safety. Every scene callback must explicitly declare its payload reads;
 unknown raw/context callbacks and dynamic full-scene consumers retain the original
-projection. Preserve codec/error/callback order, metadata, membership and the
-original semantic validator. Added asset selectors, replaced registrations and
+projection. A context validator that borrows a component supplied by another
+plugin must declare the expected type with
+`declare_builtin_scene_validator_borrow::<T>` after declaring its reads. A
+different Rust type under the same component name needs the JSON payload.
+Resolve that choice against the current registry so installation order and
+replacement cannot hide an invalid edit. Preserve the order of codecs, errors
+and callbacks, metadata, membership and the original semantic validator.
+Added asset selectors, replaced registrations and
 JSON-validator overrides disable omission. Public scenes, snapshots and saves
 remain complete. Within one scene pass, `validated_runtime_component` can
 reuse a live component check only after an error-free component pass and

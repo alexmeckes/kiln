@@ -789,6 +789,7 @@ struct RegisteredSceneValidator {
 #[derive(Clone)]
 struct RuntimeSceneReads {
     components: BTreeSet<String>,
+    borrowed: Vec<(String, std::any::TypeId)>,
     blocked_present: BTreeSet<String>,
     conditional_reads: Vec<(Vec<String>, Vec<String>)>,
     active_when_present: Option<Vec<String>>,
@@ -1072,6 +1073,7 @@ impl ComponentRegistry {
             }
             validator.runtime_reads = Some(RuntimeSceneReads {
                 components: components.clone(),
+                borrowed: Vec::new(),
                 blocked_present: blocked_present.clone(),
                 conditional_reads: Vec::new(),
                 active_when_present: None,
@@ -1123,6 +1125,7 @@ impl ComponentRegistry {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
+            borrowed: Vec::new(),
             blocked_present: blocked_present.iter().map(|s| (*s).to_owned()).collect(),
             conditional_reads: conditional_reads
                 .iter()
@@ -1136,6 +1139,28 @@ impl ComponentRegistry {
             active_when_present: active_when_present
                 .map(|triggers| triggers.iter().map(|s| (*s).to_owned()).collect()),
         });
+        Ok(())
+    }
+
+    /// Require a matching Rust type before withholding a payload that a
+    /// context validator borrows. Resolve the type at projection time because
+    /// the component can belong to a different, later-installed plugin.
+    /// Unconditional and conditional JSON reads still take precedence.
+    #[doc(hidden)]
+    pub fn declare_builtin_scene_validator_borrow<T: 'static>(
+        &mut self,
+        name: &str,
+        component: &str,
+    ) -> Result<(), String> {
+        let reads = self
+            .scene_validators
+            .get_mut(name)
+            .filter(|validator| matches!(validator.callback, SceneValidatorCallback::Context(_)))
+            .and_then(|validator| validator.runtime_reads.as_mut())
+            .ok_or_else(|| format!("Context validator {name} needs a declared read contract."))?;
+        reads
+            .borrowed
+            .push((component.into(), std::any::TypeId::of::<T>()));
         Ok(())
     }
 
@@ -1194,6 +1219,13 @@ impl ComponentRegistry {
                 if reads.blocked_present.iter().any(|name| present(name)) {
                     candidates.clear();
                     break;
+                }
+                for (name, expected) in &reads.borrowed {
+                    if candidates.contains(name)
+                        && self.runtime_validation_type(name) != Some(*expected)
+                    {
+                        candidates.remove(name);
+                    }
                 }
                 for (triggers, read_list) in &reads.conditional_reads {
                     if triggers.iter().any(|t| present(t)) {
@@ -2140,6 +2172,55 @@ mod tests {
             .insert(KEY.into(), json!(4));
         assert!(scene.validate_with_registry(&registry).is_empty());
         assert_eq!(*seen.lock().unwrap(), [Some(1), None, Some(2), None, None]);
+    }
+
+    #[test]
+    fn typed_scene_borrows_follow_late_and_replaced_registrations() {
+        const READER: &str = "test.reader";
+        const VALUE: &str = "test.value@1";
+        const OTHER: &str = "test.other@1";
+        const RAW: &str = "test.needs_json@1";
+        let mut registry = ComponentRegistry::new();
+        registry
+            .register_context_scene_validator(READER, |_| Vec::new())
+            .unwrap();
+        assert!(
+            registry
+                .declare_builtin_scene_validator_borrow::<u64>(READER, VALUE)
+                .is_err()
+        );
+        registry
+            .declare_builtin_scene_validator_reads(READER, &[], &[(&[RAW], &[VALUE])], None)
+            .unwrap();
+        registry
+            .declare_builtin_scene_validator_borrow::<u64>(READER, VALUE)
+            .unwrap();
+        for name in [VALUE, OTHER] {
+            registry
+                .register::<u64>(name, json!({}), |_| Ok(()))
+                .unwrap();
+            registry
+                .enable_runtime_component_validation::<u64>(name)
+                .unwrap();
+        }
+        let present = BTreeSet::from([VALUE, OTHER]);
+        let both = BTreeSet::from([VALUE.to_owned(), OTHER.to_owned()]);
+        let only_other = BTreeSet::from([OTHER.to_owned()]);
+        assert_eq!(registry.runtime_validation_components(&present), both);
+        assert_eq!(
+            registry.runtime_validation_components(&BTreeSet::from([VALUE, OTHER, RAW])),
+            only_other
+        );
+        let mut changed = registry.clone();
+        changed.remove(VALUE);
+        changed
+            .register::<u32>(VALUE, json!({}), |_| Ok(()))
+            .unwrap();
+        changed
+            .enable_runtime_component_validation::<u32>(VALUE)
+            .unwrap();
+        assert_eq!(changed.runtime_validation_components(&present), only_other);
+        assert_eq!(registry.runtime_validation_components(&present), both);
     }
 
     #[test]
