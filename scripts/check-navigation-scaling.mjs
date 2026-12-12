@@ -14,7 +14,7 @@ mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
   scope:
-    'CPU 3D routing at 16/64/256/512 regions, baseline route identity, native/Wasm equality, saved-bake reconstruction and physical navigation save continuation. No GPU, device, crowd-throughput or frame-rate claim.',
+    'CPU 3D mesh validation and routing at 16/64/256/512 regions, baseline route identity, native/Wasm equality, saved-bake reconstruction and physical navigation save continuation. No GPU, device, crowd-throughput or frame-rate claim.',
 };
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -82,6 +82,11 @@ try {
           'Complete route reports must retain the original search decisions and budgets',
         );
         const measurement = actual.measurement;
+        assert.deepEqual(
+          measurement.mesh_validation,
+          { allocation_calls: 0, requested_bytes: 0 },
+          'Checking an admitted mesh should not allocate a temporary bake or diagnostic paths',
+        );
         assert(measurement.allocation_calls < expected.allocation_calls);
         assert(measurement.requested_bytes < expected.requested_bytes);
         delete actual.measurement; // Wall clock and native allocator are not simulation state.

@@ -478,6 +478,17 @@ measurement below excludes it. Projection still examines eligible regions.
 node scripts/check-navigation-scaling.mjs test-results/NEW_NAVIGATION_SCALING
 ```
 
+Use `validate_navigation_mesh` to check an authored mesh without retaining a
+bake. It checks the original regions, portals and links in UUID order using
+scratch space for at most 16 vertices. Only baking copies polygons and computes
+slopes. Both paths report the same first error and source path.
+
+The verifier counts heap allocations during one successful native mesh check,
+excluding mesh construction, baking and routing. On December 12, checking the
+512-region grid went from 6,084 allocation calls requesting 283,824 bytes to
+zero. All four grid sizes must stay at zero. Invalid meshes can still allocate
+their diagnostic text. The result appears under `work[].candidate.mesh_validation`.
+
 The shared-cache verifier checks 16/64/256/512-region grids: forward/reverse
 routes, equal-cost choices, budget exhaustion, a disconnected exclusion wall
 and a rejected goal. Complete route-report digests are pinned to the original

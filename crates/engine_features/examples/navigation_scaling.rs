@@ -109,7 +109,8 @@ fn queries(width: usize, height: usize) -> Vec<NavigationRouteRequest> {
 fn run() -> Value {
     let mut cases = Vec::new();
     for (width, height) in [(4, 4), (8, 8), (16, 16), (32, 16)] {
-        let prepared = PreparedNavigation::from_mesh(&grid(width, height)).unwrap();
+        let mesh = grid(width, height);
+        let prepared = PreparedNavigation::from_mesh(&mesh).unwrap();
         let requests = queries(width, height);
         let routes: Vec<_> = requests
             .iter()
@@ -146,7 +147,13 @@ fn run() -> Value {
             let (actual, calls, bytes) =
                 allocation_counter::measure(|| prepared.route(&requests[0]).unwrap());
             assert_eq!(actual, routes[0]);
+            let (admission, validation_calls, validation_bytes) =
+                allocation_counter::measure(|| {
+                    validate_navigation_mesh(std::hint::black_box(&mesh))
+                });
+            admission.unwrap();
             case["measurement"] = json!({"elapsed_ns": timings, "allocation_calls": calls,
+                "mesh_validation": {"allocation_calls": validation_calls, "requested_bytes": validation_bytes},
                 "requested_bytes": bytes, "scope": "one_warm_prepared_diagonal_route_excludes_preparation_and_serialization"});
             case
         };

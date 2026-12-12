@@ -254,9 +254,7 @@ impl NavigationError {
 }
 
 pub fn validate_navigation_mesh(mesh: &NavigationMesh) -> Result<(), String> {
-    geometry::validated_regions(mesh)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    geometry::validate_geometry(mesh, |_, _, _| {}).map_err(|e| e.to_string())
 }
 
 // Only the floating-point fields can lose information on this derived serde
