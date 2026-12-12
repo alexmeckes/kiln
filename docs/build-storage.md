@@ -181,6 +181,16 @@ their owners must run the explicit check. This is a maintenance gate, not a
 filesystem quota or a promise that concurrent writers cannot exceed the limit.
 No preflight deletes evidence automatically.
 
+For repeated Signal Run checks, pass `--gzip-snapshots` to
+`check-animation-controller-browser.mjs`, `check-audio-games.mjs` or
+`check-signal-navigation.mjs`. They keep the complete observations and
+continuation traces in `.json.gz` files. Reports, screenshots, requests
+and action tapes keep their usual formats. Without the flag, the snapshot
+files remain plain JSON. Follow the paths in `report.json` and use
+`gzip -dc FILE.json.gz` to inspect a compressed file. File hashes cover
+stored bytes. The `snapshot_storage` fields give the file count, original
+JSON bytes and stored bytes for these snapshots only.
+
 Stop proof writers, inspect the retirement plan, then apply it:
 
 ```sh

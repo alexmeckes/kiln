@@ -14,10 +14,15 @@ import {
   withTimeout,
 } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { readSnapshot, snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
-assert.ok(options.has('output'), 'Use --output NEW_DIRECTORY [--backend all|webgpu|webgl]');
+const snapshots = snapshotWriter(options);
+assert.ok(
+  options.has('output'),
+  'Use --output NEW_DIRECTORY [--backend all|webgpu|webgl] [--gzip-snapshots]',
+);
 const project = resolve(String(options.get('project') || resolve(root, 'examples/action-game')));
 const output = resolve(String(options.get('output')));
 const backend = String(options.get('backend') || 'all');
@@ -186,6 +191,7 @@ const report = {
   scope:
     'Private static page, published Signal Run factory, real keyboard through GameHost, actual renderer. Complete render/save/checkpoint comparisons. Functional desktop evidence, not Studio or IndexedDB acceptance, artistic grading, audio audibility, mobile or performance evidence.',
   software_forced: options.has('software'),
+  snapshot_storage: snapshots.stats,
   runs: [],
 };
 const components = (observation, id) => observation.state.scene.entities[id].components;
@@ -197,9 +203,8 @@ async function persist() {
 }
 async function capture(page, run, label, observation) {
   const stem = `${run.backend}-${label}`;
-  const state = resolve(output, `${stem}.json`),
-    screenshot = resolve(output, `${stem}.png`);
-  await writeFile(state, JSON.stringify(observation, null, 2) + '\n');
+  const state = snapshots.write(resolve(output, `${stem}.json`), observation);
+  const screenshot = resolve(output, `${stem}.png`);
   await page.screenshot({ path: screenshot, timeout: 30000 });
   run.captures.push({
     label,
@@ -229,8 +234,7 @@ async function saveCheck(page, run, label, frames) {
     (frames) => controllerProbe.savedContinuation(frames),
     frames,
   );
-  const path = resolve(output, `${run.backend}-${label}-save.json`);
-  await writeFile(path, JSON.stringify(evidence, null, 2) + '\n');
+  const path = snapshots.write(resolve(output, `${run.backend}-${label}-save.json`), evidence);
   run.saves.push({
     label,
     path,
@@ -544,8 +548,8 @@ try {
     for (const capture of gpu.captures) {
       const counterpart = gl.captures.find((other) => other.label === capture.label);
       assert.ok(counterpart, `Missing WebGL capture for ${capture.label}`);
-      const first = JSON.parse(await readFile(capture.state, 'utf8'));
-      const second = JSON.parse(await readFile(counterpart.state, 'utf8'));
+      const first = readSnapshot(capture.state);
+      const second = readSnapshot(counterpart.state);
       assert.deepEqual(
         first.state,
         second.state,
@@ -559,8 +563,8 @@ try {
     }
     for (const saved of gpu.saves) {
       const counterpart = gl.saves.find((other) => other.label === saved.label);
-      const first = JSON.parse(await readFile(saved.path, 'utf8'));
-      const second = JSON.parse(await readFile(counterpart.path, 'utf8'));
+      const first = readSnapshot(saved.path);
+      const second = readSnapshot(counterpart.path);
       assert.deepEqual(
         first,
         second,

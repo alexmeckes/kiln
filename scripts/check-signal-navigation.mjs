@@ -7,10 +7,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { argumentsMap } from './performance-browser.mjs';
+import { snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
-assert.ok(options.has('output'), 'Use --output NEW_DIRECTORY [--project ROOT]');
+const snapshots = snapshotWriter(options);
+assert.ok(options.has('output'), 'Use --output NEW_DIRECTORY [--project ROOT] [--gzip-snapshots]');
 const project = resolve(String(options.get('project') || resolve(root, 'examples/action-game')));
 const output = resolve(String(options.get('output')));
 mkdirSync(dirname(output), { recursive: true });
@@ -53,6 +55,7 @@ const report = {
   seed: 17,
   scope:
     'Complete native/Wasm snapshots at detour, arrival, return, unreachable and blocked states. Save continuation compares full uninterrupted/restored Wasm snapshots and checkpoint bytes; native restored continuation is also covered by the game test.',
+  snapshot_storage: snapshots.stats,
   comparisons: [],
   saves: [],
 };
@@ -106,8 +109,8 @@ function compare(label, expected) {
       maxBuffer: 64 * 1024 * 1024,
     }),
   );
-  save(`${label}.native.json`, response);
-  save(`${label}.wasm.json`, snapshot);
+  const native = snapshots.write(resolve(output, `${label}.native.json`), response);
+  const wasm = snapshots.write(resolve(output, `${label}.wasm.json`), snapshot);
   assert.equal(response.ok, true, JSON.stringify(response));
   assert.equal(response.result.passed, true, JSON.stringify(response.result.assertions));
   assert.deepEqual(
@@ -117,6 +120,8 @@ function compare(label, expected) {
   );
   report.comparisons.push({
     label,
+    native,
+    wasm,
     status: expected,
     tick: snapshot.tick,
     state_hash: snapshot.state_hash,
@@ -152,8 +157,12 @@ function saveContinuation(label) {
     simulation.load_game(saved);
     assert.deepEqual(state(), before);
     assert.equal(simulation.checkpoint_json(), checkpoint);
-    save(`${label}.save.json`, { saved_state: before, continued_state: continued, trace });
-    report.saves.push({ label, tick: before.tick, continuation_ticks: trace.length });
+    const path = snapshots.write(resolve(output, `${label}.save.json`), {
+      saved_state: before,
+      continued_state: continued,
+      trace,
+    });
+    report.saves.push({ label, path, tick: before.tick, continuation_ticks: trace.length });
   } finally {
     restored.free();
   }

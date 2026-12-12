@@ -5,13 +5,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { argumentsMap } from './performance-browser.mjs';
+import { snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
+const snapshots = snapshotWriter(options);
 const game = String(options.get('game') || 'lab');
 assert.ok(
   options.has('output') && ['lab', 'signal', 'tactics'].includes(game),
-  'Use --game lab|signal|tactics --output NEW_DIRECTORY',
+  'Use --game lab|signal|tactics --output NEW_DIRECTORY [--gzip-snapshots]',
 );
 const project = resolve(
   root,
@@ -84,7 +86,7 @@ function capture(label) {
   assert.equal(native.ok, true, JSON.stringify(native));
   assert.equal(native.result.passed, true);
   assert.deepEqual(native.result.snapshot, expected, `${label}: complete native/Wasm state`);
-  record(`${label}.native.json`, native);
+  const nativePath = snapshots.write(resolve(output, `${label}.native.json`), native);
   const restored = sim.saved_candidate(sim.save_game(`Audio ${label}`));
   // Replay a fresh runtime without restoration: two restored copies would not
   // detect an omitted transient state that affects later ticks.
@@ -111,6 +113,7 @@ function capture(label) {
   }
   captures.push({
     label,
+    native: nativePath,
     tick: tape.length,
     state_hash: expected.state_hash,
     active_voices: mixer(expected).voices.length,
@@ -207,6 +210,7 @@ try {
     ducked,
     cues: [...cues].sort(),
     music_states: [...music].sort(),
+    snapshot_storage: snapshots.stats,
     captures,
   };
   record('report.json', report);

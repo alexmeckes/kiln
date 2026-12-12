@@ -6,12 +6,18 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
-import { distribution } from './performance-browser.mjs';
+import { distribution, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { runMissionPair, warmMission } from './signal-mission-workload.mjs';
 
-const [before, after, output, option, ...extra] = process.argv.slice(2);
+const [before, after, output, ...options] = process.argv.slice(2);
+const chromium = options.includes('--chromium');
+const routes = new Map();
 assert(
-  output && (option === undefined || option === '--phases') && !extra.length,
-  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases]',
+  output &&
+    !output.startsWith('--') &&
+    new Set(options).size === options.length &&
+    options.every((option) => ['--phases', '--chromium'].includes(option)),
+  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases] [--chromium]',
 );
 const project = fileURLToPath(new URL('../examples/action-game/', import.meta.url));
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -51,40 +57,27 @@ async function load(side, dir) {
   const bytes = readSource(wasm);
   assert.equal(sources.get(wasm), meta.payloads.wasm);
   const glue = resolve(pkg, 'engine_web.js');
-  readSource(glue);
+  const js = readSource(glue);
+  if (chromium) {
+    routes.set('/' + side + '/engine_web.js', { body: js, type: 'text/javascript' });
+    routes.set('/' + side + '/engine_web_bg.wasm', { body: bytes, type: 'application/wasm' });
+  }
   const bindings = await import(pathToFileURL(glue));
   bindings.initSync({ module: bytes });
   report.builds[side] = {
     build_id: meta.build_id,
+    simulation: meta.identities?.simulation ?? meta.source_hash,
     wasm_sha256: meta.payloads.wasm,
     bindings_sha256: sources.get(glue),
   };
   const create = () => new bindings.WasmSimulation(scene, tape.seed);
-  const warm = create();
-  try {
-    assertLoadedApplicationIdentity(JSON.parse(warm.catalog_json()).application_identity, meta);
-    for (const input of inputs.slice(0, report.warmup)) warm.action_step(1, input);
-  } finally {
-    warm.free();
-  }
+  warmMission(create, inputs, report.warmup, (identity) =>
+    assertLoadedApplicationIdentity(identity, meta),
+  );
   return create;
 }
 
-function snapshot(sim, tick) {
-  const value = JSON.parse(sim.state_json());
-  assert.equal(value.tick, tick);
-  assert.equal(value.fault, null);
-  return value;
-}
-
-function compareAt(sims, tick) {
-  const state = snapshot(sims.before, tick);
-  assert.deepEqual(snapshot(sims.after, tick), state, 'Different snapshots at frame ' + tick);
-  return state;
-}
-
-function phaseMeans(sim) {
-  const profile = JSON.parse(sim.runtime_profile_json());
+function phaseMeans(profile) {
   assert.equal(profile.completed_ticks, tape.ticks);
   assert.equal(profile.faults, 0);
   assert.equal(profile.invalid_clocks, 0);
@@ -105,64 +98,102 @@ function phaseMeans(sim) {
   return means;
 }
 
-function measure(pair, factories, profile = false) {
-  const sims = {};
-  const samples = { before: [], after: [] };
-  const saves = {};
-  const order = ['before', 'after'];
+function recordRun({ samples, profiles, ...run }) {
+  const reference = report.runs[0];
+  if (reference) {
+    assert.equal(run.midpoint_sha256, reference.midpoint_sha256, 'Checkpoint changed between runs');
+    assert.equal(run.final_sha256, reference.final_sha256, 'Mission changed between runs');
+  }
+  assert.equal(run.save_replayed, run.pair === 0);
+  if (profiles) {
+    report.profiled_mean_ms = {
+      before: phaseMeans(profiles.before),
+      after: phaseMeans(profiles.after),
+    };
+    return;
+  }
+  for (const side of ['before', 'after']) {
+    run[side] = distribution(samples[side]);
+    assert.equal(run[side].count, tape.ticks);
+  }
+  return run;
+}
+
+function summarize(runs) {
+  assert.equal(runs.length, 3);
+  const summary = {};
+  for (const stat of ['median', 'p95']) {
+    summary[stat] = Object.fromEntries(
+      ['before', 'after'].map((side) => [
+        side,
+        distribution(runs.map((run) => run[side][stat])).median,
+      ]),
+    );
+  }
+  return summary;
+}
+
+async function measureChromium() {
+  routes.set('/bench.html', {
+    body: '<!doctype html><title>Mission timing</title>',
+    type: 'text/html',
+  });
+  routes.set('/workload.mjs', {
+    body: readSource(fileURLToPath(new URL('./signal-mission-workload.mjs', import.meta.url))),
+    type: 'text/javascript',
+  });
+  const server = await staticServer(resolve(project, '../../web'), { routes, compression: false });
+  let browser;
   try {
-    for (const side of order) {
-      sims[side] = factories[side]();
-      if (profile) sims[side].set_profiling(true);
-    }
-    const run = { pair };
-    for (let tick = 0; tick < tape.ticks; tick++) {
-      // Alternate the leading build every 12 frames and reverse it next pair.
-      if (tick % 12 === 0 && (tick > 0 || pair % 2)) order.reverse();
-      for (const side of order) {
-        const sim = sims[side];
-        const start = profile ? 0 : performance.now();
-        sim.action_step(1, inputs[tick]);
-        if (!profile) samples[side].push(performance.now() - start);
-      }
-      if (tick + 1 === tape.checkpoint_at) {
-        run.midpoint_sha256 = digest(JSON.stringify(compareAt(sims, tick + 1)));
-        if (pair === 0) {
-          for (const side of order) saves[side] = sims[side].save_game('Mission midpoint');
+    browser = await launchBrowser();
+    const page = await browser.newPage();
+    await page.goto(server.url + '/bench.html');
+    const workload = page.evaluate(
+      async ({ scene, inputs, seed, checkpoint, warmup, builds }) => {
+        const { runMissionPair, warmMission } = await import('/workload.mjs');
+        const factories = {};
+        for (const side of ['before', 'after']) {
+          const bindings = await import('/' + side + '/engine_web.js');
+          await bindings.default();
+          factories[side] = () => new bindings.WasmSimulation(scene, seed);
+          warmMission(factories[side], inputs, warmup, (identity) => {
+            if (identity !== builds[side].simulation)
+              throw new Error('Unexpected browser simulation for ' + side);
+          });
         }
-      }
-    }
-    const end = compareAt(sims, tape.ticks);
-    assert.equal(end.resources['signal.state@1'].phase, 'complete');
-    run.final_sha256 = digest(JSON.stringify(end));
-    if (profile) {
-      assert.equal(run.midpoint_sha256, report.runs[0].midpoint_sha256);
-      assert.equal(run.final_sha256, report.runs[0].final_sha256);
-      report.profiled_mean_ms = {
-        before: phaseMeans(sims.before),
-        after: phaseMeans(sims.after),
-      };
-      return;
-    }
-    for (const side of order) {
-      run[side] = distribution(samples[side]);
-      assert.equal(run[side].count, tape.ticks);
-      if (pair === 0) {
-        // Saves are build-bound. Replay each build's own restored suffix.
-        const restored = sims[side].saved_candidate(saves[side]);
-        try {
-          for (const input of inputs.slice(tape.checkpoint_at)) restored.action_step(1, input);
-          assert.deepEqual(snapshot(restored, tape.ticks), end, side + ' save diverged');
-        } finally {
-          restored.free();
+        const runs = [];
+        for (let pair = 0; pair < 3; pair++) {
+          runs.push(await runMissionPair(factories, inputs, checkpoint, pair));
         }
-      }
-    }
-    report.runs.push(run);
+        return runs;
+      },
+      {
+        scene,
+        inputs,
+        seed: tape.seed,
+        checkpoint: tape.checkpoint_at,
+        warmup: report.warmup,
+        builds: report.builds,
+      },
+    );
+    const pairs = await withTimeout(workload, 300_000, 'Chromium mission comparison');
+    const runs = pairs.map(recordRun);
+    return {
+      version: browser.version(),
+      scope:
+        'One headless Chromium tab, same simulation and save checks as Node, excludes rendering.',
+      runs,
+      summary_ms: summarize(runs),
+    };
   } finally {
-    for (const sim of Object.values(sims)) sim.free();
+    try {
+      await browser?.close();
+    } finally {
+      await server.close();
+    }
   }
 }
+
 try {
   const factories = { before: await load('before', before), after: await load('after', after) };
   assert.notEqual(
@@ -170,23 +201,19 @@ try {
     report.builds.after.build_id,
     'Expected distinct publications',
   );
-  for (let pair = 0; pair < 3; pair++) measure(pair, factories);
+  for (let pair = 0; pair < 3; pair++) {
+    report.runs.push(recordRun(await runMissionPair(factories, inputs, tape.checkpoint_at, pair)));
+  }
+  report.summary_ms = summarize(report.runs);
   // Keep the instrumented pair out of all three timing distributions.
-  if (option === '--phases') measure(report.runs.length, factories, true);
+  if (options.includes('--phases')) {
+    recordRun(
+      await runMissionPair(factories, inputs, tape.checkpoint_at, report.runs.length, true),
+    );
+  }
+  if (chromium) report.chromium = await measureChromium();
   for (const [path, expected] of sources) {
     assert.equal(digest(readFileSync(path)), expected, 'Changed during measurement: ' + path);
-  }
-  for (const key of ['midpoint_sha256', 'final_sha256']) {
-    assert.equal(new Set(report.runs.map((run) => run[key])).size, 1);
-  }
-  report.summary_ms = {};
-  for (const stat of ['median', 'p95']) {
-    report.summary_ms[stat] = Object.fromEntries(
-      Object.keys(factories).map((side) => [
-        side,
-        distribution(report.runs.map((run) => run[side][stat])).median,
-      ]),
-    );
   }
   report.passed = true;
   console.log(JSON.stringify(report.summary_ms));

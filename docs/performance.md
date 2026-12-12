@@ -355,7 +355,7 @@ machine. Run the first command on each revision and retain the parent of
 
 ```sh
 target/debug/engine --compact build --project examples/action-game --profile release
-node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases --chromium
 ```
 
 The benchmark loads the published bindings in Node and checks the Wasm digest
@@ -371,6 +371,13 @@ ticks, world validation, restore validation and animation blending. This
 uses the full observation count because the profiler keeps only the latest
 240 samples for percentiles. The instrumented run must reach the same
 checkpoint and final state as the timing runs.
+
+Add `--chromium` to repeat the three uninstrumented pairs in one headless
+Chromium tab. This uses the same release bytes and mission loop as Node.
+The browser runs its own warmup and save continuations. All checkpoint and
+final state hashes must match Node. Read `summary_ms` for Node and
+`chromium.summary_ms` for the browser. Each flag works independently.
+The browser option requires the [local browser tools](../scripts/README.md).
 
 Both builds must produce identical full snapshots at the checkpoint and
 mission completion. On the first pair each build also loads its own save and
@@ -509,6 +516,31 @@ All seven scenarios matched native and Wasm state and the prior release's
 final snapshot hashes. Each run checked same-build save continuation and
 loading a native save in Wasm. Separate WebGPU and WebGL input checks matched
 all 18 captured states and PNGs and four save continuations across releases.
+
+### Sharing validator work within a scene
+
+The December 12 comparison used `d79d3517` and `095e3848`. Validators now
+share decoded audio and effects data within one immutable pass. UI checks
+skip absent components. Eligible live navigation meshes can be borrowed,
+and checking valid geometry avoids allocating a second mesh. The benchmark
+above replayed all 1,067 inputs using the same warmup and alternation on
+each host.
+
+| Release simulation, milliseconds per step | Median before → after | p95 before → after |
+| --- | ---: | ---: |
+| Node 24.15, Wasm | 8.81 → 7.36 | 10.45 → 8.66 |
+| Headless Chromium 158, Wasm | 9.4 → 7.9 | 10.7 → 9.1 |
+
+All six Wasm pairs improved their medians. The additional instrumented
+Node pair measured mean world validation at 3.74 → 2.95 ms and restore
+validation at 4.32 → 3.56 ms. Checkpoint and final snapshots and same-build
+save replays matched. Rendering was outside the timing window.
+
+Six paired native release profiles on the same busy machine improved
+median step time by 15–37% per pair, with a median reduction of 22%.
+Native p95 was inconclusive. Four pairs improved and two slowed sharply.
+Use within-pair comparisons and repeat under the intended load before
+setting frame budgets.
 
 ## Borrowed layout traversal — 2026-11-13
 

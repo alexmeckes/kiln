@@ -143,15 +143,17 @@ Focused acceptance for the current controller:
 
 ```sh
 node scripts/check-signal-animation.mjs --output test-results/signal-animation
-node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all
+node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all --gzip-snapshots
 ```
 
 Use fresh output directories. These checks include typed transition decisions,
 phase handoff, physical controls and complete saved continuation during interrupted
 blends. The browser check records HUD labels, frame work on the browser thread
 and Wasm memory capacity. Full mission and campaign scenarios still exercise
-the same game rules. For a paired comparison of release Wasm builds with the
-mission tape, see [Signal Run simulation](../../docs/performance.md#signal-run-simulation).
+the same game rules. Omit `--gzip-snapshots` to keep plain JSON.
+The [storage guide](../../docs/build-storage.md#retaining-test-evidence-and-old-packages)
+lists other checks with compressed output. For paired release measurements
+on native, Node and Chromium, see [Signal Run simulation](../../docs/performance.md#signal-run-simulation).
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable
