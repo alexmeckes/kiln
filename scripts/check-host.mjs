@@ -28,6 +28,8 @@ const hostChecks = [
   'check-capture-batch.mjs',
   'check-capture-scene.mjs',
   'check-verify-simulation.mjs',
+  'check-replay-sources.mjs',
+  'check-compare-runtime-replay.mjs',
   'check-signal-mission-workload.mjs',
   'check-verification-snapshots.mjs',
   'check-studio-debug-preview.mjs',

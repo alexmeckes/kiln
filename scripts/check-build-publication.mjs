@@ -2,7 +2,7 @@
 // would have accepted. Fixtures never execute a real game or browser.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ import {
 import { recordedScenePath, withPlaytestBindings } from './playtest-bindings.mjs';
 import { checkSignalPair, initVerifiedBindings } from './signal-benchmark-builds.mjs';
 import { loadSelectedGame } from './game-conformance.mjs';
+import { openReleaseReplay, requireSelectedRelease } from './release-replay.mjs';
 
 const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
 const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
@@ -112,6 +113,7 @@ async function fixture(name, nativeCapture = false, bindings = '', studio = `${m
         ]),
       ),
       files: {},
+      configuration: { profile: sha256(JSON.stringify('release')) },
       boundary: { promotions: [], fallback_reasons: [] },
     }),
   );
@@ -141,6 +143,7 @@ async function fixture(name, nativeCapture = false, bindings = '', studio = `${m
       web: hashStringMap([...files].map(([path, bytes]) => [path, sha256(bytes)])),
     },
     application: 'Descriptive fixture metadata',
+    profile: 'release',
   };
   if (nativeCapture) provenance.native_capture = true;
   const base = join(project, '.engine/builds', buildId);
@@ -174,6 +177,7 @@ async function checkSelectedGame() {
   const selected = {
     status: 'ready',
     stale: false,
+    profile: 'release',
     web,
     native: join(game.base, 'engine_project'),
     build_id: game.buildId,
@@ -183,6 +187,7 @@ async function checkSelectedGame() {
   };
   const { WasmSimulation } = await loadSelectedGame(project, selected);
   assert.equal(new WasmSimulation().resource_json(), '42');
+  await checkCurrentRelease(project, selected);
   for (const [change, reason] of [
     [{ stale: true }, /Rebuild the project/],
     [{ native: join(game.base, 'inputs.json') }, /Selected native path/],
@@ -204,6 +209,59 @@ async function checkSelectedGame() {
   const frozen = await initVerifiedBindings(verified);
   assert.equal(new frozen.WasmSimulation().resource_json(), '42');
   checks.push('Game probes pin selected worker, identities and matching JS bindings');
+}
+
+async function checkCurrentRelease(project, selected) {
+  const original = {
+    ...selected,
+    current_source_hash: selected.source_hash,
+    current_identities: selected.identities,
+  };
+  for (const change of [
+    { status: 'failed' },
+    { stale: true },
+    { profile: 'dev', retained_profiles: { release: original } },
+    { current_source_hash: sha256('other') },
+    { current_identities: { ...selected.identities, simulation: sha256('other') } },
+  ]) {
+    assert.throws(() => requireSelectedRelease({ ...original, ...change }));
+  }
+  await writeFile(join(project, 'engine.toml'), 'release fixture');
+  await writeFile(join(project, 'scene.json'), '{}');
+  const suite = { suite_id: sha256('suite'), cases: [{ path: 'case.json' }] };
+  const observed = { 'build-status': original, 'test-suite': suite };
+  const read = (root, operation) => {
+    assert.equal(root, project);
+    assert(Object.hasOwn(observed, operation), 'Unexpected operation ' + operation);
+    return structuredClone(observed[operation]);
+  };
+  await assert.rejects(openReleaseReplay(project, join(project, 'scenes'), read), /evidence/);
+  const replay = await openReleaseReplay(project, join(temporary, 'reports'), read);
+  try {
+    assert.equal(replay.native, await realpath(selected.native));
+    assert.match(replay.summary.execution_source, /native worker.*publication path/);
+    assert.equal(await readFile(join(replay.root, 'scene.json'), 'utf8'), '{}');
+    await assert.rejects(stat(join(replay.root, 'engine.toml')), { code: 'ENOENT' });
+    await replay.verify();
+    observed['test-suite'] = { ...suite, cases: [] };
+    await assert.rejects(replay.verify(), /Declared suite changed/);
+    observed['test-suite'] = suite;
+    observed['build-status'] = { ...original, build_id: sha256('other') };
+    await assert.rejects(replay.verify(), /Selected release changed/);
+    observed['build-status'] = original;
+    const bytes = await readFile(selected.native);
+    await writeFile(selected.native, 'different executable');
+    await assert.rejects(replay.verify(), /Native payload differs/);
+    await writeFile(selected.native, bytes);
+    await writeFile(join(project, 'scene.json'), '{"edited":true}');
+    await assert.rejects(replay.verify(), /Project source changed/);
+  } finally {
+    replay.dispose();
+  }
+  await assert.rejects(stat(replay.root), { code: 'ENOENT' });
+  checks.push(
+    'Current release refuses stale or unselected builds and detects source, payload and suite changes',
+  );
 }
 
 async function changeRequest(fixture, worker) {

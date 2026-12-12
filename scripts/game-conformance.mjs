@@ -4,15 +4,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { argumentsMap } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { componentReader, snapshotWriter } from './verification-snapshots.mjs';
-import { initVerifiedBindings, verifyBuildPublication } from './verify-build-publication.mjs';
-import { mismatchValue, same } from './verify-simulation.mjs';
+import { initVerifiedBindings, verifySelectedBuild } from './verify-build-publication.mjs';
+import { nativeProofFailure, same } from './replay-diagnostics.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -34,35 +33,7 @@ export function runProofCommand(binary, args, { label, record, maxBuffer = 64 * 
   const evidence = record?.(reply);
   const result = reply?.result;
   if (child.status !== 0 || reply?.ok !== true || !result || result.passed === false) {
-    // A runtime fault marks every assertion failed, including goals whose
-    // values still match. Show the cause before looking for a failed goal.
-    const cause = reply?.error ?? result?.fault;
-    const failed =
-      !cause && Array.isArray(result?.assertions)
-        ? result.assertions.find((item) => item?.passed === false)
-        : undefined;
-    // Put the pointer and operator ahead of possibly large expected/actual
-    // JSON values so the bounded diagnostic still identifies the failed goal.
-    const detail = failed
-      ? { path: failed.path, op: failed.op, expected: failed.expected, ...failed }
-      : (cause ?? result?.failure ?? 'Missing passing result');
-    const summary = JSON.stringify(detail).slice(0, 1024);
-    const error = new Error(
-      `${label} failed (exit ${child.status}). ${summary}${evidence ? ' See ' + evidence : ''}`,
-    );
-    error.diagnostic = failed
-      ? {
-          code: 'scenario_assertion_failed',
-          path: failed.path?.slice(0, 1024),
-          path_truncated: failed.path?.length > 1024,
-          op: failed.op,
-          expected: mismatchValue(failed, '/expected'),
-          actual:
-            failed.actual_exists === false ? { exists: false } : mismatchValue(failed, '/actual'),
-          evidence,
-        }
-      : { code: cause?.code ?? 'native_command_failed', summary, evidence };
-    throw error;
+    throw nativeProofFailure(reply, label, child.status, evidence);
   }
   return { result, evidence };
 }
@@ -79,26 +50,7 @@ export async function loadGamePublication(project) {
 // Status establishes source freshness only. An older JS binding can still
 // initialize the same Wasm and silently force a full-snapshot fallback.
 export async function loadSelectedGame(project, build) {
-  assert.equal(build.status, 'ready');
-  assert.equal(build.stale, false, 'Rebuild the project before checking conformance');
-  const publication = await verifyBuildPublication({
-    projectRoot: project,
-    webRoot: build.web,
-    buildId: build.build_id,
-  });
-  assert.equal(
-    await realpath(build.native),
-    publication.nativePath,
-    'Selected native path differs',
-  );
-  assert.equal(build.source_hash, publication.inputs.source_hash, 'Selected source hash differs');
-  assert.deepEqual(build.identities, publication.inputs.identities, 'Selected identities differ');
-  assert.deepEqual(
-    build.provenance,
-    publication.provenance,
-    'Selected provenance differs from the publication',
-  );
-  assert.equal(build.profile, publication.provenance.profile, 'Selected build profile differs');
+  const publication = await verifySelectedBuild(project, build);
   const { WasmSimulation } = await initVerifiedBindings(publication);
   assert.equal(typeof WasmSimulation, 'function', 'Missing WasmSimulation binding');
   return { build, WasmSimulation };

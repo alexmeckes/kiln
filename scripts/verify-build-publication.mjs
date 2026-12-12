@@ -275,6 +275,32 @@ export async function verifyBuildPublication({
   };
 }
 
+// A current status alone does not authenticate the selected worker or bindings.
+// Require a single matching, complete publication before executing either one.
+export async function verifySelectedBuild(project, build) {
+  assert.equal(build.status, 'ready');
+  assert.equal(build.stale, false, 'Rebuild the project before checking conformance');
+  const publication = await verifyBuildPublication({
+    projectRoot: project,
+    webRoot: build.web,
+    buildId: build.build_id,
+  });
+  assert.equal(
+    await realpath(build.native),
+    publication.nativePath,
+    'Selected native path differs',
+  );
+  assert.equal(build.source_hash, publication.inputs.source_hash, 'Selected source hash differs');
+  assert.deepEqual(build.identities, publication.inputs.identities, 'Selected identities differ');
+  assert.deepEqual(
+    build.provenance,
+    publication.provenance,
+    'Selected provenance differs from the publication',
+  );
+  assert.equal(build.profile, publication.provenance.profile, 'Selected build profile differs');
+  return publication;
+}
+
 // Never import or serve the paths just checked: an external writer could change
 // them between verification and use. Stage only the already verified byte map.
 export async function stageVerifiedWeb(publication) {

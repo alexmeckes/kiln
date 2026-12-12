@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
@@ -97,20 +98,32 @@ export function snapshotWriter(options) {
   }
   const stats = { encoding: gzip ? 'gzip' : 'identity', files: 0, json_bytes: 0, stored_bytes: 0 };
   function write(path, value) {
-    const json = Buffer.from(JSON.stringify(value, null, 2) + '\n');
-    const payload = gzip ? gzipSync(json, { level: 1 }) : json;
+    return writeBytes(path, Buffer.from(JSON.stringify(value, null, 2) + '\n'));
+  }
+  // Preserve native stdout verbatim, including numeric spelling and partial replies.
+  function writeBytes(path, bytes) {
+    assert(Buffer.isBuffer(bytes), 'Expected a Buffer of snapshot bytes');
+    const payload = gzip ? gzipSync(bytes, { level: 1 }) : bytes;
     const output = gzip ? path + '.gz' : path;
     writeFileSync(output, payload, { flag: 'wx' });
     stats.files++;
-    stats.json_bytes += json.length;
+    stats.json_bytes += bytes.length;
     stats.stored_bytes += payload.length;
     return output;
   }
-  return { stats, write };
+  return { stats, write, writeBytes };
 }
 
-export function readSnapshot(path) {
-  const bytes = readFileSync(path);
-  const json = path.endsWith('.gz') ? gunzipSync(bytes) : bytes;
+export function readSnapshot(path, { read = readFileSync, maxOutputLength, expectedHash } = {}) {
+  const bytes = read(path);
+  const json = path.endsWith('.gz') ? gunzipSync(bytes, { maxOutputLength }) : bytes;
+  if (maxOutputLength !== undefined)
+    assert(json.length <= maxOutputLength, 'Snapshot exceeds the byte limit');
+  if (expectedHash !== undefined)
+    assert.equal(
+      createHash('sha256').update(json).digest('hex'),
+      expectedHash,
+      'Snapshot bytes changed: ' + path,
+    );
   return JSON.parse(json.toString('utf8'));
 }

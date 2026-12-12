@@ -1,5 +1,6 @@
 // Retaining smaller observations must preserve the exact JSON, including Unicode.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -418,6 +419,49 @@ try {
   assert.throws(() => snapshotWriter(new Map([['gzip-snapshots', 'false']])), /takes no value/);
   truncateSync(gz, 12);
   assert.throws(() => readSnapshot(gz));
+
+  // A parsed/re-encoded native reply would change these bytes, even if its values match.
+  const reply = Buffer.from('{"label":"Clock ⏱","fraction":1.0,"scale":1e0}\r\n');
+  const partial = Buffer.concat([reply.subarray(0, 12), Buffer.from([0xf0, 0x9f])]);
+  for (const gzip of [false, true]) {
+    const writer = snapshotWriter(gzip ? new Map([['gzip-snapshots', true]]) : new Map());
+    const base = join(dir, 'reply.json');
+    const file = writer.writeBytes(base, reply);
+    assert.equal(file, gzip ? base + '.gz' : base);
+    const stored = readFileSync(file);
+    assert.deepEqual(gzip ? gunzipSync(stored) : stored, reply);
+    let guarded;
+    const result = readSnapshot(file, {
+      read(path) {
+        guarded = readFileSync(path);
+        return guarded;
+      },
+      maxOutputLength: reply.length,
+      expectedHash: createHash('sha256').update(reply).digest('hex'),
+    });
+    assert.throws(
+      () => readSnapshot(file, { expectedHash: '0'.repeat(64) }),
+      /Snapshot bytes changed/,
+    );
+    assert.deepEqual(guarded, stored);
+    assert.deepEqual(result, JSON.parse(reply));
+    assert.throws(
+      () => readSnapshot(file, { maxOutputLength: reply.length - 1 }),
+      gzip ? { code: 'ERR_BUFFER_TOO_LARGE' } : /byte limit/,
+    );
+    const failed = writer.writeBytes(join(dir, 'partial.json'), partial);
+    const truncated = readFileSync(failed);
+    assert.deepEqual(gzip ? gunzipSync(truncated) : truncated, partial);
+    assert.throws(() => readSnapshot(failed), SyntaxError);
+    assert.throws(() => writer.writeBytes(base, partial), { code: 'EEXIST' });
+    assert.throws(() => writer.writeBytes(base, 'text'), /Expected a Buffer/);
+    assert.deepEqual(writer.stats, {
+      encoding: gzip ? 'gzip' : 'identity',
+      files: 2,
+      json_bytes: reply.length + partial.length,
+      stored_bytes: stored.length + truncated.length,
+    });
+  }
 
   // Both encodings feed the same browser scenes and checkpoints. Keep the
   // digest bound to the complete parity trace, even data the page never uses.

@@ -3,123 +3,31 @@ import assert from 'node:assert/strict';
 import { playtestStateHash } from '../web/playtest-recorder.js';
 import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
-import { resolve, relative, isAbsolute, join } from 'node:path';
+import { basename, dirname, resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import {
+  commandFailure,
+  jsonPointer,
+  nativeProofFailure,
+  replayDivergence,
+  same,
+} from './replay-diagnostics.mjs';
+
 import { loadDeclaredTestEvidence, loadNativeEvidence } from './native-verification-evidence.mjs';
 import { planReplayBatches } from './replay-batches.mjs';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { snapshotWriter } from './verification-snapshots.mjs';
+import { checkReleaseOutput, openReleaseReplay, verifyReleaseScenario } from './release-replay.mjs';
+import { watchReplayInterrupts } from './replay-sources.mjs';
+
+export { commandFailure, mismatch, mismatchValue, same } from './replay-diagnostics.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));
 const state = (simulation) => JSON.parse(simulation.state_json());
 export const MAX_COMMAND_BYTES = 256 * 1024 * 1024;
-const CRASH_SIGNALS = new Set([
-  'SIGSEGV',
-  'SIGBUS',
-  'SIGABRT',
-  'SIGILL',
-  'SIGFPE',
-  'SIGTRAP',
-  'SIGSYS',
-]);
-
-// Node sets `error` only for failures it caused or observed, so a signal with no `error` was not
-// sent by the verifier. A crash signal is the child's own; any other signal came from outside.
-export function commandFailure(result, { label, name, timeout, maxBuffer }) {
-  if (!result.error && result.status === 0) return null;
-  const status = result.status ?? null;
-  const signal = result.signal ?? null;
-  const error = result.error?.code ?? null;
-  const head = `${label} command failed; inspect ${name}.json`;
-  let cause;
-  let detail;
-  if (error === 'ETIMEDOUT') {
-    cause = 'verifier_timeout';
-    detail = `: exceeded the verifier's ${timeout} ms timeout (wall clock, host sleep included); killed with ${signal}`;
-  } else if (error === 'ENOBUFS') {
-    cause = 'verifier_output_limit';
-    detail = `: wrote more than ${maxBuffer} bytes to stdout; killed with ${signal}`;
-  } else if (result.error) {
-    cause = 'spawn_error';
-    detail = `: could not run: ${String(result.error)}`;
-  } else if (signal && CRASH_SIGNALS.has(signal)) {
-    cause = 'crash_signal';
-    detail = `: crashed with ${signal} (the verifier did not send it; check ${name}.stderr.log and DiagnosticReports)`;
-  } else if (signal) {
-    cause = 'external_signal';
-    detail = `: terminated by ${signal} from outside the verifier (no verifier timeout or output limit was reached)`;
-  } else {
-    cause = 'exit_status';
-    detail = `: exited with status ${status}`;
-  }
-  return { cause, status, signal, error, message: head + detail };
-}
-
-export function mismatch(a, b, path = '') {
-  if (a === b) return null; // Includes JSON's equivalent numeric spellings and signed zero.
-  if (
-    a === null ||
-    b === null ||
-    typeof a !== 'object' ||
-    typeof b !== 'object' ||
-    Array.isArray(a) !== Array.isArray(b)
-  )
-    return path;
-  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-  for (const key of keys) {
-    const next = path + '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
-    if (!Object.hasOwn(a, key) || !Object.hasOwn(b, key)) return next;
-    const found = mismatch(a[key], b[key], next);
-    if (found !== null) return found;
-  }
-  return null;
-}
-export function same(expected, actual, label, retain = () => {}) {
-  // On matching JSON there is no diagnostic pointer to construct. Keep the
-  // ordered diff for failures and for JSON-equivalent values such as -0 and 0.
-  if (isDeepStrictEqual(expected, actual)) return;
-  const path = mismatch(expected, actual);
-  if (path !== null) {
-    retain(label + '-expected', expected);
-    retain(label + '-actual', actual);
-    const diagnostic = {
-      code: 'exact_snapshot_mismatch',
-      comparison: label.slice(0, 128),
-      comparison_truncated: label.length > 128,
-      path: path.slice(0, 1024),
-      path_truncated: path.length > 1024,
-      expected: mismatchValue(expected, path),
-      actual: mismatchValue(actual, path),
-    };
-    const error = new Error(
-      `${diagnostic.comparison}: exact snapshot mismatch at ${diagnostic.path || '<root>'}`,
-    );
-    error.diagnostic = diagnostic;
-    throw error;
-  }
-}
-// Keep full values in the retained snapshots. Compact diagnostics expose scalars
-// and container sizes without serializing a potentially huge mismatching subtree.
-export function mismatchValue(root, path) {
-  const { exists, value } = jsonPointer(root, path);
-  if (!exists) return { exists: false };
-  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-  if (type === 'array' || type === 'object')
-    return {
-      exists: true,
-      type,
-      size: type === 'array' ? value.length : Object.keys(value).length,
-      truncated: true,
-    };
-  return {
-    exists: true,
-    type,
-    value: type === 'string' ? value.slice(0, 256) : value,
-    truncated: type === 'string' && value.length > 256,
-  };
-}
 function step(simulation, ticks, json, session) {
   simulation.action_step(ticks, json);
   if (session) {
@@ -141,22 +49,11 @@ export function fullEvidenceRequest(request) {
 // `replayCase` fails on `native.passed`.
 export function resolvedReplayRequest(request, native) {
   if (!request.platform || !native.resolved_request) return request;
-  return { ...native.resolved_request, checkpoint_at: request.checkpoint_at };
-}
-function jsonPointer(value, path) {
-  if (path === '') return { exists: true, value };
-  for (const part of path.slice(1).split('/')) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
-    if (
-      value === null ||
-      typeof value !== 'object' ||
-      (Array.isArray(value) && !/^(0|[1-9][0-9]*)$/.test(key)) ||
-      !Object.hasOwn(value, key)
-    )
-      return { exists: false, value: null };
-    value = value[key];
-  }
-  return { exists: true, value };
+  const replay = { ...native.resolved_request, checkpoint_at: request.checkpoint_at };
+  // The host resolves input, but cannot drop or weaken a declared observation.
+  // In particular a missing observation must still require its native evidence.
+  if (request.ui_observations) replay.ui_observations = request.ui_observations;
+  return replay;
 }
 function uiEvidence(request, native, retain) {
   const observations = request.ui_observations ?? [];
@@ -275,21 +172,14 @@ function observeUi(simulation, observation, expected, session, label, retain) {
     else same(first, layout, `${label}-repeat`, retain);
   }
 }
-function replayDivergence(runtime, fault) {
-  const message = `Playtest divergence at input boundary ${fault.input_boundary}`;
-  const error = new Error(message);
-  error.diagnostic = {
-    code: 'playtest_divergence',
-    message,
-    runtime,
-    input_boundary: fault.input_boundary,
-    tick: fault.tick,
-    expected: fault.expected,
-    actual: fault.actual,
-  };
-  return error;
-}
-export function replayCase(Simulation, source, request, native, retain, { mode = 'batched' } = {}) {
+export function replayCase(
+  Simulation,
+  source,
+  request,
+  native,
+  retain,
+  { mode = 'batched', publication } = {},
+) {
   if (native.passed === false && native.fault?.code === 'playtest_divergence')
     throw replayDivergence('native', native.fault);
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
@@ -316,6 +206,12 @@ export function replayCase(Simulation, source, request, native, retain, { mode =
       : new Simulation(source, request.seed ?? 1),
     restored = [];
   try {
+    if (publication) {
+      assertLoadedApplicationIdentity(
+        JSON.parse(simulation.catalog_json()).application_identity,
+        publication,
+      );
+    }
     let batchIndex = 0;
     for (let frame = 0; frame <= request.ticks;) {
       for (const pause of request.playtest?.pauses ?? []) {
@@ -429,18 +325,60 @@ export function verifySuiteSources(project, suite) {
       `Suite conflict: ${item.path} changed since discovery`,
     );
 }
-async function main() {
+export function replayOptions(args) {
   const options = new Map();
-  for (let i = 2; i < process.argv.length; i += 2) {
-    assert(process.argv[i].startsWith('--') && process.argv[i + 1], 'Expected --option value');
-    options.set(process.argv[i].slice(2), process.argv[i + 1]);
+  for (let i = 0; i < args.length; i++) {
+    assert(args[i].startsWith('--'), 'Expected --option value');
+    const key = args[i].slice(2);
+    assert(!options.has(key), 'Duplicate --' + key);
+    if (key === 'current-release' || key === 'gzip-snapshots') {
+      options.set(key, true);
+    } else {
+      assert(args[i + 1] && !args[i + 1].startsWith('--'), 'Missing value for --' + key);
+      options.set(key, args[++i]);
+    }
   }
-  for (const key of ['project', 'build', 'suite', 'output'])
-    assert(options.has(key), 'Missing --' + key);
+  for (const key of ['project', 'output']) assert(options.has(key), 'Missing --' + key);
+  if (options.has('current-release')) {
+    // A release must use a fresh, directly observed suite and factory. Never
+    // combine it with caller-provided status, test results or dev evidence.
+    const allowed = new Set([
+      'project',
+      'output',
+      'current-release',
+      'gzip-snapshots',
+      'timeout-ms',
+      'replay-mode',
+    ]);
+    for (const key of options.keys())
+      assert(allowed.has(key), 'Unsupported with --current-release: --' + key);
+  } else {
+    for (const key of ['build', 'suite']) assert(options.has(key), 'Missing --' + key);
+    assert(!options.has('gzip-snapshots'), '--gzip-snapshots requires --current-release');
+  }
+  return options;
+}
+
+async function main() {
+  if (process.argv.length === 3 && process.argv[2] === '--help') {
+    console.log(`Run declared scenarios against a current release, including native/Wasm save checks.
+
+node scripts/verify-simulation.mjs --current-release --project GAME --output NEW_DIR [--gzip-snapshots]
+
+Use a fresh output directory under test-results/ or outside the project.
+Requires the SDK CLI and a selected release. Run engine build --project GAME --profile release to select one.
+Optional flags include --replay-mode batched|single and --timeout-ms 120000 per native request.
+For development builds, run engine verify --mode iteration --project GAME --output NEW_DIR.`);
+    return;
+  }
+  const options = replayOptions(process.argv.slice(2));
   const mode = options.get('replay-mode') ?? 'batched';
   assert(['single', 'batched'].includes(mode), 'Invalid replay mode');
   const project = realpathSync(options.get('project')),
     output = resolve(options.get('output'));
+  if (options.has('current-release')) {
+    checkReleaseOutput(project, join(realpathSync(dirname(output)), basename(output)));
+  }
   mkdirSync(output); // A new evidence directory is mandatory.
   const report = {
     passed: false,
@@ -455,12 +393,25 @@ async function main() {
     writeFileSync(path + '.tmp', JSON.stringify(value));
     renameSync(path + '.tmp', path);
   };
+  let release, interrupts;
+  const snapshots = snapshotWriter(options);
   try {
-    const build = JSON.parse(readFileSync(options.get('build'), 'utf8')).result;
-    const suite = JSON.parse(readFileSync(options.get('suite'), 'utf8')).result;
+    if (options.has('current-release')) {
+      report.profile = 'release';
+      report.snapshot_storage = snapshots.stats;
+      interrupts = watchReplayInterrupts();
+      release = await openReleaseReplay(project, realpathSync(output));
+      report.publication = release.summary;
+      report.replay_sources = release.sources;
+      retain('build', { ok: true, result: release.build });
+      retain('suite', { ok: true, result: release.suite });
+    }
+    const build = release?.build ?? JSON.parse(readFileSync(options.get('build'), 'utf8')).result;
+    const suite = release?.suite ?? JSON.parse(readFileSync(options.get('suite'), 'utf8')).result;
+    const inputs = release?.root ?? project;
     report.build_id = build.build_id;
     report.suite_id = suite.suite_id;
-    assert.equal(build.profile, 'dev');
+    assert.equal(build.profile, release ? 'release' : 'dev');
     assert.equal(build.status, 'ready');
     assert.equal(build.stale, false);
     assert(
@@ -470,13 +421,19 @@ async function main() {
     report.case_count = suite.case_count;
     report.not_run = suite.cases.map((item) => item.path);
     verifySuiteSources(project, suite);
-    const native = confined(project, build.native),
-      web = confined(project, build.web);
-    const bindings = await import(pathToFileURL(join(web, 'pkg/engine_web.js')));
-    const wasm = readFileSync(join(web, 'pkg/engine_web_bg.wasm'));
-    bindings.initSync({ module: wasm });
-    report.native_sha256 = sha(readFileSync(native));
-    report.wasm_sha256 = sha(wasm);
+    const native = release?.native ?? confined(project, build.native);
+    let bindings = release?.bindings;
+    if (release) {
+      report.native_sha256 = release.summary.native_sha256;
+      report.wasm_sha256 = release.summary.wasm_sha256;
+    } else {
+      const web = confined(project, build.web);
+      bindings = await import(pathToFileURL(join(web, 'pkg/engine_web.js')));
+      const wasm = readFileSync(join(web, 'pkg/engine_web_bg.wasm'));
+      bindings.initSync({ module: wasm });
+      report.native_sha256 = sha(readFileSync(native));
+      report.wasm_sha256 = sha(wasm);
+    }
     const evidence = loadNativeEvidence({
       project,
       path: options.get('native-evidence'),
@@ -500,6 +457,7 @@ async function main() {
     assert(Number.isInteger(timeout) && timeout >= 1 && timeout <= 3600000, 'Invalid timeout');
     let continued = 0;
     for (const [index, item] of suite.cases.entries()) {
+      if (interrupts) await interrupts.check();
       const started = performance.now();
       const row = { path: item.path, passed: false, stage: 'source', index: index + 1 };
       report.cases.push(row);
@@ -520,7 +478,7 @@ async function main() {
       phase('source');
       try {
         const prefix = `case-${String(index).padStart(3, '0')}`;
-        const bytes = readFileSync(confined(project, item.path));
+        const bytes = readFileSync(confined(inputs, item.path));
         assert.equal(
           sha(bytes),
           item.revision,
@@ -551,14 +509,13 @@ async function main() {
             isBatch ? process.env.ComSpec || 'cmd.exe' : command,
             isBatch ? ['/d', '/c', command, ...args] : args,
             {
-              cwd: project,
+              cwd: inputs,
               env: { ...process.env, ENGINE_CLI_COMPACT: '1' },
-              encoding: 'utf8',
+              encoding: release ? 'buffer' : 'utf8',
               timeout,
               maxBuffer: MAX_COMMAND_BYTES,
             },
           );
-          writeFileSync(join(output, name + '.json'), result.stdout ?? '');
           writeFileSync(join(output, name + '.stderr.log'), result.stderr ?? '');
           const failure = commandFailure(result, {
             label: 'Native',
@@ -566,6 +523,16 @@ async function main() {
             timeout,
             maxBuffer: MAX_COMMAND_BYTES,
           });
+          const path = join(output, name + '.json');
+          // Preserve raw stdout, even on a timeout or crash. Existing tools
+          // and commandFailure point to a plain JSON file on these failures.
+          let evidence = path;
+          if (release && !failure) {
+            evidence = snapshots.writeBytes(path, result.stdout);
+            row[args[0] === 'world' ? 'world_reply_sha256' : 'native_reply_sha256'] = sha(
+              result.stdout,
+            );
+          } else writeFileSync(path, result.stdout ?? '');
           if (failure) {
             const { message, ...exit } = failure;
             row.native_exit = {
@@ -573,9 +540,21 @@ async function main() {
               ...exit,
               stdout_bytes: Buffer.byteLength(result.stdout ?? ''),
             };
+            if (release && failure.cause === 'exit_status') {
+              let reply;
+              try {
+                reply = JSON.parse(result.stdout);
+              } catch {
+                // Invalid or partial stdout retains the process-level diagnostic.
+              }
+              if (reply?.error || reply?.result?.passed === false)
+                throw nativeProofFailure(reply, name, result.status, evidence);
+            }
             throw new Error(message);
           }
           const value = JSON.parse(result.stdout);
+          if (release && (value?.ok !== true || !value.result || value.result.passed === false))
+            throw nativeProofFailure(value, name, result.status, evidence);
           assert.equal(value.ok, true, JSON.stringify(value.error));
           return value.result;
         }
@@ -589,7 +568,7 @@ async function main() {
               [
                 'scenario',
                 '--project',
-                project,
+                inputs,
                 '--request',
                 join(output, prefix + '-request.json'),
               ],
@@ -603,16 +582,17 @@ async function main() {
           report.native_executed++;
         }
         row.native_seconds = (performance.now() - nativeStarted) / 1000;
+        if (interrupts) await interrupts.check();
         phase('scene');
-        let source;
+        let source, world;
         if (request.mode === 'session') {
           retain(prefix + '-world-request', { path: request.path, op: 'bundle' });
-          const world = command(
+          world = command(
             native,
             [
               'world',
               '--project',
-              project,
+              inputs,
               '--request',
               join(output, prefix + '-world-request.json'),
             ],
@@ -621,7 +601,12 @@ async function main() {
           source = JSON.stringify(world.bundle);
         } else {
           assert(!request.mode || request.mode === 'scene', 'Unknown scenario mode');
-          source = readFileSync(confined(project, request.path), 'utf8');
+          source = readFileSync(confined(inputs, request.path), 'utf8');
+        }
+        if (release) {
+          verifyReleaseScenario(build, observed, request, world, (path) =>
+            sha(readFileSync(confined(inputs, path))),
+          );
         }
         phase('wasm_parity_and_saves');
         const replayStarted = performance.now();
@@ -634,8 +619,15 @@ async function main() {
             source,
             replayRequest,
             observed,
-            (name, value) => retain(prefix + '-' + name, value),
-            { mode },
+            (name, value) => {
+              if (release && name === 'wasm-save') {
+                snapshots.writeBytes(
+                  join(output, prefix + '-wasm-save.json'),
+                  Buffer.from(JSON.stringify(value)),
+                );
+              } else retain(prefix + '-' + name, value);
+            },
+            { mode, publication: release?.build.provenance },
           ),
         );
         row.replay_seconds = (performance.now() - replayStarted) / 1000;
@@ -675,11 +667,31 @@ async function main() {
     );
     evidence.verifySources();
     declaredTests.verifySources();
+    if (release) {
+      await interrupts.check();
+      await release.verify();
+      await interrupts.check();
+    }
     report.passed = true;
   } catch (error) {
     report.error = String(error);
     process.exitCode = 1;
   } finally {
+    try {
+      release?.dispose();
+    } catch (error) {
+      report.passed = false;
+      report.cleanup_error = String(error);
+      report.error ??= report.cleanup_error;
+      process.exitCode = 1;
+    } finally {
+      interrupts?.dispose();
+      if (interrupts?.signal) {
+        report.passed = false;
+        report.interrupted = interrupts.signal;
+        process.exitCode = interrupts.exitCode;
+      }
+    }
     retain('report', report);
   }
   console.log(
