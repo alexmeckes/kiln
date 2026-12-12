@@ -24,6 +24,8 @@ TIMING_METRICS = (
 )
 OPTIONAL_METRICS = ('world_validation.model', 'world_validation.projection')
 QUANTILES = ('median_ms', 'p95_ms')
+IDENTITY_DOMAINS = {'simulation', 'authoring', 'presentation', 'editor', 'native', 'wasm'}
+RELEASE_PROFILE = hashlib.sha256(json.dumps('release').encode()).hexdigest()
 
 
 def digest(path):
@@ -53,21 +55,75 @@ def equivalent(left, right, *, identity_fields=IDENTITY_FIELDS):
             raise ValueError(f'Profiler contract changed: {key}')
 
 
+def read_metadata(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError(f'Expected an ordinary release metadata file up to 16 MiB: {path}')
+    raw = path.read_bytes()
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError(f'Invalid release metadata: {path}')
+    return value, hashlib.sha256(raw).hexdigest()
+
+
+def require_hash(value, name):
+    if not isinstance(value, str) or not re.fullmatch('[a-f0-9]{64}', value):
+        raise ValueError(f'Invalid release hash: {name}')
+    return value
+
+
+def check_publication_id(record, binary_digest):
+    # Match toolchain.rs publication_identity. Only the native executable is
+    # measured here. Wasm and web contribute their declared hashes, not a replay.
+    fields = {
+        'source': record['source_hash'], 'inputs': record['input_hash'], 'native': binary_digest,
+        'wasm': require_hash(record['payloads'].get('wasm'), 'wasm'),
+        'web': require_hash(record.get('web_source_hash'), 'web_source_hash'),
+    }
+    if record.get('native_capture') is True:
+        fields['native_capture'] = True
+    encoded = json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()
+    if record.get('build_id') != hashlib.sha256(encoded).hexdigest():
+        raise ValueError('Release build ID does not match its inputs and payload hashes')
+
+
 def release_identity(directory, binary_digest):
     """Check the build record before invoking the trusted project executable."""
-    raw = (directory / 'provenance.json').read_bytes()
-    record = json.loads(raw)
+    record, provenance_hash = read_metadata(directory / 'provenance.json')
     if record['format_version'] != 2 or record['profile'] != 'release':
         raise ValueError('Expected a version 2 release publication')
     if not record['application'] or record['payloads']['native'] != binary_digest:
         raise ValueError('Release application or native executable does not match provenance')
-    simulation = record['identities']['simulation']
-    if any(not re.fullmatch('[a-f0-9]{64}', value) for value in (record['build_id'], simulation)):
-        raise ValueError('Invalid release build or simulation identity')
-    return {'build_id': record['build_id'], 'simulation': simulation,
+    inputs, input_hash = read_metadata(directory / 'inputs.json')
+    if inputs.get('format_version') != 2 or input_hash != record.get('input_hash'):
+        raise ValueError('Release input index does not match provenance')
+    if require_hash(inputs.get('source_hash'), 'source') != record.get('source_hash'):
+        raise ValueError('Release input source does not match provenance')
+    identities = inputs.get('identities')
+    if (not isinstance(identities, dict) or identities.keys() != IDENTITY_DOMAINS
+            or identities != record.get('identities')):
+        raise ValueError('Release input identities are incomplete or differ from provenance')
+    for name, value in identities.items():
+        require_hash(value, name)
+    check_publication_id(record, binary_digest)
+
+    configuration = inputs.get('configuration')
+    files = inputs.get('files')
+    if not isinstance(configuration, dict) or not isinstance(files, dict):
+        raise ValueError('Missing release configuration or file index')
+    if configuration.get('profile') != RELEASE_PROFILE or 'toolchain' not in configuration:
+        raise ValueError('Expected a pinned toolchain and release profile in inputs.json')
+    # Compilation concurrency can vary. Keep all other settings, including
+    # unknown future keys, and Cargo configuration from disk. Game code can vary.
+    settings = {key: require_hash(value, key) for key, value in configuration.items()
+                if key != 'environment/CARGO_BUILD_JOBS'}
+    cargo_config = {key: require_hash(value, key) for key, value in files.items()
+                    if key.startswith('cargo_config/')}
+    return {'build_id': record['build_id'], 'simulation': identities['simulation'],
             'application': record['application'], 'profile_overrides': record['profile_overrides'],
             'native_capture': record.get('native_capture', False),
-            'provenance_sha256': hashlib.sha256(raw).hexdigest()}
+            'configuration': settings, 'cargo_config': cargo_config,
+            'provenance_sha256': provenance_hash, 'input_hash': input_hash,
+            'source_hash': inputs['source_hash']}
 
 
 def catalog_signature(catalog, simulation):
@@ -89,6 +145,11 @@ def check_releases(binaries, executables):
     for key in ('application', 'profile_overrides', 'native_capture'):
         if baseline[key] != candidate[key]:
             raise ValueError(f'Release configuration differs: {key}')
+    for group in ('configuration', 'cargo_config'):
+        left, right = baseline[group], candidate[group]
+        for key in sorted(left.keys() | right.keys()):
+            if left.get(key) != right.get(key):
+                raise ValueError(f'Release configuration differs: {key}')
     for side, binary in binaries.items():
         output = subprocess.check_output([str(binary), '--compact', 'schema'], timeout=60)
         envelope = json.loads(output)
@@ -99,6 +160,14 @@ def check_releases(binaries, executables):
     if baseline['shared_catalog_sha256'] != candidate['shared_catalog_sha256']:
         raise ValueError('Runtime catalogs differ beyond the pinned application identity')
     return releases
+
+
+def check_metadata_unchanged(binaries, releases):
+    for side, binary in binaries.items():
+        for name, key in [('provenance.json', 'provenance_sha256'), ('inputs.json', 'input_hash')]:
+            _, actual = read_metadata(binary.parent / name)
+            if actual != releases[side][key]:
+                raise ValueError(f'Release {side} {name} changed during measurement')
 
 
 def check_release_sample(result, release):
@@ -203,10 +272,8 @@ def main():
         if digest(args.request) != report['request_sha256'] or any(
                 digest(path) != report['executables'][side] for side, path in binaries.items()):
             raise ValueError('Request or retained executable changed during measurement')
-        if args.release_builds and any(
-                digest(path.parent / 'provenance.json') != report['releases'][side]['provenance_sha256']
-                for side, path in binaries.items()):
-            raise ValueError('Release provenance changed during measurement')
+        if args.release_builds:
+            check_metadata_unchanged(binaries, report['releases'])
         report['median_paired_reduction_percent'] = {
             metric: {q: statistics.median(pair['metrics'][metric][q]['reduction_percent']
                                          for pair in report['pairs']) for q in QUANTILES}

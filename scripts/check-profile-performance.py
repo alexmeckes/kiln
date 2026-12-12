@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Negative controls for paired native profiling evidence; no builds or devices."""
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -94,24 +95,54 @@ class ReleaseTests(unittest.TestCase):
         self.hashes = {}
         self.records = {}
         self.catalogs = {}
+        self.inputs = {}
         for side, letter in [('baseline', 'a'), ('candidate', 'b')]:
             binary = Path(directory.name) / side / 'engine_project'
             binary.parent.mkdir()
             self.binaries[side] = binary
             self.hashes[side] = letter * 64
+            identities = dict.fromkeys(('simulation', 'authoring', 'presentation', 'editor',
+                                        'native', 'wasm'), letter * 64)
+            self.inputs[side] = {
+                'format_version': 2, 'identities': identities, 'source_hash': letter * 64,
+                'configuration': {
+                    'profile': hashlib.sha256(b'"release"').hexdigest(), 'toolchain': 'e' * 64,
+                    'environment/CARGO_BUILD_JOBS': letter * 64,
+                    'environment/RUSTFLAGS': 'c' * 64,
+                },
+                'files': {'project/src/lib.rs': letter * 64,
+                          'cargo_config/home/config.toml': 'd' * 64},
+            }
             self.records[side] = {
                 'format_version': 2, 'profile': 'release', 'application': 'Example',
-                'build_id': letter * 64, 'identities': {'simulation': letter * 64},
-                'payloads': {'native': letter * 64}, 'profile_overrides': {},
+                'identities': identities.copy(), 'source_hash': letter * 64,
+                'payloads': {'native': letter * 64, 'wasm': 'f' * 64}, 'profile_overrides': {},
+                'web_source_hash': '0' * 64,
             }
+            self.publish(side)
             self.catalogs[side] = {'application_identity': letter * 64,
                                    'systems': ['movement', 'physics'], 'tick_hz': 60}
 
-    def check(self):
+    def publish(self, side='candidate'):
+        """Retain a complete input index and bind its bytes to the release ID."""
+        record = self.records[side]
+        raw = json.dumps(self.inputs[side]).encode()
+        (self.binaries[side].parent / 'inputs.json').write_bytes(raw)
+        record['input_hash'] = hashlib.sha256(raw).hexdigest()
+        fields = {'inputs': record['input_hash'], 'native': record['payloads']['native'],
+                  'source': record['source_hash'], 'wasm': record['payloads']['wasm'],
+                  'web': record['web_source_hash']}
+        if record.get('native_capture'):
+            fields['native_capture'] = True
+        identity = json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()
+        record['build_id'] = hashlib.sha256(identity).hexdigest()
+
+    def check(self, *, expect_schema=True):
         for side, binary in self.binaries.items():
             (binary.parent / 'provenance.json').write_text(json.dumps(self.records[side]))
 
         def schema(command, timeout):
+            self.assertTrue(expect_schema, 'Invalid release reached executable invocation')
             side = Path(command[0]).parent.name
             return json.dumps({'ok': True, 'result': {'runtime_catalog': self.catalogs[side]}})
 
@@ -131,12 +162,96 @@ class ReleaseTests(unittest.TestCase):
                            ('profile_overrides', {'opt-level': 1}), ('native_capture', True),
                            ('build_id', 'invalid'), ('payloads', {'native': 'stale'})]:
             with self.subTest(key=key), patch.dict(self.records['candidate'], {key: value}):
+                if key == 'native_capture':
+                    self.publish()
                 with self.assertRaises(ValueError):
-                    self.check()
+                    self.check(expect_schema=False)
         self.hashes['candidate'] = self.hashes['baseline']
         self.records['candidate']['payloads']['native'] = self.hashes['baseline']
+        self.publish()
         with self.assertRaisesRegex(ValueError, 'distinct'):
             self.check()
+
+    def test_only_build_concurrency_and_source_files_may_vary(self):
+        releases = self.check()
+        self.assertNotEqual(releases['baseline']['source_hash'], releases['candidate']['source_hash'])
+        for side in self.binaries:
+            self.assertNotIn('environment/CARGO_BUILD_JOBS', releases[side]['configuration'])
+            self.records[side]['native_capture'] = True
+            self.publish(side)
+        del self.inputs['candidate']['configuration']['environment/CARGO_BUILD_JOBS']
+        self.publish()
+        self.check()
+
+    def test_changed_compiler_flags_target_or_cargo_config_stop_before_execution(self):
+        for section, key in [('configuration', 'toolchain'), ('configuration', 'environment/RUSTFLAGS'),
+                             ('configuration', 'native_arch'), ('configuration', 'future-setting'),
+                             ('files', 'cargo_config/home/config.toml'),
+                             ('files', 'cargo_config/ancestor-2/config')]:
+            with self.subTest(key=key), patch.dict(self.inputs['candidate'][section], {key: '9' * 64}):
+                self.publish()
+                with self.assertRaisesRegex(ValueError, f'configuration differs: {key}'):
+                    self.check(expect_schema=False)
+        del self.inputs['candidate']['files']['cargo_config/home/config.toml']
+        self.publish()
+        with self.assertRaisesRegex(ValueError, 'cargo_config/home/config.toml'):
+            self.check(expect_schema=False)
+
+    def test_identical_wrong_profile_or_missing_toolchain_is_not_a_release(self):
+        for key in ('profile', 'toolchain'):
+            with self.subTest(key=key):
+                for side in self.binaries:
+                    config = self.inputs[side]['configuration']
+                    if key == 'profile':
+                        config[key] = hashlib.sha256(b'"dev"').hexdigest()
+                    else:
+                        config['profile'] = hashlib.sha256(b'"release"').hexdigest()
+                        del config[key]
+                    self.publish(side)
+                with self.assertRaisesRegex(ValueError, 'toolchain and release profile'):
+                    self.check(expect_schema=False)
+
+    def test_missing_or_changed_index_is_rejected_before_execution(self):
+        path = self.binaries['candidate'].parent / 'inputs.json'
+        path.write_bytes(path.read_bytes() + b' ')
+        with self.assertRaisesRegex(ValueError, 'input index'):
+            self.check(expect_schema=False)
+        self.records['candidate']['input_hash'] = comparison.digest(path)
+        with self.assertRaisesRegex(ValueError, 'build ID'):
+            self.check(expect_schema=False)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'inputs.json'):
+            self.check(expect_schema=False)
+
+    def test_source_and_all_input_identities_must_match_provenance(self):
+        candidate = self.inputs['candidate']
+        with patch.dict(candidate, {'source_hash': 'c' * 64}):
+            self.publish()
+            with self.assertRaisesRegex(ValueError, 'source'):
+                self.check(expect_schema=False)
+        for domain in list(candidate['identities']):
+            with self.subTest(domain=domain), patch.dict(candidate['identities'], {domain: 'c' * 64}):
+                self.publish()
+                with self.assertRaisesRegex(ValueError, 'identities'):
+                    self.check(expect_schema=False)
+        del candidate['identities']['native']
+        del self.records['candidate']['identities']['native']
+        self.publish()
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            self.check(expect_schema=False)
+
+    def test_measurement_guard_rechecks_both_metadata_files(self):
+        releases = self.check()
+        comparison.check_metadata_unchanged(self.binaries, releases)
+        for side, binary in self.binaries.items():
+            for name in ('inputs.json', 'provenance.json'):
+                with self.subTest(side=side, name=name):
+                    path = binary.parent / name
+                    raw = path.read_bytes()
+                    path.write_bytes(raw + b'\n')
+                    with self.assertRaisesRegex(ValueError, f'{side} {name} changed'):
+                        comparison.check_metadata_unchanged(self.binaries, releases)
+                    path.write_bytes(raw)
 
     def test_profile_must_be_the_direct_release_with_full_validation(self):
         release = self.check()['candidate']
