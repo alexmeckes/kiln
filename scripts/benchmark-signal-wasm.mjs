@@ -1,37 +1,61 @@
 // Compare two retained Signal Run release publications against one mission tape.
-// Both directories must be trusted. This loads their JavaScript and Wasm bindings.
+// Both directories must be trusted. This loads their JavaScript and Wasm bindings
+// and, with --native, executes the two retained game binaries.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { distribution, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
-import { runDigestPair, runMissionPair, warmMission } from './signal-mission-workload.mjs';
+import { compareNativeReplays } from './signal-native-replay.mjs';
+import {
+  checkSignalPair,
+  initVerifiedBindings,
+  verifySignalRelease,
+} from './signal-benchmark-builds.mjs';
 
 const [before, after, output, ...options] = process.argv.slice(2);
 const chromium = options.includes('--chromium');
 const digests = options.includes('--digests');
+const native = options.includes('--native');
+const executables = {};
 const routes = new Map();
 assert(
   output &&
     !output.startsWith('--') &&
     new Set(options).size === options.length &&
     options.every((option) =>
-      (digests ? ['--digests', '--chromium'] : ['--phases', '--chromium', '--reads']).includes(
-        option,
-      ),
+      (digests
+        ? ['--digests', '--chromium', '--native']
+        : ['--phases', '--chromium', '--reads']
+      ).includes(option),
     ),
-  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--chromium] [--digests | [--phases] [--reads]]',
+  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--chromium] [--digests [--native] | [--phases] [--reads]]',
 );
 const project = fileURLToPath(new URL('../examples/action-game/', import.meta.url));
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sources = new Map();
+async function fileDigest(path) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(path)) hash.update(bytes);
+  return hash.digest('hex');
+}
+
 function readSource(path) {
   const bytes = readFileSync(path);
   sources.set(path, digest(bytes));
   return bytes;
 }
+// Pin one self-contained module for both hosts before any warmup. A file
+// edit during the Node runs must not change which code Chromium times.
+const workloadSource = readSource(
+  fileURLToPath(new URL('./signal-mission-workload.mjs', import.meta.url)),
+);
+const workloadURL = 'data:text/javascript;base64,' + workloadSource.toString('base64');
+const { checkDigestSequence, runDigestPair, runMissionPair, warmMission } = await import(
+  workloadURL
+);
 const request = readSource(resolve(project, 'tests/mission.scenario.json'));
 const tape = JSON.parse(request);
 const scene = readSource(resolve(project, tape.path)).toString('utf8');
@@ -48,6 +72,7 @@ const report = {
     ? 'Node/V8 release Wasm. One state_hash per input on the mission prefix, alternating the leading build each tick. Excludes stepping, snapshot checks, saves and rendering.'
     : 'Node/V8 release Wasm. One action_step per input. Excludes startup, snapshots, saves, rendering and profiling.',
   node: process.version,
+  workload_sha256: digest(workloadSource),
   scenario_sha256: digest(request),
   scene_sha256: digest(scene),
   warmup: digests ? readWarmup : 120,
@@ -58,28 +83,32 @@ const report = {
 };
 writeFileSync(output, '{}\n', { flag: 'wx' });
 
-async function load(side, dir) {
-  const meta = JSON.parse(readSource(resolve(dir, 'provenance.json')));
-  assert.equal(meta.application, 'Signal Run');
-  assert.equal(meta.profile, 'release');
-  const pkg = resolve(dir, 'web/pkg');
-  const wasm = resolve(pkg, 'engine_web_bg.wasm');
-  const bytes = readSource(wasm);
-  assert.equal(sources.get(wasm), meta.payloads.wasm);
-  const glue = resolve(pkg, 'engine_web.js');
-  const js = readSource(glue);
+async function load(side, release) {
+  const meta = release.provenance;
+  const bytes = release.files.get('pkg/engine_web_bg.wasm');
+  const js = release.files.get('pkg/engine_web.js');
   if (chromium) {
     routes.set('/' + side + '/engine_web.js', { body: js, type: 'text/javascript' });
     routes.set('/' + side + '/engine_web_bg.wasm', { body: bytes, type: 'application/wasm' });
   }
-  const bindings = await import(pathToFileURL(glue));
-  bindings.initSync({ module: bytes });
+  const bindings = await initVerifiedBindings(release);
   report.builds[side] = {
-    build_id: meta.build_id,
-    simulation: meta.identities?.simulation ?? meta.source_hash,
-    wasm_sha256: meta.payloads.wasm,
-    bindings_sha256: sources.get(glue),
+    build_id: release.buildId,
+    simulation: meta.identities.simulation,
+    wasm_sha256: release.wasmHash,
+    bindings_sha256: digest(js),
+    native_sha256: release.nativeHash,
+    web_sha256: release.webHash,
+    provenance_sha256: release.provenanceHash,
   };
+  if (native) {
+    const binary = resolve(
+      release.webRoot,
+      '..',
+      process.platform === 'win32' ? 'engine_project.exe' : 'engine_project',
+    );
+    executables[side] = binary;
+  }
   const create = () => new bindings.WasmSimulation(scene, tape.seed);
   // The digest pair warms both observations in place on the mission prefix.
   warmMission(create, inputs, digests ? 0 : report.warmup, (identity) =>
@@ -88,20 +117,35 @@ async function load(side, dir) {
   return create;
 }
 
+async function prepareFactories() {
+  const baseline = await verifySignalRelease(before);
+  const candidate = await verifySignalRelease(after);
+  checkSignalPair(baseline, candidate, native);
+  return { before: await load('before', baseline), after: await load('after', candidate) };
+}
+
 // Isolate observation cost on one candidate. Each group reads the same tick in
 // alternating order. Include JS decoding but keep comparison and byte counts
 // outside the timed region. No full snapshots survive the current iteration.
 function compareReads(create) {
   const mixer = '30000000-0000-4000-8000-000000000997';
   const key = 'engine.audio_mixer_state@1';
+  const resource = 'signal.state@1';
   const warmup = readWarmup;
   const count = readCount;
-  const keys = ['state_json', 'component_json', 'state_hash'];
+  assert.ok(inputs.length >= warmup + count);
+  const simulation = create();
+  const reads = {
+    state_json: () => simulation.state_json(),
+    component_json: () => simulation.component_json(mixer, key),
+    state_hash: () => simulation.state_hash(),
+  };
+  if (typeof simulation.resource_json === 'function')
+    reads.resource_json = () => simulation.resource_json(resource);
+  const keys = Object.keys(reads);
   const samples = Object.fromEntries(keys.map((key) => [key, []]));
   const bytes = Object.fromEntries(keys.map((key) => [key, 0]));
   const digest = createHash('sha256');
-  assert.ok(inputs.length >= warmup + count);
-  const simulation = create();
   try {
     assert.equal(typeof simulation.component_json, 'function', 'Candidate lacks component_json');
     for (let tick = 0; tick < warmup + count; tick++) {
@@ -109,10 +153,7 @@ function compareReads(create) {
       const observed = {};
       for (const method of keys) {
         const start = performance.now();
-        const raw =
-          method === 'component_json'
-            ? simulation.component_json(mixer, key)
-            : simulation[method]();
+        const raw = reads[method]();
         const value = method === 'state_hash' ? raw : JSON.parse(raw);
         const elapsed = performance.now() - start;
         if (tick >= warmup) {
@@ -127,14 +168,14 @@ function compareReads(create) {
       assert.equal(full.fault, null);
       assert.equal(observed.state_hash, full.state_hash);
       assert.deepEqual(observed.component_json, full.scene.entities[mixer].components[key]);
+      if (reads.resource_json) assert.deepEqual(observed.resource_json, full.resources[resource]);
       digest.update(JSON.stringify(observed.component_json));
     }
   } finally {
     simulation.free();
   }
   return {
-    scope:
-      'Candidate only in Node. Three reads per tick, including JSON decoding. Excludes simulation and rendering.',
+    scope: `Candidate only in Node. ${keys.length} reads per tick, including JSON decoding. Excludes simulation and rendering.`,
     warmup,
     count,
     bytes,
@@ -169,12 +210,7 @@ function recordRun({ samples, profiles, ...run }) {
   if (reference) {
     assert.equal(run.midpoint_sha256, reference.midpoint_sha256, 'Checkpoint changed between runs');
     assert.equal(run.final_sha256, reference.final_sha256, 'Mission changed between runs');
-    if (digests)
-      assert.equal(
-        run.state_hashes_sha256,
-        reference.state_hashes_sha256,
-        'Digest sequence changed',
-      );
+    if (digests) checkDigestSequence(reference, run);
   }
   assert.equal(run.save_replayed, run.pair === 0);
   if (profiles) {
@@ -211,7 +247,7 @@ async function measureChromium() {
     type: 'text/html',
   });
   routes.set('/workload.mjs', {
-    body: readSource(fileURLToPath(new URL('./signal-mission-workload.mjs', import.meta.url))),
+    body: workloadSource,
     type: 'text/javascript',
   });
   const server = await staticServer(resolve(project, '../../web'), { routes, compression: false });
@@ -269,16 +305,55 @@ async function measureChromium() {
   }
 }
 
+async function replayNative({ hashes, expected }) {
+  const checkpoint = report.checkpoint_at;
+  const request = {
+    path: tape.path,
+    ticks,
+    actions: tape.actions.slice(0, ticks),
+    seed: tape.seed,
+    playtest: { hashes },
+    assertions: [{ path: '/tick', op: 'eq', value: ticks }],
+  };
+  assert.equal(hashes.length, ticks + 1);
+  checkDigestSequence(report.runs[0], {
+    initial_state_hash: hashes[0],
+    state_hashes_sha256: digest(hashes.slice(1).join('')),
+  });
+  assert.equal(digest(JSON.stringify(expected)), report.runs[0].final_sha256);
+  for (const [side, path] of Object.entries(executables)) {
+    assert.equal(
+      await fileDigest(path),
+      report.builds[side].native_sha256,
+      'Changed before native replay: ' + path,
+    );
+  }
+  return {
+    request_sha256: digest(JSON.stringify(request)),
+    ...compareNativeReplays({
+      executables,
+      builds: report.builds,
+      scene,
+      request,
+      expected,
+      checkpoint,
+    }),
+  };
+}
+
 try {
-  const factories = { before: await load('before', before), after: await load('after', after) };
-  assert.notEqual(
-    report.builds.before.build_id,
-    report.builds.after.build_id,
-    'Expected distinct publications',
-  );
+  const factories = await prepareFactories();
+  let recording;
   if (digests) {
+    const collect = native
+      ? (value) => {
+          recording = value;
+        }
+      : undefined;
     report.runs.push(
-      recordRun(await runDigestPair(factories, inputs, report.checkpoint_at, report.warmup)),
+      recordRun(
+        await runDigestPair(factories, inputs, report.checkpoint_at, report.warmup, collect),
+      ),
     );
   } else {
     for (let pair = 0; pair < 3; pair++) {
@@ -296,12 +371,16 @@ try {
   }
   if (chromium) report.chromium = await measureChromium();
   if (options.includes('--reads')) report.reads = compareReads(factories.after);
+  if (native) report.native = await replayNative(recording);
+  await verifySignalRelease(before, report.builds.before.provenance_sha256);
+  await verifySignalRelease(after, report.builds.after.provenance_sha256);
   for (const [path, expected] of sources) {
-    assert.equal(digest(readFileSync(path)), expected, 'Changed during measurement: ' + path);
+    assert.equal(await fileDigest(path), expected, 'Changed during measurement: ' + path);
   }
   report.passed = true;
   console.log(JSON.stringify(report.summary_ms));
 } catch (error) {
+  if (error.stack) error.stack = error.stack.replaceAll(workloadURL, 'signal-mission-workload.mjs');
   report.error = String(error.stack || error).slice(0, 2000);
   throw error;
 } finally {

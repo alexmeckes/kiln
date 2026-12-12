@@ -29,19 +29,45 @@ function compareAt(sims, tick, final = false) {
   return state;
 }
 
+function checkedDigestState(sim, tick, side, hash) {
+  const state = checkedState(sim, tick);
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || hash !== state.state_hash)
+    throw new Error(side + ' state_hash disagrees with snapshot or is invalid at ' + tick);
+  return state;
+}
+
 async function digest(text) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-// Each release must restore its own save. Cross-build saves are incompatible.
-function replaySaves(sims, saves, inputs, checkpoint, end, complete) {
+// Keep the historical 1..N sequence digest comparable. A host-specific
+// difference at startup can disappear on the first tick, so compare it too.
+export function checkDigestSequence(reference, run) {
+  if (!reference.initial_state_hash || run.initial_state_hash !== reference.initial_state_hash)
+    throw new Error('Initial state digest changed between runs');
+  if (!reference.state_hashes_sha256 || run.state_hashes_sha256 !== reference.state_hashes_sha256)
+    throw new Error('Digest sequence changed');
+}
+
+// Check the restored boundary before advancing. A later tick could erase a
+// restore error. Full mission runs also support releases without state_hash().
+function replaySaves(sims, saves, inputs, checkpoint, { midpoint, end, complete, hashes }) {
   for (const side of sides) {
     const restored = sims[side].saved_candidate(saves[side]);
     try {
-      for (const input of inputs.slice(checkpoint)) restored.action_step(1, input);
-      if (JSON.stringify(checkedState(restored, inputs.length, complete)) !== end)
-        throw new Error(side + ' save diverged');
+      for (let tick = checkpoint; tick <= inputs.length; tick++) {
+        if (tick > checkpoint) restored.action_step(1, inputs[tick - 1]);
+        const final = tick === inputs.length;
+        if (!hashes && tick !== checkpoint && !final) continue;
+        const state = hashes
+          ? checkedDigestState(restored, tick, side + ' restored', restored.state_hash())
+          : checkedState(restored, tick, complete && final);
+        if (hashes && state.state_hash !== hashes[tick])
+          throw new Error(side + ' save digest diverged at ' + tick);
+        if ((tick === checkpoint || final) && JSON.stringify(state) !== (final ? end : midpoint))
+          throw new Error(side + ' save diverged at ' + tick);
+      }
     } finally {
       restored.free();
     }
@@ -51,7 +77,7 @@ function replaySaves(sims, saves, inputs, checkpoint, end, complete) {
 // Time the first digest after stepping, before any snapshot can warm a cache.
 // The prefix ends before mission completion. Compare complete states at the
 // save point and the end, and check the digest against each tick's snapshot.
-export async function runDigestPair(factories, inputs, checkpoint, warmup) {
+export async function runDigestPair(factories, inputs, checkpoint, warmup, onRecording) {
   const sims = {};
   const samples = { before: [], after: [] };
   const saves = {};
@@ -60,10 +86,16 @@ export async function runDigestPair(factories, inputs, checkpoint, warmup) {
   let midpoint, end;
   try {
     for (const side of sides) sims[side] = factories[side]();
-    for (let tick = 1; tick <= inputs.length; tick++) {
+    // Boundary zero is part of the playtest recording. It stays outside the
+    // timing, the alternating input order and the ticks 1..N sequence hash.
+    for (let tick = 0; tick <= inputs.length; tick++) {
       const observed = {};
       for (const side of order) {
         const sim = sims[side];
+        if (tick === 0) {
+          observed[side] = sim.state_hash();
+          continue;
+        }
         sim.action_step(1, inputs[tick - 1]);
         const start = performance.now();
         const hash = sim.state_hash();
@@ -71,15 +103,12 @@ export async function runDigestPair(factories, inputs, checkpoint, warmup) {
         if (tick > warmup) samples[side].push(elapsed);
         observed[side] = hash;
       }
-      order.reverse();
+      if (tick > 0) order.reverse();
 
       let boundary;
       for (const side of sides) {
-        const state = checkedState(sims[side], tick);
-        const hash = observed[side];
-        if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || hash !== state.state_hash)
-          throw new Error(side + ' state_hash disagrees with snapshot or is invalid at ' + tick);
-        if (tick === checkpoint || tick === inputs.length) {
+        const state = checkedDigestState(sims[side], tick, side, observed[side]);
+        if (tick === 0 || tick === checkpoint || tick === inputs.length) {
           const full = JSON.stringify(state);
           if (boundary !== undefined && boundary !== full)
             throw new Error('Different snapshots at ' + tick);
@@ -94,15 +123,17 @@ export async function runDigestPair(factories, inputs, checkpoint, warmup) {
       }
       if (tick === inputs.length) end = boundary;
     }
-    replaySaves(sims, saves, inputs, checkpoint, end, false);
+    replaySaves(sims, saves, inputs, checkpoint, { midpoint, end, complete: false, hashes });
+    if (onRecording) onRecording({ hashes: hashes.slice(), expected: JSON.parse(end) });
   } finally {
     for (const sim of Object.values(sims)) sim.free();
   }
   return {
     pair: 0,
+    initial_state_hash: hashes[0],
     midpoint_sha256: await digest(midpoint),
     final_sha256: await digest(end),
-    state_hashes_sha256: await digest(hashes.join('')),
+    state_hashes_sha256: await digest(hashes.slice(1).join('')),
     save_replayed: true,
     samples,
   };
@@ -140,7 +171,7 @@ export async function runMissionPair(factories, inputs, checkpoint, pair, profil
       profiles = {};
       for (const side of sides) profiles[side] = JSON.parse(sims[side].runtime_profile_json());
     }
-    if (pair === 0) replaySaves(sims, saves, inputs, checkpoint, end, true);
+    if (pair === 0) replaySaves(sims, saves, inputs, checkpoint, { midpoint, end, complete: true });
   } finally {
     for (const sim of Object.values(sims)) sim.free();
   }
