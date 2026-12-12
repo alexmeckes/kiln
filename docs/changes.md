@@ -413,8 +413,10 @@ unchanged. The report retains requests, envelopes, worker evidence and the bundl
 path. Raw failures remain in the output directory.
 
 Capture is a separate check against the retained build. It replays the selected
-case in matching Wasm, compares each tick hash and the complete final snapshot and
-checkpoint, then restores and renders that checkpoint in a real browser with
+case in matching Wasm and compares each tick hash after transition activation.
+It uses the runtime digest directly when available and reads the hash from the
+full snapshot on older publications. It always compares the complete final
+snapshot and checkpoint, then restores and renders that checkpoint in a real browser with
 audio disabled. Repeat with `--side baseline` and the affected `webgl` backend
 when reviewing a visual change. Capture covers its selected case and backend;
 it does not claim visual quality or runtime performance.

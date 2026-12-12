@@ -20,7 +20,7 @@ const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
 const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
 const checks = [];
 
-async function fixture(name, nativeCapture = false) {
+async function fixture(name, nativeCapture = false, bindings = '') {
   const project = join(temporary, name);
   const files = new Map([
     ['app.js', Buffer.from(`${marker}\n`)],
@@ -31,7 +31,8 @@ async function fixture(name, nativeCapture = false) {
     [
       'pkg/engine_web.js',
       Buffer.from(
-        'export const fixture = true; export function initSync({ module }) { if (!module.byteLength) throw new Error("Empty fixture bytes"); }\n',
+        'export const fixture = true; export function initSync({ module }) { if (!module.byteLength) throw new Error("Empty fixture bytes"); }\n' +
+          bindings,
       ),
     ],
     ['pkg/engine_web_bg.wasm', Buffer.from('fake Wasm fixture, never executed')],
@@ -100,13 +101,7 @@ function request(fixture) {
   };
 }
 
-async function rejectCaptureEntrypoints(fixture, name, expected) {
-  const output = join(temporary, `output-${name}`);
-  const worker = {
-    request: { ticks: 0, mode: 'scene', scene: {}, seed: 1 },
-    result: { advanced: 0, hashes: [], failure: null },
-    passed: true,
-  };
+async function changeRequest(fixture, worker) {
   const candidate = {
     build: {
       web_root: fixture.web,
@@ -128,6 +123,16 @@ async function rejectCaptureEntrypoints(fixture, name, expected) {
   const changeBytes = Buffer.from(JSON.stringify(change));
   const changePath = join(temporary, `${sha256(changeBytes)}.json`);
   await writeFile(changePath, changeBytes);
+  return changePath;
+}
+
+async function rejectCaptureEntrypoints(fixture, name, expected) {
+  const output = join(temporary, `output-${name}`);
+  const changePath = await changeRequest(fixture, {
+    request: { ticks: 0, mode: 'scene', scene: {}, seed: 1 },
+    result: { advanced: 0, hashes: [], failure: null },
+    passed: true,
+  });
   const debugPath = join(temporary, `debug-${name}.json`);
   await writeFile(
     debugPath,
@@ -171,12 +176,65 @@ async function rejectCaptureEntrypoints(fixture, name, expected) {
   );
 }
 
+// Force failure before rendering. Current bindings must use the digest for
+// intermediate ticks, older ones may only have a complete snapshot.
+async function checkTickReads(direct) {
+  const name = direct ? 'digest' : 'legacy';
+  const item = await fixture(
+    name,
+    false,
+    `
+    export class WasmSimulation {
+      tick = 0;
+      action_step() { this.tick++; }
+      ${direct ? 'state_hash() { return String(this.tick); }' : ''}
+      state_json() {
+        if (${direct} && this.tick < 3) throw new Error('Unnecessary snapshot');
+        return JSON.stringify({ state_hash: String(this.tick), value: 7 });
+      }
+      free() {}
+    }
+  `,
+  );
+  for (const [label, hashes, expected] of [
+    ['tick', ['1', 'wrong', '3'], /Native\/Wasm state diverged at tick 2/],
+    ['final', ['1', '2', '3'], /final-snapshot: complete native\/Wasm values differ/],
+  ]) {
+    const bundle = await changeRequest(item, {
+      request: { ticks: 3, mode: 'scene', scene: {}, seed: 1 },
+      result: { advanced: 3, hashes, snapshot: { state_hash: '3', value: 8 } },
+      passed: true,
+    });
+    const output = join(temporary, name + '-' + label);
+    const script = fileURLToPath(new URL('capture-change.mjs', import.meta.url));
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [script, '--bundle', bundle, '--output', output], {
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: 10000,
+        }),
+      (error) => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /browser_capture_started/);
+        return true;
+      },
+    );
+  }
+  checks.push(
+    name +
+      ' change replay rejects intermediate drift and a matching hash with a different final value',
+  );
+}
+
 try {
   const valid = await fixture('valid');
   const verified = await verifyBuildPublication(request(valid));
   assert.equal(verified.files.size, valid.files.size);
   assert.equal(verified.webHash, valid.provenance.payloads.web);
   checks.push('Valid complete format2 publication admitted');
+  await checkTickReads(true);
+  await checkTickReads(false);
 
   await writeFile(join(valid.project, 'engine.toml'), '');
   const metadata = { path: 'scenes/main.scene.json', build_id: valid.buildId };
