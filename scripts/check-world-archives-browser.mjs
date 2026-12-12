@@ -48,7 +48,7 @@ try {
   assert.deepEqual(
     result,
     native,
-    'Exact archived physics, clocks, snapshots and saved continuation',
+    'Archived physics, clocks, snapshots or continuation differ. Match the SDK web build with cargo run -p engine_runtime --features bundled-arena --example world_archives --locked.',
   );
   assert.deepEqual(errors, []);
   report.result = result;

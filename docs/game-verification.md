@@ -337,6 +337,29 @@ boundaries. [Signal Run](../examples/action-game/README.md) uses this pattern
 for animation, navigation and audio. Its checks fall back to full snapshots
 when older bindings lack `component_json`.
 
+## Reading one live resource
+
+Use a resource for state that belongs to a scene or session. For example,
+Engine Lab's courier reads the course before choosing the next input.
+
+```js
+const course = JSON.parse(simulation.resource_json('lab.course_state@1'));
+const progress = { collected: course.collected.length, won: course.won };
+```
+
+In Rust, `engine.world().checked_resource_json(name)?` returns a JSON value.
+In Wasm, `simulation.resource_json(name)` returns JSON text. Both apply the
+same wire number and decode checks as a complete snapshot to that resource
+only. Unknown names, failed codecs and unrepresentable values are errors.
+A registered resource containing null returns JSON null. Rust's existing
+`world.resource_json(name)` remains an unchecked local serialization.
+
+The owner reads its active world. A prepared destination reads its own
+resources. Read again after stepping, loading or activating a scene. A
+single read runs no semantic validators, computes no digest and makes no
+claim about the rest of the world. The [audio probe](audio.md) checks
+each polled value against a complete snapshot at its save points.
+
 ## Batched Wasm replay
 
 The parity stage groups identical logical scene inputs into calls of at most

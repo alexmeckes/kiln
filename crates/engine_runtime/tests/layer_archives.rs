@@ -97,6 +97,7 @@ fn rehashed_dormant_identity_and_clock_forgeries_reject_atomically() {
     load(&mut session, false).unwrap();
     let original = session.save_game("original").unwrap();
     let before = session.snapshot().unwrap();
+    assert_eq!(session.state_hash().unwrap(), before.state_hash);
     for kind in 0..3 {
         let mut save = original.clone();
         let record = save
@@ -139,16 +140,41 @@ fn layer_retention_coexists_with_complete_base_archives() {
         .components
         .insert(WORLD_ARCHIVE.into(), json!({"scenes":[BASE,layers::OTHER]}));
     let mut session = WorldSession::from_builder(source.clone(), 17, builder().unwrap()).unwrap();
-    load(&mut session, true).unwrap();
+    let before = session.snapshot().unwrap();
+    let ticket = session
+        .prepare_layers(layers::request(true), session.status().epoch)
+        .unwrap();
+    assert_eq!(ticket.source_state_hash, before.active.state_hash);
+    assert_eq!(session.state_hash().unwrap(), before.state_hash);
+    session.activate_pending().unwrap();
     session
         .step(InputState {
             actions: std::collections::BTreeMap::from([("edit".into(), 1.)]),
             ..InputState::default()
         })
         .unwrap();
+    // Give the tick and transition counters distinct values to check field order.
+    session.step(InputState::default()).unwrap();
     travel(&mut session, OUT).unwrap();
+    // Pin the original wire order independently of the shared session hash helper.
+    let dormant = session.snapshot().unwrap();
+    assert!(!dormant.archives.is_empty() && !dormant.layer_archives.is_empty());
+    let active = engine_core::canonical_hash(&(
+        &dormant.world_id,
+        &dormant.world_revision,
+        &dormant.active_scene,
+        dormant.session_tick,
+        dormant.transition_sequence,
+        &dormant.active.state_hash,
+    ))
+    .unwrap();
+    let base = engine_core::canonical_hash(&(active, &dormant.archives)).unwrap();
+    let expected = engine_core::canonical_hash(&(base, &dormant.layer_archives)).unwrap();
+    assert_eq!(dormant.state_hash, expected);
+    assert_eq!(session.state_hash().unwrap(), expected);
     let save = session.save_game("both").unwrap();
     let mut restored = WorldSession::from_builder_save(source, save, builder().unwrap()).unwrap();
+    assert_eq!(restored.state_hash().unwrap(), expected);
     for current in [&mut session, &mut restored] {
         travel(current, BACK).unwrap();
         assert!(current.loaded_layers().contains(LAYER));

@@ -264,6 +264,7 @@ fn preparation_cancellation_capacity_and_corrupt_saves_leave_authority_unchanged
     let ticket = session
         .prepare_transition(OUT, session.status().epoch)
         .unwrap();
+    assert_eq!(session.state_hash().unwrap(), before.state_hash);
     assert_eq!(
         session.snapshot().unwrap(),
         before,
@@ -275,6 +276,7 @@ fn preparation_cancellation_capacity_and_corrupt_saves_leave_authority_unchanged
     assert_eq!(session.snapshot().unwrap(), before);
     travel(&mut session, OUT);
     let before = session.snapshot().unwrap();
+    assert_eq!(session.state_hash().unwrap(), before.state_hash);
     let mut save = session.save_game("corrupt").unwrap();
     save.archives
         .get_mut(BASE)

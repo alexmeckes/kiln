@@ -362,8 +362,11 @@ covers successive scene edits, HUD assertions, frame captures and target accepta
 Use [isolated debugger experiments](docs/debugger.md) to inspect runtime state,
 [promote a playtest recording](docs/playtest-recording.md) for a reproducible bug,
 or [batch captures](docs/batch-capture.md) when you need many frames.
-When polling a running simulation, [read one component](docs/game-verification.md#reading-one-live-component)
-with `component_json(entityId, name)` to avoid serializing the entire world every tick.
+When polling a running Wasm simulation, [read one component](docs/game-verification.md#reading-one-live-component)
+with `component_json(entityId, name)` or [one resource](docs/game-verification.md#reading-one-live-resource)
+with `resource_json(name)`. Both avoid serializing the entire world every tick.
+For [exact replay checks](docs/performance.md#timing-replay-digests), compare
+`state_hash()` at each input boundary and keep full snapshots for inspection.
 
 ## Capabilities
 

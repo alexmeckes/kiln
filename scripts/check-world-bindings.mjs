@@ -33,6 +33,11 @@ function checkActor(simulation, expected) {
   const actual = JSON.parse(simulation.component_json(actor, transform));
   assert.deepEqual(actual, expected.entities[actor].components[transform]);
 }
+function checkResource(simulation, snapshot, name = 'engine.session_context@1') {
+  const raw = simulation.resource_json(name);
+  assert.equal(typeof raw, 'string');
+  assert.deepEqual(JSON.parse(raw), (snapshot.active ?? snapshot).resources[name]);
+}
 hub.entities[id(3)] = {
   label: 'World graph',
   parent: null,
@@ -74,14 +79,18 @@ try {
   assert.equal(owner.component_json(id(3), transform), undefined);
   assert.throws(() => owner.component_json(id(7), transform), /Unknown entity/);
   assert.throws(() => owner.component_json(actor, 'unknown.probe@1'), /Unknown component/);
-  assert.deepEqual(state(owner), before, 'Component reads must leave the owner untouched');
+  checkResource(owner, before);
+  assert.throws(() => owner.resource_json('unknown.probe@1'), /Unknown resource/);
+  assert.deepEqual(state(owner), before, 'Reading live state must leave the owner untouched');
   owner.prepare_transition(outward, status(owner).epoch);
   assert.deepEqual(state(owner), before, 'Preparation cannot mutate active authoritative state');
   const pending = status(owner),
     candidate = owner.take_prepared(pending.epoch);
   assert.equal(JSON.parse(candidate.host_state_json()).scene.id, destination);
   checkActor(candidate, mission);
+  checkResource(candidate, state(candidate));
   checkActor(owner, hub);
+  checkResource(owner, before);
   assert.throws(() => candidate.action_step(1, '{"actions":{}}'), /read-only/);
   assert.throws(() => candidate.save_game('invalid'), /independently/);
   assert.throws(() => owner.save_game('pending'), /pending|active|transition/i);
@@ -100,11 +109,14 @@ try {
 
   owner.prepare_transition(outward, status(owner).epoch);
   owner.activate_prepared(owner.take_prepared(status(owner).epoch));
-  assert.equal(state(owner).active_scene, destination);
+  const activated = state(owner);
+  assert.equal(activated.active_scene, destination);
   checkActor(owner, mission);
+  checkResource(owner, activated);
   assert.throws(() => owner.component_json(id(3), transform), /Unknown entity/);
-  assert.equal(state(owner).transition_sequence, 1);
-  assert.equal(state(owner).session_tick, 0);
+  assert.deepEqual(state(owner), activated);
+  assert.equal(activated.transition_sequence, 1);
+  assert.equal(activated.session_tick, 0);
   const stepped = JSON.parse(owner.action_step_report(7, '{"actions":{}}'));
   assert.equal(stepped.consumed_ticks, 7);
   const saved = owner.save_game('mission'),
@@ -117,6 +129,7 @@ try {
   checkActor(late, hub);
   owner.load_game(saved);
   checkActor(owner, mission);
+  checkResource(owner, complete);
   assert.deepEqual(state(owner), complete);
   assert.throws(() => owner.activate_prepared(late), /epoch|ticket|stale|candidate|prepared/i);
   assert.deepEqual(state(owner), complete);
@@ -138,6 +151,7 @@ try {
   try {
     assert.deepEqual(state(restoredWorld), complete);
     checkActor(restoredWorld, mission);
+    checkResource(restoredWorld, complete);
     assert.equal(status(restoredWorld).active_scene, destination);
     restoredWorld.action_step(1, '{"actions":{}}');
     assert.equal(state(restoredWorld).session_tick, complete.session_tick + 1);
@@ -153,20 +167,25 @@ try {
   checks.push(
     'Static campaign restoration admits the exact active scene into an independent owner',
     'Component reads check presence and follow the selected scene across preparation, activation and restoration',
+    'Resource reads match the active or prepared scene and reject unknown names without changing state',
   );
 
   const single = new WasmSimulation(JSON.stringify(mission), 17);
   try {
     assert.equal(single.is_world(), false);
-    assert.equal(state(single).tick, 0);
+    const initial = state(single);
+    assert.equal(initial.tick, 0);
+    checkResource(single, initial);
     assert.equal(JSON.parse(single.save_game('legacy')).format, 'engine-save');
     single.action_step(1, '{"actions":{}}');
-    assert.equal(state(single).tick, 1);
+    const stepped = state(single);
+    assert.equal(stepped.tick, 1);
     const checkpoint = single.checkpoint_json();
     const restoredScene = WasmSimulation.from_checkpoint(JSON.stringify(mission), checkpoint);
     try {
-      assert.deepEqual(state(restoredScene), state(single));
+      assert.deepEqual(state(restoredScene), stepped);
       checkActor(restoredScene, mission);
+      checkResource(restoredScene, stepped);
       restoredScene.action_step(2, '{"actions":{}}');
       assert.equal(state(restoredScene).tick, 3);
       assert.equal(state(single).tick, 1);
@@ -195,6 +214,7 @@ try {
   try {
     background.action_step(3, '{"actions":{}}');
     const before = state(background);
+    checkResource(background, before, 'engine.background_state@1');
     const record = before.active.resources['engine.background_state@1'].regions[destination];
     assert.equal(record.pending_ticks, 3);
     assert.equal(record.value.channels.stock.value, 0);
@@ -202,6 +222,7 @@ try {
     const prepared = background.take_prepared(status(background).epoch);
     background.activate_prepared(prepared);
     const after = state(background);
+    checkResource(background, after, 'engine.background_state@1');
     assert.equal(
       after.active.resources['engine.background_state@1'].regions[destination].value.channels.stock
         .value,
@@ -215,6 +236,7 @@ try {
       6,
     );
     background.load_game(saved);
+    checkResource(background, after, 'engine.background_state@1');
     assert.deepEqual(state(background), after);
   } finally {
     background.free();

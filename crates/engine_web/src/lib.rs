@@ -409,11 +409,24 @@ impl WasmSimulation {
             .map_err(error)
     }
 
+    /// Read one registered resource in the active scene as JSON text.
+    /// Unknown names and snapshot codec or wire errors throw. A prepared
+    /// destination reads its own resources before activation.
+    pub fn resource_json(&self, name: &str) -> Result<String, JsValue> {
+        let value = self
+            .simulation()
+            .engine()
+            .world()
+            .checked_resource_json(name)
+            .map_err(error)?;
+        serde_json::to_string(&value).map_err(error)
+    }
+
     /// Exact top-level digest from `state_json()`. World sessions keep their
     /// session and archive identity, which differs from the active scene alone.
     pub fn state_hash(&self) -> Result<String, JsValue> {
         match &self.runtime {
-            BrowserRuntime::World(session) => session.snapshot().map(|state| state.state_hash),
+            BrowserRuntime::World(session) => session.state_hash(),
             _ => self.simulation().engine().state_hash(),
         }
         .map_err(error)

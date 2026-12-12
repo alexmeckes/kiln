@@ -127,9 +127,14 @@ There are two different counters:
 
 World `state_json()` returns a `SessionSnapshot`: `world_id`, `world_revision`,
 `active_scene`, `session_tick`, `transition_sequence`, the complete `active`
-engine snapshot, and a session `state_hash`. Control phase, pending ticket and
+engine snapshot, and a session `state_hash`. For replay, Rust
+`WorldSession::state_hash()` and Wasm `simulation.state_hash()` return the
+same digest without building a presentation snapshot or copying archives.
+They include the active engine hash, world identity, clocks and any base
+or layer archives. A transition ticket uses the active engine hash alone.
+Control phase, pending ticket and
 failure appear separately in `session_status_json()`, together with lightweight
-scene/tick identities. Renderer/host views still project the active scene. An
+scene/tick identities. Renderer/host views still project the active scene. A
 legacy replacement-only scene's local tick resets on entry; composed worlds
 keep the same simulation and session tick across travel. `session_tick` counts
 completed ticks across transitions. Asset loading never silently advances simulation.
@@ -184,7 +189,9 @@ that must survive an individual layer unload.
 Run the focused `world_archives` runtime and `dormancy` core/features tests. The
 `world_archives` native example plus `scripts/check-world-archives-browser.mjs`
 compare complete native/Wasm snapshots, physics history, frozen timers and saved
-continuation through the public browser bindings.
+continuation through the public browser bindings. The browser also checks
+that the direct digest matches the full snapshot while the archive is
+dormant, after restoration and through the return trip.
 
 ## Background render-asset preloading
 
@@ -395,7 +402,7 @@ state. Save restore validates them against the pinned bundle.
 - `npm run test:host` and `node scripts/check-player.mjs`
 - `node scripts/check-world-bindings.mjs` after rebuilding `web/pkg`
 - `node scripts/check-world-preload.mjs` for cache budgets, failures and cancellation
-- `cargo run -p engine_runtime --example world_preload --locked > test-results/world-preload-native.json`, then `node scripts/check-world-preload-browser.mjs --native test-results/world-preload-native.json --output test-results/world-preload-run` with matching native/Wasm builds. This small source fixture reuses SDK artifacts and creates no game project or compiler cache. It checks exact native/Wasm state and save continuation, slow/failed fetches, repeated GPU admission on both backends, and the shipped player frame loop.
+- `cargo run -p engine_runtime --features bundled-arena --example world_preload --locked -j2 > test-results/world-preload-native.json`, then `node scripts/check-world-preload-browser.mjs --native test-results/world-preload-native.json --output test-results/world-preload-run` with matching native/Wasm builds. This small source fixture reuses SDK artifacts and creates no game project or compiler cache. It checks exact native/Wasm state and save continuation, slow/failed fetches, repeated GPU admission on both backends, and the shipped player frame loop.
 - `node examples/action-game/tools/check_campaign_conformance.mjs` after building Signal Run
 - `node scripts/check-world-browser.mjs --project examples/action-game --export /absolute/world-export --output /absolute/fresh-evidence` after a current dev build and world export
 
