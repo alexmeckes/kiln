@@ -146,8 +146,10 @@ fn authored_relay_progress_survives_checkpoint_and_restart() {
     };
     let mut original = make();
     assert_eq!(state(&original).relays, 1);
+    assert!(state(&original).status.contains("Restore relay"));
     original.step(input(&[("interact", 1.)])).unwrap();
     assert_eq!(state(&original).relays, 2);
+    assert!(state(&original).status.starts_with("Amber relay"));
     let checkpoint = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
     let mut restored = make();
     restored
@@ -156,6 +158,7 @@ fn authored_relay_progress_survives_checkpoint_and_restart() {
     for engine in [&mut original, &mut restored] {
         engine.step(input(&[("restart", 1.)])).unwrap();
         assert_eq!(state(engine).relays, 1);
+        assert!(state(engine).status.contains("Restore relay"));
         assert_eq!(state(engine).phase, Phase::Playing);
         for id in engine.world().query::<game::Relay>() {
             let relay = engine.world().get::<game::Relay>(&id).unwrap();
@@ -183,9 +186,37 @@ fn all_authored_relays_allow_normal_input_extraction() {
         .unwrap()["translation"] = json!(game::EXTRACTION);
     let mut engine = builder.build(scene, 17).unwrap();
     assert_eq!(state(&engine).relays, 3);
+    assert!(state(&engine).status.contains("Extract and secure"));
     assert_eq!(state(&engine).phase, Phase::Playing);
     engine.step(input(&[("interact", 1.)])).unwrap();
     assert_eq!(state(&engine).phase, Phase::Complete);
+}
+
+#[test]
+fn yard_guidance_tracks_remaining_sentinels_and_the_authored_exit() {
+    let builder = game::build().unwrap();
+    let mut yard = scene::load(&builder, "relay-yard");
+    for entity in yard.entities.values_mut() {
+        if let Some(relay) = entity.components.get_mut(game::RELAY) {
+            relay["activated"] = json!(true);
+        }
+    }
+    let mut locked = builder.build(yard.clone(), 17).unwrap();
+    locked.step(input(&[("interact", 1.)])).unwrap();
+    assert_eq!(state(&locked).phase, Phase::Playing);
+    assert!(state(&locked).status.contains("4 remaining sentinels"));
+
+    let settings = yard
+        .entities
+        .values_mut()
+        .find_map(|entity| entity.components.get_mut(game::campaign::SETTINGS))
+        .unwrap();
+    settings["required_kills"] = json!(0);
+    settings["extraction"] = json!([0., 0.95, 14.]);
+    let mut moved = game::build().unwrap().build(yard, 17).unwrap();
+    moved.step(input(&[("interact", 1.)])).unwrap();
+    assert_eq!(state(&moved).phase, Phase::Playing);
+    assert_eq!(state(&moved).status, "Extraction  ·  behind  ·  6 m");
 }
 
 #[test]

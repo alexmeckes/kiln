@@ -53,6 +53,12 @@ def compose(scene, game):
             CONTROL: {"kind": "hold", "action": action, "value": value},
         }}
 
+    def measured_label(number, max_lines, align="start"):
+        entities[uid(number)]["components"]["engine.ui_text@1"] = {
+            "wrap": "word", "align": align, "vertical_align": "center",
+            "line_height": 1.2, "max_lines": max_lines,
+        }
+
     if game == "workshop":
         # Keep the HUD readable on short viewports without hiding instructions
         # inside a scroll area. Shared text metrics make overflow observable.
@@ -71,10 +77,7 @@ def compose(scene, game):
         item(105, 8002, 1, 44, width=length("fill", 2), font=13)
         item(8101, 8002, 2, 44)
         for number in [100, 101, 102, 103, 104, 105, 106, 8100, 8101]:
-            entities[uid(number)]["components"]["engine.ui_text@1"] = {
-                "wrap": "word", "align": "start", "vertical_align": "center",
-                "line_height": 1.2, "max_lines": 4,
-            }
+            measured_label(number, 4)
     elif game == "tactics":
         # Preserve the existing panel identity as the responsive header container.
         group(300, "Tactics header", 108, maximum=520, padding=12, gap=2)
@@ -113,8 +116,18 @@ def compose(scene, game):
             item(605, 8001, 1, 54, font=13)
             item(606, 8001, 2, 38, font=11)
         else:
-            group(8001, "Signal touch controls and feedback", 168, anchor="bottom_left", maximum=620, padding=12, gap=4)
-            item(603, 8001, 0, 32, font=11)
+            # Keep the centered player clear of the controls in short landscape
+            # views. Both panels still shrink to fit narrow portrait screens.
+            header["max_size"][0] = 360
+            group(8001, "Signal touch controls and feedback", 168, anchor="bottom_left", maximum=360, padding=12, gap=4)
+            item(603, 8001, 0, 32, font=12)
+            for number in (601, 602):
+                entities[uid(number)]["components"][UI]["background"] = [0.025, 0.06, 0.09, 0.9]
+            measured_label(602, 1)
+            measured_label(603, 2, "center")
+            if uid(922) in entities:
+                entities[uid(922)]["components"][UI]["font_size"] = 11
+                measured_label(922, 2)
             group(8002, "Movement and command controls", 108, parent=8001, direction="row", gap=8)
             entities[uid(8002)]["components"][LAYOUT]["order"] = 1
             hold(8100, "MOVE", "move_x")
@@ -136,6 +149,9 @@ def compose(scene, game):
             entities[uid(8020)]["components"][LAYOUT]["order"] = 1
             item(605, 8020, 0, 36, font=12)
             item(920, 8020, 1, 36, font=12)
+            for number in (605, 920, *range(8100, 8107)):
+                if uid(number) in entities:
+                    measured_label(number, 1, "center")
             # The same instructions are available in the host help; keep the
             # authored element so references survive, but avoid obscuring play.
             if uid(604) in entities:

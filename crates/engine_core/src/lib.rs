@@ -2513,9 +2513,17 @@ impl EngineWorld {
     ) -> Result<Option<()>, String> {
         let archetype_count = self.ecs.archetypes().len();
         let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
-        let mut arch_codecs: Vec<usize> = Vec::with_capacity(codecs.len().saturating_mul(2));
-        let mut arch_missing_requires: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
-        let mut missing_req_buf: Vec<&str> = Vec::new();
+        let mut arch_codecs = Vec::with_capacity(codecs.len().saturating_mul(2));
+        let mut missing_requirements = Vec::new();
+        // Resolve paths and validators once per component type. Eligibility and
+        // semantic checks still run for each value, in separate ordered passes.
+        let mut validators = Vec::with_capacity(codecs.len());
+        for (_, name, _, _) in codecs {
+            let Some(validator) = self.registry.model.live_component_validator(name) else {
+                return Ok(None);
+            };
+            validators.push((engine_model::pointer_segment_escaped(name), validator));
+        }
         let codec_requires: Vec<Vec<(&str, Option<bevy_ecs::component::ComponentId>)>> = codecs
             .iter()
             .map(|(_, name, _, _)| {
@@ -2541,21 +2549,22 @@ impl EngineWorld {
             let arch_idx = archetype.id().index();
             let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
                 let s = arch_codecs.len();
-                let ms = missing_req_buf.len();
                 for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
                     if archetype.contains(comp_id) {
-                        arch_codecs.push(codec_idx);
-                        for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
-                            if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
-                                missing_req_buf.push(req_name);
+                        // Record missing siblings per member so their diagnostics
+                        // follow that member's own validation errors.
+                        let first = missing_requirements.len();
+                        for &(name, id) in &codec_requires[codec_idx] {
+                            if !id.is_some_and(|id| archetype.contains(id)) {
+                                missing_requirements.push(name);
                             }
                         }
+                        arch_codecs.push((codec_idx, first..missing_requirements.len()));
                     }
                 }
-                arch_missing_requires[arch_idx] = Some((ms, missing_req_buf.len()));
                 (s, arch_codecs.len())
             });
-            for &codec_idx in &arch_codecs[start..end] {
+            for &(codec_idx, _) in &arch_codecs[start..end] {
                 let (_, _, binding, adapter) = codecs[codec_idx];
                 let Some(value) = (binding.read)(&self.ecs, meta.entity) else {
                     return Ok(None);
@@ -2589,9 +2598,14 @@ impl EngineWorld {
         let mut component_path = String::with_capacity(96);
         for (id, meta) in &self.entities {
             path.truncate("/entities/".len());
-            path.push_str(&engine_model::pointer_segment_escaped(id));
+            // Canonical UUIDs never contain JSON Pointer escape characters.
+            if engine_model::is_canonical_uuid(id) {
+                path.push_str(id);
+            } else {
+                path.push_str(&engine_model::pointer_segment_escaped(id));
+                engine_model::validate_id(id, &path, &mut diagnostics);
+            }
             let entity_path_len = path.len();
-            engine_model::validate_id(id, &path, &mut diagnostics);
             if id == &self.scene_id {
                 diagnostics.push(engine_model::Diagnostic::new(
                     "duplicate_id",
@@ -2629,52 +2643,25 @@ impl EngineWorld {
                 ));
                 continue;
             }
-            let (ms, me) = arch_missing_requires[arch_idx].expect("Visited archetype in pass 1");
-            if ms == me {
-                for &codec_idx in members {
-                    let (_, name, binding, _) = codecs[codec_idx];
-                    component_path.clear();
-                    component_path.push_str(&path);
-                    component_path.push_str("/components/");
-                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
-                    let value =
-                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
-                    let Some(live_diags) = self.registry.model.validate_live_component_at(
-                        name,
-                        value,
-                        &component_path,
-                    ) else {
-                        return Ok(None);
-                    };
-                    diagnostics.extend(live_diags);
-                }
-            } else {
-                let archetype = entity.archetype();
-                for &codec_idx in members {
-                    let (_, name, binding, _) = codecs[codec_idx];
-                    component_path.clear();
-                    component_path.push_str(&path);
-                    component_path.push_str("/components/");
-                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
-                    let value =
-                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
-                    let Some(live_diags) = self.registry.model.validate_live_component_at(
-                        name,
-                        value,
-                        &component_path,
-                    ) else {
-                        return Ok(None);
-                    };
-                    diagnostics.extend(live_diags);
-                    for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
-                        if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
-                            diagnostics.push(engine_model::Diagnostic::new(
-                                "missing_component",
-                                format!("{path}/components"),
-                                format!("This entity requires component {req_name}."),
-                            ));
-                        }
-                    }
+            for &(codec_idx, ref missing) in members {
+                let (_, _, binding, _) = codecs[codec_idx];
+                let (segment, validator) = &validators[codec_idx];
+                component_path.clear();
+                component_path.push_str(&path);
+                component_path.push_str("/components/");
+                component_path.push_str(segment);
+                let value =
+                    (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                let Some(live_diags) = validator.validate_at(value, &component_path) else {
+                    return Ok(None);
+                };
+                diagnostics.extend(live_diags);
+                for req_name in &missing_requirements[missing.clone()] {
+                    diagnostics.push(engine_model::Diagnostic::new(
+                        "missing_component",
+                        format!("{path}/components"),
+                        format!("This entity requires component {req_name}."),
+                    ));
                 }
             }
         }

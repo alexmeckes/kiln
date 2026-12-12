@@ -1,0 +1,57 @@
+{
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 47,
+  "checkpoint_at": 1,
+  "device_inputs": [
+    {"sample": {"keys": ["KeyF"]}, "hold": 46},
+    {"sample": {"keys": []}}
+  ],
+  "assertions": [
+    {"path": "/resources/signal.state@1/attacks", "op": "eq", "value": 1},
+    {"path": "/resources/signal.state@1/pulse_cooldown", "op": "eq", "value": 0},
+    {"path": "/resources/signal.state@1/attack_held", "op": "eq", "value": false}
+  ],
+  "ui_observations": [
+    {
+      "at": 0,
+      "viewport": [1280, 720],
+      "assertions": [
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/text/plain_text", "op": "eq", "value": "HP 100   EN 100   PULSE READY"},
+        {"path": "/elements/30000000-0000-4000-8000-000000000603/visible", "op": "eq", "value": true},
+        {"path": "/diagnostics", "op": "eq", "value": []}
+      ]
+    },
+    {
+      "at": 1,
+      "viewport": [390, 844],
+      "assertions": [
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/text/plain_text", "op": "eq", "value": "HP 100   EN 085   PULSE CHARGING"},
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/text/truncated", "op": "eq", "value": false},
+        {"path": "/elements/30000000-0000-4000-8000-000000000603/text/truncated", "op": "eq", "value": false},
+        {"path": "/diagnostics", "op": "eq", "value": []}
+      ]
+    },
+    {
+      "at": 46,
+      "viewport": [844, 390],
+      "assertions": [
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/text/plain_text", "op": "eq", "value": "HP 100   EN 100   PULSE RELEASE"},
+        {"path": "/elements/30000000-0000-4000-8000-000000008001/rect/0", "op": "eq", "value": 0},
+        {"path": "/elements/30000000-0000-4000-8000-000000008001/rect/2", "op": "lte", "value": 360},
+        {"path": "/elements/30000000-0000-4000-8000-000000008102/interactive", "op": "eq", "value": true},
+        {"path": "/diagnostics", "op": "eq", "value": []}
+      ]
+    },
+    {
+      "at": 47,
+      "viewport": [390, 844],
+      "assertions": [
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/text/plain_text", "op": "eq", "value": "HP 100   EN 100   PULSE READY"},
+        {"path": "/elements/30000000-0000-4000-8000-000000000602/visible", "op": "eq", "value": true},
+        {"path": "/diagnostics", "op": "eq", "value": []}
+      ]
+    }
+  ],
+  "response": {"mode": "compact", "paths": ["/resources/signal.state@1/status"]}
+}

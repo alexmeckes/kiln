@@ -6,7 +6,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import {
+  argumentsMap,
+  distribution,
+  launchBrowser,
+  staticServer,
+  withTimeout,
+} from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -64,7 +70,8 @@ const equal = (a,b,label) => {
 };
 window.hostErrors = [];
 window.ready = (async () => {
-  await init(); initialize();
+  const wasm = await init();
+  initialize();
   const source = await (await fetch('/__scene.json')).text();
   const sim = new WasmSimulation(source,17);
   const canvas = document.getElementById('canvas');
@@ -93,14 +100,24 @@ window.ready = (async () => {
     if (sim.checkpoint_json()!==checkpoint) throw new Error('Rendering changed checkpoint bytes');
     return { state:before, renderer:JSON.parse(renderer.capabilities_json()), camera:JSON.parse(renderer.camera_json()) };
   };
+  const frameWorkMs = [];
+  const phases = { input: [], simulation: [], presentation: [] };
   const advance = async (ticks) => {
     const mapped=[];
     for(let tick=0;tick<ticks;tick++) {
       await new Promise(requestAnimationFrame);
+      const start = performance.now();
       const input=host.input(sim);
       mapped.push(input);
+      const mappedAt = performance.now();
       sim.action_step(1,JSON.stringify(input));
+      const steppedAt = performance.now();
       draw();
+      const submittedAt = performance.now();
+      phases.input.push(mappedAt - start);
+      phases.simulation.push(steppedAt - mappedAt);
+      phases.presentation.push(submittedAt - steppedAt);
+      frameWorkMs.push(submittedAt - start);
     }
     return { ...observation(), mapped };
   };
@@ -136,7 +153,12 @@ window.ready = (async () => {
       return { saved_state:before,continued_state:continued,trace,continuation_ticks:frames.length,corrupt_save_rejected:true };
     } finally { candidate.free(); }
   };
-  window.controllerProbe={advance,observation,savedContinuation};
+  window.controllerProbe = {
+    advance,
+    observation,
+    savedContinuation,
+    metrics: () => ({ frameWorkMs, phases, wasmMemoryBytes: wasm.memory.buffer.byteLength }),
+  };
   return { catalog:JSON.parse(sim.catalog_json()),...observation() };
 })();
 window.ready.catch(()=>{});
@@ -265,6 +287,27 @@ function assertMarker(observed, marker, leaf) {
     'Only the authored event leader emits markers',
   );
 }
+async function checkHud(page, observation, pulse) {
+  const state = observation.state.resources['signal.state@1'];
+  assert.ok(state.vitals.endsWith('PULSE ' + pulse), state.vitals);
+  for (const [suffix, text] of [
+    ['602', state.vitals],
+    ['603', state.status],
+  ]) {
+    const element = page.locator(
+      '[data-entity-id="30000000-0000-4000-8000-000000000' + suffix + '"]',
+    );
+    assert.ok(await element.isVisible(), 'Missing visible HUD element ' + suffix);
+    assert.equal(await element.getAttribute('aria-label'), text);
+    const box = await element.boundingBox();
+    const { width, height } = page.viewportSize();
+    assert.ok(
+      box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+      'HUD outside viewport: ' + suffix,
+    );
+  }
+}
+
 async function exercise(page, run, initial) {
   assert.ok(
     components(initial, RIG)[CONTROLLER],
@@ -289,6 +332,8 @@ async function exercise(page, run, initial) {
     false,
     'Pulse condition must be visibly unmatched without attack',
   );
+  await checkHud(page, idle, 'READY');
+  assert.match(idle.state.resources['signal.state@1'].status, /^Amber relay/);
   await capture(page, run, 'idle', idle);
   await page.keyboard.down('KeyA');
   const walking = await advance(page, 12);
@@ -373,6 +418,7 @@ async function exercise(page, run, initial) {
     pulse.state.resources['signal.state@1'].attacks >
       landing.state.resources['signal.state@1'].attacks,
   );
+  await checkHud(page, pulse, 'CHARGING');
   await capture(page, run, 'pulse-interruption', pulse);
   await saveCheck(
     page,
@@ -383,10 +429,13 @@ async function exercise(page, run, initial) {
       jump: tick === 2 ? 1 : 0,
     })),
   );
+  await checkHud(page, pulse, 'CHARGING');
   const stopped = await advance(page, 45);
   assertState(stopped, 'idle');
+  await checkHud(page, stopped, 'READY');
   await capture(page, run, 'idle-after-pulse', stopped);
   run.checks.push(
+    'visible_mission_and_pulse_feedback_after_input_and_restore',
     'physics_drives_fall_and_landing',
     'pulse_interrupts_landing_fade',
     'explicit_action_and_landing_markers',
@@ -452,6 +501,18 @@ try {
       run.adapter = initial.renderer.adapter;
       run.checks.push('matching_factory_and_actual_backend');
       await exercise(page, run, initial);
+      const metrics = await page.evaluate(() => controllerProbe.metrics());
+      run.frame_work_ms = distribution(metrics.frameWorkMs);
+      assert.ok(run.frame_work_ms.count > 0);
+      run.frame_phases_ms = {};
+      for (const [phase, samples] of Object.entries(metrics.phases)) {
+        const stats = distribution(samples);
+        assert.equal(stats.count, run.frame_work_ms.count);
+        run.frame_phases_ms[phase] = stats;
+      }
+      run.wasm_linear_memory_bytes = metrics.wasmMemoryBytes;
+      run.measurement_scope =
+        'Input, one Wasm step, UI and draw submission per sampled frame. Excludes RAF waits, GPU completion, screenshots and save probes. Memory is final Wasm capacity.';
       assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
       assert.deepEqual(run.errors, []);
       assert.deepEqual(run.request_failures, []);

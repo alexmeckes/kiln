@@ -94,7 +94,7 @@ impl Default for SignalState {
             respawn_pending: false,
             initial_relays: BTreeSet::new(),
             status: "Restore three relays. Reach the extraction beacon.".into(),
-            vitals: "INTEGRITY 100  /  ENERGY 100".into(),
+            vitals: "HP 100   EN 100   PULSE READY".into(),
             objective: "RELAYS 0 / 3".into(),
         }
     }
@@ -212,7 +212,8 @@ impl Plugin for SignalPlugin {
         progress::register(builder)?;
         effects::register(builder)?;
         audio::register(builder)?;
-        builder.add_named_restore_validator("signal.spawn_definitions", validate_spawn_definitions)?;
+        builder
+            .add_named_restore_validator("signal.spawn_definitions", validate_spawn_definitions)?;
         Ok(())
     }
 }
@@ -413,13 +414,17 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         .into_iter()
         .filter(|id| world.get::<Relay>(id).unwrap().activated)
         .collect::<BTreeSet<_>>();
-    let state = world.resource_mut::<SignalState>().unwrap();
+    let mut state = world.resource::<SignalState>().unwrap().clone();
     state.relays = active.len() as u32;
     state.initial_relays = active;
     state.objective = format!("RELAYS {} / 3   ·   DRONES 0 / 4", state.relays);
-    if state.relays == 3 {
-        state.status = "All relays online. Reach the northern extraction beacon.".into();
+    if world
+        .get::<engine_physics::CharacterMotor>(PLAYER)
+        .is_some()
+    {
+        state.status = rules::guidance(world, &state, rules::position(world, PLAYER)?)?.message();
     }
+    *world.resource_mut::<SignalState>().unwrap() = state;
     Ok(())
 }
 

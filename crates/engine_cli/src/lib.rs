@@ -488,6 +488,9 @@ pub enum Command {
         /// Optional JSON array of native frame captures; requires a single scenario.
         #[arg(long)]
         captures: Option<PathBuf>,
+        /// Save a PNG for each scenario UI observation in an existing directory.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["captures", "batch"])]
+        capture_ui: Option<PathBuf>,
         /// Entire game worker deadline (including every batch case); compilation is outside it.
         #[arg(long)]
         timeout_ms: Option<u64>,
@@ -867,6 +870,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             timeout_ms,
             batch,
             captures,
+            capture_ui,
             validation,
         } => {
             let validation = validation
@@ -892,17 +896,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
-            let scenario = serde_json::from_slice(&bytes).map_err(|error| {
-                request_deserialization_error("invalid_request", "feedback", error)
-            })?;
-            let captures = captures
-                .map(|path| {
-                    serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?).map_err(
-                        |error| CliError::new("invalid_request", error.to_string(), json!({})),
-                    )
-                })
-                .transpose()?
-                .unwrap_or_default();
+            let scenario: scenario::ScenarioRequest =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    request_deserialization_error("invalid_request", "feedback", error)
+                })?;
+            let captures = if let Some(directory) = capture_ui {
+                toolchain::feedback::FeedbackCapture::for_ui(&scenario.ui_observations, &directory)?
+            } else if let Some(path) = captures {
+                serde_json::from_slice(&read_request_bytes(&path, MAX_DOCUMENT_BYTES)?).map_err(
+                    |error| CliError::new("invalid_request", error.to_string(), json!({})),
+                )?
+            } else {
+                Vec::new()
+            };
             project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
                 scenario,
                 captures,

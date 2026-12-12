@@ -338,9 +338,10 @@ build unchanged and reports `acceptance:false`. Add `--batch` with a
 one build and immutable source preparation while creating a fresh runtime per
 case. Each batch rechecks its sources before returning. For a project's first
 native build, you can [reuse host dependencies from a compatible dev project](docs/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request).
-Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
-feedback request for native GPU screenshots at chosen input boundaries, without
-packaging or building Wasm. Ordinary feedback remains CPU-only.
+For [native screenshots](docs/native-feedback-capture.md), add `--capture-ui DIR`
+to one feedback request. It renders each scenario UI observation at its own tick
+and viewport. Use `--captures CAPTURES.json` for other frames. Both skip packaging
+and Wasm. Ordinary feedback remains CPU-only.
 
 To discover and wire newly compiled actions or components before building Wasm,
 use [native authoring](docs/native-authoring.md): `native-authoring --project

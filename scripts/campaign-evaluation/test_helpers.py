@@ -16,7 +16,7 @@ from unittest import mock
 import support
 from prepare import credit_defect_request, relocate_dependencies
 from specification import exact_brief
-from score import validate_fixture
+from score import summarize_attempts, validate_fixture
 from launch import admission, EXECUTABLE_PATHS
 
 
@@ -43,6 +43,28 @@ def running(pid):
 
 
 class HelperTests(unittest.TestCase):
+    def test_attempt_costs_include_failures_and_require_complete_evidence(self):
+        report = support.read(support.SDK / "docs/campaign-agent-results.json")
+        first, second = report["attempts"]
+        summary = summarize_attempts(report)
+        self.assertEqual(summary["verified_fraction"], 0.5)
+        self.assertEqual(summary["failed_attempts"], [second["id"]])
+        self.assertIsNone(summary["usd_per_verified_task"])
+        self.assertEqual(summary["participant_tokens"]["output_tokens"], 51730)
+        self.assertEqual((summary["commands"], summary["failed_commands"]), (133, 10))
+        first["participant"]["usage"] *= 2
+        self.assertIsNone(summarize_attempts(report)["participant_tokens"])
+        first["participant"]["billed_usd"] = 2
+        self.assertIsNone(summarize_attempts(report)["usd_per_verified_task"])
+        second["participant"]["billed_usd"] = 3
+        self.assertEqual(summarize_attempts(report)["usd_per_verified_task"], 5)
+        first["full_prespecified_protocol_passed"] = False
+        report["denominator"]["full_prespecified_protocol_passed"] = 0
+        self.assertIsNone(summarize_attempts(report)["usd_per_verified_task"])
+        report["attempts"].pop()
+        with self.assertRaises(ValueError):
+            summarize_attempts(report)
+
     def test_defect_changes_only_credit_and_retains_full_guards(self):
         before = graph()
         original = copy.deepcopy(before)

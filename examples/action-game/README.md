@@ -13,11 +13,20 @@ southern extraction bay. Both sectors feed persistent campaign progression.
 Returning early abandons the current mission. Revisits reconstruct fresh enemies,
 relays and local mission state; completed-sector records remain.
 
-Restore three amber relays and reach the northern extraction beacon. The raised
+In District, restore three amber relays and reach the northern extraction beacon. The raised
 terrace has a mesh ramp and stairs. The two districts are separated by a real gap;
 jump across it. Sentinel drones patrol, route around fixed obstacles to pursue nearby players, and return home when pursuit ends. Pulse twice to disable a
 drone, or sprint away. Restored relays repair integrity and become fall checkpoints.
 Losing all integrity ends the mission; Restart restores its authored initial state.
+
+The HUD points toward the closest inactive relay relative to the camera and
+shows straight-line distance. Watch for the restore prompt when in reach.
+Once the relays are online, the HUD shows any required kills, then guides you
+to that sector's exit. A pulse costs 15 energy. Release the button between
+pulses, even after the cooldown ends.
+
+Run the [pulse HUD check](../../docs/native-feedback-capture.md) to see ready,
+charging, held and rearmed states in four screenshots from one scenario.
 
 | Input | Action |
 | --- | --- |
@@ -136,7 +145,9 @@ node scripts/check-animation-controller-browser.mjs --output test-results/signal
 
 Use fresh output directories. These checks include typed transition decisions,
 phase handoff, physical controls and complete saved continuation during interrupted
-blends. Full mission and campaign scenarios still exercise the same game rules.
+blends. The browser check records HUD labels, frame work on the browser thread
+and Wasm memory capacity. Full mission and campaign scenarios still exercise
+the same game rules.
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable

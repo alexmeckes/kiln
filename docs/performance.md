@@ -316,9 +316,36 @@ The final cleanup removed the regenerated 6.19 GiB private cache and 519 MiB of
 completed SDK test executables. Reports, saves and measured publications remain;
 total evidence usage is under its 8 GiB budget.
 
-The next runtime performance target is the scene projection and component-validation
-path within world validation. Measure copies and repeated work there before
-changing validation frequency or weakening admission checks.
+## Component validation in the full tick — 2026-12-11
+
+On the direct live-validation path, each pass resolves validators and escapes
+component names once per type. Entities sharing an archetype reuse the same
+missing-component checks. Validation still runs every tick in diagnostic order.
+
+Run `scripts/compare-runtime-performance.py` with `--runtime-only` and the
+[paired executable procedure](#validation-lookup-and-diagnostic-allocation--2026-10-16).
+On arm64 macOS, three alternating release pairs produced these medians for
+the flat 1,000-entity fixture. Complete recorded states matched in every pair.
+
+| CPU measure | Before | After |
+| --- | ---: | ---: |
+| Full tick, median | 0.290 ms | 0.177 ms |
+| Full tick, p95 | 0.375 ms | 0.219 ms |
+| World validation, median | 0.234 ms | 0.107 ms |
+| Ticks per second across measured intervals | 3,216 | 5,490 |
+
+The one-entity median stayed near 0.048 ms. These figures cover a synthetic
+CPU workload. Games with physics or other validators can take a different
+path. Measure rendering and host work separately.
+
+For a game workload, build Signal Run with the dev profile and run
+`node scripts/check-animation-controller-browser.mjs --output NEW_DIRECTORY --backend all`.
+The report breaks `frame_work_ms` into input, one Wasm simulation step and
+presentation (camera, UI and draw submission) in `frame_phases_ms` for each
+backend. `wasm_linear_memory_bytes` records final capacity. Timings exclude
+animation-frame waits, GPU completion, save probes and screenshots. Compare
+matching build profiles and machine load before drawing conclusions about
+release performance.
 
 ## Borrowed layout traversal — 2026-11-13
 

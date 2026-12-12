@@ -263,3 +263,20 @@ The stdlib helper regressions run with
 `python3 scripts/campaign-evaluation/test_helpers.py`. The real DOM target controls
 run through `check-button-controls.mjs --output FRESH_DIRECTORY`; actual game
 negatives and full positive controls are also mandatory before the launch barrier.
+
+## Cost per verified task
+
+Run `python3 scripts/campaign-evaluation/score.py --summarize docs/campaign-agent-results.json`
+to review an existing cohort without launching participants. Count every attempt's
+participant time, including failures, and divide by independently verified successes.
+Coordinator verification time is separate. Dollar totals require a recorded
+`participant.billed_usd` for every attempt. Missing costs and rates with no
+verified tasks are reported as `null`.
+
+On SDK `5153dc8`, one of two attempts passed the full protocol. The credit repair
+timed out during independent replay. The two attempts consumed 1,859 participant
+seconds together and ran 133 commands, of which 10 failed. They reported
+51,730 output tokens together, with no billing data. Token totals require one
+unambiguous usage record per participant. Keep this historical result separate
+from runs on other SDK revisions. Compare like tasks with the same acceptance
+checks, time limits, model and intervention policy.

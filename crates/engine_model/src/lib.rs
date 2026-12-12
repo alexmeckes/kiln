@@ -749,11 +749,21 @@ struct TypedComponentValidation {
 }
 
 #[derive(Clone)]
-struct LiveComponentValidation {
+#[doc(hidden)]
+pub struct LiveComponentValidation {
     type_id: std::any::TypeId,
     validate: LiveComponentValidator,
     live_asset_refs: Option<LiveAssetRefValidator>,
 }
+impl LiveComponentValidation {
+    pub fn validate_at(&self, value: &dyn std::any::Any, path: &str) -> Option<Vec<Diagnostic>> {
+        if self.type_id != value.type_id() {
+            return None;
+        }
+        (self.validate)(value, path)
+    }
+}
+
 type LiveComponentValidator =
     std::sync::Arc<dyn Fn(&dyn std::any::Any, &str) -> Option<Vec<Diagnostic>> + Send + Sync>;
 type LiveAssetRefValidator = std::sync::Arc<
@@ -1378,12 +1388,15 @@ impl ComponentRegistry {
         value: &dyn std::any::Any,
         path: &str,
     ) -> Option<Vec<Diagnostic>> {
+        self.live_component_validator(name)?
+            .validate_at(value, path)
+    }
+
+    /// Resolve once for a validation pass. The borrow pins the exact registration.
+    #[doc(hidden)]
+    pub fn live_component_validator(&self, name: &str) -> Option<&LiveComponentValidation> {
         let spec = self.components.get(name)?;
-        let live = spec.live.as_ref()?;
-        if !spec.runtime_live || live.type_id != value.type_id() {
-            return None;
-        }
-        (live.validate)(value, path)
+        spec.live.as_ref().filter(|_| spec.runtime_live)
     }
     /// Required sibling component names pre-extracted from the component descriptor.
     #[doc(hidden)]
