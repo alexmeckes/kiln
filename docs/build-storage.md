@@ -59,6 +59,14 @@ dependencies already downloaded, add `--offline` to both commands.
   maintenance: profile cleanup removes active executables, and `--target` does
   not guarantee isolation from host artifacts. Record the paths and measured
   sizes before deletion, and verify the retained CLI afterward.
+- Use `python3 scripts/inventory-sdk-target.py` for a read-only breakdown.
+  Add `--details` for each candidate's path, size, newer source and Cargo
+  dependency file. The script checks the exact output rule for SDK libraries,
+  metadata and examples in the standard host and Wasm profiles. It skips
+  linked files, directories marked with `.keep`, mobile targets and unknown
+  inputs. A newer source indicates a possible rebuild. Review current use
+  and any retained baselines separately. Logical sizes can include shared
+  disk blocks. This command never removes files.
 - New game workspaces keep incremental state for the game and its host wrappers.
   Cargo reuses compiled SDK and registry dependencies from the project's private
   target. Editing a dependency outside the workspace recompiles that crate in

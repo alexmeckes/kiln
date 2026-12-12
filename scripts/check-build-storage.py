@@ -9,9 +9,70 @@ import shutil
 import importlib.util
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import build_storage as storage
+import proof_process
+
+
+class SdkInventoryTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            'sdk_inventory', Path(__file__).with_name('inventory-sdk-target.py'))
+        self.sdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.sdk)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / 'test sdk'
+        self.source = self.root / 'crates/engine_features/src/lib.rs'
+        self.source.parent.mkdir(parents=True)
+        self.source.write_text('// source')
+        os.utime(self.source, (3, 3))
+        self.target = self.root / 'target'
+        self.example = self.target / 'debug/examples/test_demo'
+        self.example.parent.mkdir(parents=True)
+        self.example.write_bytes(b'example')
+        os.utime(self.example, (1, 1))
+        self.dep = self.example.with_suffix('.d')
+        prerequisite = str(self.source).replace(' ', r'\ ')
+        self.dep.write_text(f'{self.example}: {prerequisite}\n')
+
+    def test_only_older_outputs_with_their_own_source_rules_are_reported(self):
+        library = self.target / 'wasm32-unknown-unknown/release/deps/libengine_features-0123456789abcdef.rlib'
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b'library')
+        os.utime(library, (1, 1))
+        rule = library.with_name('engine_features-0123456789abcdef.d')
+        rule.write_text(f'{library}: crates/engine_features/src/lib.rs\n')
+        rows = self.sdk.inventory(self.root)
+        self.assertEqual({self.root / row['path'] for row in rows}, {self.example, library})
+        self.assertEqual(library.read_bytes(), b'library')
+        self.assertEqual(self.example.read_bytes(), b'example')
+        os.utime(library, (4, 4))
+        self.dep.write_text('other_target: crates/engine_features/src/lib.rs\n')
+        self.assertEqual(self.sdk.inventory(self.root), [])
+
+    def test_pins_and_symlinks_are_excluded(self):
+        for parent in (self.target, self.target / 'debug', self.example.parent):
+            pin = parent / '.keep'
+            pin.touch()
+            self.assertEqual(self.sdk.inventory(self.root), [])
+            pin.unlink()
+        external = self.root / 'external'
+        self.example.rename(external)
+        self.example.symlink_to(external)
+        self.assertEqual(self.sdk.inventory(self.root), [])
+        self.assertEqual(external.read_bytes(), b'example')
+
+    def test_unknown_or_unrelated_inputs_are_excluded(self):
+        vendor = self.root / 'crates/vendor/tool/src/lib.rs'
+        vendor.parent.mkdir(parents=True)
+        vendor.touch()
+        for source in ('crates/vendor/tool/src/lib.rs', 'crates/engine_features/src/../src/lib.rs',
+                       'crates/engine_features/src/missing.rs'):
+            self.dep.write_text(f'{self.example}: {source}\n')
+            with self.subTest(source=source):
+                self.assertEqual(self.sdk.inventory(self.root), [])
 
 
 class StorageTests(unittest.TestCase):
@@ -225,6 +286,28 @@ class StorageTests(unittest.TestCase):
                 patch.object(storage, 'require_idle', side_effect=idle), patch('builtins.print'):
             module.main()
         self.assertFalse((self.engine / 'target').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_transient_denial_during_exit_retries_the_probe_and_reaps_the_leader(self):
+        child = Mock(pid=42)
+        child.poll.side_effect = [None, 0, 0]
+        with patch.object(proof_process.os, 'killpg', side_effect=[
+                None, PermissionError(), ProcessLookupError()]) as kill, \
+                patch.object(proof_process.time, 'sleep'):
+            proof_process.stop_process_group(child)
+        self.assertEqual(kill.call_args_list, [call(42, proof_process.signal.SIGTERM),
+                                             call(42, 0), call(42, 0)])
+        self.assertGreaterEqual(child.poll.call_count, 2)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_persistent_denial_does_not_allow_cleanup_or_escalation(self):
+        child = Mock(pid=42)
+        with patch.object(proof_process.os, 'killpg', side_effect=[
+                None, PermissionError(), PermissionError()]) as kill, \
+                patch.object(proof_process.time, 'monotonic', side_effect=[0, 1, 5]), \
+                patch.object(proof_process.time, 'sleep'), self.assertRaises(PermissionError):
+            proof_process.stop_process_group(child)
+        self.assertEqual(kill.call_args_list[-1], call(42, 0))
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX process groups and file locks')
     def test_logged_proof_releases_descendant_files_after_leader_exit_or_timeout(self):
