@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,17 +33,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/root_motion_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/root-motion-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/root-motion-node/root_motion_demo.js')).run_root_motion_demo(),
 );
+const wasm = JSON.parse(binding.run_root_motion_demo());
 assert.deepEqual(wasm, native);
 const result = {
   ok: true,

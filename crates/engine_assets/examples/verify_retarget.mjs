@@ -1,10 +1,10 @@
 // Exact complete-data comparison for explicit local-rest retarget preparation.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const run = (program, args, capture = false) =>
@@ -31,17 +31,8 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/retarget_character.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/retarget-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/retarget-node/retarget_character.js')).retarget_demo(),
-);
+const binary = 'target/wasm32-unknown-unknown/release/examples/retarget_character.wasm';
+const wasm = JSON.parse(loadNodeBindings(run, binary).retarget_demo());
 for (const policy of ['rest', 'scaled', 'zero_override'])
   assert.ok(native[policy].Ok, JSON.stringify(native[policy]));
 assert.deepEqual(wasm, native, 'Complete native/Wasm retarget data differs');

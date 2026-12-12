@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 assert.equal(
   process.argv.length,
@@ -63,9 +63,7 @@ try {
   }
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, 'target/wasm32-unknown-unknown/release/examples/body_controls.wasm');
-  run(bindgen, [wasm, '--target', 'nodejs', '--out-dir', resolve(output, 'pkg')]);
-  writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
-  const binding = createRequire(import.meta.url)(resolve(output, 'pkg/body_controls.js'));
+  const binding = loadNodeBindings(run, wasm, bindgen);
   const actual = JSON.parse(binding.run_body_controls());
   writeFileSync(resolve(output, 'wasm.json.gz'), gzipSync(JSON.stringify(actual)));
   assert.deepEqual(

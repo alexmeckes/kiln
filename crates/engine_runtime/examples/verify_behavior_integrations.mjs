@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const output = resolve(root, 'target/behavior-integrations-conformance');
@@ -25,17 +25,9 @@ writeFileSync(resolve(output, 'native.json'), nativeText);
 const native = JSON.parse(nativeText);
 assert.equal(native.ok, true, JSON.stringify(native));
 run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/behavior_integrations.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  resolve(output, 'pkg'),
-]);
-const require = createRequire(import.meta.url);
-const wasmText = require(
-  resolve(output, 'pkg/behavior_integrations.js'),
-).run_behavior_integrations();
+const wasm = 'target/wasm32-unknown-unknown/release/examples/behavior_integrations.wasm';
+const bindgen = process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen');
+const wasmText = loadNodeBindings(run, wasm, bindgen).run_behavior_integrations();
 writeFileSync(resolve(output, 'wasm.json'), wasmText);
 assert.deepEqual(
   JSON.parse(wasmText),

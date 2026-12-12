@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -21,7 +21,7 @@ const native = JSON.parse(
       'run',
       '--locked',
       '-j',
-      '3',
+      '2',
       '--quiet',
       '-p',
       'engine_physics',
@@ -37,7 +37,7 @@ run('cargo', [
   'build',
   '--locked',
   '-j',
-  '3',
+  '2',
   '-p',
   'engine_physics',
   '--example',
@@ -46,19 +46,8 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/navigation_advanced.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/navigation-advanced-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/navigation-advanced-node/navigation_advanced.js'),
-  ).run_navigation_advanced(),
-);
+const binary = 'target/wasm32-unknown-unknown/release/examples/navigation_advanced.wasm';
+const wasm = JSON.parse(loadNodeBindings(run, binary).run_navigation_advanced());
 assert.equal(wasm.ok, true, wasm.error);
 const out = resolve(root, 'target/navigation-advanced-conformance');
 mkdirSync(out, { recursive: true });

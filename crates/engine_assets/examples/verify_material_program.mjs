@@ -2,10 +2,10 @@
 // Writes target/material-program-conformance.json; no authored writes or GPU claim.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 function run(program, args, capture = false) {
@@ -22,7 +22,7 @@ const native = JSON.parse(
       'run',
       '--locked',
       '--quiet',
-      '-j3',
+      '-j2',
       '-p',
       'engine_assets',
       '--example',
@@ -34,7 +34,7 @@ const native = JSON.parse(
 run('cargo', [
   'build',
   '--locked',
-  '-j3',
+  '-j2',
   '-p',
   'engine_assets',
   '--example',
@@ -43,19 +43,8 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/inspect_material_program.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/material-program-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/material-program-node/inspect_material_program.js'),
-  ).inspect_material_programs(),
-);
+const binary = 'target/wasm32-unknown-unknown/release/examples/inspect_material_program.wasm';
+const wasm = JSON.parse(loadNodeBindings(run, binary).inspect_material_programs());
 assert.equal(native.identity.ok, true);
 assert.equal(native.textured.ok, true);
 for (const name of ['unicode_error', 'loop_error', 'fanout_error', 'duplicate_error']) {
