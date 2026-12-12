@@ -1,4 +1,4 @@
-# Runtime hashing and sprite validation work
+# Runtime hashing and sprite validation
 
 This CPU pass uses the existing composition fixture: 8/32/64 actors running
 navigation, sprite animation, timers, destruction and checkpoint restoration.
@@ -6,14 +6,32 @@ It adds no game, device path, persistent cache or weaker validation mode.
 
 ## What changes
 
-`canonical_hash` keeps the semantic JSON v1 digest format. It still completes
-serialization before numeric admission, normalizes signed zero only in the digest,
-and sorts object keys. Already ordered keys now stream directly into the digest.
-Unordered keys use a temporary vector of borrowed entries and an in-place sort.
-The order check also handles downstream `serde_json/preserve_order` feature
-unification; it does not assume the default map implementation. Duplicate custom
-serializer keys retain serde_json's final-value behavior. Caller values are not
-mutated, and serialization errors retain their precedence.
+`canonical_hash` keeps the semantic JSON v1 digest format. It completes
+serialization before numeric admission and normalizes signed zero only in
+the digest. It records byte ranges for map entries. Ordered entries need
+no sorting. A unique final entry out of order can rotate into place.
+Other maps use a stable sort and a reusable scratch buffer within the call.
+Duplicate keys retain serde_json's final value, including its numeric error
+status. This works with `serde_json/preserve_order` and leaves the caller's
+values unchanged. Serialization errors retain their precedence.
+
+## Replay digests
+
+Use `engine.state_hash()?` for exact replay comparisons. It visits the same
+registered components in the same order as `engine.snapshot()?`. It writes
+sorted entity IDs, labels and parents directly, buffers one component map
+at a time and checks resources in key order. Scratch storage lasts one call.
+The largest component and resource can still be substantial. Use the
+[single-value reads](game-verification.md#reading-one-live-component) when
+the controller only needs one value.
+
+Transform, shape, body, sprite and rig registrations opt in to hashing eligible
+typed values. The [registration contract](engine-contracts.md#core-state-input-and-data)
+requires the same canonical bytes as the checked JSON encoder. An ineligible
+value or changed binding takes the ordinary checked path. If a dependency
+changes how serde_json encodes `f32`, the engine retains that JSON path.
+Snapshots still materialize the entire scene independently. Check them
+against the digest whenever the scene fields or encoders change.
 
 Sprite animation definitions opt into the existing trusted runtime validation
 adapter. A pure eligibility predicate checks every floating-point field for finite,
@@ -36,8 +54,8 @@ cached validation result across calls or mutations.
 Run focused correctness checks first:
 
 ```sh
-cargo test --locked -j2 -p engine_core --test canonical_hash
-cargo test --locked -j2 -p engine_core --test canonical_hash --features serde_json/preserve_order
+cargo test --locked -j2 -p engine_core --test canonical_hash --test scene_projection
+cargo test --locked -j2 -p engine_core --test canonical_hash --test scene_projection --features serde_json/preserve_order
 cargo test --locked -j2 -p engine_features --lib sprite_animation::live_validation
 cargo test --locked -j2 -p engine_features --test it -- sprite_animation:: runtime_tweens::
 ```
@@ -49,13 +67,23 @@ signed zero, duplicate keys, numeric keys and failing custom serializers.
 ```sh
 cargo build --release --locked -j2 -p engine_core --example canonical_hash_bench
 target/release/examples/canonical_hash_bench > NEW_REPORT.json
+target/release/examples/canonical_hash_bench --scene-digest
+cargo run --locked -j2 -p engine_features --example animation_validation_allocations -- --rig-digest
 ```
 
-The benchmark alternates baseline/candidate order for eight pairs. Elapsed and
-allocation samples are separate. It checks exact digests, no allocation regression
-for empty/scalar controls, and reduced requested bytes for nonempty object cases.
-Timings are diagnostic rather than acceptance gates. The test-only old encoder
-must retain its sorting allocation; changing that oracle would change the baseline.
+The default benchmark alternates baseline and candidate order for eight
+pairs. Elapsed and allocation samples are separate. It checks exact digests,
+no allocation regression for empty and scalar controls, and reduced requested
+bytes for nonempty object cases. Keep the test oracle's sorting allocation
+to preserve the baseline. Timing is diagnostic.
+
+The two extra modes isolate `state_hash()` after warmup. Each compares the
+measured digest with an independently materialized snapshot. The 256-actor
+check includes an edit with the tick held fixed and one subsequent step.
+It rejects a return to allocating per actor or buffering the entire scene.
+The rig check uses the existing 17,300 animation keys from Signal Run with
+their joint hierarchy. It rejects a return to allocating per key. Neither
+mode needs a game build or a running player.
 
 Use the existing [composition attribution and alternating full-tick comparison](composition-scaling.md#native-performance)
 for whole-runtime effects. Freeze the baseline executable before editing runtime
@@ -71,6 +99,23 @@ This compares complete native/Wasm states and every restored continuation after
 five save boundaries. Reuse the SDK target and keep evidence within the
 [storage budget](build-storage.md). Requested allocation bytes measure traffic,
 not retained heap, RSS, GPU work or game FPS.
+
+## Replay allocation results — 2026-12-12
+
+On arm64 macOS, the same native debug probes measured one warmed
+`state_hash()` call before and after streaming scene data into the digest.
+The counters include reallocations. Requested bytes accumulate over the call.
+
+| State at tick zero | Allocation calls before → after | Requested bytes before → after |
+| --- | ---: | ---: |
+| 256 actors | 6,483 → 23 | 1,843,723 → 5,636 |
+| 24 entities with 17,300 animation keys | 71,324 → 389 | 22,241,253 → 4,245,743 |
+
+The 256-actor counts were unchanged after a same-tick edit and one step.
+The rig reached 392 calls at ticks two and three. Every digest matched the
+earlier engine and the full-snapshot reference. The rig still encodes the
+complete clip data on every call. For elapsed times and the Signal Run
+replay procedure, see [timing replay digests](performance.md#timing-replay-digests).
 
 ## Recorded result — 2026-11-01
 

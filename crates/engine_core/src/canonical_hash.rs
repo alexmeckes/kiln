@@ -1,4 +1,6 @@
 //! Zero-DOM streaming canonical hash and wire-number check serializers.
+pub(super) mod state;
+
 use serde::ser::{
     self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
@@ -105,11 +107,19 @@ impl CanonicalEncoder {
         self.write_bytes(value.as_bytes());
     }
 
-    fn write_variant_header(&mut self, variant: &str) {
+    fn write_object_header(&mut self, entries: usize) {
         self.write_bytes(b"o");
-        self.write_len(1);
-        self.write_len(variant.len());
-        self.write_bytes(variant.as_bytes());
+        self.write_len(entries);
+    }
+
+    fn write_key(&mut self, key: &str) {
+        self.write_len(key.len());
+        self.write_bytes(key.as_bytes());
+    }
+
+    fn write_variant_header(&mut self, variant: &str) {
+        self.write_object_header(1);
+        self.write_key(variant);
     }
 
     fn finish(self) -> Result<String, String> {
@@ -453,7 +463,7 @@ struct MapEncoder<'a> {
     spans_base: usize,
     last_key_range: Option<(usize, usize)>,
     pending_key: Option<(usize, usize, usize)>,
-    sorted: bool,
+    first_unordered: Option<usize>,
     count: usize,
     map_wire_error: bool,
 }
@@ -477,7 +487,7 @@ impl<'a> MapEncoder<'a> {
             spans_base,
             last_key_range: None,
             pending_key: None,
-            sorted: true,
+            first_unordered: None,
             count: 0,
             map_wire_error: false,
         }
@@ -494,10 +504,13 @@ impl<'a> MapEncoder<'a> {
     }
 
     fn record_key_order(&mut self, key_start: usize, key_end: usize) {
+        if self.first_unordered.is_some() {
+            return;
+        }
         if let Some((prev_start, prev_end)) = self.last_key_range
             && self.encoder.buf[prev_start..prev_end] >= self.encoder.buf[key_start..key_end]
         {
-            self.sorted = false;
+            self.first_unordered = Some(self.count);
         }
         self.last_key_range = Some((key_start, key_end));
     }
@@ -530,9 +543,39 @@ impl<'a> MapEncoder<'a> {
         Ok(())
     }
 
-    fn finish_map(self) -> Result<(), CanonicalError> {
+    /// Structs often end with one field out of order, such as a small
+    /// autoplay setting after a large set of clips. Move that entry into
+    /// its unique position without copying all encoded values to scratch.
+    /// Duplicates need the general path to discard shadowed wire errors.
+    fn order_in_place(&mut self) -> bool {
+        let Some(first) = self.first_unordered else {
+            return true;
+        };
+        if first + 1 != self.count {
+            return false;
+        }
+        let entries = &self.encoder.entry_spans[self.spans_base..];
+        let Some((last, prefix)) = entries.split_last() else {
+            return false;
+        };
+        let buf = &mut self.encoder.buf;
+        let key = &buf[last.key_start..last.key_end];
+        let Err(index) =
+            prefix.binary_search_by(|entry| buf[entry.key_start..entry.key_end].cmp(key))
+        else {
+            return false;
+        };
+        let Some(start) = prefix.get(index) else {
+            return false;
+        };
+        // All spans belong to this closing map and are discarded immediately.
+        buf[start.entry_start..last.entry_end].rotate_right(last.entry_end - last.entry_start);
+        true
+    }
+
+    fn finish_map(mut self) -> Result<(), CanonicalError> {
         if let Some(header_pos) = self.header_pos {
-            if self.sorted {
+            if self.order_in_place() {
                 self.encoder.buf[header_pos + 1..header_pos + 9]
                     .copy_from_slice(&(self.count as u64).to_be_bytes());
                 self.encoder.wire_error |= self.map_wire_error;

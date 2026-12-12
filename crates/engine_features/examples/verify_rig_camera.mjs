@@ -48,7 +48,7 @@ assert.deepEqual(wasm, native);
 const result = {
   ok: true,
   comparison:
-    'entire parsed native and Wasm result, including catalog, five complete scene/state/presentation frames, camera state, marker events and checkpoint roundtrip',
+    'entire parsed native and Wasm result, including catalog, five complete frames, camera state, marker events, checkpoint roundtrip and direct digest equality before and after restore',
   tick: native.result.frames.at(-1).tick,
   state_hash: native.result.frames.at(-1).state_hash,
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,

@@ -1,13 +1,18 @@
-//! Compare authoring validation work for dense clips in both feature compositions.
+//! Compare dense clip validation work or check live rig digest allocations.
 #[path = "../../engine_core/examples/support/allocation_counter.rs"]
 mod allocation_counter;
 #[global_allocator]
 static ALLOCATOR: allocation_counter::CountingAllocator = allocation_counter::CountingAllocator;
 
 use engine_core::{EngineBuilder, Transform};
-use engine_features::{ANIMATION, AnimationClip, AnimationTypesPlugin, FeaturesTypesPlugin};
-use engine_model::{Diagnostic, Scene};
+use engine_features::{
+    ANIMATION, AnimationClip, AnimationTypesPlugin, FeaturesPlugin, FeaturesTypesPlugin, JOINT,
+    RIG, Rig,
+};
+use engine_model::{Diagnostic, Scene, TRANSFORM};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
 const ENTITY: &str = "70000000-0000-4000-8000-000000000001";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,12 +127,74 @@ fn workshop_clips(focused: bool) -> Result<Value, String> {
     )
 }
 
+// Keep the imported rig and its transform hierarchy without installing game rules.
+fn rig_digest() -> Result<Value, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/action-game/scenes/main.scene.json");
+    let source = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut scene: Scene = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
+    let mut keep = BTreeSet::new();
+    for (id, entity) in &scene.entities {
+        if entity.components.contains_key(RIG) || entity.components.contains_key(JOINT) {
+            let mut next = Some(id);
+            while let Some(id) = next {
+                if !keep.insert(id.clone()) {
+                    break;
+                }
+                next = scene.entities[id].parent.as_ref();
+            }
+        }
+    }
+    scene.entities.retain(|id, _| keep.contains(id));
+    for entity in scene.entities.values_mut() {
+        entity
+            .components
+            .retain(|name, _| matches!(name.as_str(), RIG | JOINT | TRANSFORM));
+    }
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin)?;
+    let mut engine = builder.build(scene, 17)?;
+    let keys = engine
+        .world()
+        .iter::<Rig>()
+        .flat_map(|(_, rig)| rig.clips.values())
+        .flat_map(|clip| &clip.tracks)
+        .map(|track| track.keys.len())
+        .sum::<usize>();
+    assert_eq!(keys, 17_300, "Expected the dense imported rig fixture");
+
+    let mut rows = Vec::new();
+    for tick in 0..=3 {
+        if tick > 0 {
+            engine.step(Default::default())?;
+        }
+        assert_eq!(engine.tick(), tick);
+        // Keep the independent snapshot, warmup and reporting outside the counter.
+        let reference = engine.snapshot()?.state_hash;
+        assert_eq!(engine.state_hash()?, reference, "Warmup at tick {tick}");
+        let (hash, calls, bytes) = allocation_counter::measure(|| engine.state_hash());
+        let hash = hash?;
+        assert_eq!(hash, reference, "Measured digest at tick {tick}");
+        if calls >= keys {
+            return Err(format!(
+                "Rig digest allocated {calls} times for {keys} keys at tick {tick}"
+            ));
+        }
+        rows.push(json!({"tick":tick,"keys":keys,"calls":calls,"bytes":bytes,"hash":hash}));
+    }
+    Ok(json!({"entity_count":keep.len(),"rows":rows}))
+}
+
 fn main() -> Result<(), String> {
     let mut rows = Vec::new();
     let check_growth = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         [flag] if flag == "--check" => true,
-        _ => return Err("Usage: animation_validation_allocations [--check]".into()),
+        [flag] if flag == "--rig-digest" => {
+            println!("{}", rig_digest()?);
+            return Ok(());
+        }
+        _ => return Err("Usage: animation_validation_allocations [--check | --rig-digest]".into()),
     };
     for focused in [true, false] {
         let mut valid_calls = Vec::new();

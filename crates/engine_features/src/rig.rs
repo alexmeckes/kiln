@@ -199,6 +199,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }
     }), validate_rig)?;
     builder.enable_runtime_component_validation::<Rig>(RIG, runtime_eligible)?;
+    // Stream every key into the replay digest without allocating its JSON tree.
+    builder.enable_runtime_component_hash::<Rig>(RIG)?;
     builder.register_component::<Joint>(JOINT, json!({
         "requires":["engine.transform3d@1"],
         "entity_references":["/rig"],

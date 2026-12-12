@@ -45,6 +45,18 @@ covered by the same pure, exact-registration adapter and eligibility proof. It
 does not run semantic, asset-reference, resource or complete-world validation;
 never substitute its success for those checks.
 
+An exact replay digest may stream a live component only after a separate
+`enable_runtime_component_hash` opt-in on the same live adapter. For every
+eligible value, canonical serialization of the typed value must succeed and
+equal canonical serialization of its checked JSON. Ensure the value stays
+stable throughout the read. Replaced adapters and checked encoders revoke
+the opt-in. Keep `scene_projection::SceneCodecs` shared by document,
+validation and digest reads. Preserve sorted UUIDs, registered names,
+field names, field counts and wire errors when changing the
+[digest writer](runtime-validation-work.md#replay-digests). Keep the
+complete snapshot path independent and verify [every replay digest](performance.md#timing-replay-digests)
+against it. World sessions still include session and archive identity.
+
 `docs/input-contexts.md` defines scene-local stack routing, shared action edges,
 release barriers and bounded buffered presses. Sample routes once before systems;
 stack changes apply on the next boundary. Keep raw/routed history and buffers in

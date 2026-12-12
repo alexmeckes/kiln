@@ -1,0 +1,112 @@
+//! One immutable pass over registered components, shared by documents, validation
+//! and replay digests. Cache archetype membership only for the duration of the pass.
+use crate::{ComponentBinding, EngineWorld, Entity, RuntimeComponentBinding};
+use bevy_ecs::component::ComponentId;
+use std::{any::Any, collections::BTreeSet};
+
+pub(super) const SCHEMA_VERSION: u32 = 1;
+
+pub(super) enum Projection<'a> {
+    Document,
+    Validation(&'a BTreeSet<String>),
+    Discard,
+    Digest,
+}
+
+struct Registered<'w> {
+    id: ComponentId,
+    name: &'w String,
+    binding: &'w ComponentBinding,
+    adapter: Option<&'w RuntimeComponentBinding>,
+    asset_refs: bool,
+}
+
+pub(super) struct Slot<'w> {
+    pub name: &'w String,
+    pub binding: &'w ComponentBinding,
+    pub live: Option<(&'w RuntimeComponentBinding, &'w dyn Any)>,
+}
+
+pub(super) struct SceneCodecs<'w> {
+    world: &'w EngineWorld,
+    registered: Vec<Registered<'w>>,
+    // Each archetype has a range of codec indices and a mixed-asset flag.
+    ranges: Vec<Option<(usize, usize, bool)>>,
+    indices: Vec<usize>,
+}
+
+impl<'w> SceneCodecs<'w> {
+    pub fn new(world: &'w EngineWorld, projection: Projection<'_>) -> Self {
+        let registry = &world.registry;
+        let components = world.ecs.components();
+        let mut registered = Vec::with_capacity(registry.components.len().min(components.len()));
+        // Keep registry order for checked codec errors, independent of ECS storage.
+        for (name, binding) in &registry.components {
+            let Some(id) = components.get_id(binding.ty) else {
+                continue;
+            };
+            let adapter = binding.runtime_eligible.as_ref().filter(|adapter| {
+                let requested = match projection {
+                    Projection::Document => false,
+                    Projection::Validation(names) => names.contains(name),
+                    Projection::Discard => true,
+                    Projection::Digest => adapter.hash.is_some(),
+                };
+                requested
+                    && registry.model.runtime_validation_type(name) == Some(binding.ty)
+                    && registry
+                        .model
+                        .runtime_component_registration_matches(name, &adapter.registration)
+            });
+            registered.push(Registered {
+                id,
+                name,
+                binding,
+                adapter,
+                asset_refs: registry.model.component_has_asset_references(name),
+            });
+        }
+        let indices = Vec::with_capacity(registered.len().saturating_mul(2));
+        Self {
+            world,
+            registered,
+            indices,
+            ranges: vec![None; world.ecs.archetypes().len()],
+        }
+    }
+
+    pub fn for_entity(&mut self, entity: Entity) -> impl Iterator<Item = Slot<'w>> + '_ {
+        let world = self.world;
+        let entity_ref = world.ecs.entity(entity);
+        let archetype = entity_ref.archetype();
+        let range = &mut self.ranges[archetype.id().index()];
+        let (start, end, mixed_assets) = *range.get_or_insert_with(|| {
+            let start = self.indices.len();
+            let mut asset_components = 0;
+            for (index, codec) in self.registered.iter().enumerate() {
+                if archetype.contains(codec.id) {
+                    self.indices.push(index);
+                    asset_components += usize::from(codec.asset_refs);
+                }
+            }
+            (start, self.indices.len(), asset_components >= 2)
+        });
+        let registered = &self.registered;
+        self.indices[start..end].iter().map(move |&index| {
+            let codec = &registered[index];
+            // One ResolutionBudget must cover all asset selectors on the entity.
+            let live = codec
+                .adapter
+                .filter(|_| !codec.asset_refs || !mixed_assets)
+                .and_then(|adapter| {
+                    let value = (codec.binding.read)(&world.ecs, entity)?;
+                    (adapter.eligible)(value).then_some((adapter, value))
+                });
+            Slot {
+                name: codec.name,
+                binding: codec.binding,
+                live,
+            }
+        })
+    }
+}

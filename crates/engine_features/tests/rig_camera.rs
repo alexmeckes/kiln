@@ -10,6 +10,35 @@ fn engine() -> engine_core::Engine {
 }
 
 #[test]
+fn digest_tracks_unsampled_key_edits_at_the_same_tick() {
+    let original = engine();
+    let checkpoint = original.checkpoint().unwrap();
+    let before = original.snapshot().unwrap();
+    assert_eq!(original.state_hash().unwrap(), before.state_hash);
+    // The idle pose does not sample the strike clip. Editing its last key must
+    // change the digest even when no current transform or clock changes.
+    let mut edited = original
+        .edited_candidate(|world| {
+            let rig = world.get_mut::<Rig>(demo::ROOT).unwrap();
+            let key = rig.clips.get_mut("strike").unwrap().tracks[0]
+                .keys
+                .last_mut()
+                .unwrap();
+            key.value = vec![0.1, 7., -0.0];
+            Ok(())
+        })
+        .unwrap();
+    let changed = edited.snapshot().unwrap();
+    assert_eq!(changed.tick, before.tick);
+    assert_eq!(changed.entities, before.entities);
+    assert_ne!(changed.state_hash, before.state_hash);
+    assert_eq!(edited.state_hash().unwrap(), changed.state_hash);
+    edited.restore(checkpoint).unwrap();
+    assert_eq!(edited.state_hash().unwrap(), before.state_hash);
+    assert_eq!(edited.snapshot().unwrap(), before);
+}
+
+#[test]
 fn orthographic_follow_camera_keeps_extent_through_orbit_and_restore() {
     let builder = demo::builder().unwrap();
     let mut scene = demo::scene(&builder).unwrap();
