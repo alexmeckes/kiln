@@ -114,9 +114,9 @@ node scripts/check-navigation-budgeted.mjs test-results/navigation-budgeted-run
 cargo run --release --locked -j2 -p engine_physics --example navigation_budgeted_bench
 ```
 
-Use a fresh verifier output directory. It reuses the SDK's native/Wasm caches,
-requires 12 GiB free, writes compressed complete observations and retains Node
-bindings. Eight small CPU-only trials cover shared capacity, completion fairness,
+Use a fresh verifier output directory and allow 12 GiB free. The verifier reuses
+the SDK's native/Wasm caches and writes compressed observations and `report.json`.
+Eight small CPU-only trials cover shared capacity, completion fairness,
 geometry edits, retarget/cancel, destruction/reincarnation, pause, inactivity and
 saved continuation. Native and Wasm compare entire snapshots and solver checkpoints
 exactly. Pure tests cover directed traversal, high-degree expansion and a maximum

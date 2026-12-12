@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
+import { withNodeBindingsSync } from './node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(
@@ -46,6 +47,7 @@ const sources = [
   'crates/engine_physics/examples/navigation_budgeted.rs',
   'crates/engine_physics/examples/support/navigation_budgeted.rs',
   'scripts/check-navigation-budgeted.mjs',
+  'scripts/node-fixture-bindings.mjs',
 ];
 const sourceHashes = () =>
   Object.fromEntries(sources.map((path) => [path, sha256(readFileSync(resolve(root, path)))]));
@@ -72,20 +74,23 @@ try {
     writeFileSync(resolve(output, `${name}-native.json.gz`), gzipSync(nativeText));
     run('cargo', [...common, '--target', 'wasm32-unknown-unknown']);
     const wasmBinary = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
-    const pkg = resolve(output, name);
-    run(bindgen, [wasmBinary, '--target', 'nodejs', '--out-dir', pkg]);
-    writeFileSync(resolve(pkg, 'package.json'), '{"type":"commonjs"}\n');
     // Bound the Wasm invocation as well as compilation; don't block the verifier
     // indefinitely if a runtime search or continuation regresses.
-    const wasmText = run(
-      process.execPath,
-      [
-        '-e',
-        'process.stdout.write(require(process.argv[1])[process.argv[2]]())',
-        resolve(pkg, `${name}.js`),
-        entry,
-      ],
-      true,
+    const wasmText = withNodeBindingsSync(
+      run,
+      wasmBinary,
+      (modulePath) =>
+        run(
+          process.execPath,
+          [
+            '-e',
+            'process.stdout.write(require(process.argv[1])[process.argv[2]]())',
+            modulePath,
+            entry,
+          ],
+          true,
+        ),
+      bindgen,
     );
     const wasm = JSON.parse(wasmText);
     writeFileSync(resolve(output, `${name}-wasm.json.gz`), gzipSync(wasmText));

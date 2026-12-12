@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { withNodeBindingsSync } from './node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(process.argv.length, 3, 'Usage: node scripts/check-navigation-scaling.mjs NEW_OUTPUT');
@@ -53,20 +54,23 @@ try {
     writeFileSync(resolve(output, `${name}-native.json.gz`), gzipSync(nativeText));
     run('cargo', [...common, '--target', 'wasm32-unknown-unknown']);
     const wasmBinary = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
-    const pkg = resolve(output, name);
-    run(bindgen, [wasmBinary, '--target', 'nodejs', '--out-dir', pkg]);
-    writeFileSync(resolve(pkg, 'package.json'), '{"type":"commonjs"}\n');
     // Bound the Wasm invocation as well as compilation; don't block the verifier
     // indefinitely if a runtime search or continuation regresses.
-    const wasmText = run(
-      process.execPath,
-      [
-        '-e',
-        'process.stdout.write(require(process.argv[1])[process.argv[2]]())',
-        resolve(pkg, `${name}.js`),
-        entry,
-      ],
-      true,
+    const wasmText = withNodeBindingsSync(
+      run,
+      wasmBinary,
+      (modulePath) =>
+        run(
+          process.execPath,
+          [
+            '-e',
+            'process.stdout.write(require(process.argv[1])[process.argv[2]]())',
+            modulePath,
+            entry,
+          ],
+          true,
+        ),
+      bindgen,
     );
     const wasm = JSON.parse(wasmText);
     writeFileSync(resolve(output, `${name}-wasm.json.gz`), gzipSync(wasmText));

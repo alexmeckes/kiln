@@ -173,9 +173,10 @@ a stale held gamepad sample after load and a fresh edge after release. Gamepad A
 samples are controlled, not physical controller evidence. Every captured browser
 operation and full snapshot is replayed exactly by the native fixture.
 
-Run the parity helper first so both fixture binaries are current. Helpers reuse
-SDK caches and create only fresh evidence/binding directories, with no game
-project. The build helper requires 12 GiB free. Browser evidence does not claim
-GPU rendering, physical gamepad coverage or the standalone IndexedDB envelope.
+Run the parity helper first so both fixture binaries are current. It requires
+12 GiB free and uses temporary Node bindings. Both helpers reuse SDK caches
+and write to separate fresh directories without creating a game project. The
+browser helper keeps its web bindings with the evidence. The run does not test
+GPU rendering, a physical gamepad or the standalone IndexedDB envelope.
 See [recorded acceptance](input-contexts-acceptance.json) and
 [storage discipline](build-storage.md).

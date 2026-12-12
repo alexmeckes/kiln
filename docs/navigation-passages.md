@@ -123,7 +123,7 @@ matching native/Wasm checkpoint hashes and selected full snapshots are compared
 exactly. Malformed rehashed saves must fail without modifying the live engine.
 
 The verifier requires 12 GiB free, the pinned bindgen and a fresh output directory.
-It reuses SDK caches, retains compressed reports and Wasm bindings, checks source
+It reuses SDK caches, retains compressed traces and `report.json`, checks source
 hashes and calls `finish_proof` in `finally`. No game or private build cache is
 created. The benchmark alternates uncoordinated/coordinated runs over 1,500 ticks,
 records goal arrival and full CPU tick times, and makes no timing assertion on a

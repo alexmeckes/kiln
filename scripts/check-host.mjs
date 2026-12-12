@@ -8,6 +8,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // mock browser globals, and a failure must stop the suite before the next check.
 const hostChecks = [
   'check-browser-tools.mjs',
+  'check-node-fixture-bindings.mjs',
   'check-editor-recovery.mjs',
   'check-studio-controls.mjs',
   'check-game-host.mjs',

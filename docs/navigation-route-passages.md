@@ -137,9 +137,9 @@ replacement. The waiting fixture asserts that its stationary waiter retains the
 same physical plan tick and request revision; reports record total plan changes.
 
 Requires 12 GiB free, pinned bindgen, a fresh output directory and evidence within
-the 8 GiB budget. The verifier reuses SDK caches, retains compressed reports and
-bindings, and calls `finish_proof` in `finally`. It creates no game or private build
-cache. These are CPU simulation checks; they do not establish device rendering,
+the 8 GiB budget. The verifier reuses SDK caches, retains compressed traces and
+`report.json`, and calls `finish_proof` in `finally`. It creates no game or private
+build cache. These CPU simulation checks do not establish device rendering,
 audio or a target frame rate.
 
 ## Recorded acceptance

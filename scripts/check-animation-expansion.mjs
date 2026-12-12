@@ -1,7 +1,7 @@
 // SDK engine fixtures only: reuse native dev and release Wasm; no game caches.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -37,15 +37,7 @@ try {
     assert.equal(native.ok, true, JSON.stringify(native));
     run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
     const binary = `target/wasm32-unknown-unknown/release/examples/${name}.wasm`;
-    run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-      binary,
-      '--target',
-      'nodejs',
-      '--out-dir',
-      resolve(dir, 'pkg'),
-    ]);
-    const require = createRequire(import.meta.url);
-    const wasmText = require(resolve(dir, `pkg/${name}.js`))[method]();
+    const wasmText = loadNodeBindings(run, binary)[method]();
     writeFileSync(resolve(dir, 'wasm.json'), wasmText);
     assert.deepEqual(
       JSON.parse(wasmText),

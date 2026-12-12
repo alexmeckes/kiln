@@ -593,5 +593,6 @@ node scripts/check-behavior-reactive.mjs test-results/NEW-REACTIVE-PROOF
 
 The engine-only proof compares complete native/Wasm snapshots and checkpoints for
 hierarchies, completion, cancellation, timeout, pause, signals and dormant saves.
-It uses existing SDK native-dev/release-Wasm caches and writes fresh reports/bindings;
-no new game workspace or independent build cache is created.
+Both checks reuse the SDK native-dev and release-Wasm caches. Each writes its
+native and Wasm results and `report.json` to a fresh directory. Neither creates
+a game workspace or an independent build cache.

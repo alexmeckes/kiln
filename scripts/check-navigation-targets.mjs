@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
+import { withNodeBindingsSync } from './node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(process.argv.length, 3, 'Usage: node scripts/check-navigation-targets.mjs NEW_OUTPUT');
@@ -53,6 +54,7 @@ const sources = [
   'crates/engine_core/src/scopes.rs',
   'crates/engine_physics/examples/support/navigation_demo.rs',
   'scripts/check-navigation-targets.mjs',
+  'scripts/node-fixture-bindings.mjs',
 ];
 const sourceHashes = () =>
   Object.fromEntries(sources.map((path) => [path, sha256(readFileSync(resolve(root, path)))]));
@@ -75,60 +77,60 @@ try {
     const nativeBinary = resolve(root, `target/release/examples/${name}`);
     run('cargo', [...common, '--target', 'wasm32-unknown-unknown']);
     const wasmBinary = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
-    const pkg = resolve(output, name);
-    run(bindgen, [wasmBinary, '--target', 'nodejs', '--out-dir', pkg]);
-    writeFileSync(resolve(pkg, 'package.json'), '{"type":"commonjs"}\n');
     // Compare one complete case at a time: bound peak memory without dropping
     // any snapshots or solver checkpoints from exact parity or retained evidence.
     report.trials = [];
-    for (const kind of ['moving', 'budgeted', 'shared', 'smoothing', 'cancel', 'pause']) {
-      const nativeText = run(nativeBinary, [kind], true);
-      const native = JSON.parse(nativeText);
-      assert.equal(native.ok, true, native.error);
-      writeFileSync(resolve(output, `${name}-${kind}-native.json.gz`), gzipSync(nativeText));
-      const wasmText = run(
-        process.execPath,
-        [
-          '-e',
-          'process.stdout.write(require(process.argv[1])[process.argv[2]](process.argv[3]))',
-          resolve(pkg, `${name}.js`),
-          entry,
+    function compareTrials(modulePath) {
+      for (const kind of ['moving', 'budgeted', 'shared', 'smoothing', 'cancel', 'pause']) {
+        const nativeText = run(nativeBinary, [kind], true);
+        const native = JSON.parse(nativeText);
+        assert.equal(native.ok, true, native.error);
+        writeFileSync(resolve(output, `${name}-${kind}-native.json.gz`), gzipSync(nativeText));
+        const wasmText = run(
+          process.execPath,
+          [
+            '-e',
+            'process.stdout.write(require(process.argv[1])[process.argv[2]](process.argv[3]))',
+            modulePath,
+            entry,
+            kind,
+          ],
+          true,
+        );
+        const wasm = JSON.parse(wasmText);
+        writeFileSync(resolve(output, `${name}-${kind}-wasm.json.gz`), gzipSync(wasmText));
+        assert.equal(native.result.passed, true);
+        assert.ok(
+          isDeepStrictEqual(wasm, native),
+          `${name}/${kind}: complete native/Wasm observations differ; inspect compressed reports`,
+        );
+        assert.equal(native.result.kind, kind);
+        assert(native.result.tape.length > 10 && native.result.tape.length <= 3200);
+        const saves = native.result.saves || native.result.saved_ticks;
+        assert(saves.length >= 3);
+        assert(native.result.target_updates <= 100);
+        assert(native.result.plans <= 512);
+        assert(native.result.ticket_samples >= 10);
+        assert.equal(native.result.observation.request, 1);
+        if (kind !== 'cancel') {
+          assert.equal(native.result.completed_passages, 4);
+          assert.equal(native.result.holding_samples, 40);
+          assert.equal(native.result.observation.phase, 'lost');
+        } else assert.equal(native.result.observation.phase, 'cancelled');
+        report.trials.push({
           kind,
-        ],
-        true,
-      );
-      const wasm = JSON.parse(wasmText);
-      writeFileSync(resolve(output, `${name}-${kind}-wasm.json.gz`), gzipSync(wasmText));
-      assert.equal(native.result.passed, true);
-      assert.ok(
-        isDeepStrictEqual(wasm, native),
-        `${name}/${kind}: complete native/Wasm observations differ; inspect compressed reports`,
-      );
-      assert.equal(native.result.kind, kind);
-      assert(native.result.tape.length > 10 && native.result.tape.length <= 3200);
-      const saves = native.result.saves || native.result.saved_ticks;
-      assert(saves.length >= 3);
-      assert(native.result.target_updates <= 100);
-      assert(native.result.plans <= 512);
-      assert(native.result.ticket_samples >= 10);
-      assert.equal(native.result.observation.request, 1);
-      if (kind !== 'cancel') {
-        assert.equal(native.result.completed_passages, 4);
-        assert.equal(native.result.holding_samples, 40);
-        assert.equal(native.result.observation.phase, 'lost');
-      } else assert.equal(native.result.observation.phase, 'cancelled');
-      report.trials.push({
-        kind,
-        boundaries: native.result.tape.length,
-        saves,
-        plans: native.result.plans,
-        target_updates: native.result.target_updates,
-        holding_samples: native.result.holding_samples,
-        ticket_samples: native.result.ticket_samples,
-        completed_passages: native.result.completed_passages,
-        observation: native.result.observation,
-      });
+          boundaries: native.result.tape.length,
+          saves,
+          plans: native.result.plans,
+          target_updates: native.result.target_updates,
+          holding_samples: native.result.holding_samples,
+          ticket_samples: native.result.ticket_samples,
+          completed_passages: native.result.completed_passages,
+          observation: native.result.observation,
+        });
+      }
     }
+    withNodeBindingsSync(run, wasmBinary, compareTrials, bindgen);
     report.examples.push({
       name,
       native_sha256: sha256(readFileSync(nativeBinary)),
