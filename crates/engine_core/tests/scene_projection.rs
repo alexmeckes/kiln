@@ -66,6 +66,20 @@ fn projection_tracks_insert_remove_required_sparse_and_replaced_ecs_storage() {
     ) -> Result<(), String> {
         world.validate()?;
         let current = world.scene()?;
+        for (id, entity) in &current.entities {
+            for name in [
+                "engine.transform3d@1",
+                "test.sparse@1",
+                "test.owner@1",
+                "test.required@1",
+            ] {
+                assert_eq!(
+                    world.component_json(id, name)?.as_ref(),
+                    entity.components.get(name),
+                    "current component at {id}/{name}"
+                );
+            }
+        }
         OBSERVED.with(|observed| assert_eq!(observed.borrow().as_ref(), Some(&current)));
         Ok(())
     }
@@ -146,6 +160,49 @@ fn projection_tracks_insert_remove_required_sparse_and_replaced_ecs_storage() {
     let before = engine.checkpoint().unwrap();
     engine.restore(before.clone()).unwrap();
     assert_eq!(engine.checkpoint().unwrap(), before);
+    assert_validation_projection_matches_scene(engine.world()).unwrap();
+}
+
+#[test]
+fn component_reads_distinguish_absence_null_and_invalid_wire_values() {
+    #[derive(Component, Clone, Serialize, Deserialize)]
+    struct Nullable(Option<u64>);
+    const NAME: &str = "test.nullable@1";
+    let mut builder = builder();
+    builder
+        .register_component::<Nullable>(NAME, json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+        .add_startup_system(SystemDescriptor::new("test.read_one"), |world, _| {
+            assert_eq!(world.component_json(A, NAME)?, None);
+            assert_eq!(
+                world.component_json("missing", NAME).unwrap_err(),
+                "Unknown entity missing"
+            );
+            assert_eq!(
+                world.component_json(A, "unregistered").unwrap_err(),
+                "Unknown component unregistered"
+            );
+
+            world.insert(A, Nullable(Some(0)))?;
+            assert_eq!(world.component_json(A, NAME)?, Some(json!(0)));
+            world.get_mut::<Nullable>(A).unwrap().0 = None;
+            assert_eq!(world.component_json(A, NAME)?, Some(json!(null)));
+            world.get_mut::<Nullable>(A).unwrap().0 = Some(1 << 53);
+            let error = world.component_json(A, NAME).unwrap_err();
+            assert!(error.contains("safe range"));
+            assert_eq!(error, world.scene().unwrap_err());
+            assert_eq!(world.component_json(B, NAME)?, None);
+            assert_eq!(
+                world.component_json(A, "engine.transform3d@1")?,
+                Some(json!(Transform::default()))
+            );
+            world.remove_component::<Nullable>(A)?;
+            assert_eq!(world.component_json(A, NAME)?, None);
+            Ok(())
+        })
+        .unwrap();
+    builder.build(scene(), 0).unwrap();
 }
 
 #[derive(Component, Clone, Deserialize)]
@@ -180,6 +237,8 @@ fn codec_failures_keep_registered_name_order_after_archetype_changes() {
             world.validate()?;
             world.get_mut::<Fails<1>>(A).unwrap().fail = true;
             world.get_mut::<Fails<2>>(A).unwrap().fail = true;
+            assert_eq!(world.component_json(A, "test.z@1").unwrap_err(), "codec-1");
+            assert_eq!(world.component_json(A, "test.a@1").unwrap_err(), "codec-2");
             assert_eq!(world.scene().unwrap_err(), "codec-2");
             assert_eq!(world.validate().unwrap_err(), "codec-2");
             world.get_mut::<Fails<2>>(A).unwrap().fail = false;

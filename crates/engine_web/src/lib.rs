@@ -395,6 +395,20 @@ impl WasmSimulation {
         }
     }
 
+    /// Read one component in the active scene. Returns JSON text, or undefined
+    /// for a known component absent from an existing entity. Unknown IDs and
+    /// names throw. Use state_json() for complete state and its digest.
+    pub fn component_json(&self, entity: &str, name: &str) -> Result<Option<String>, JsValue> {
+        self.simulation()
+            .engine()
+            .world()
+            .component_json(entity, name)
+            .map_err(error)?
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .map_err(error)
+    }
+
     /// Exact top-level digest from `state_json()`. World sessions keep their
     /// session and archive identity, which differs from the active scene alone.
     pub fn state_hash(&self) -> Result<String, JsValue> {

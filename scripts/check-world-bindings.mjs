@@ -13,6 +13,26 @@ const root = id(1),
 const base = JSON.parse(default_scene_json());
 const hub = { ...base, id: root, label: 'Binding hub', entities: {} };
 const mission = { ...base, id: destination, label: 'Binding destination', entities: {} };
+// Reuse a scene-local UUID. Reading through the owner must follow activation,
+// while a prepared candidate observes its own destination immediately.
+const actor = id(6);
+const transform = 'engine.transform3d@1';
+for (const [scene, x] of [
+  [hub, 1],
+  [mission, 2],
+]) {
+  scene.entities[actor] = {
+    label: 'Probe',
+    parent: null,
+    components: {
+      [transform]: { translation: [x, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+    },
+  };
+}
+function checkActor(simulation, expected) {
+  const actual = JSON.parse(simulation.component_json(actor, transform));
+  assert.deepEqual(actual, expected.entities[actor].components[transform]);
+}
 hub.entities[id(3)] = {
   label: 'World graph',
   parent: null,
@@ -50,11 +70,18 @@ try {
   const before = state(owner);
   assert.equal(before.active_scene, root);
   assert.equal(before.session_tick, 0);
+  checkActor(owner, hub);
+  assert.equal(owner.component_json(id(3), transform), undefined);
+  assert.throws(() => owner.component_json(id(7), transform), /Unknown entity/);
+  assert.throws(() => owner.component_json(actor, 'unknown.probe@1'), /Unknown component/);
+  assert.deepEqual(state(owner), before, 'Component reads must leave the owner untouched');
   owner.prepare_transition(outward, status(owner).epoch);
   assert.deepEqual(state(owner), before, 'Preparation cannot mutate active authoritative state');
   const pending = status(owner),
     candidate = owner.take_prepared(pending.epoch);
   assert.equal(JSON.parse(candidate.host_state_json()).scene.id, destination);
+  checkActor(candidate, mission);
+  checkActor(owner, hub);
   assert.throws(() => candidate.action_step(1, '{"actions":{}}'), /read-only/);
   assert.throws(() => candidate.save_game('invalid'), /independently/);
   assert.throws(() => owner.save_game('pending'), /pending|active|transition/i);
@@ -74,6 +101,8 @@ try {
   owner.prepare_transition(outward, status(owner).epoch);
   owner.activate_prepared(owner.take_prepared(status(owner).epoch));
   assert.equal(state(owner).active_scene, destination);
+  checkActor(owner, mission);
+  assert.throws(() => owner.component_json(id(3), transform), /Unknown entity/);
   assert.equal(state(owner).transition_sequence, 1);
   assert.equal(state(owner).session_tick, 0);
   const stepped = JSON.parse(owner.action_step_report(7, '{"actions":{}}'));
@@ -85,7 +114,9 @@ try {
 
   owner.prepare_transition(homeward, status(owner).epoch);
   const late = owner.take_prepared(status(owner).epoch);
+  checkActor(late, hub);
   owner.load_game(saved);
+  checkActor(owner, mission);
   assert.deepEqual(state(owner), complete);
   assert.throws(() => owner.activate_prepared(late), /epoch|ticket|stale|candidate|prepared/i);
   assert.deepEqual(state(owner), complete);
@@ -106,6 +137,7 @@ try {
   const restoredWorld = WasmSimulation.from_session_save(JSON.stringify(bundle), saved);
   try {
     assert.deepEqual(state(restoredWorld), complete);
+    checkActor(restoredWorld, mission);
     assert.equal(status(restoredWorld).active_scene, destination);
     restoredWorld.action_step(1, '{"actions":{}}');
     assert.equal(state(restoredWorld).session_tick, complete.session_tick + 1);
@@ -120,6 +152,7 @@ try {
   }
   checks.push(
     'Static campaign restoration admits the exact active scene into an independent owner',
+    'Component reads check presence and follow the selected scene across preparation, activation and restoration',
   );
 
   const single = new WasmSimulation(JSON.stringify(mission), 17);
@@ -133,6 +166,7 @@ try {
     const restoredScene = WasmSimulation.from_checkpoint(JSON.stringify(mission), checkpoint);
     try {
       assert.deepEqual(state(restoredScene), state(single));
+      checkActor(restoredScene, mission);
       restoredScene.action_step(2, '{"actions":{}}');
       assert.equal(state(restoredScene).tick, 3);
       assert.equal(state(single).tick, 1);

@@ -2036,6 +2036,24 @@ impl EngineWorld {
         }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
+    /// Read one component from the current entity using the scene's checked wire codec.
+    ///
+    /// A registered component absent from an existing entity returns `None`. An
+    /// encoded JSON null is `Some(Value::Null)`. Unknown names and IDs are errors.
+    /// This observes only the requested value and does not validate or hash the world.
+    pub fn component_json(&self, id: &str, name: &str) -> Result<Option<Value>, String> {
+        let binding = self
+            .registry
+            .components
+            .get(name)
+            .ok_or_else(|| format!("Unknown component {name}"))?;
+        let meta = self
+            .entities
+            .get(id)
+            .ok_or_else(|| format!("Unknown entity {id}"))?;
+        (binding.encode_checked)(&self.ecs, meta.entity, name)
+    }
+
     /// Read one registered resource without serializing unrelated resources or physics buffers.
     pub fn resource_json(&self, name: &str) -> Result<Value, String> {
         let binding = self

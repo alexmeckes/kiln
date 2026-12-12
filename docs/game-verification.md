@@ -311,6 +311,32 @@ runs full iteration and resume checks, and cleans its owned compiler cache.
 Reports retain timings and compilation counts; busy-host elapsed times are not
 portable performance guarantees.
 
+## Reading one live component
+
+When a probe waits for a landing or a music cue, use the fixed-step simulation
+directly. For example, with a current `WasmSimulation` and a known player UUID:
+
+```js
+const raw = simulation.component_json(playerId, 'engine.character_motor@1');
+if (raw === undefined) throw new Error('Player has no character motor');
+const grounded = JSON.parse(raw).grounded;
+```
+
+Rust exposes `engine.world().component_json(id, name)?` as `Option<Value>`.
+Both paths use the scene's checked component encoder. An absent registered
+component returns `None` or `undefined`. A present JSON null returns
+`Some(Value::Null)` or the string `"null"`. Unknown entity IDs, unregistered
+component names and codec failures return errors or throw. Each call resolves
+the ID in the current scene. A prepared destination has its own view before
+activation. A reused UUID can describe a different entity after a transition.
+
+The read excludes unrelated components, physics resources, presentation and
+state hashing. It cannot establish whole-world validity or replay equivalence.
+Keep complete snapshot and checkpoint comparisons at assertion and save
+boundaries. [Signal Run](../examples/action-game/README.md) uses this pattern
+for animation, navigation and audio. Its checks fall back to full snapshots
+when older bindings lack `component_json`.
+
 ## Batched Wasm replay
 
 The parity stage groups identical logical scene inputs into calls of at most
