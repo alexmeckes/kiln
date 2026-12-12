@@ -185,10 +185,17 @@ their owners must run the explicit check. This is a maintenance gate, not a
 filesystem quota or a promise that concurrent writers cannot exceed the limit.
 No preflight deletes evidence automatically.
 
-For repeated Signal Run checks, pass `--gzip-snapshots` to
+SDK checks that use [temporary Node bindings](../scripts/node-fixture-bindings.mjs)
+keep generated JavaScript and Wasm outside the report directory. The helper
+removes its private directory after the module loads or the worker exits,
+including after a failure. The original SDK build stays in `target`. Browser
+packages and retained native-player replay bindings have separate lifetimes.
+
+For repeated gameplay checks, pass `--gzip-snapshots` to
 `check-animation-controller-browser.mjs`, `check-audio-games.mjs`,
-`check-signal-animation.mjs` or
-`check-signal-navigation.mjs`. They keep the complete observations and
+`check-content2d-games.mjs`, `check-signal-animation.mjs` or
+`check-signal-navigation.mjs`. The [collection check](ui-collections.md)
+accepts the same option. They keep the complete observations and
 continuation traces in `.json.gz` files. Reports, screenshots, requests
 and action tapes keep their usual formats. Without the flag, the snapshot
 files remain plain JSON. Follow the paths in `report.json` and use

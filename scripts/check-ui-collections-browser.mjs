@@ -4,20 +4,24 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { argumentsMap, launchBrowser, staticServer } from './performance-browser.mjs';
+import { collectionBrowserInputs } from './ui-collection-proof.mjs';
+
 const args = argumentsMap();
 assert.ok(
   args.has('proof') && args.has('output'),
   'Use --proof CONFORMANCE_DIRECTORY --output NEW_DIRECTORY',
 );
-const proof = JSON.parse(await readFile(resolve(String(args.get('proof')), 'native.json'), 'utf8'));
+const { digest, bytes, payload } = collectionBrowserInputs(String(args.get('proof')));
+const hash = (data) => createHash('sha256').update(data).digest('hex');
 const output = resolve(String(args.get('output')));
 await mkdir(output, { recursive: false });
 const id = (n) => `41000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const hash = (data) => createHash('sha256').update(data).digest('hex');
 const report = {
   passed: false,
   wasm_sha256: hash(await readFile('web/pkg/engine_web_bg.wasm')),
-  proof_sha256: hash(JSON.stringify(proof)),
+  proof_sha256: digest,
+  proof_bytes: bytes,
+  browser_input_bytes: Buffer.byteLength(payload),
   runs: [],
 };
 let browser, server;
@@ -36,7 +40,7 @@ try {
           type: 'text/javascript',
         },
       ],
-      ['/proof.json', { body: JSON.stringify(proof), type: 'application/json' }],
+      ['/proof.json', { body: payload, type: 'application/json' }],
       [
         '/assets/9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f',
         { body: await readFile('scripts/fixtures/resource-green.png'), type: 'image/png' },
@@ -473,7 +477,17 @@ try {
 
       assert.deepEqual(errors, []);
       assert.deepEqual((await page.evaluate(() => window.lab.state())).errors, []);
-      report.runs.push({ backend, cases, max_observed_grid_nodes: Math.max(pooledNodes, nodes) });
+      const resourceReads = await page.evaluate(() => window.lab.resourceReads);
+      if (resourceReads.direct) {
+        assert.equal(resourceReads.snapshots, 2);
+        assert.equal(resourceReads.checked.length, 2);
+      }
+      report.runs.push({
+        backend,
+        cases,
+        max_observed_grid_nodes: Math.max(pooledNodes, nodes),
+        resource_reads: resourceReads,
+      });
     } finally {
       await context.close();
     }

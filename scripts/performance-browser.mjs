@@ -7,8 +7,6 @@ import { resolve, sep, extname } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
 import { loadBrowserTools } from './browser-tools.mjs';
 
-const { chromium } = loadBrowserTools();
-
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -138,6 +136,8 @@ export async function launchBrowser({
   handleSignals = true,
   args = [],
 } = {}) {
+  // Node-only comparisons also import the statistics helpers in this module.
+  const { chromium } = loadBrowserTools();
   if (!executable && process.platform === 'darwin') {
     const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
     if (existsSync(chrome)) executable = chrome;

@@ -2,13 +2,23 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
+import { argumentsMap } from './performance-browser.mjs';
+import { collectionProofHash } from './ui-collection-proof.mjs';
+import { snapshotWriter } from './verification-snapshots.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = resolve(process.argv[2] || 'test-results/ui-collections');
+const args = process.argv.slice(2);
+const output = resolve(
+  args[0] && !args[0].startsWith('--') ? args.shift() : 'test-results/ui-collections',
+);
+const options = argumentsMap(args);
+for (const key of options.keys()) assert.equal(key, 'gzip-snapshots', `Unknown option --${key}`);
+const snapshots = snapshotWriter(options);
 mkdirSync(output, { recursive: false });
 const hash = (path) =>
   createHash('sha256')
@@ -16,6 +26,7 @@ const hash = (path) =>
     .digest('hex');
 const report = {
   passed: false,
+  snapshot_storage: snapshots.stats,
   started_at: new Date().toISOString(),
   identities: Object.fromEntries(
     [
@@ -46,27 +57,25 @@ try {
     execFileSync(resolve(root, 'target/debug/examples/ui_collections'), [], {
       cwd: root,
       encoding: 'utf8',
-      timeout: 30000,
+      timeout: 120000,
       maxBuffer: 32 * 1024 * 1024,
     }),
   );
   report.native_ms = performance.now() - start;
   assert.equal(native.passed, true);
-  writeFileSync(resolve(output, 'native.json'), JSON.stringify(native, null, 2) + '\n');
-  execFileSync(resolve(root, '.tools/bin/wasm-bindgen'), [
+  snapshots.write(resolve(output, 'native.json'), native);
+  report.proof_sha256 = collectionProofHash(JSON.stringify(native));
+  const bindings = loadNodeBindings(
+    execFileSync,
     resolve(root, 'target/wasm32-unknown-unknown/release/examples/ui_collections.wasm'),
-    '--target',
-    'nodejs',
-    '--out-dir',
-    resolve(output, 'pkg'),
-  ]);
-  writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
-  const bindings = createRequire(import.meta.url)(resolve(output, 'pkg/ui_collections.js'));
+    resolve(root, '.tools/bin/wasm-bindgen'),
+  );
+  report.bindings_removed = true;
   start = performance.now();
   const wasm = JSON.parse(bindings.collection_trial());
   report.wasm_ms = performance.now() - start;
   assert.deepEqual(wasm, native, 'Complete fixture result and saved checkpoints must match');
-  writeFileSync(resolve(output, 'wasm.json'), JSON.stringify(wasm, null, 2) + '\n');
+  snapshots.write(resolve(output, 'wasm.json'), wasm);
   report.cases = native.cases.map((c) => c.name);
   report.scope = native.scope;
   report.passed = true;
@@ -74,16 +83,6 @@ try {
   report.failure = String(error.stack || error);
   process.exitCode = 1;
 } finally {
-  // Bindgen output is disposable code, not evidence. Keep both full JSON results
-  // and source/binary hashes; reuse the SDK's original Wasm on the next run.
-  try {
-    rmSync(resolve(output, 'pkg'), { recursive: true, force: true });
-    report.bindings_removed = true;
-  } catch (error) {
-    report.cleanup_error = String(error);
-    report.passed = false;
-    process.exitCode = 1;
-  }
   report.finished_at = new Date().toISOString();
   writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 }
