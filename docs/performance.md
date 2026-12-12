@@ -355,7 +355,7 @@ machine. Run the first command on each revision and retain the parent of
 
 ```sh
 target/debug/engine --compact build --project examples/action-game --profile release
-node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases
 ```
 
 The benchmark loads the published bindings in Node and checks the Wasm digest
@@ -364,6 +364,13 @@ and simulation identity. It warms each build for 120 inputs, then times one
 leading build every 12 frames and reverse the starting order between runs.
 The report takes the median of the three per-run medians and p95s. Startup,
 snapshots, save probes and rendering are outside the timed section.
+
+The optional `--phases` flag runs a fourth, instrumented pair after timing.
+`profiled_mean_ms` reports cumulative means across the entire mission for
+ticks, world validation, restore validation and animation blending. This
+uses the full observation count because the profiler keeps only the latest
+240 samples for percentiles. The instrumented run must reach the same
+checkpoint and final state as the timing runs.
 
 Both builds must produce identical full snapshots at the checkpoint and
 mission completion. On the first pair each build also loads its own save and
@@ -400,6 +407,38 @@ other compilation, so use the
 paired Node runs to estimate the improvement. All nine captured states and PNGs
 per backend and both save continuations per backend matched across builds.
 Browser thread timings exclude GPU completion and cannot establish displayed FPS.
+
+### Reusing checks within a controller operation
+
+A second run on December 12 used the optimized release above (`1986c5a5`)
+as its baseline. Controller playback now checks each definition once per
+operation, shares its joint lookup through fades and still validates each
+sample's clocks. Controller scene validation can reuse a successful live rig
+check from that same scene pass. HUD and particle data can stay borrowed when
+the active animation, camera and audio validators do not read those payloads.
+Popup validation still needs the raw UI element to check tooltip actions.
+
+| District mission, release Wasm | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Median step, three pairs | 8.76 | 7.44 |
+| p95 step, three pairs | 11.61 | 9.53 |
+| World validation, instrumented mean | 3.63 | 3.17 |
+| Restore validation, instrumented mean | 4.33 | 3.74 |
+| Animation blending, instrumented mean | 0.87 | 0.44 |
+
+Machine load varied substantially. The baseline's per-run medians ranged
+from 5.42 to 11.24 ms. Compare within each pair, where median step time fell
+by 15–16%, and avoid comparing absolute times from separate runs. The fourth
+pair collected phase timings over 1,067 ticks per build. Both builds matched
+at the checkpoint, at mission completion and after same-build save replay.
+
+A separate test loaded both releases in one headless Chromium 158 tab, using
+the same warmup, input tape, 12-frame alternation and three pairs. Median
+simulation time fell from 13.4 to 11.1 ms and p95 from 14.8 to 12.3 ms. All
+checkpoint and final state hashes matched the Node runs. This test excluded
+rendering. Separate WebGPU and WebGL input runs overlapped different machine
+loads and took longer than the previous session, so they establish visual and
+save parity only. All 18 PNGs and four save continuations matched.
 
 ## Borrowed layout traversal — 2026-11-13
 

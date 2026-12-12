@@ -23,7 +23,10 @@ unknown raw/context callbacks and dynamic full-scene consumers retain the origin
 projection. Preserve codec/error/callback order, metadata, membership and the
 original semantic validator. Added asset selectors, replaced registrations and
 JSON-validator overrides disable omission. Public scenes, snapshots and saves
-remain complete; no validation result is cached across calls. See the
+remain complete. Within one scene pass, `validated_runtime_component` can
+reuse a live component check only after an error-free component pass and
+with the exact captured registration. Keep checking scene bindings and
+sampled state. No validation result is cached across calls. See the
 [live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
 
 Discard-only component projection admission has no scene consumer. It preserves

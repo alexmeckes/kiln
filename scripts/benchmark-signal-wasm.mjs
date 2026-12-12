@@ -8,8 +8,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { distribution } from './performance-browser.mjs';
 
-const [before, after, output] = process.argv.slice(2);
-assert(output, 'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json');
+const [before, after, output, option, ...extra] = process.argv.slice(2);
+assert(
+  output && (option === undefined || option === '--phases') && !extra.length,
+  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases]',
+);
 const project = fileURLToPath(new URL('../examples/action-game/', import.meta.url));
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sources = new Map();
@@ -80,22 +83,47 @@ function compareAt(sims, tick) {
   return state;
 }
 
-function measure(pair, factories) {
+function phaseMeans(sim) {
+  const profile = JSON.parse(sim.runtime_profile_json());
+  assert.equal(profile.completed_ticks, tape.ticks);
+  assert.equal(profile.faults, 0);
+  assert.equal(profile.invalid_clocks, 0);
+  assert.equal(profile.dropped_series, 0);
+  // Percentiles and mean_ms only describe the last 240 samples.
+  const means = {};
+  for (const key of [
+    'tick.total',
+    'phase.world_validation',
+    'phase.restore_validation',
+    'system.features.animation_blend',
+  ]) {
+    const series = profile.series[key];
+    assert.equal(series.observed, tape.ticks, key);
+    assert(Number.isFinite(series.cumulative_mean_ms), key);
+    means[key] = series.cumulative_mean_ms;
+  }
+  return means;
+}
+
+function measure(pair, factories, profile = false) {
   const sims = {};
   const samples = { before: [], after: [] };
   const saves = {};
   const order = ['before', 'after'];
   try {
-    for (const side of order) sims[side] = factories[side]();
+    for (const side of order) {
+      sims[side] = factories[side]();
+      if (profile) sims[side].set_profiling(true);
+    }
     const run = { pair };
     for (let tick = 0; tick < tape.ticks; tick++) {
       // Alternate the leading build every 12 frames and reverse it next pair.
       if (tick % 12 === 0 && (tick > 0 || pair % 2)) order.reverse();
       for (const side of order) {
         const sim = sims[side];
-        const start = performance.now();
+        const start = profile ? 0 : performance.now();
         sim.action_step(1, inputs[tick]);
-        samples[side].push(performance.now() - start);
+        if (!profile) samples[side].push(performance.now() - start);
       }
       if (tick + 1 === tape.checkpoint_at) {
         run.midpoint_sha256 = digest(JSON.stringify(compareAt(sims, tick + 1)));
@@ -107,6 +135,15 @@ function measure(pair, factories) {
     const end = compareAt(sims, tape.ticks);
     assert.equal(end.resources['signal.state@1'].phase, 'complete');
     run.final_sha256 = digest(JSON.stringify(end));
+    if (profile) {
+      assert.equal(run.midpoint_sha256, report.runs[0].midpoint_sha256);
+      assert.equal(run.final_sha256, report.runs[0].final_sha256);
+      report.profiled_mean_ms = {
+        before: phaseMeans(sims.before),
+        after: phaseMeans(sims.after),
+      };
+      return;
+    }
     for (const side of order) {
       run[side] = distribution(samples[side]);
       assert.equal(run[side].count, tape.ticks);
@@ -134,6 +171,8 @@ try {
     'Expected distinct publications',
   );
   for (let pair = 0; pair < 3; pair++) measure(pair, factories);
+  // Keep the instrumented pair out of all three timing distributions.
+  if (option === '--phases') measure(report.runs.length, factories, true);
   for (const [path, expected] of sources) {
     assert.equal(digest(readFileSync(path)), expected, 'Changed during measurement: ' + path);
   }

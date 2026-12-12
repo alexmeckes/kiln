@@ -102,7 +102,27 @@ fn decide(
         reason,
     })
 }
-fn definitions(world: &EngineWorld, id: &str) -> Result<(), String> {
+// Private to one controller operation. Between admission and commit only
+// clocks, observations and sampled pose state can change. Never retain this
+// across a system, another controller, or an external call.
+pub(super) struct CheckedController<'id> {
+    pub(super) id: &'id str,
+    joints: crate::rig::RigJoints,
+}
+
+impl CheckedController<'_> {
+    pub(super) fn evaluate(
+        &self,
+        world: &EngineWorld,
+        graph: &AnimationBlendGraph,
+        state: &AnimationBlendState,
+    ) -> Result<(Pose, crate::animation_blend::GraphWeights), String> {
+        let rig = world.get::<Rig>(self.id).ok_or("Graph requires Rig")?;
+        crate::animation_blend::evaluate_controller_graph(rig, &self.joints, graph, state)
+    }
+}
+
+fn definitions<'id>(world: &EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
     let c = world
         .get::<AnimationController>(id)
         .ok_or("Entity has no animation controller")?;
@@ -121,7 +141,8 @@ fn definitions(world: &EngineWorld, id: &str) -> Result<(), String> {
     for (_, rest) in joints.values() {
         crate::rig::validate_pose(rest)?;
     }
-    validate_mapping(c, rig, params, &joints.keys().map(String::as_str).collect())
+    validate_mapping(c, rig, params, &joints.keys().map(String::as_str).collect())?;
+    Ok(CheckedController { id, joints })
 }
 fn initial_blend(graph: &AnimationBlendGraph, playing: bool, tick: u64) -> AnimationBlendState {
     AnimationBlendState {
@@ -151,26 +172,27 @@ fn initial_blend(graph: &AnimationBlendGraph, playing: bool, tick: u64) -> Anima
 }
 fn raw_pose(
     world: &EngineWorld,
-    id: &str,
+    checked: &CheckedController<'_>,
     state: &AnimationControllerState,
     blend: &AnimationBlendState,
 ) -> Result<Pose, String> {
+    let id = checked.id;
     let controller = world
         .get::<AnimationController>(id)
         .ok_or("Missing controller")?;
     let graph = &controller.graphs[&controller.states[&state.state].graph];
-    let (mut poses, _) = crate::animation_blend::evaluate_graph(world, id, graph, blend)?;
+    let (mut poses, _) = checked.evaluate(world, graph, blend)?;
     crate::root_motion::strip_pose(world, id, &mut poses)?;
-    fade::apply(world, id, controller, state, &mut poses)?;
+    fade::apply(world, checked, controller, state, &mut poses)?;
     Ok(poses)
 }
 fn commit(
     world: &mut EngineWorld,
-    id: &str,
+    checked: &CheckedController<'_>,
     mut state: AnimationControllerState,
     mut blend: AnimationBlendState,
 ) -> Result<(), String> {
-    definitions(world, id)?;
+    let id = checked.id;
     let controller = world.get::<AnimationController>(id).unwrap();
     let node = controller
         .states
@@ -183,7 +205,7 @@ fn commit(
     blend.sampled_parameters =
         crate::animation_blend::parameters(graph, &state.sampled_parameters)?;
     blend.sampled_tick = world.tick();
-    let (mut poses, weights) = crate::animation_blend::evaluate_graph(world, id, graph, &blend)?;
+    let (mut poses, weights) = checked.evaluate(world, graph, &blend)?;
     blend.weights = weights;
     let mut previous = blend.clone();
     previous.clips = state.previous_clips.clone();
@@ -197,12 +219,12 @@ fn commit(
     )?;
     fade::prepare(
         world,
-        id,
+        checked,
         controller,
         &state.sampled_parameters,
         &mut state.fade,
     )?;
-    fade::apply(world, id, controller, &state, &mut poses)?;
+    fade::apply(world, checked, controller, &state, &mut poses)?;
     state.events = clock::events(
         node,
         rig,
@@ -213,7 +235,7 @@ fn commit(
     )?;
     validate_state(&state)?;
     let ik = crate::ik::prepare_sample(world, id, &mut poses)?;
-    let joints = crate::rig::joints(world, id);
+    let joints = &checked.joints;
     for name in poses.keys() {
         if world.get::<Transform>(&joints[name].0).is_none() {
             return Err("Controller joint missing transform".into());
@@ -232,12 +254,12 @@ fn commit(
     }
     Ok(())
 }
-fn ensure(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+fn ensure<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
     match (
         world.get::<AnimationControllerState>(id),
         world.get::<AnimationBlendState>(id),
     ) {
-        (None, None) => reset_animation_controller(world, id),
+        (None, None) => reset(world, id),
         (Some(_), Some(_)) => validate_owner(world, id),
         _ => {
             // Reset and restore validation check definitions on their own. Keep
@@ -249,7 +271,11 @@ fn ensure(world: &mut EngineWorld, id: &str) -> Result<(), String> {
 }
 /// Reset to the declared initial state. Discontinuities emit no markers or motion.
 pub fn reset_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    definitions(world, id)?;
+    reset(world, id).map(|_| ())
+}
+
+fn reset<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
+    let checked = definitions(world, id)?;
     let c = world.get::<AnimationController>(id).unwrap();
     let values = world.get::<AnimationParameters>(id).unwrap().clone();
     let blend = initial_blend(
@@ -273,10 +299,11 @@ pub fn reset_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(
         advanced: false,
         events: Vec::new(),
     };
-    commit(world, id, state, blend)
+    commit(world, &checked, state, blend)?;
+    Ok(checked)
 }
 pub fn sample_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    ensure(world, id)?;
+    let checked = ensure(world, id)?;
     let mut state = world.get::<AnimationControllerState>(id).unwrap().clone();
     let blend = world.get::<AnimationBlendState>(id).unwrap().clone();
     state.sampled_parameters = world.get::<AnimationParameters>(id).unwrap().clone();
@@ -296,7 +323,7 @@ pub fn sample_animation_controller(world: &mut EngineWorld, id: &str) -> Result<
         &mut state.fade,
         false,
     )?;
-    commit(world, id, state, blend)
+    commit(world, &checked, state, blend)
 }
 pub fn pause_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure(world, id)?;
@@ -318,7 +345,7 @@ pub fn seek_animation_controller(
     if tick > MAX_TICK {
         return Err("Controller seek exceeds maximum tick".into());
     }
-    ensure(world, id)?;
+    let checked = ensure(world, id)?;
     let c = world.get::<AnimationController>(id).unwrap();
     let rig = world.get::<Rig>(id).unwrap();
     let mut state = world.get::<AnimationControllerState>(id).unwrap().clone();
@@ -346,7 +373,7 @@ pub fn seek_animation_controller(
         world.tick(),
         AnimationDecisionKind::Seek,
     )?;
-    commit(world, id, state, blend)
+    commit(world, &checked, state, blend)
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     for id in world.query::<AnimationController>() {
@@ -357,7 +384,7 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     for id in world.query::<AnimationController>() {
-        ensure(world, &id)?;
+        let checked = ensure(world, &id)?;
         behavior_animation::begin_frame(world, &id, AnimationProducer::Controller)?;
         let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
         if !blend.playing || !world.is_entity_active(&id) {
@@ -380,7 +407,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             let index = decision.selected.unwrap();
             let transition = &c.transitions[index as usize];
             let (from_pose, live) = match transition.fade_mode {
-                AnimationFadeMode::Frozen => (raw_pose(world, &id, &state, &blend)?, None),
+                AnimationFadeMode::Frozen => (raw_pose(world, &checked, &state, &blend)?, None),
                 AnimationFadeMode::Live => (
                     BTreeMap::new(),
                     Some(Box::new(AnimationControllerSource {
@@ -427,7 +454,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         state.advanced = true;
         blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
         fade::advance(c, rig, &mut state.fade, true)?;
-        commit(world, &id, state, blend)?;
+        commit(world, &checked, state, blend)?;
         let state = world.get::<AnimationControllerState>(&id).unwrap();
         let events = state.events.clone();
         let decision = state.decision.clone();
@@ -465,14 +492,17 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
-fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
-    definitions(world, id)?;
+fn validate_owner<'id>(
+    world: &EngineWorld,
+    id: &'id str,
+) -> Result<CheckedController<'id>, String> {
+    let checked = definitions(world, id)?;
     let c = world.get::<AnimationController>(id).unwrap();
     let Some(state) = world.get::<AnimationControllerState>(id) else {
         if world.get::<AnimationBlendState>(id).is_some() {
             return Err("Controller clock state is missing its observation".into());
         }
-        return Ok(());
+        return Ok(checked);
     };
     let blend = world
         .get::<AnimationBlendState>(id)
@@ -484,7 +514,7 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
         .ok_or("Unknown selected controller state")?;
     let graph = &c.graphs[&node.graph];
     let rig = world.get::<Rig>(id).unwrap();
-    let names = crate::rig::joints(world, id);
+
     // Definitions already checked this controller and rig, and validate_state
     // checked the sampled parameters. Their bindings still need checking
     // because the saved sample can differ from the current input parameters.
@@ -492,7 +522,7 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
         c,
         rig,
         &state.sampled_parameters,
-        &names.keys().map(String::as_str).collect(),
+        &checked.joints.keys().map(String::as_str).collect(),
     )?;
     crate::animation_blend::validate_clocks(graph, rig, blend)?;
     validate_sync_clocks(node, rig, &blend.clips)?;
@@ -575,14 +605,14 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
     if progress(state.fade.as_ref()) != expected_fade {
         return Err("Controller fade progress disagrees with its decision".into());
     }
-    let (mut poses, weights) = crate::animation_blend::evaluate_graph(world, id, graph, blend)?;
+    let (mut poses, weights) = checked.evaluate(world, graph, blend)?;
     if weights != blend.weights {
         return Err("Controller graph weights disagree with sampled parameters".into());
     }
     crate::root_motion::strip_pose(world, id, &mut poses)?;
-    fade::apply(world, id, c, state, &mut poses)?;
+    fade::apply(world, &checked, c, state, &mut poses)?;
     crate::ik::validate_sample(world, id, &mut poses)?;
-    let joints = crate::rig::joints(world, id);
+    let joints = &checked.joints;
     for (name, pose) in poses {
         if world.get::<Transform>(&joints[&name].0) != Some(&pose) {
             return Err(
@@ -590,7 +620,7 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
             );
         }
     }
-    Ok(())
+    Ok(checked)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     for id in world.query::<AnimationControllerState>() {

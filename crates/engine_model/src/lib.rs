@@ -438,7 +438,10 @@ impl Scene {
                 }
             }
         }
-        context.set_component_names(present_components);
+        context.finish_components(
+            present_components,
+            diagnostics.is_empty().then_some(registry),
+        );
         self.validate_hierarchy(&mut diagnostics);
         for validator in registry.scene_validators.values() {
             if let Some(triggers) = validator
@@ -2068,6 +2071,75 @@ mod tests {
                 .iter()
                 .any(|error| error.code == "unknown_component")
         );
+    }
+
+    #[test]
+    fn checked_live_component_is_specific_to_one_successful_pass_and_registration() {
+        const ID: &str = "d0000000-0000-4000-8000-000000000002";
+        const KEY: &str = "test.counter@1";
+        let mut registry = ComponentRegistry::new();
+        let install = |registry: &mut ComponentRegistry| {
+            registry
+                .register::<u64>(KEY, json!({}), |value| {
+                    if *value == 0 {
+                        Err("zero counter".into())
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            registry
+                .enable_runtime_component_validation::<u64>(KEY)
+                .unwrap();
+        };
+        install(&mut registry);
+        let original = registry
+            .capture_runtime_component_registration(KEY)
+            .unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observations = seen.clone();
+        registry
+            .register_context_scene_validator("test.checked", move |ctx| {
+                let checked = ctx.validated_runtime_component::<u64>(ID, KEY, &original);
+                observations.lock().unwrap().push(checked.copied());
+                vec![]
+            })
+            .unwrap();
+        registry
+            .declare_builtin_scene_validator_reads("test.checked", &[], &[], None)
+            .unwrap();
+        let mut scene = Scene {
+            schema_version: 1,
+            id: "d0000000-0000-4000-8000-000000000001".into(),
+            label: "Scene".into(),
+            entities: BTreeMap::from([(
+                ID.into(),
+                EntityDef {
+                    label: "Counter".into(),
+                    parent: None,
+                    components: BTreeMap::from([(KEY.into(), Value::Null)]),
+                },
+            )]),
+        };
+        let check = |registry: &ComponentRegistry, value: u64| {
+            let mut live = RuntimeValidationValues::default();
+            live.insert(ID, KEY, &value);
+            scene.validate_runtime_projection(registry, &live)
+        };
+        assert!(check(&registry, 1).is_empty());
+        assert!(!check(&registry, 0).is_empty());
+        assert!(check(&registry, 2).is_empty());
+        registry.remove(KEY);
+        install(&mut registry);
+        assert!(check(&registry, 3).is_empty());
+        scene
+            .entities
+            .get_mut(ID)
+            .unwrap()
+            .components
+            .insert(KEY.into(), json!(4));
+        assert!(scene.validate_with_registry(&registry).is_empty());
+        assert_eq!(*seen.lock().unwrap(), [Some(1), None, Some(2), None, None]);
     }
 
     #[test]

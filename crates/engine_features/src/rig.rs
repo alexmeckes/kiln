@@ -250,9 +250,9 @@ fn runtime_eligible(rig: &Rig) -> bool {
                 keys,
             } = track;
             keys.iter().all(|Keyframe { tick: _, value }| {
-                value
-                    .iter()
-                    .all(|v| v.is_finite() && f64::from(*v).abs() <= 9_007_199_254_740_991.)
+                // 2^53 is exactly representable as f32. The strict comparison
+                // excludes it, larger magnitudes, infinities and NaNs.
+                value.iter().all(|v| v.abs() < 9_007_199_254_740_992.0_f32)
             })
         })
     })
@@ -314,7 +314,9 @@ fn runtime_validation_checks_every_rig_key_scalar() {
         )]),
     };
     assert!(runtime_eligible(&rig(1.)));
-    for scalar in [f32::NAN, f32::INFINITY, f32::MAX, -f32::MAX] {
+    let limit = 9_007_199_254_740_992.0_f32;
+    assert!(runtime_eligible(&rig(limit.next_down())));
+    for scalar in [f32::NAN, f32::INFINITY, f32::MAX, -f32::MAX, limit, -limit] {
         assert!(!runtime_eligible(&rig(scalar)));
     }
 }
