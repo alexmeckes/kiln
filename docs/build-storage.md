@@ -71,6 +71,16 @@ dependencies already downloaded, add `--offline` to both commands.
   indicates a possible rebuild. Review current use and any retained baselines
   separately. Logical sizes can include shared disk blocks. This command
   never removes files.
+- Add `--include-example-twins --details` to look for a second copy of an
+  outdated example, such as `examples/world_preload-<hash>` alongside
+  `examples/world_preload`. Cargo can list changed dependencies only in the
+  named output's rule. The optional scan requires both rules to identify the
+  same example, a unique matching Cargo fingerprint and identical SHA-256
+  digests. It skips ambiguous pairs and files over 512 MiB. The
+  `example_twins` subtotal is included in the overall count. Inspect
+  `sibling_newer_source` and `sibling_dep_info` on those rows to see which
+  dependency justified the match. Check for active jobs and retained baselines
+  before retiring either file.
 - New game workspaces keep incremental state for the game and its host wrappers.
   Cargo reuses compiled SDK and registry dependencies from the project's private
   target. Editing a dependency outside the workspace recompiles that crate in

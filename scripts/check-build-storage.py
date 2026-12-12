@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deletion safety, retention and disposable-proof lifecycle checks; no compilation."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,156 @@ class SdkInventoryTests(unittest.TestCase):
             self.dep.write_text(f'{self.example}: {source}\n')
             with self.subTest(source=source):
                 self.assertEqual(self.sdk.inventory(self.root), [])
+
+    def cargo_example_pair(self):
+        self.entry = self.root / 'crates/engine_core/examples/test_demo.rs'
+        self.entry.parent.mkdir(parents=True)
+        self.entry.write_text('fn main() {}')
+        os.utime(self.entry, (1, 1))
+        entry = self.entry.relative_to(self.root)
+        self.dep.write_text(self.dep.read_text().strip() + f' {entry}\n')
+        suffix = '0123456789abcdef'
+        self.twin = self.example.with_name(f'test_demo-{suffix}')
+        shutil.copy2(self.example, self.twin)
+        self.rule = self.twin.with_suffix('.d')
+        self.rule.write_text(f'{self.rule}: {entry}\n\n{self.twin}: {entry}\n')
+        self.marker = (self.target / 'debug/.fingerprint' / f'engine_core-{suffix}'
+                       / 'example-test_demo')
+        self.marker.parent.mkdir(parents=True)
+        self.marker.write_text('fedcba9876543210')
+        self.marker.with_suffix('.json').write_text('{"target":1234}')
+
+    def twins(self):
+        return [row for row in self.sdk.inventory(self.root, include_example_twins=True)
+                if 'sibling' in row]
+
+    def test_example_twins_are_opt_in_and_distinguish_sibling_evidence(self):
+        self.cargo_example_pair()
+        with patch.object(self.sdk, 'file_digest', side_effect=AssertionError('unexpected hash')):
+            ordinary = self.sdk.inventory(self.root)
+        self.assertEqual([self.root / row['path'] for row in ordinary], [self.example])
+        rows = self.sdk.inventory(self.root, include_example_twins=True)
+        self.assertEqual(rows[0], ordinary[0])
+        self.assertEqual(rows[1:], [{
+            'path': str(self.twin.relative_to(self.root)), 'bytes': len(b'example'),
+            'dep_info': str(self.rule.relative_to(self.root)),
+            'fingerprint': str(self.marker.relative_to(self.root)),
+            'sha256': hashlib.sha256(b'example').hexdigest(),
+            'sibling': ordinary[0]['path'], 'sibling_dep_info': ordinary[0]['dep_info'],
+            'sibling_newer_source': ordinary[0]['newer_source']}])
+        self.assertEqual(self.twin.read_bytes(), self.example.read_bytes())
+        os.utime(self.entry, (3, 3))  # Both now have their own newer source.
+        rows = self.sdk.inventory(self.root, include_example_twins=True)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows, self.sdk.inventory(self.root))
+
+    def test_example_twins_require_exact_rules_with_one_matching_entry_and_newer_sibling_input(self):
+        self.cargo_example_pair()
+        entry = self.entry.relative_to(self.root)
+        for path, invalid in (
+            (self.rule, f'{self.rule}: {entry}\n'),
+            (self.rule, f'{self.twin}: {entry}\n' * 2),
+            (self.rule, f'{self.twin}: crates/engine_core/tests/test_demo.rs {entry}\n'),
+            (self.rule, f'{self.twin}: crates/vendor/examples/test_demo.rs\n'),
+            (self.dep, f'{self.example}: crates/engine_features/src/lib.rs\n'),
+            (self.dep, self.dep.read_text().strip() + ' crates/engine_features/examples/test_demo.rs\n'),
+            (self.dep, self.dep.read_text() * 2),
+        ):
+            with self.subTest(rule=invalid):
+                original = path.read_text()
+                path.write_text(invalid)
+                self.assertEqual(self.twins(), [])
+                path.write_text(original)
+        for output in (self.example, self.twin):
+            with self.subTest(current=output):
+                os.utime(output, (4, 4))
+                self.assertEqual(self.twins(), [])
+                os.utime(output, (1, 1))
+
+    def test_example_twins_require_a_unique_sdk_example_fingerprint(self):
+        self.cargo_example_pair()
+        metadata = self.marker.with_suffix('.json')
+        metadata.write_bytes(b'')
+        self.assertEqual(self.twins(), [])
+        metadata.write_text('{"target":1234}')
+        for prefix in ('test-', 'bin-'):
+            with self.subTest(prefix=prefix):
+                for path in (self.marker, metadata):
+                    path.rename(path.with_name(prefix + path.name))
+                self.assertEqual(self.twins(), [])
+                for path in (self.marker, metadata):
+                    path.with_name(prefix + path.name).rename(path)
+        directory = self.marker.parent
+        for crate in ('vendor', 'engine_features'):
+            with self.subTest(crate=crate):
+                other = directory.with_name(f'{crate}-0123456789abcdef')
+                directory.rename(other)
+                self.assertEqual(self.twins(), [])
+                other.rename(directory)
+        shutil.copytree(directory, directory.with_name('engine_features-0123456789abcdef'))
+        self.assertEqual(self.twins(), [])
+
+    def test_example_twins_reject_competing_hashes_for_the_same_sibling(self):
+        self.cargo_example_pair()
+        other = self.example.with_name('test_demo-fedcba9876543210')
+        shutil.copy2(self.twin, other)
+        other.with_suffix('.d').write_text(f'{other}: {self.entry.relative_to(self.root)}\n')
+        directory = self.marker.parent
+        shutil.copytree(directory, directory.with_name('engine_core-fedcba9876543210'))
+        self.assertEqual(self.twins(), [])
+
+    def test_example_twins_skip_links_and_pins(self):
+        self.cargo_example_pair()
+        for parent in (self.target, self.example.parent.parent, self.example.parent,
+                       self.marker.parent.parent, self.marker.parent):
+            with self.subTest(pinned=parent):
+                pin = parent / '.keep'
+                pin.symlink_to(self.root / 'missing')
+                self.assertEqual(self.twins(), [])
+                pin.unlink()
+        original = self.root / 'original'
+        for path in (self.example, self.dep, self.entry, self.twin, self.rule,
+                     self.marker, self.marker.with_suffix('.json')):
+            with self.subTest(linked=path):
+                path.rename(original)
+                path.symlink_to(original)
+                self.assertEqual(self.twins(), [])
+                path.unlink()
+                os.link(original, path)
+                self.assertEqual(self.twins(), [])
+                original.unlink()
+        self.assertEqual(len(self.twins()), 1)
+
+    def test_example_twins_require_stable_bounded_identical_content(self):
+        self.cargo_example_pair()
+        with patch.object(self.sdk, 'MAX_TWIN_BYTES', 6), \
+                patch.object(self.sdk, 'file_digest', side_effect=AssertionError('too large')):
+            self.assertEqual(self.twins(), [])
+        for content in (b'other', b'examplE'):
+            with self.subTest(content=content):
+                self.twin.write_bytes(content)
+                os.utime(self.twin, (1, 1))
+                self.assertEqual(self.twins(), [])
+        shutil.copy2(self.example, self.twin)
+        digest = self.sdk.file_digest
+
+        def replace_during_hash(path, info):
+            result = digest(path, info)
+            if path == self.example:
+                self.twin.rename(self.root / 'old')
+                shutil.copy2(self.example, self.twin)
+            return result
+
+        with patch.object(self.sdk, 'file_digest', side_effect=replace_during_hash):
+            self.assertEqual(self.twins(), [])
+
+        def pin_during_hash(path, info):
+            result = digest(path, info)
+            (self.marker.parent / '.keep').touch()
+            return result
+
+        with patch.object(self.sdk, 'file_digest', side_effect=pin_during_hash):
+            self.assertEqual(self.twins(), [])
 
     def cargo_test(self, profile='debug', stem='it'):
         os.utime(self.example, (4, 4))  # Keep the unrelated example current.
