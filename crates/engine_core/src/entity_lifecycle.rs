@@ -188,6 +188,53 @@ impl EngineWorld {
         self.mark_presentation_structure_change(presentation_changed);
         Ok(removed.into_iter().collect())
     }
+
+    /// Validate a candidate scene with complete entity definitions added or
+    /// replaced by ID. Runs the installed component and scene validators only.
+    /// This neither commits a batch nor checks lifecycle or resource invariants.
+    pub fn validate_scene_overlay(
+        &self,
+        definitions: &BTreeMap<String, EntityDef>,
+    ) -> Result<Vec<engine_model::Diagnostic>, String> {
+        let live_names = self.overlay_live_components(definitions.values());
+        let (mut scene, live) =
+            self.project_untouched_entities(&BTreeSet::new(), definitions, live_names.as_ref())?;
+        scene.entities.extend(definitions.clone());
+        Ok(if live.is_empty() {
+            scene.validate_with_registry(&self.registry.model)
+        } else {
+            scene.validate_runtime_projection(&self.registry.model, &live)
+        })
+    }
+
+    // Include both old and incoming component names. A replacement may
+    // introduce a reader of any survivor's payload. Keeping obsolete names
+    // can only select a more conservative projection.
+    fn overlay_live_components<'a>(
+        &self,
+        definitions: impl Iterator<Item = &'a EntityDef>,
+    ) -> Option<BTreeSet<String>> {
+        let mut present = BTreeSet::new();
+        for (name, binding) in &self.registry.components {
+            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
+                continue;
+            };
+            if self
+                .ecs
+                .archetypes()
+                .iter()
+                .any(|arch| !arch.is_empty() && arch.contains(comp_id))
+            {
+                present.insert(name.as_str());
+            }
+        }
+        for entity in definitions {
+            present.extend(entity.components.keys().map(String::as_str));
+        }
+        let names = self.registry.model.runtime_validation_components(&present);
+        (!names.is_empty()).then_some(names)
+    }
+
     pub(crate) fn prepare_entity_batch(
         &self,
         batch: EntityBatch,
@@ -223,27 +270,7 @@ impl EngineWorld {
             replaced_before.insert(id.clone(), self.encode_entity(id, true)?);
         }
         let live_names = if removed.is_empty() {
-            let mut present = BTreeSet::new();
-            for (name, binding) in &self.registry.components {
-                let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
-                    continue;
-                };
-                if self
-                    .ecs
-                    .archetypes()
-                    .iter()
-                    .any(|archetype| !archetype.is_empty() && archetype.contains(comp_id))
-                {
-                    present.insert(name.as_str());
-                }
-            }
-            for entity in batch.replace.values().chain(batch.spawn.values()) {
-                for name in entity.components.keys() {
-                    present.insert(name.as_str());
-                }
-            }
-            let names = self.registry.model.runtime_validation_components(&present);
-            (!names.is_empty()).then_some(names)
+            self.overlay_live_components(batch.replace.values().chain(batch.spawn.values()))
         } else {
             None
         };

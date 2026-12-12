@@ -354,9 +354,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                     "Blend graph cannot share an entity with AnimationMachine or RigState".into(),
                 );
             }
-            let rig = context
-                .decode::<Rig>(id, crate::RIG)?
-                .ok_or("Blend graph requires Rig")?;
+            let rig = crate::rig::validation_rig(context, id)?.ok_or("Blend graph requires Rig")?;
             let values = context
                 .decode::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?
                 .ok_or("Blend graph requires AnimationParameters")?;

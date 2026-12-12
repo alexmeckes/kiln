@@ -10,6 +10,14 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("signal.rig_parent@1", validate_scene)?;
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_reads(
+            "signal.rig_parent@1",
+            &[engine_model::TRANSFORM],
+            &[],
+            None,
+        )?;
     builder.add_named_restore_validator("signal.view", validate_world)?;
     builder.add_system(
         SystemDescriptor::new("signal.view")

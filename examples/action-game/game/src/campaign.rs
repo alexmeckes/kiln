@@ -147,6 +147,10 @@ pub(crate) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
             }
         },
     )?;
+    // This callback only counts membership and never reads a payload.
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_reads("signal.campaign.singleton@1", &[], &[], None)?;
     Ok(())
 }
 

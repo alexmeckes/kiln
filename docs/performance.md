@@ -338,7 +338,7 @@ The one-entity median stayed near 0.048 ms. These figures cover a synthetic
 CPU workload. Games with physics or other validators can take a different
 path. Measure rendering and host work separately.
 
-For a game workload, build Signal Run with the dev profile and run
+For a game workload, build Signal Run with the desired profile and run
 `node scripts/check-animation-controller-browser.mjs --output NEW_DIRECTORY --backend all`.
 The report breaks `frame_work_ms` into input, one Wasm simulation step and
 presentation (camera, UI and draw submission) in `frame_phases_ms` for each
@@ -346,6 +346,60 @@ backend. `wasm_linear_memory_bytes` records final capacity. Timings exclude
 animation-frame waits, GPU completion, save probes and screenshots. Compare
 matching build profiles and machine load before drawing conclusions about
 release performance.
+
+## Signal Run simulation
+
+Use two trusted release publications of `examples/action-game` on the same
+machine. Run the first command on each revision and retain the parent of
+`result.web` from each response. Keep the mission and scene unchanged.
+
+```sh
+target/debug/engine --compact build --project examples/action-game --profile release
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json
+```
+
+The benchmark loads the published bindings in Node and checks the Wasm digest
+and simulation identity. It warms each build for 120 inputs, then times one
+`action_step` per frame of the District mission. Three paired runs switch the
+leading build every 12 frames and reverse the starting order between runs.
+The report takes the median of the three per-run medians and p95s. Startup,
+snapshots, save probes and rendering are outside the timed section.
+
+Both builds must produce identical full snapshots at the checkpoint and
+mission completion. On the first pair each build also loads its own save and
+replays the remaining inputs to the same final snapshot. A passing report
+establishes valid comparisons. Inspect the timings separately and confirm
+browser performance with the controller check above.
+
+Full world validation and Signal Run's drone restoration check both used to
+serialize the player's animation tracks on every tick. Eligible rigs now lend
+their tracks directly to the rig, controller, machine and blend validators.
+The overlay check validates replacements from their incoming definitions and
+borrows only unchanged components. Opaque validators, declared JSON reads and
+out-of-range numbers retain the full serialization path. The engine still
+runs semantic checks and emits complete snapshots and saves.
+
+### Signal Run measurements on 2026-12-12
+
+On one busy Apple Silicon Mac, the median District mission step was **2.55×
+faster** in Node 24.15.0. Individual pairs varied with machine load
+but all three reduced median step time by 61–62%. Both builds reached the same
+state at frames 533 and 1,067 and after resuming their respective saves.
+
+| Release workload | Median before → after (ms) | p95 before → after (ms) |
+| --- | ---: | ---: |
+| Node, one Wasm step (three paired missions) | 15.57 → 6.10 | 16.92 → 6.55 |
+| Chromium WebGPU, simulation | 20.2 → 7.5 | 21.7 → 9.1 |
+| Chromium WebGL, simulation | 21.1 → 6.5 | 23.3 → 7.7 |
+| Chromium WebGPU, browser thread frame work | 22.1 → 9.5 | 23.7 → 11.5 |
+| Chromium WebGL, browser thread frame work | 23.3 → 8.6 | 25.7 → 10.2 |
+
+The browser rows cover a separate controller input sequence in Chromium 158
+at 1280×800 with 121 samples per backend per build. The baseline overlapped
+other compilation, so use the
+paired Node runs to estimate the improvement. All nine captured states and PNGs
+per backend and both save continuations per backend matched across builds.
+Browser thread timings exclude GPU completion and cannot establish displayed FPS.
 
 ## Borrowed layout traversal — 2026-11-13
 

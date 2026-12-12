@@ -61,7 +61,10 @@ jq '{scenario: {path, seed, ticks, actions, assertions}, runs: 2, warmup_runs: 0
 
 Each entry names a game invariant. For example,
 `restore_validator.signal.spawn_definitions` checks whether saved drone groups
-can be restored in the live scene. Its time is included in
+can be restored in the live scene. It uses `EngineWorld::validate_scene_overlay`
+to check the saved definitions against the installed scene validators, including
+the game's audio and follow-rig rules, without changing the world. Untouched
+animation tracks can stay borrowed. Its time is included in
 `phase.restore_validation`. See the [CPU profiling contract](../../docs/performance-api.md)
 for the timing fields and replay checks.
 
@@ -147,7 +150,8 @@ Use fresh output directories. These checks include typed transition decisions,
 phase handoff, physical controls and complete saved continuation during interrupted
 blends. The browser check records HUD labels, frame work on the browser thread
 and Wasm memory capacity. Full mission and campaign scenarios still exercise
-the same game rules.
+the same game rules. For a paired comparison of release Wasm builds with the
+mission tape, see [Signal Run simulation](../../docs/performance.md#signal-run-simulation).
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable

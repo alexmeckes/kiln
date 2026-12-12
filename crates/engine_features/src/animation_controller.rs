@@ -456,9 +456,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             {
                 return Err("AnimationController cannot share standalone graph, machine or RigState authority".into());
             }
-            let rig = context
-                .decode::<Rig>(id, RIG)?
-                .ok_or("Controller requires Rig")?;
+            let rig = crate::rig::validation_rig(context, id)?.ok_or("Controller requires Rig")?;
             let params = context
                 .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)?
                 .ok_or("Controller requires AnimationParameters")?;

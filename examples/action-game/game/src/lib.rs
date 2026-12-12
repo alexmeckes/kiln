@@ -319,9 +319,9 @@ fn validate_spawn_definitions(world: &EngineWorld) -> Result<(), String> {
         .resource::<DroneRoster>()
         .ok_or("Missing drone roster")?;
     if !roster.entities.is_empty() {
-        let mut scene = world.scene()?;
-        scene.entities.extend(roster.entities.clone());
-        let errors = scene.validate_with_registry(spawn_registry());
+        // Check the complete candidate with the live game's scene validators.
+        // Unchanged animation tracks can stay borrowed during this check.
+        let errors = world.validate_scene_overlay(&roster.entities)?;
         if !errors.is_empty() {
             return Err(format!(
                 "Saved drone groups cannot be restored in this scene: {errors:?}"

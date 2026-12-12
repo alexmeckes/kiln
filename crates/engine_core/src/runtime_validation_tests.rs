@@ -241,6 +241,64 @@ fn runtime_projection_opaque_raw_and_context_callbacks_get_full_original_values(
 }
 
 #[test]
+fn scene_overlay_new_reader_sees_complete_surviving_payload_only_when_needed() {
+    let mut builder = builder();
+    let registry = builder.model_registry_mut();
+    registry
+        .register_scene_validator("overlay.reader", |scene| {
+            if scene
+                .entities
+                .values()
+                .any(|e| e.components.contains_key(BLOCKER))
+            {
+                assert_eq!(scene.entities[ENTITY].components[PAYLOAD]["wide"], 1);
+                record("reader");
+            }
+            Vec::new()
+        })
+        .unwrap();
+    registry
+        .declare_builtin_scene_validator_reads(
+            "overlay.reader",
+            &[],
+            &[(&[BLOCKER], &[PAYLOAD])],
+            Some(&[BLOCKER]),
+        )
+        .unwrap();
+    let engine = builder.build(source(), 0).unwrap();
+    let incoming = BTreeMap::from([(
+        "bc200000-0000-4000-8000-000000000002".into(),
+        EntityDef {
+            label: "Reader".into(),
+            parent: None,
+            components: BTreeMap::from([(BLOCKER.into(), json!({}))]),
+        },
+    )]);
+    calls();
+    assert!(
+        engine
+            .world
+            .validate_scene_overlay(&incoming)
+            .unwrap()
+            .is_empty()
+    );
+    let observed = calls();
+    assert!(observed.contains(&"encode_payload"));
+    assert!(observed.contains(&"reader"));
+    assert!(
+        engine
+            .world
+            .validate_scene_overlay(&BTreeMap::new())
+            .unwrap()
+            .is_empty()
+    );
+    let observed = calls();
+    assert!(observed.contains(&"validate_payload"));
+    assert!(!observed.contains(&"encode_payload"));
+    assert!(!observed.contains(&"reader"));
+}
+
+#[test]
 fn runtime_projection_paired_metadata_blockers_and_declared_reads_are_conservative() {
     for reads_payload in [false, true] {
         let mut builder = builder();

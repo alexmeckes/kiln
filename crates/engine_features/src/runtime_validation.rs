@@ -740,11 +740,30 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ),
     ];
 
+    // The four animation callbacks use validation_rig. The camera and
+    // audio callbacks never inspect rig payloads. Keep every other possible
+    // read, including the full vocabulary for any new gated callback.
+    let without_rig: Vec<_> = all_reads
+        .iter()
+        .copied()
+        .filter(|&key| key != crate::RIG)
+        .collect();
     for &(name, triggers, blockers) in gated {
+        let reads = match name {
+            "engine.rig.scene@1"
+            | "engine.animation_machine.scene@1"
+            | "engine.animation_blend.scene@1"
+            | "engine.animation_controller.scene@1"
+            | "engine.follow_camera.scene@1"
+            | "engine.audio_mixer.scene@1"
+            | "engine.audio_environment@1"
+            | "engine.audio_rooms@1" => &without_rig,
+            _ => &all_reads,
+        };
         registry.declare_builtin_scene_validator_reads_with_blockers(
             name,
             &[],
-            &[(triggers, &all_reads)],
+            &[(triggers, reads)],
             Some(triggers),
             blockers,
         )?;

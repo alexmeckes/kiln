@@ -66,6 +66,64 @@ fn partial_authoring_scenes_step_without_game_references_or_panics() {
 }
 
 #[test]
+fn live_rig_overlay_matches_materialized_scene_diagnostics() {
+    let builder = game::build().unwrap();
+    let scene = authored_scene(&builder);
+    let engine = builder.build(scene, 17).unwrap();
+    let world = engine.world();
+    let original = world.scene().unwrap();
+    let registry = world.model_registry();
+    let present = original
+        .entities
+        .values()
+        .flat_map(|e| e.components.keys().map(String::as_str))
+        .collect();
+    assert!(
+        registry
+            .runtime_validation_components(&present)
+            .contains(engine_features::RIG)
+    );
+    assert!(
+        world
+            .validate_scene_overlay(&BTreeMap::new())
+            .unwrap()
+            .is_empty()
+    );
+
+    let check_replacement = |id: &str, replacement: EntityDef| {
+        let overlay = BTreeMap::from([(id.to_owned(), replacement)]);
+        let diagnostics = world.validate_scene_overlay(&overlay).unwrap();
+        let mut candidate = original.clone();
+        candidate.entities.extend(overlay);
+        let expected = candidate.validate_with_registry(registry);
+        assert!(!expected.is_empty());
+        assert_eq!(diagnostics, expected);
+    };
+
+    // An untouched rig must still diagnose references to renamed joints.
+    let rig = world.get::<engine_features::Rig>(RIG).unwrap();
+    let name = &rig.clips.values().next().unwrap().tracks[0].joint;
+    let (id, joint) = original
+        .entities
+        .iter()
+        .find(|(_, e)| {
+            e.components
+                .get(engine_features::JOINT)
+                .is_some_and(|v| v["rig"] == RIG && v["name"] == name.as_str())
+        })
+        .unwrap();
+    let mut renamed = joint.clone();
+    renamed.components.get_mut(engine_features::JOINT).unwrap()["name"] = json!("renamed_joint");
+    check_replacement(id, renamed);
+
+    // A replaced rig must use the new definition, never the old live tracks.
+    let mut changed = original.entities[RIG].clone();
+    changed.components.get_mut(engine_features::RIG).unwrap()["clips"] = json!({});
+    check_replacement(RIG, changed);
+    assert_eq!(world.scene().unwrap(), original);
+}
+
+#[test]
 fn playable_scene_rejects_missing_player_rig_clips_and_relay_audio() {
     for (missing, expected) in [
         ("player", "player character controller"),

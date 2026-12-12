@@ -198,6 +198,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }
         }
     }), validate_rig)?;
+    builder.enable_runtime_component_validation::<Rig>(RIG, runtime_eligible)?;
     builder.register_component::<Joint>(JOINT, json!({
         "requires":["engine.transform3d@1"],
         "entity_references":["/rig"],
@@ -231,19 +232,100 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
+// All timeline indices use u32. Only the keyframe scalars can fail the
+// JSON number roundtrip. Leave those cases to the original wire diagnostics.
+fn runtime_eligible(rig: &Rig) -> bool {
+    let Rig { clips, autoplay: _ } = rig;
+    clips.values().all(|clip| {
+        let RigClip {
+            duration_ticks: _,
+            looped: _,
+            tracks,
+            markers: _,
+        } = clip;
+        tracks.iter().all(|track| {
+            let JointTrack {
+                joint: _,
+                property: _,
+                keys,
+            } = track;
+            keys.iter().all(|Keyframe { tick: _, value }| {
+                value
+                    .iter()
+                    .all(|v| v.is_finite() && f64::from(*v).abs() <= 9_007_199_254_740_991.)
+            })
+        })
+    })
+}
+
+// The authored path shares the validation context's single decode. Never
+// clone thousands of keys just to give both paths the same ownership type.
+pub(crate) enum ValidationRig<'a> {
+    Live(&'a Rig),
+    Decoded(std::rc::Rc<Rig>),
+}
+
+impl std::ops::Deref for ValidationRig<'_> {
+    type Target = Rig;
+
+    fn deref(&self) -> &Rig {
+        match self {
+            Self::Live(rig) => rig,
+            Self::Decoded(rig) => rig,
+        }
+    }
+}
+
+pub(crate) fn validation_rig<'a>(
+    context: &'a ValidationContext<'_>,
+    id: &str,
+) -> Result<Option<ValidationRig<'a>>, String> {
+    if let Some(rig) = context.runtime_component::<Rig>(id, RIG) {
+        return Ok(Some(ValidationRig::Live(rig)));
+    }
+    Ok(context.decode::<Rig>(id, RIG)?.map(ValidationRig::Decoded))
+}
+
+#[test]
+fn runtime_validation_checks_every_rig_key_scalar() {
+    let rig = |last| Rig {
+        autoplay: None,
+        clips: BTreeMap::from([(
+            "idle".into(),
+            RigClip {
+                duration_ticks: 2,
+                looped: false,
+                markers: vec![],
+                tracks: vec![JointTrack {
+                    joint: "root".into(),
+                    property: AnimationProperty::Translation,
+                    keys: vec![
+                        Keyframe {
+                            tick: 0,
+                            value: vec![0.; 3],
+                        },
+                        Keyframe {
+                            tick: 1,
+                            value: vec![0., 0., last],
+                        },
+                    ],
+                }],
+            },
+        )]),
+    };
+    assert!(runtime_eligible(&rig(1.)));
+    for scalar in [f32::NAN, f32::INFINITY, f32::MAX, -f32::MAX] {
+        assert!(!runtime_eligible(&rig(scalar)));
+    }
+}
+
 fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let scene = context.scene();
     let mut errors = Vec::new();
     let rigs: BTreeMap<_, _> = scene
         .entities
         .keys()
-        .filter_map(|id| {
-            context
-                .decode::<Rig>(id, RIG)
-                .ok()
-                .flatten()
-                .map(|r| (id, r))
-        })
+        .filter_map(|id| validation_rig(context, id).ok().flatten().map(|r| (id, r)))
         .collect();
     if rigs.len() > 32 {
         errors.push(Diagnostic::new(

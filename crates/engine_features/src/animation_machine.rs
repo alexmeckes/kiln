@@ -212,7 +212,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)
             .ok()
             .flatten();
-        let rig = context.decode::<Rig>(id, crate::RIG).ok().flatten();
+        let rig = crate::rig::validation_rig(context, id).ok().flatten();
         if let (Some(parameters), Some(rig)) = (parameters, rig)
             && let Err(message) = validate_mapping(&machine, &parameters, &rig)
         {
