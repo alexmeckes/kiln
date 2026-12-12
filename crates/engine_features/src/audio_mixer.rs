@@ -441,8 +441,14 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         ],
     )?;
     builder.register_component::<AudioMixerState>(AUDIO_MIXER_STATE,json!({"scope":"runtime","requires":[AUDIO_MIXER],"description":"Source hash, bounded voice pool, independent request counter, bus/duck ramps, cooldowns, bounded decision receipts and synchronized current/pending music. Complete checkpoint identity and clocks validated against source."}),validate_audio_mixer_state)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.audio_mixer.scene@1", validation::validate_scene)?;
+    // The mixer, acoustics and game validators can all inspect the same
+    // immutable source. Keep pair admission and source hashing independent.
+    let registry = builder.model_registry_mut();
+    registry.cache_component_decode::<AudioMixer>(AUDIO_MIXER)?;
+    registry.cache_component_decode::<AudioMixerState>(AUDIO_MIXER_STATE)?;
+    registry.register_context_scene_validator(
+        "engine.audio_mixer.scene@1",
+        validation::validate_scene,
+    )?;
     Ok(())
 }

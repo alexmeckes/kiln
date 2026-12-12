@@ -368,3 +368,37 @@ fn spatial_attenuation_and_private_variation_are_bounded_reproducible() {
     let b = preview_audio_mixer(&demo::source(), &[command], 1).unwrap();
     assert_eq!(a, b);
 }
+
+#[test]
+fn scene_decode_reuse_preserves_malformed_capacity_and_fresh_source_checks() {
+    let builder = demo::builder().unwrap();
+    let registry = builder.model_registry();
+    let mut scene = demo::scene();
+    let other = "a0d20000-0000-4000-8000-000000000002";
+    let mut malformed = scene.entities[demo::MIXER].clone();
+    malformed.components.insert(AUDIO_MIXER.into(), json!(null));
+    scene.entities.insert(other.into(), malformed);
+    let diagnostics = scene.validate_with_registry(registry);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "invalid_component" && d.path.contains(other))
+    );
+    assert!(diagnostics.iter().any(|d| d.code == "audio_mixer_capacity"));
+    scene.entities.remove(other);
+    assert!(scene.validate_with_registry(registry).is_empty());
+    let mixer = scene
+        .entities
+        .get_mut(demo::MIXER)
+        .unwrap()
+        .components
+        .get_mut(AUDIO_MIXER)
+        .unwrap();
+    mixer["cues"]["spatial"]["spatial"]["occlusion_mask"] = json!(1);
+    assert!(
+        scene
+            .validate_with_registry(registry)
+            .iter()
+            .any(|d| d.code == "audio_environment")
+    );
+}

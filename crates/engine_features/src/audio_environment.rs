@@ -2,7 +2,7 @@
 //! collision inference or mutable DSP memory participates in gameplay.
 use super::{AUDIO_MIXER, AudioMixFrame, AudioMixer};
 use engine_core::{Component, EngineBuilder, EngineWorld, Transform};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, Scene, ValidationContext};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -242,7 +242,8 @@ fn needs_listener(source: &AudioMixer) -> bool {
             .is_some_and(|s| s.occlusion_mask != 0 || s.room_mask != 0 || s.physics.is_some())
     })
 }
-fn scene_check(scene: &Scene) -> Result<(), String> {
+fn scene_check(context: &ValidationContext<'_>) -> Result<(), String> {
+    let scene = context.scene();
     let listeners = scene
         .entities
         .values()
@@ -265,12 +266,10 @@ fn scene_check(scene: &Scene) -> Result<(), String> {
                 serde_json::from_value(source.clone()).map_err(|e| e.to_string())?;
             validate_box(&source, source_matrix(scene, id)?)?;
         }
-        if let Some(m) = e
-            .components
-            .get(AUDIO_MIXER)
-            .and_then(|v| serde_json::from_value::<AudioMixer>(v.clone()).ok())
-            && needs_listener(&m)
-            && listeners != 1
+        if listeners != 1
+            && e.components.contains_key(AUDIO_MIXER)
+            && let Ok(Some(mixer)) = context.decode::<AudioMixer>(id, AUDIO_MIXER)
+            && needs_listener(&mixer)
         {
             return Err("Occlusion-enabled cues require one explicit audio listener".into());
         }
@@ -414,13 +413,15 @@ pub(super) fn project(world: &EngineWorld, frame: &mut AudioMixFrame) -> Result<
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<AudioListener>(AUDIO_LISTENER,json!({"requires":[engine_model::TRANSFORM],"description":"One explicit listener; composed -Z forward/+Y up. Overrides camera listener. Required for occlusion-enabled cues.","fields":{}}),|_|Ok(()))?;
     builder.register_component::<AudioOccluder>(AUDIO_OCCLUDER,json!({"requires":[engine_model::TRANSFORM],"description":"Explicit acoustic affine box, not inferred from physics or meshes. Up to64 boxes; open segment intersection multiplies loss gain and takes minimum cutoff. Read-only projection.","fields":{"size":"three full lengths0.001..10000 default[1,1,1]","mask":"u16 default1","gain":"0..1 default0.4","low_pass_hz":"20..20000 default1200","enabled":"bool defaulttrue"}}),AudioOccluder::validate)?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.audio_environment@1",
-        |scene| match scene_check(scene) {
-            Ok(()) => vec![],
-            Err(e) => vec![Diagnostic::new("audio_environment", "/entities", e)],
-        },
-    )?;
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator(
+            "engine.audio_environment@1",
+            |context| match scene_check(context) {
+                Ok(()) => vec![],
+                Err(e) => vec![Diagnostic::new("audio_environment", "/entities", e)],
+            },
+        )?;
     Ok(())
 }
 

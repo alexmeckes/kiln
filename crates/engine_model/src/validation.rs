@@ -278,7 +278,9 @@ impl<'scene> ValidationContext<'scene> {
         self.runtime_component(entity, component)
     }
 
-    pub(crate) fn has_component(&self, component: &str) -> bool {
+    /// Membership in this immutable scene, including withheld, malformed and
+    /// over-limit entries. Presence says nothing about successful validation.
+    pub fn has_component(&self, component: &str) -> bool {
         self.component_names.binary_search(&component).is_ok()
     }
 

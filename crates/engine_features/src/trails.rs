@@ -202,6 +202,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_trail_state)?;
     builder
         .model_registry_mut()
-        .register_scene_validator("engine.trails.scene@1", validation::validate_scene)?;
+        .register_context_scene_validator("engine.trails.scene@1", validation::validate_scene)?;
     Ok(())
 }

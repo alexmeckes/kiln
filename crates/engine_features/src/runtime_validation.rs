@@ -746,7 +746,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
 
     // The four animation callbacks use validation_rig. The camera and
     // audio callbacks never inspect rig payloads. None of these eight read
-    // HUD or particle state. Keep every other possible read, including the
+    // HUD, navigation mesh or particle state. Keep every other possible read, including the
     // full vocabulary for any new gated callback.
     let animation_camera_audio_reads: Vec<_> = all_reads
         .iter()
@@ -755,6 +755,7 @@ pub(crate) fn declare_feature_scene_validator_reads(
             !matches!(
                 key,
                 crate::RIG
+                    | crate::navigation::NAVIGATION_MESH
                     | crate::UI
                     | crate::UI_STATE
                     | crate::ui_layout::UI_LAYOUT

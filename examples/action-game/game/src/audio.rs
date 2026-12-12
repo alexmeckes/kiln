@@ -10,7 +10,7 @@ pub const MIXER: &str = "30000000-0000-4000-8000-000000000997";
 pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
-        .register_scene_validator("signal.audio.scene@1", validate_scene)?;
+        .register_context_scene_validator("signal.audio.scene@1", validate_scene)?;
     builder
         .model_registry_mut()
         .declare_builtin_scene_validator_reads(
@@ -127,16 +127,9 @@ fn validate_contract(mixer: &AudioMixer) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> {
-    let Some(value) = scene
-        .entities
-        .get(MIXER)
-        .and_then(|entity| entity.components.get(engine_features::AUDIO_MIXER))
-    else {
-        return vec![];
-    };
+fn validate_scene(context: &engine_model::ValidationContext<'_>) -> Vec<engine_model::Diagnostic> {
     // The registered component decoder owns malformed-value diagnostics.
-    let Ok(mixer) = serde_json::from_value::<AudioMixer>(value.clone()) else {
+    let Ok(Some(mixer)) = context.decode::<AudioMixer>(MIXER, engine_features::AUDIO_MIXER) else {
         return vec![];
     };
     match validate_contract(&mixer) {

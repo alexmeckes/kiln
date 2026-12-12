@@ -61,16 +61,54 @@ impl<'a, 'scene> UiReadSource<'a, 'scene> {
         self.source.ui_ids()
     }
 
-    pub(crate) fn layout_ids(self, ui_ids: &[&'a str]) -> impl Iterator<Item = &'a str> {
-        self.source.layout_ids(ui_ids)
+    /// The validation pass already indexed membership. Other observations
+    /// have no such proof of absence and must check the source normally.
+    pub(crate) fn may_have(self, name: &str) -> bool {
+        self.context
+            .is_none_or(|context| context.has_component(name))
     }
 
-    pub(crate) fn has_ui(self, id: &str) -> bool {
-        self.source.has_ui(id)
-    }
-
-    pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
-        self.source.has_layout_or_control(id)
+    /// Live IDs came from the typed UI query. For authored documents, inspect
+    /// each entity in place so an orphan still fails in its original ID order.
+    pub(crate) fn layout_nodes(
+        self,
+        ui_ids: &[&'a str],
+    ) -> impl Iterator<Item = Result<&'a str, String>> {
+        let (authored, live) = match self.source {
+            UiSource::Scene(scene) => (scene.entities.iter(), &[][..]),
+            UiSource::World(_) => (Default::default(), ui_ids),
+        };
+        authored
+            .filter_map(|(id, entity)| {
+                if entity.components.contains_key(UI) {
+                    return Some(Ok(id.as_str()));
+                }
+                entity
+                    .components
+                    .keys()
+                    .any(|name| {
+                        matches!(
+                            name.as_str(),
+                            crate::UI_MOTION
+                                | crate::UI_POPUP
+                                | crate::UI_DRAG_SOURCE
+                                | crate::UI_DROP_TARGET
+                                | crate::UI_FOCUS_SCOPE
+                                | crate::UI_WORLD_ANCHOR
+                                | crate::UI_PROGRESS
+                                | crate::UI_STYLE
+                                | crate::UI_IMAGE
+                                | crate::UI_MASK
+                                | crate::UI_VIEWPORT
+                                | UI_WIDGET
+                                | UI_LAYOUT
+                                | UI_CONTROL
+                                | UI_TEXT
+                        )
+                    })
+                    .then(|| Err(format!("UI layout/control {id} requires {UI}")))
+            })
+            .chain(live.iter().copied().map(Ok))
     }
 
     pub(crate) fn component<T: UiComponent>(
@@ -170,42 +208,6 @@ impl<'a> UiSource<'a> {
                 .get(id)
                 .is_some_and(|entity| entity.components.contains_key(UI)),
             Self::World(world) => world.get::<UiElement>(id).is_some(),
-        }
-    }
-
-    pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
-        match self {
-            Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
-                entity.components.contains_key(crate::UI_MOTION)
-                    || entity.components.contains_key(crate::UI_POPUP)
-                    || entity.components.contains_key(crate::UI_DRAG_SOURCE)
-                    || entity.components.contains_key(crate::UI_DROP_TARGET)
-                    || entity.components.contains_key(crate::UI_FOCUS_SCOPE)
-                    || entity.components.contains_key(crate::UI_WORLD_ANCHOR)
-                    || entity.components.contains_key(crate::UI_PROGRESS)
-                    || entity.components.contains_key(crate::UI_STYLE)
-                    || entity.components.contains_key(crate::UI_IMAGE)
-                    || entity.components.contains_key(crate::UI_MASK)
-                    || entity.components.contains_key(crate::UI_VIEWPORT)
-                    || entity.components.contains_key(UI_WIDGET)
-                    || entity.components.contains_key(UI_LAYOUT)
-                    || entity.components.contains_key(UI_CONTROL)
-                    || entity.components.contains_key(UI_TEXT)
-            }),
-            Self::World(world) => {
-                world.get::<crate::UiPopup>(id).is_some()
-                    || world.get::<crate::UiMask>(id).is_some()
-                    || world.get::<crate::UiViewport>(id).is_some()
-                    || world.get::<crate::UiDragSource>(id).is_some()
-                    || world.get::<crate::UiDropTarget>(id).is_some()
-                    || world.get::<crate::UiFocusScope>(id).is_some()
-                    || world.get::<crate::UiWorldAnchor>(id).is_some()
-                    || world.get::<crate::UiProgress>(id).is_some()
-                    || world.get::<UiWidget>(id).is_some()
-                    || world.get::<UiLayout>(id).is_some()
-                    || world.get::<UiControl>(id).is_some()
-                    || world.get::<UiText>(id).is_some()
-            }
         }
     }
 

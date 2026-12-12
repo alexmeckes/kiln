@@ -179,3 +179,75 @@ fn horizontal_carrier_carries_exactly_once_and_docks() {
 fn carrier_velocity_edits_reconcile_without_advancing_and_restore_exactly() {
     run_carrier_velocity_edit().unwrap();
 }
+
+#[test]
+fn live_mesh_still_rejects_unbound_ride_links_and_retains_wire_failures() {
+    let builder = builder().unwrap();
+    let registry = builder.model_registry();
+    let mut present = std::collections::BTreeSet::from([NAVIGATION_MESH, NAV_AGENT]);
+    assert!(
+        registry
+            .runtime_validation_components(&present)
+            .contains(NAVIGATION_MESH)
+    );
+    present.insert(NAVIGATION_CARRIERS);
+    assert!(
+        !registry
+            .runtime_validation_components(&present)
+            .contains(NAVIGATION_MESH)
+    );
+
+    let engine = builder.build(scene(false), 1).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let error = engine
+        .edited_candidate(|world| {
+            world
+                .get_mut::<NavigationMesh>(MESH)
+                .unwrap()
+                .links
+                .get_mut(LINK)
+                .unwrap()
+                .kind = NavigationLinkKind::Ride;
+            let materialized = world
+                .scene()?
+                .validate_with_registry(world.model_registry());
+            assert!(
+                materialized
+                    .iter()
+                    .any(|error| error.code == "navigation_carriers")
+            );
+            assert_eq!(
+                world.validate().unwrap_err(),
+                serde_json::to_string(&materialized).unwrap()
+            );
+            Ok(())
+        })
+        .err()
+        .expect("unbound ride must fail");
+    assert!(error.contains("Ride links require explicit physical carrier bindings"));
+
+    for value in [f32::NAN, -f32::INFINITY, 9_007_199_254_740_992.0_f32] {
+        let error = engine.edited_candidate(|world| {
+            world
+                .get_mut::<NavigationMesh>(MESH)
+                .unwrap()
+                .links
+                .get_mut(LINK)
+                .unwrap()
+                .extra_cost = value;
+            // Non-finite values become null during serde projection, while
+            // oversized numbers fail the wire check before model validation.
+            let expected = match world.scene() {
+                Ok(scene) => {
+                    serde_json::to_string(&scene.validate_with_registry(world.model_registry()))
+                        .unwrap()
+                }
+                Err(error) => error,
+            };
+            assert_eq!(world.validate().unwrap_err(), expected);
+            Ok(())
+        });
+        assert!(error.is_err());
+    }
+    assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+}

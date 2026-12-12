@@ -848,24 +848,20 @@ impl Plugin for PhysicsTypesPlugin {
             &[(&[NAV_AGENT], &[NAV_AGENT])],
             Some(&[NAV_AGENT, NAVIGATION_OBSTACLE]),
         )?;
+        // The unbound ride-link check can borrow a live mesh. Explicit
+        // carriers also need the raw mesh, body kind and station transforms.
         registry.declare_builtin_scene_validator_reads(
             "engine.navigation_carriers@1",
             &[],
-            &[
-                (
-                    &[engine_features::NAVIGATION_MESH],
-                    &[engine_features::NAVIGATION_MESH],
-                ),
-                (
-                    &[NAVIGATION_CARRIERS],
-                    &[
-                        NAVIGATION_CARRIERS,
-                        engine_features::NAVIGATION_MESH,
-                        engine_model::TRANSFORM,
-                        RIGID_BODY,
-                    ],
-                ),
-            ],
+            &[(
+                &[NAVIGATION_CARRIERS],
+                &[
+                    NAVIGATION_CARRIERS,
+                    engine_features::NAVIGATION_MESH,
+                    engine_model::TRANSFORM,
+                    RIGID_BODY,
+                ],
+            )],
             Some(&[NAVIGATION_CARRIERS, engine_features::NAVIGATION_MESH]),
         )?;
         registry.declare_builtin_scene_validator_reads(
