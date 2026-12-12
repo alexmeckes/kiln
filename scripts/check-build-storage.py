@@ -74,6 +74,137 @@ class SdkInventoryTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.sdk.inventory(self.root), [])
 
+    def cargo_test(self, profile='debug', stem='it'):
+        os.utime(self.example, (4, 4))  # Keep the unrelated example current.
+        folder = self.target / profile
+        suffix = '0123456789abcdef'
+        output = folder / 'deps' / f'{stem}-{suffix}'
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b'test executable')
+        output.chmod(0o755)
+        os.utime(output, (1, 1))
+        if stem == 'engine_features':
+            source = self.source
+            prerequisite = str(source).replace(' ', r'\ ')
+            name = f'test-lib-{stem}'
+        else:
+            source = self.root / f'crates/engine_features/tests/{stem}.rs'
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text('// integration test')
+            os.utime(source, (3, 3))
+            prerequisite = source.relative_to(self.root)
+            name = f'test-integration-test-{stem}'
+        rule = output.with_suffix('.d')
+        rule.write_text(f'{rule}: {prerequisite}\n\n{output}: {prerequisite}\n')
+        marker = folder / '.fingerprint' / f'engine_features-{suffix}' / name
+        marker.parent.mkdir(parents=True)
+        marker.write_text('fedcba9876543210')
+        marker.with_suffix('.json').write_text('{"target":1234}')
+        marker.with_name('dep-' + name).write_bytes(b'dep-info')
+        marker.with_name('invoked.timestamp').touch()
+        return output, source, rule, marker
+
+    def test_host_unit_and_integration_tests_report_their_own_evidence(self):
+        fixtures = [self.cargo_test('debug', 'engine_features'), self.cargo_test('release')]
+        rows = {self.root / row['path']: row for row in self.sdk.inventory(self.root)}
+        self.assertEqual(set(rows), {fixture[0] for fixture in fixtures})
+        for output, source, rule, marker in fixtures:
+            row = rows[output]
+            self.assertEqual(self.root / row['newer_source'], source)
+            self.assertEqual(self.root / row['dep_info'], rule)
+            self.assertEqual(self.root / row['fingerprint'], marker)
+            self.assertEqual(row['bytes'], len(b'test executable'))
+            self.assertEqual(output.read_bytes(), b'test executable')
+            os.utime(output, (4, 4))
+        self.assertEqual(self.sdk.inventory(self.root), [])
+
+    def test_host_tests_require_one_exact_rule_and_newer_input_from_the_same_crate(self):
+        output, source, rule, _ = self.cargo_test()
+        name = source.relative_to(self.root)
+        for invalid in (f'{rule}: {name}\n', f'{output}: {name}\n' * 2,
+                        f'{output}: crates/engine_features/src/lib.rs {name}\n'):
+            with self.subTest(rule=invalid):
+                rule.write_text(invalid)
+                self.assertEqual(self.sdk.inventory(self.root), [])
+        other = self.root / 'crates/engine_core/src/lib.rs'
+        other.parent.mkdir(parents=True)
+        other.touch()
+        os.utime(source, (1, 1))
+        rule.write_text(f'{output}: {name} crates/engine_core/src/lib.rs\n')
+        self.assertEqual(self.sdk.inventory(self.root), [])
+        rule.write_text(f'{output}: {name} crates/engine_features/src/lib.rs\n')
+        self.assertEqual([r['newer_source'] for r in self.sdk.inventory(self.root)],
+                         ['crates/engine_features/src/lib.rs'])
+
+    def test_cli_non_test_binaries_and_cross_targets_are_excluded(self):
+        # Even a test named engine must not put a CLI-shaped executable in the list.
+        cli, _, _, _ = self.cargo_test('debug', 'engine')
+        current = self.target / 'debug/engine'
+        shutil.copy2(cli, current)
+        self.cargo_test('wasm32-unknown-unknown/release')
+        output, _, _, marker = self.cargo_test('release')
+        output.chmod(0o644)
+        self.assertEqual(self.sdk.inventory(self.root), [])
+        output.chmod(0o755)
+        for name in ('bin-it', 'test-bin-it', 'test-integration-test-other'):
+            for prefix, suffix in (('', ''), ('', '.json'), ('dep-', '')):
+                old = marker.with_name(prefix + marker.name + suffix)
+                old.rename(marker.with_name(prefix + name + suffix))
+            marker = marker.with_name(name)
+            with self.subTest(marker=name):
+                self.assertEqual(self.sdk.inventory(self.root), [])
+        self.assertEqual(current.read_bytes(), b'test executable')
+
+    def test_host_tests_require_a_unique_complete_fingerprint_pair(self):
+        _, _, _, marker = self.cargo_test()
+        for path in (marker, marker.with_suffix('.json')):
+            with self.subTest(missing_or_empty=path.name):
+                original = path.read_bytes()
+                path.unlink()
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                path.touch()
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                path.write_bytes(original)
+        extra = marker.with_name('bin-it')
+        extra.write_text('0123456789abcdef')
+        extra.with_suffix('.json').write_text('{"target":4321}')
+        self.assertEqual(self.sdk.inventory(self.root), [])
+        extra.unlink()
+        extra.with_suffix('.json').unlink()
+        shutil.copytree(marker.parent, marker.parent.with_name('engine_core-0123456789abcdef'))
+        self.assertEqual(self.sdk.inventory(self.root), [])
+
+    def test_host_tests_exclude_pinned_and_linked_files_including_fingerprints(self):
+        output, source, rule, marker = self.cargo_test()
+        for parent in (self.target, output.parent.parent, output.parent,
+                       marker.parent.parent, marker.parent):
+            with self.subTest(pinned=parent):
+                pin = parent / '.keep'
+                pin.touch()
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                pin.unlink()
+                pin.symlink_to(self.root / 'missing')
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                pin.unlink()
+        original = self.root / 'original'
+        for parent in (output.parent, source.parent, marker.parent.parent, marker.parent):
+            with self.subTest(linked_directory=parent):
+                parent.rename(original)
+                parent.symlink_to(original, target_is_directory=True)
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                parent.unlink()
+                original.rename(parent)
+        for path in (output, source, rule, marker, marker.with_suffix('.json')):
+            with self.subTest(linked=path):
+                path.rename(original)
+                path.symlink_to(original)
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                path.unlink()
+                os.link(original, path)
+                self.assertEqual(self.sdk.inventory(self.root), [])
+                original.unlink()
+        self.assertEqual(len(self.sdk.inventory(self.root)), 1)
+
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
