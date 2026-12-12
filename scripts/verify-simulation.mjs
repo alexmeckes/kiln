@@ -102,7 +102,7 @@ export function same(expected, actual, label, retain = () => {}) {
 }
 // Keep full values in the retained snapshots. Compact diagnostics expose scalars
 // and container sizes without serializing a potentially huge mismatching subtree.
-function mismatchValue(root, path) {
+export function mismatchValue(root, path) {
   const { exists, value } = jsonPointer(root, path);
   if (!exists) return { exists: false };
   const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;

@@ -1,4 +1,4 @@
-// Capture tools share the format2 integrity contract from toolchain.rs and
+// Capture, replay and benchmark tools share the format2 contract from toolchain.rs and
 // toolchain/publication.rs. Verification runs before importing any build code.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
@@ -63,7 +64,10 @@ async function collectWebFiles(webRoot) {
   const files = new Map();
   let totalBytes = 0;
   async function visit(directory, prefix, depth) {
-    assert.ok(depth <= MAX_DIRECTORY_DEPTH, 'Browser publication exceeds64directory levels');
+    assert.ok(
+      depth <= MAX_DIRECTORY_DEPTH,
+      `Browser publication exceeds ${MAX_DIRECTORY_DEPTH} directory levels`,
+    );
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       assert.ok(
@@ -80,10 +84,16 @@ async function collectWebFiles(webRoot) {
         await visit(path, `${relative}/`, depth + 1);
       } else {
         assert.ok(entry.isFile(), `Browser publication requires ordinary files: ${relative}`);
-        assert.ok(files.size < MAX_PACKAGE_FILES, 'Browser publication exceeds10000files');
+        assert.ok(
+          files.size < MAX_PACKAGE_FILES,
+          `Browser publication exceeds ${MAX_PACKAGE_FILES} files`,
+        );
         const bytes = await regularFile(path, MAX_PACKAGE_BYTES - totalBytes);
         totalBytes += bytes.length;
-        assert.ok(totalBytes <= MAX_PACKAGE_BYTES, 'Browser publication exceeds512MiB');
+        assert.ok(
+          totalBytes <= MAX_PACKAGE_BYTES,
+          `Browser publication exceeds ${MAX_PACKAGE_BYTES / (1024 * 1024)} MiB`,
+        );
         files.set(relative, bytes);
       }
     }
@@ -94,7 +104,11 @@ async function collectWebFiles(webRoot) {
 
 function webHashes(files, buildId) {
   const stamp = `const loadedBuildId = "${buildId}"; // ENGINE_PACKAGED_BUILD_ID`;
-  const source = new TextDecoder('utf-8', { fatal: true }).decode(files.get('app.js'));
+  // Rust normalizes only the stamp. Preserve every other byte, including a
+  // leading U+FEFF that TextDecoder would otherwise consume as a signature.
+  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+    files.get('app.js'),
+  );
   assert.equal(
     source.split(stamp).length - 1,
     1,
@@ -117,7 +131,7 @@ export async function verifyBuildPublication({
   provenanceHash,
 }) {
   requireHash(buildId, 'Pinned build');
-  assert.equal(typeof webRoot, 'string', 'Capture requires a retained browser publication');
+  assert.equal(typeof webRoot, 'string', 'Expected a retained browser publication');
   assert.ok(
     (await lstat(webRoot)).isDirectory(),
     'Browser publication root must be an ordinary directory',
@@ -151,7 +165,7 @@ export async function verifyBuildPublication({
   assert.equal(
     provenance.format_version,
     2,
-    'Capture requires format2 full-publication integrity; legacy Wasm-only checks are insufficient',
+    'Expected a complete format2 publication with native, Wasm and browser payloads',
   );
   assert.equal(
     provenance.build_id,
@@ -255,6 +269,7 @@ export async function verifyBuildPublication({
     totalBytes,
     webHash: hashes.web,
     webSourceHash: hashes.source,
+    nativePath: nativePaths[0],
     nativeHash,
     wasmHash,
   };
@@ -277,6 +292,19 @@ export async function stageVerifiedWeb(publication) {
     throw error;
   }
   return { root, dispose: () => rm(temporary, { recursive: true, force: true }) };
+}
+
+// The generated bindings resolve their imports during module initialization.
+// Load the checked JS and Wasm pair even if the source directory changes.
+export async function initVerifiedBindings(publication) {
+  const staged = await stageVerifiedWeb(publication);
+  try {
+    const bindings = await import(pathToFileURL(join(staged.root, 'pkg/engine_web.js')));
+    bindings.initSync({ module: publication.files.get('pkg/engine_web_bg.wasm') });
+    return bindings;
+  } finally {
+    await staged.dispose();
+  }
 }
 
 export function publicationSummary(publication) {

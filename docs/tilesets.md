@@ -360,7 +360,11 @@ Terrain tests independently enumerate all 256 neighbor arrangements, all 47 lega
 blob masks, mixed semantic names, manual cells, boundaries and complete rule
 validation. The [terrain acceptance record](terrain-acceptance.json) retains
 guarded authoring, a completed native/Wasm courier replay, checkpoint continuations
-and a muted WebGPU browser check. The course proof requires a current compiled
-Engine Lab; it never publishes its detached cut preview.
+and a muted WebGPU browser check. The course proof uses a current Engine Lab
+build and keeps its cut preview separate from the authored scene. Its input
+driver reads the course resource, transform, motor and animation. At the
+airborne and completion captures it compares these reads with a full snapshot
+and verifies that native and Wasm agree. Each restored save must then match
+60 steps of a fresh replay from startup, including complete checkpoint bytes.
 
 Larger sources can use [streamed chunk geometry](chunked-worlds.md), which keeps terrain neighbors in one semantic source while bounding render/collision residency.

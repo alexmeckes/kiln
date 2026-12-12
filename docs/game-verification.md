@@ -360,6 +360,32 @@ single read runs no semantic validators, computes no digest and makes no
 claim about the rest of the world. The [audio probe](audio.md) checks
 each polled value against a complete snapshot at its save points.
 
+## Diagnosing a failed game probe
+
+The [audio and sprite probes](../scripts/example-game-probe.mjs) use the
+selected native worker and load Wasm from the same verified publication.
+They require a current build. Use a new output directory for each run.
+
+```sh
+node scripts/check-content2d-games.mjs --game tactics --output test-results/tactics-sprites --gzip-snapshots
+```
+
+Read `report.json` first. Check `ok`, then `diagnostic` when present.
+
+- A runtime fault takes precedence over goals marked failed by that fault.
+- For `scenario_assertion_failed`, inspect `path`, `op`, `expected` and
+  `actual`. The full reply at `diagnostic.evidence` survives a nonzero exit.
+- For `exact_snapshot_mismatch`, the JSON pointer identifies the first
+  difference. The report bounds long values. Replay the corresponding
+  `*.request.json` to inspect the full native response.
+
+`tape.json` records inputs through the attempted tick. The optional flag
+compresses full observations. Requests, input tapes and reports stay readable
+as plain JSON. The report's `live_snapshot_reads` counts full reads on the
+live Wasm run only. Each save check separately replays the original inputs
+from startup and compares the restored simulation with that uninterrupted
+reference, including complete state and checkpoint bytes on every step.
+
 ## Batched Wasm replay
 
 The parity stage groups identical logical scene inputs into calls of at most

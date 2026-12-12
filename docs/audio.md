@@ -318,11 +318,16 @@ Run audio Rust tests, `verify_audio_mixer.mjs`, the host/panel checks, real brow
 audio output checks, and `check-audio-games.mjs --game lab|signal|tactics --output
 NEW_DIRECTORY [--gzip-snapshots]` after matching native/Wasm builds. The probe
 can [read just the mixer](game-verification.md#reading-one-live-component)
-between comparisons. See `mixer_observation` in its report. The Lab controller
-also needs a course resource and reuses the last complete observation for input.
-Game evidence compares complete
-native/Wasm snapshots and saved continuation during overlapping effects and music
-fades. Real browser checks complement deterministic tests; mocks alone cannot
+between comparisons. Engine Lab also reads the [course resource](game-verification.md#reading-one-live-resource),
+hero transform and motor to decide the next input. Older bindings can share
+one full snapshot per tick. Direct read failures always fail the check.
+
+See `mixer_observation` and Lab's `courier_observations` for read and
+comparison counts. `live_snapshot_reads` counts full reads on the live
+run only. At overlapping effects, a music fade and completion, the probe
+compares full native and Wasm snapshots. It also checks complete state
+and checkpoints on every tick of each 60-tick save continuation.
+Real browser checks complement deterministic tests; mocks alone cannot
 establish audio output.
 
 The [acceptance record](audio-acceptance.json) pins build identities, raw evidence

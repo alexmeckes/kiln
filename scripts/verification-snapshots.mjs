@@ -2,41 +2,90 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
-// Poll one required component between full comparisons. Only older bindings
-// fall back to a complete single-scene snapshot. A failed read must surface.
+// Poll required values between full comparisons. Only a missing binding
+// permits fallback. A failed direct read or decoding error must surface.
 export function componentReader(simulation, entity, name) {
-  const direct = typeof simulation.component_json === 'function';
+  return requiredReader(
+    simulation,
+    'component',
+    entity + '/' + name,
+    [entity, name],
+    (snapshot) => snapshot.scene.entities[entity]?.components[name],
+  );
+}
+
+export function resourceReader(simulation, name) {
+  return requiredReader(
+    simulation,
+    'resource',
+    name,
+    [name],
+    (snapshot) => snapshot.resources[name],
+  );
+}
+
+function requiredReader(simulation, kind, label, args, lookup) {
+  const method = kind + '_json';
+  const counter = kind + '_reads';
+  const direct = typeof simulation[method] === 'function';
   const stats = {
-    method: direct ? 'component_json' : 'state_json',
-    component_reads: 0,
+    method: direct ? method : 'state_json',
+    [counter]: 0,
     fallback_snapshots: 0,
     comparisons: 0,
   };
-  const label = entity + '/' + name;
+  const missing = 'Missing ' + kind + ' ' + label;
   function fromSnapshot(snapshot) {
-    const value = snapshot.scene.entities[entity]?.components[name];
-    assert.notEqual(value, undefined, 'Missing component ' + label);
+    const value = lookup(snapshot);
+    assert.notEqual(value, undefined, missing);
     return value;
   }
-  function read() {
+  function read(sharedSnapshot) {
     if (!direct) {
       stats.fallback_snapshots++;
-      return fromSnapshot(JSON.parse(simulation.state_json()));
+      return fromSnapshot(sharedSnapshot ? sharedSnapshot() : JSON.parse(simulation.state_json()));
     }
-    const encoded = simulation.component_json(entity, name);
-    assert.notEqual(encoded, undefined, 'Missing component ' + label);
-    stats.component_reads++;
+    const encoded = simulation[method](...args);
+    assert.notEqual(encoded, undefined, missing);
+    assert.equal(typeof encoded, 'string', 'Expected JSON text for ' + label);
+    stats[counter]++;
     return JSON.parse(encoded);
   }
-  function check(snapshot) {
+  function check(snapshot, observed) {
     const expected = fromSnapshot(snapshot);
     if (direct) {
-      assert.deepEqual(read(), expected, 'Component differs from full snapshot at ' + label);
+      assert.deepEqual(
+        observed === undefined ? read() : observed,
+        expected,
+        kind + ' differs from full snapshot at ' + label,
+      );
       stats.comparisons++;
     }
     return expected;
   }
   return { read, check, fromSnapshot, stats };
+}
+
+// One immutable simulation tick only. Once a fallback needs a snapshot,
+// share it with all remaining readers. At a capture compare actual polled
+// values, and exercise any available direct binding skipped by the fallback.
+export function observationFrame(getSnapshot) {
+  const polled = new Map();
+  let full;
+  function snapshot() {
+    return (full ??= getSnapshot());
+  }
+  function read(reader) {
+    if (polled.has(reader)) return polled.get(reader);
+    if (full !== undefined) return reader.fromSnapshot(full);
+    const value = reader.read(snapshot);
+    if (full === undefined) polled.set(reader, value);
+    return value;
+  }
+  function check(reader) {
+    return reader.check(snapshot(), polled.get(reader));
+  }
+  return { read, check, snapshot };
 }
 
 // Keep reports, input requests, screenshots and action tapes independently

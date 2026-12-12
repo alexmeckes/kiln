@@ -15,15 +15,78 @@ import {
 } from './verify-build-publication.mjs';
 
 import { recordedScenePath, withPlaytestBindings } from './playtest-bindings.mjs';
+import { checkSignalPair, initVerifiedBindings } from './signal-benchmark-builds.mjs';
+import { loadSelectedGame } from './game-conformance.mjs';
 
 const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
 const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
 const checks = [];
 
-async function fixture(name, nativeCapture = false, bindings = '') {
+function checkPairedReleases() {
+  const profile = sha256(JSON.stringify('release'));
+  const toolchain = sha256('rust');
+  const cargo = 'cargo_config/ancestor-2/config.toml';
+  const baseline = {
+    buildId: 'baseline',
+    wasmHash: 'wasm-1',
+    nativeHash: 'native-1',
+    inputs: {
+      configuration: { profile, toolchain, 'environment/CARGO_BUILD_JOBS': sha256('2') },
+      files: { [cargo]: sha256('flags'), 'sdk/core.rs': sha256('before') },
+    },
+    provenance: { profile_overrides: {} },
+  };
+  const candidate = {
+    ...baseline,
+    buildId: 'candidate',
+    wasmHash: 'wasm-2',
+    nativeHash: 'native-2',
+  };
+  checkSignalPair(baseline, candidate, true);
+  assert.throws(() => checkSignalPair(baseline, baseline, true), /distinct publications/);
+  const editorial = { ...baseline, buildId: 'editorial' };
+  assert.throws(() => checkSignalPair(baseline, editorial, false), /same Wasm/);
+  const renderer = { ...candidate, nativeHash: baseline.nativeHash };
+  checkSignalPair(baseline, renderer, false);
+  assert.throws(() => checkSignalPair(baseline, renderer, true), /same native executable/);
+  for (const [change, message] of [
+    [{ native_capture: true }, /native capture/],
+    [{ profile_overrides: { lto: 'thin' } }, /profile overrides/],
+  ]) {
+    const provenance = { ...candidate.provenance, ...change };
+    assert.throws(() => checkSignalPair(baseline, { ...candidate, provenance }, true), message);
+  }
+  const inputs = {
+    configuration: { profile, toolchain },
+    files: { [cargo]: sha256('flags'), 'sdk/core.rs': sha256('after') },
+  };
+  checkSignalPair(baseline, { ...candidate, inputs }, true);
+  for (const files of [{}, { [cargo]: sha256('other flags') }]) {
+    assert.throws(
+      () => checkSignalPair(baseline, { ...candidate, inputs: { ...inputs, files } }, true),
+      /Cargo configuration files/,
+    );
+  }
+  const debug = { ...inputs, configuration: { ...inputs.configuration, profile: 'debug' } };
+  assert.throws(
+    () => checkSignalPair({ ...baseline, inputs: debug }, { ...candidate, inputs: debug }, true),
+    /release profile input/,
+  );
+  const unpinned = { ...inputs, configuration: { profile } };
+  assert.throws(
+    () =>
+      checkSignalPair({ ...baseline, inputs: unpinned }, { ...candidate, inputs: unpinned }, true),
+    /pinned toolchain/,
+  );
+  inputs.configuration.toolchain = sha256('other');
+  assert.throws(() => checkSignalPair(baseline, { ...candidate, inputs }, false), /toolchain/);
+  checks.push('Paired timing rejects reused executables and different build configurations');
+}
+
+async function fixture(name, nativeCapture = false, bindings = '', studio = `${marker}\n`) {
   const project = join(temporary, name);
   const files = new Map([
-    ['app.js', Buffer.from(`${marker}\n`)],
+    ['app.js', Buffer.from(studio)],
     ['game-host.js', Buffer.from('export class GameHost {}\n')],
     ['player-runtime.js', Buffer.from('export const fixture = true;\n')],
     ['style.css', Buffer.from('body { color: red; }\n')],
@@ -64,7 +127,7 @@ async function fixture(name, nativeCapture = false, bindings = '') {
     web: webSourceHash,
     nativeCapture,
   });
-  files.set('app.js', Buffer.from(`${marker.replace('null', JSON.stringify(buildId))}\n`));
+  files.set('app.js', Buffer.from(studio.replace('null', JSON.stringify(buildId))));
   const provenance = {
     format_version: 2,
     build_id: buildId,
@@ -99,6 +162,48 @@ function request(fixture) {
     projectRoot: fixture.project,
     executableHash: fixture.nativeHash,
   };
+}
+
+async function checkSelectedGame() {
+  const game = await fixture(
+    'selected-game',
+    false,
+    'export class WasmSimulation { resource_json() { return "42"; } }\n',
+  );
+  const { project, provenance, web } = game;
+  const selected = {
+    status: 'ready',
+    stale: false,
+    web,
+    native: join(game.base, 'engine_project'),
+    build_id: game.buildId,
+    source_hash: provenance.source_hash,
+    identities: provenance.identities,
+    provenance,
+  };
+  const { WasmSimulation } = await loadSelectedGame(project, selected);
+  assert.equal(new WasmSimulation().resource_json(), '42');
+  for (const [change, reason] of [
+    [{ stale: true }, /Rebuild the project/],
+    [{ native: join(game.base, 'inputs.json') }, /Selected native path/],
+    [{ source_hash: sha256('other') }, /Selected source hash/],
+    [{ profile: 'other' }, /Selected build profile/],
+    [{ identities: { ...selected.identities, wasm: sha256('other') } }, /Selected identities/],
+    [{ provenance: { ...provenance, application: 'other' } }, /Selected provenance/],
+  ]) {
+    await assert.rejects(loadSelectedGame(project, { ...selected, ...change }), reason);
+  }
+
+  // Compatible legacy glue can still initialize the same Wasm and hide
+  // missing direct reads. Only a separately verified publication may use it.
+  const verified = await verifyBuildPublication(request(game));
+  const glue = join(web, 'pkg/engine_web.js');
+  const original = await readFile(glue, 'utf8');
+  await writeFile(glue, original.replace('resource_json', 'old_resource_json'));
+  await assert.rejects(loadSelectedGame(project, selected), /Full browser publication differs/);
+  const frozen = await initVerifiedBindings(verified);
+  assert.equal(new frozen.WasmSimulation().resource_json(), '42');
+  checks.push('Game probes pin selected worker, identities and matching JS bindings');
 }
 
 async function changeRequest(fixture, worker) {
@@ -233,6 +338,9 @@ try {
   assert.equal(verified.files.size, valid.files.size);
   assert.equal(verified.webHash, valid.provenance.payloads.web);
   checks.push('Valid complete format2 publication admitted');
+  checkPairedReleases();
+  assert.equal((await initVerifiedBindings(verified)).fixture, true);
+  await checkSelectedGame();
   await checkTickReads(true);
   await checkTickReads(false);
 
@@ -277,6 +385,20 @@ try {
   await writeFile(join(capable.base, 'provenance.json'), JSON.stringify(capable.provenance));
   await assert.rejects(verifyBuildPublication(request(capable)), /Recomputed publication identity/);
   checks.push('Native capture capability is bound to the publication identity');
+
+  const stamped = await fixture('with-bom', false, '', `\uFEFF${marker}\n`);
+  await verifyBuildPublication(request(stamped));
+  const inserted = await fixture('added-bom');
+  assert.notEqual(stamped.buildId, inserted.buildId);
+  const app = Buffer.concat([Buffer.from('\uFEFF'), inserted.files.get('app.js')]);
+  inserted.files.set('app.js', app);
+  await writeFile(join(inserted.web, 'app.js'), app);
+  inserted.provenance.payloads.web = hashStringMap(
+    [...inserted.files].map(([path, bytes]) => [path, sha256(bytes)]),
+  );
+  await writeFile(join(inserted.base, 'provenance.json'), JSON.stringify(inserted.provenance));
+  await assert.rejects(verifyBuildPublication(request(inserted)), /Normalized browser publication/);
+  checks.push('Studio source identity preserves a leading UTF-8 byte order mark');
 
   const mutations = [
     [
