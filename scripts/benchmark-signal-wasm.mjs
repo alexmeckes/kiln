@@ -7,17 +7,22 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { distribution, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
-import { runMissionPair, warmMission } from './signal-mission-workload.mjs';
+import { runDigestPair, runMissionPair, warmMission } from './signal-mission-workload.mjs';
 
 const [before, after, output, ...options] = process.argv.slice(2);
 const chromium = options.includes('--chromium');
+const digests = options.includes('--digests');
 const routes = new Map();
 assert(
   output &&
     !output.startsWith('--') &&
     new Set(options).size === options.length &&
-    options.every((option) => ['--phases', '--chromium', '--reads'].includes(option)),
-  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases] [--chromium] [--reads]',
+    options.every((option) =>
+      (digests ? ['--digests', '--chromium'] : ['--phases', '--chromium', '--reads']).includes(
+        option,
+      ),
+    ),
+  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--chromium] [--digests | [--phases] [--reads]]',
 );
 const project = fileURLToPath(new URL('../examples/action-game/', import.meta.url));
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -30,19 +35,24 @@ function readSource(path) {
 const request = readSource(resolve(project, 'tests/mission.scenario.json'));
 const tape = JSON.parse(request);
 const scene = readSource(resolve(project, tape.path)).toString('utf8');
-const inputs = tape.actions.map((input) => JSON.stringify(input));
-assert.equal(inputs.length, tape.ticks);
+const readWarmup = 32;
+const readCount = 128;
+assert.equal(tape.actions.length, tape.ticks);
 assert(tape.checkpoint_at > 0 && tape.checkpoint_at < tape.ticks);
+const ticks = digests ? readWarmup + readCount : tape.ticks;
+assert(ticks <= tape.ticks);
+const inputs = tape.actions.slice(0, ticks).map((input) => JSON.stringify(input));
 const report = {
   passed: false,
-  scope:
-    'Node/V8 release Wasm. One action_step per input. Excludes startup, snapshots, saves, rendering and profiling.',
+  scope: digests
+    ? 'Node/V8 release Wasm. One state_hash per input on the mission prefix, alternating the leading build each tick. Excludes stepping, snapshot checks, saves and rendering.'
+    : 'Node/V8 release Wasm. One action_step per input. Excludes startup, snapshots, saves, rendering and profiling.',
   node: process.version,
   scenario_sha256: digest(request),
   scene_sha256: digest(scene),
-  warmup: 120,
-  ticks: tape.ticks,
-  checkpoint_at: tape.checkpoint_at,
+  warmup: digests ? readWarmup : 120,
+  ticks,
+  checkpoint_at: digests ? ticks / 2 : tape.checkpoint_at,
   builds: {},
   runs: [],
 };
@@ -71,7 +81,8 @@ async function load(side, dir) {
     bindings_sha256: sources.get(glue),
   };
   const create = () => new bindings.WasmSimulation(scene, tape.seed);
-  warmMission(create, inputs, report.warmup, (identity) =>
+  // The digest pair warms both observations in place on the mission prefix.
+  warmMission(create, inputs, digests ? 0 : report.warmup, (identity) =>
     assertLoadedApplicationIdentity(identity, meta),
   );
   return create;
@@ -83,8 +94,8 @@ async function load(side, dir) {
 function compareReads(create) {
   const mixer = '30000000-0000-4000-8000-000000000997';
   const key = 'engine.audio_mixer_state@1';
-  const warmup = 32;
-  const count = 128;
+  const warmup = readWarmup;
+  const count = readCount;
   const keys = ['state_json', 'component_json', 'state_hash'];
   const samples = Object.fromEntries(keys.map((key) => [key, []]));
   const bytes = Object.fromEntries(keys.map((key) => [key, 0]));
@@ -158,6 +169,12 @@ function recordRun({ samples, profiles, ...run }) {
   if (reference) {
     assert.equal(run.midpoint_sha256, reference.midpoint_sha256, 'Checkpoint changed between runs');
     assert.equal(run.final_sha256, reference.final_sha256, 'Mission changed between runs');
+    if (digests)
+      assert.equal(
+        run.state_hashes_sha256,
+        reference.state_hashes_sha256,
+        'Digest sequence changed',
+      );
   }
   assert.equal(run.save_replayed, run.pair === 0);
   if (profiles) {
@@ -169,13 +186,13 @@ function recordRun({ samples, profiles, ...run }) {
   }
   for (const side of ['before', 'after']) {
     run[side] = distribution(samples[side]);
-    assert.equal(run[side].count, tape.ticks);
+    assert.equal(run[side].count, digests ? readCount : tape.ticks);
   }
   return run;
 }
 
 function summarize(runs) {
-  assert.equal(runs.length, 3);
+  assert.equal(runs.length, digests ? 1 : 3);
   const summary = {};
   for (const stat of ['median', 'p95']) {
     summary[stat] = Object.fromEntries(
@@ -204,18 +221,19 @@ async function measureChromium() {
     const page = await browser.newPage();
     await page.goto(server.url + '/bench.html');
     const workload = page.evaluate(
-      async ({ scene, inputs, seed, checkpoint, warmup, builds }) => {
-        const { runMissionPair, warmMission } = await import('/workload.mjs');
+      async ({ scene, inputs, seed, checkpoint, warmup, builds, digests }) => {
+        const { runDigestPair, runMissionPair, warmMission } = await import('/workload.mjs');
         const factories = {};
         for (const side of ['before', 'after']) {
           const bindings = await import('/' + side + '/engine_web.js');
           await bindings.default();
           factories[side] = () => new bindings.WasmSimulation(scene, seed);
-          warmMission(factories[side], inputs, warmup, (identity) => {
+          warmMission(factories[side], inputs, digests ? 0 : warmup, (identity) => {
             if (identity !== builds[side].simulation)
               throw new Error('Unexpected browser simulation for ' + side);
           });
         }
+        if (digests) return [await runDigestPair(factories, inputs, checkpoint, warmup)];
         const runs = [];
         for (let pair = 0; pair < 3; pair++) {
           runs.push(await runMissionPair(factories, inputs, checkpoint, pair));
@@ -226,17 +244,19 @@ async function measureChromium() {
         scene,
         inputs,
         seed: tape.seed,
-        checkpoint: tape.checkpoint_at,
+        checkpoint: report.checkpoint_at,
         warmup: report.warmup,
         builds: report.builds,
+        digests,
       },
     );
     const pairs = await withTimeout(workload, 300_000, 'Chromium mission comparison');
     const runs = pairs.map(recordRun);
     return {
       version: browser.version(),
-      scope:
-        'One headless Chromium tab, same simulation and save checks as Node, excludes rendering.',
+      scope: digests
+        ? 'One headless Chromium tab, same direct state_hash timing and full snapshot and save checks as Node.'
+        : 'One headless Chromium tab, same simulation and save checks as Node, excludes rendering.',
       runs,
       summary_ms: summarize(runs),
     };
@@ -256,8 +276,16 @@ try {
     report.builds.after.build_id,
     'Expected distinct publications',
   );
-  for (let pair = 0; pair < 3; pair++) {
-    report.runs.push(recordRun(await runMissionPair(factories, inputs, tape.checkpoint_at, pair)));
+  if (digests) {
+    report.runs.push(
+      recordRun(await runDigestPair(factories, inputs, report.checkpoint_at, report.warmup)),
+    );
+  } else {
+    for (let pair = 0; pair < 3; pair++) {
+      report.runs.push(
+        recordRun(await runMissionPair(factories, inputs, tape.checkpoint_at, pair)),
+      );
+    }
   }
   report.summary_ms = summarize(report.runs);
   // Keep the instrumented pair out of all three timing distributions.

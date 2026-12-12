@@ -376,7 +376,7 @@ Add `--chromium` to repeat the three uninstrumented pairs in one headless
 Chromium tab. This uses the same release bytes and mission loop as Node.
 The browser runs its own warmup and save continuations. All checkpoint and
 final state hashes must match Node. Read `summary_ms` for Node and
-`chromium.summary_ms` for the browser. Each flag works independently.
+`chromium.summary_ms` for the browser. The full mission flags work independently.
 The browser option requires the [local browser tools](../scripts/README.md).
 
 Use `--reads` to measure the cost of observing the candidate in Node with
@@ -393,6 +393,29 @@ mission completion. On the first pair each build also loads its own save and
 replays the remaining inputs to the same final snapshot. A passing report
 establishes valid comparisons. Inspect the timings separately and confirm
 browser performance with the controller check above.
+
+### Timing replay digests
+
+Recorded playtests can check an exact state hash after every input. To
+isolate that cost, run the same releases with `--digests`. Add `--chromium`
+for a second host. This mode runs separately from `--reads` and `--phases`.
+
+```sh
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --digests --chromium
+```
+
+Each host runs one pair over the first 160 District inputs. The leading
+build alternates every tick. Only the first `state_hash()` after each step
+is timed, with 32 warmup ticks and 128 samples per build. Every digest must
+match its own complete snapshot and the other build. Each release restores
+its own tick-80 save and replays to tick 160. Complete snapshots at both
+boundaries and the digest sequence must agree across hosts.
+
+Read the medians and p95s in `summary_ms` and `chromium.summary_ms`.
+`runs[0].state_hashes_sha256` covers the concatenated lowercase digests for
+ticks 1 through 160, including warmup. This short comparison excludes
+stepping, rendering, snapshot checks and save processing. Use the full
+mission check above for completion and simulation timing.
 
 ### Comparing retained native releases
 
