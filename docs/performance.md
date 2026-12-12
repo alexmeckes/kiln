@@ -355,7 +355,7 @@ machine. Run the first command on each revision and retain the parent of
 
 ```sh
 target/debug/engine --compact build --project examples/action-game --profile release
-node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases --chromium
+node scripts/benchmark-signal-wasm.mjs BEFORE_BUILD_DIR AFTER_BUILD_DIR NEW_REPORT.json --phases --chromium --reads
 ```
 
 The benchmark loads the published bindings in Node and checks the Wasm digest
@@ -378,6 +378,15 @@ The browser runs its own warmup and save continuations. All checkpoint and
 final state hashes must match Node. Read `summary_ms` for Node and
 `chromium.summary_ms` for the browser. Each flag works independently.
 The browser option requires the [local browser tools](../scripts/README.md).
+
+Use `--reads` to measure the cost of observing the candidate in Node with
+[one component](game-verification.md#reading-one-live-component), a digest or
+a full snapshot. This requires a candidate with `component_json`. After the
+simulation benchmarks a fresh runtime replays 32 warmup and 128 measured
+inputs. At each tick it reads all three in alternating order, compares the
+mixer and digest to the full state and discards the snapshot. `reads.ms`
+includes Wasm calls and JS decoding. `reads.bytes` counts UTF-8 payloads
+over the 128 measured ticks. These numbers exclude the simulation step.
 
 Both builds must produce identical full snapshots at the checkpoint and
 mission completion. On the first pair each build also loads its own save and
@@ -541,6 +550,32 @@ median step time by 15–37% per pair, with a median reduction of 22%.
 Native p95 was inconclusive. Four pairs improved and two slowed sharply.
 Use within-pair comparisons and repeat under the intended load before
 setting frame budgets.
+
+### Cost of reading a live simulation
+
+The `--reads` check on the December 12 release with `component_json`
+(`45d623ca`) ran in Node 24.15. It compared the District audio mixer and
+the authoritative digest against the same full snapshot on all 160 ticks.
+The mixer sequence also matched the previous release.
+
+| Observation | Median | p95 | Returned bytes over 128 timed ticks |
+| --- | ---: | ---: | ---: |
+| Full `state_json()` | 41.79 ms | 46.64 ms | 226,127,656 |
+| `component_json()` for the mixer | 0.144 ms | 0.240 ms | 326,475 |
+| `state_hash()` | 25.75 ms | 28.92 ms | 8,192 |
+
+Use the component read while waiting for a specific event. The digest is
+useful for checking a recorded tick but still processes the complete
+authoritative state. Keep full snapshots for comparisons. These figures
+measure reads only, and larger components cost more to encode and parse.
+
+Against `d79d3517`, the same release improved median simulation step time
+by 15.9–16.4% in each of six Wasm pairs. The median of pair medians was
+11.89 → 9.94 ms in Node and 8.8 → 7.4 ms in Chromium. Absolute timings varied
+with machine load. All pairs reached the same mission checkpoint and outcome.
+The six native pairs improved median step time by 16.6–25.0%, with a median
+reduction of 17.1%. Native p95 varied too much between sessions to use as a
+performance target.
 
 ## Borrowed layout traversal — 2026-11-13
 

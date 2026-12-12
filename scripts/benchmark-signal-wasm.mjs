@@ -16,8 +16,8 @@ assert(
   output &&
     !output.startsWith('--') &&
     new Set(options).size === options.length &&
-    options.every((option) => ['--phases', '--chromium'].includes(option)),
-  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases] [--chromium]',
+    options.every((option) => ['--phases', '--chromium', '--reads'].includes(option)),
+  'Expected BEFORE_BUILD_DIR AFTER_BUILD_DIR FRESH_REPORT.json [--phases] [--chromium] [--reads]',
 );
 const project = fileURLToPath(new URL('../examples/action-game/', import.meta.url));
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -75,6 +75,61 @@ async function load(side, dir) {
     assertLoadedApplicationIdentity(identity, meta),
   );
   return create;
+}
+
+// Isolate observation cost on one candidate. Each group reads the same tick in
+// alternating order. Include JS decoding but keep comparison and byte counts
+// outside the timed region. No full snapshots survive the current iteration.
+function compareReads(create) {
+  const mixer = '30000000-0000-4000-8000-000000000997';
+  const key = 'engine.audio_mixer_state@1';
+  const warmup = 32;
+  const count = 128;
+  const keys = ['state_json', 'component_json', 'state_hash'];
+  const samples = Object.fromEntries(keys.map((key) => [key, []]));
+  const bytes = Object.fromEntries(keys.map((key) => [key, 0]));
+  const digest = createHash('sha256');
+  assert.ok(inputs.length >= warmup + count);
+  const simulation = create();
+  try {
+    assert.equal(typeof simulation.component_json, 'function', 'Candidate lacks component_json');
+    for (let tick = 0; tick < warmup + count; tick++) {
+      simulation.action_step(1, inputs[tick]);
+      const observed = {};
+      for (const method of keys) {
+        const start = performance.now();
+        const raw =
+          method === 'component_json'
+            ? simulation.component_json(mixer, key)
+            : simulation[method]();
+        const value = method === 'state_hash' ? raw : JSON.parse(raw);
+        const elapsed = performance.now() - start;
+        if (tick >= warmup) {
+          samples[method].push(elapsed);
+          bytes[method] += Buffer.byteLength(raw);
+        }
+        observed[method] = value;
+      }
+      keys.reverse();
+      const full = observed.state_json;
+      assert.equal(full.tick, tick + 1);
+      assert.equal(full.fault, null);
+      assert.equal(observed.state_hash, full.state_hash);
+      assert.deepEqual(observed.component_json, full.scene.entities[mixer].components[key]);
+      digest.update(JSON.stringify(observed.component_json));
+    }
+  } finally {
+    simulation.free();
+  }
+  return {
+    scope:
+      'Candidate only in Node. Three reads per tick, including JSON decoding. Excludes simulation and rendering.',
+    warmup,
+    count,
+    bytes,
+    ms: Object.fromEntries(keys.map((key) => [key, distribution(samples[key])])),
+    mixer_sha256_including_warmup: digest.digest('hex'),
+  };
 }
 
 function phaseMeans(profile) {
@@ -212,6 +267,7 @@ try {
     );
   }
   if (chromium) report.chromium = await measureChromium();
+  if (options.includes('--reads')) report.reads = compareReads(factories.after);
   for (const [path, expected] of sources) {
     assert.equal(digest(readFileSync(path)), expected, 'Changed during measurement: ' + path);
   }
