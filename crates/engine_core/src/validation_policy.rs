@@ -156,7 +156,9 @@ pub(crate) struct ValidationSchedule {
     policy: ValidationPolicy,
     watermarks: Vec<(String, ValidationWatermark)>,
     /// Watermark values at the end of the previous step (or engine construction).
-    marks: Vec<[u64; 3]>,
+    marks: [[u64; 3]; MAX_VALIDATION_WATERMARKS],
+    /// Reusable inline scratch populated on each step (zero heap allocation).
+    scratch_marks: [[u64; 3]; MAX_VALIDATION_WATERMARKS],
     last_full_tick: u64,
     full_steps: u64,
     partial_steps: u64,
@@ -167,10 +169,12 @@ pub(crate) struct ValidationSchedule {
 impl ValidationSchedule {
     /// A freshly built engine: `Full`, just validated at startup.
     pub(crate) fn new(watermarks: Vec<(String, ValidationWatermark)>) -> Self {
+        debug_assert!(watermarks.len() <= MAX_VALIDATION_WATERMARKS);
         Self {
             policy: ValidationPolicy::Full,
             watermarks,
-            marks: Vec::new(),
+            marks: [[0; 3]; MAX_VALIDATION_WATERMARKS],
+            scratch_marks: [[0; 3]; MAX_VALIDATION_WATERMARKS],
             last_full_tick: 0,
             full_steps: 0,
             partial_steps: 0,
@@ -182,7 +186,8 @@ impl ValidationSchedule {
     /// resource replacement): the world was just validated, so the step-call counter
     /// restarts and the watermark baseline is this world.
     pub(crate) fn reset(&mut self, world: &EngineWorld, reason: ForcedValidation) {
-        self.marks = self.read_marks(world);
+        self.read_marks_into_scratch(world);
+        self.marks = self.scratch_marks;
         self.last_full_tick = world.tick();
         self.skipped_since_full = 0;
         self.last_reason = reason;
@@ -199,24 +204,23 @@ impl ValidationSchedule {
     }
     pub(crate) fn set_policy(&mut self, policy: ValidationPolicy, world: &EngineWorld) {
         self.policy = policy;
-        self.marks = self.read_marks(world);
+        self.read_marks_into_scratch(world);
+        self.marks = self.scratch_marks;
     }
     pub(crate) fn is_periodic(&self) -> bool {
         matches!(self.policy, ValidationPolicy::Periodic { .. })
     }
-    /// Read every step under either policy, so a policy switch never compares against a
-    /// stale baseline. Watermarks are O(1).
-    pub(crate) fn read_marks(&self, world: &EngineWorld) -> Vec<[u64; 3]> {
-        self.watermarks
-            .iter()
-            .map(|(_, read)| read(world))
-            .collect()
+    /// Read every step under either policy into inline scratch so a policy switch never
+    /// compares against a stale baseline and steady-state steps never allocate.
+    pub(crate) fn read_marks_into_scratch(&mut self, world: &EngineWorld) {
+        for (slot, (_, read)) in self.scratch_marks.iter_mut().zip(&self.watermarks) {
+            *slot = read(world);
+        }
     }
     /// Which forced point, if any, makes this step Full. `tick` is the world tick before
-    /// the increment; `marks` are this step's watermark values (`read_marks`).
-    pub(crate) fn decide(
+    /// the increment; compares `scratch_marks` (from `read_marks_into_scratch`) against `marks`.
+    pub(crate) fn decide_from_scratch(
         &self,
-        marks: &[[u64; 3]],
         tick: u64,
         gameplay_admitted: bool,
         host_message: bool,
@@ -224,7 +228,13 @@ impl ValidationSchedule {
         let ValidationPolicy::Periodic { every } = self.policy else {
             return Some(ForcedValidation::Policy);
         };
-        for (((name, _), now), before) in self.watermarks.iter().zip(marks).zip(&self.marks) {
+        let count = self.watermarks.len();
+        for (((name, _), now), before) in self
+            .watermarks
+            .iter()
+            .zip(&self.scratch_marks[..count])
+            .zip(&self.marks[..count])
+        {
             if now != before {
                 return Some(ForcedValidation::Watermark(name.clone()));
             }
@@ -252,9 +262,9 @@ impl ValidationSchedule {
         self.partial_steps += 1;
         self.skipped_since_full += 1;
     }
-    /// The step completed: its watermark values become the next step's baseline.
-    pub(crate) fn finish_step(&mut self, marks: Vec<[u64; 3]>) {
-        self.marks = marks;
+    /// The step completed: swap inline scratch into baseline marks with zero allocation.
+    pub(crate) fn finish_step(&mut self) {
+        std::mem::swap(&mut self.marks, &mut self.scratch_marks);
     }
     /// `Engine::validate_full` succeeded. The step-call counter is left alone, so the
     /// schedule stays a function of the step sequence and never of host save timing.
