@@ -8,13 +8,13 @@ mod validation;
 
 use math::{decompose, matrix, solve};
 pub(crate) use validation::owns;
-use validation::{scene_check, validate, validate_state, world_matrix};
+use validation::{scene_check, validate, validate_state, world_check, world_matrix_live};
 
 use crate::sequence_targets::SequenceTargetRegistry;
 use engine_core::damping::{AngularDampingSettings, DampingSettings};
 use engine_core::deferred_commands::EntityLifetime;
 use engine_core::{Component, EngineBuilder, EngineWorld, TickContext, Transform};
-use engine_model::{Diagnostic, Scene};
+use engine_model::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -157,14 +157,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 
-fn scene_order(world: &EngineWorld) -> Result<(Scene, Vec<String>), String> {
-    let scene = world.scene()?;
+fn world_order(world: &EngineWorld) -> Result<Vec<String>, String> {
     let descriptors = world
         .extension::<SequenceTargetRegistry>()
         .ok_or("Missing sequence target registry")?
         .descriptors();
-    let order = scene_check(&scene, &descriptors)?;
-    Ok((scene, order))
+    world_check(world, &descriptors)
 }
 fn new_state(world: &EngineWorld, id: &str) -> Result<TransformConstraintState, String> {
     let c = world
@@ -172,10 +170,8 @@ fn new_state(world: &EngineWorld, id: &str) -> Result<TransformConstraintState, 
         .ok_or("Missing transform constraint")?
         .clone();
     validate(&c)?;
-    let scene = world.scene()?;
-    let parent_world = scene.entities[id]
-        .parent
-        .as_ref()
+    let parent_world = world
+        .parent(id)
         .map(|p| world.world_matrix(p))
         .transpose()?
         .map(decompose)
@@ -220,19 +216,22 @@ fn new_state(world: &EngineWorld, id: &str) -> Result<TransformConstraintState, 
 /// Use after teleporting the owner when prior world-space momentum should be discarded.
 /// Call before features.transform_constraints; failed reset preserves prior state.
 pub fn reset_transform_constraint(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    scene_order(world)?;
+    world_order(world)?;
     crate::runtime_tweens::validate_target_authority(world)?;
     let state = new_state(world, id)?;
     world.insert(id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
-    if world.query::<TransformConstraint>().is_empty() {
+    if !world.has_component_type::<TransformConstraint>() {
         return Ok(());
     }
-    scene_order(world)?;
+    let ids = world.query::<TransformConstraint>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    world_order(world)?;
     crate::runtime_tweens::validate_target_authority(world)?;
-    let states: Result<Vec<_>, String> = world
-        .query::<TransformConstraint>()
+    let states: Result<Vec<_>, String> = ids
         .into_iter()
         .filter(|id| world.get::<TransformConstraintState>(id).is_none())
         .map(|id| new_state(world, &id).map(|s| (id, s)))
@@ -243,10 +242,13 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
-    if ctx.dt <= 0. || world.query::<TransformConstraint>().is_empty() {
+    if ctx.dt <= 0.
+        || !world.has_component_type::<TransformConstraint>()
+        || world.iter::<TransformConstraint>().next().is_none()
+    {
         return Ok(());
     }
-    let (scene, order) = scene_order(world)?;
+    let order = world_order(world)?;
     crate::runtime_tweens::validate_target_authority(world)?;
     let mut outputs = BTreeMap::new();
     let mut states = vec![];
@@ -280,16 +282,15 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
                 .get::<Transform>(&id)
                 .ok_or("Missing constraint transform")?
                 .clone();
-            s.parent_world = scene.entities[&id]
-                .parent
-                .as_ref()
-                .map(|p| world_matrix(&scene, p, &outputs))
+            s.parent_world = world
+                .parent(&id)
+                .map(|p| world_matrix_live(world, p, &outputs))
                 .transpose()?
                 .map(decompose)
                 .transpose()?
                 .unwrap_or_default();
             s.owner_world = decompose(matrix(&s.parent_world) * matrix(&s.input_local))?;
-            s.target_world = decompose(world_matrix(&scene, &c.target, &outputs)?)?;
+            s.target_world = decompose(world_matrix_live(world, &c.target, &outputs)?)?;
             s.sampled_tick = ctx.tick;
             for damping in [&mut s.damping, &mut s.angular_damping]
                 .into_iter()
@@ -331,20 +332,22 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<TransformConstraint>().is_empty()
-        && world.query::<TransformConstraintState>().is_empty()
+    if (!world.has_component_type::<TransformConstraint>()
+        || world.iter::<TransformConstraint>().next().is_none())
+        && (!world.has_component_type::<TransformConstraintState>()
+            || world.iter::<TransformConstraintState>().next().is_none())
     {
         return Ok(());
     }
-    scene_order(world)?;
-    for id in world.query::<TransformConstraint>() {
+    world_order(world)?;
+    for (id, _) in world.iter::<TransformConstraint>() {
         let s = world
-            .get::<TransformConstraintState>(&id)
+            .get::<TransformConstraintState>(id)
             .ok_or("Constraint missing saved state; restore cannot initialize it")?;
         validate_state(s)?;
         world.validate_entity_lifetime_history(&s.owner)?;
         world.validate_entity_lifetime_history(&s.target)?;
-        if world.entity_lifetime(&id).as_ref() != Some(&s.owner) || s.sampled_tick > world.tick() {
+        if world.entity_lifetime(id).as_ref() != Some(&s.owner) || s.sampled_tick > world.tick() {
             return Err("Constraint saved owner or sampled tick differs".into());
         }
     }

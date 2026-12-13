@@ -190,6 +190,7 @@ pub struct SequenceTargetAdapter {
     validate_world: ValidateWorld,
     scene: ReadScene,
     parameters: Parameters,
+    has_custom_ownership: bool,
 }
 
 impl SequenceTargetAdapter {
@@ -264,7 +265,13 @@ impl SequenceTargetAdapter {
                 Ok(current)
             }),
             parameters: Arc::new(|_| Vec::new()),
+            has_custom_ownership: true,
         }
+    }
+
+    pub(super) fn with_builtin_ownership(mut self) -> Self {
+        self.has_custom_ownership = false;
+        self
     }
 
     /// Enumerate declared selectors for a parameterized adapter. Discovery never
@@ -466,6 +473,41 @@ impl SequenceTargetRegistry {
             return Err("Sequence target cannot change its current value type".into());
         }
         (adapter.validate_world)(world, target, value)
+    }
+
+    /// Live-world equivalent of [`validate_scene_target`] that avoids serializing
+    /// the entire scene for built-in adapters while preserving custom ownership
+    /// callbacks via a lazily materialized scene cache.
+    pub(crate) fn validate_world_target(
+        &self,
+        world: &EngineWorld,
+        target: &SequenceTarget,
+        value: Option<&SequenceValue>,
+        fallback_scene: &mut Option<Scene>,
+    ) -> Result<(), String> {
+        let adapter = self.adapter(target)?;
+        if adapter.has_custom_ownership {
+            let scene = match fallback_scene {
+                Some(scene) => scene,
+                None => fallback_scene.insert(world.scene()?),
+            };
+            return self.validate_scene_target(scene, target, value);
+        }
+        ownership::validate_world(world, target, &adapter.descriptor)?;
+        if let Some(value) = value {
+            Self::validate_value(adapter, value)?;
+        }
+        let current = (adapter.read)(world, target)?;
+        Self::validate_value(adapter, &current)?;
+        if let Some(value) = value {
+            if value.value_type() != current.value_type() {
+                return Err("Sequence target cannot change its current value type".into());
+            }
+            (adapter.validate_world)(world, target, value)?;
+        } else {
+            (adapter.validate_world)(world, target, &current)?;
+        }
+        Ok(())
     }
     pub fn inspect_entity(&self, scene: &Scene, entity_id: &str) -> Vec<SequenceTargetInspection> {
         self.inspect_entity_limited(scene, entity_id, None, usize::MAX)

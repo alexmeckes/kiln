@@ -433,7 +433,12 @@ fn poses(w: &EngineWorld, r: &Ragdoll) -> Result<BTreeMap<String, Transform>, St
         .collect()
 }
 fn initialize(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
-    if !w.query::<Ragdoll>().is_empty()
+    if !w.has_component_type::<Ragdoll>() {
+        ragdoll_balance::initialize(w)?;
+        ragdoll_recovery::initialize(w)?;
+        return Ok(());
+    }
+    if w.iter::<Ragdoll>().next().is_some()
         && let Some(error) = validate_scene(&w.scene()?).first()
     {
         return Err(error.message.clone());

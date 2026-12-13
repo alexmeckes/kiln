@@ -298,11 +298,13 @@ pub(super) fn project_animation(
     world: &EngineWorld,
     entities: &mut [RenderEntity],
 ) -> Result<(), String> {
+    if !world.has_component_type::<LevelChunk>() {
+        return Ok(());
+    }
     let mut frames = BTreeMap::new();
-    for owner in world.query::<ChunkedLevelMap>() {
-        let source = world.get::<ChunkedLevelMap>(&owner).unwrap();
+    for (owner, source) in world.iter::<ChunkedLevelMap>() {
         let ticks = world
-            .get::<ChunkStreamState>(&owner)
+            .get::<ChunkStreamState>(owner)
             .map_or(0, |s| s.position_ticks);
         frames.insert(
             owner,
@@ -312,7 +314,7 @@ pub(super) fn project_animation(
     for e in entities {
         if let Some(chunk) = world.get::<LevelChunk>(&e.id) {
             let samples = frames
-                .get(&chunk.owner)
+                .get(chunk.owner.as_str())
                 .ok_or("Chunk animation owner missing")?;
             let tiles = &mut e.tilemap.as_mut().ok_or("Chunk tilemap missing")?.tiles;
             for frame in tiles.iter_mut().flatten() {

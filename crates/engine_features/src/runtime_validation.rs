@@ -744,10 +744,9 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ),
     ];
 
-    // The four animation callbacks use validation_rig. The camera and
-    // audio callbacks never inspect rig payloads. None of these eight read
-    // HUD, navigation mesh or particle state. Keep every other possible read, including the
-    // full vocabulary for any new gated callback.
+    // The animation, IK, camera and audio callbacks never inspect HUD,
+    // navigation mesh, particle state, rig JSON (they borrow Rig or only check
+    // presence) or sprite payloads.
     let animation_camera_audio_reads: Vec<_> = all_reads
         .iter()
         .copied()
@@ -761,19 +760,81 @@ pub(crate) fn declare_feature_scene_validator_reads(
                     | crate::ui_layout::UI_LAYOUT
                     | crate::ui_text::UI_TEXT
                     | crate::particles::PARTICLE_STATE
+                    | "engine.sprite@1"
             )
         })
         .collect();
+    let gpu_particles_reads: &[&str] = &[
+        crate::gpu_particles::GPU_PARTICLE_EMITTER,
+        crate::gpu_particles::GPU_PARTICLE_STATE,
+    ];
+    let level_map_reads: &[&str] = &[
+        crate::tiles::LEVEL_MAP,
+        "engine.tilemap@1",
+        "engine.tile_collider2d@1",
+        "engine.rigid_body2d@1",
+        "engine.collider2d@1",
+    ];
+    let tile_animation_reads: &[&str] = &[
+        crate::tiles::LEVEL_MAP,
+        crate::tile_animation::TILE_ANIMATION_STATE,
+    ];
+    let perception_reads: &[&str] = &[
+        crate::perception::PERCEPTION,
+        crate::perception::PERCEPTION_TARGET,
+        crate::perception::PERCEPTION_STATE,
+        engine_model::TRANSFORM,
+    ];
+    let world_background_reads: &[&str] = &[crate::background::WORLD_BACKGROUND];
+    let world_archive_reads: &[&str] = &[crate::world_archive::WORLD_ARCHIVE, crate::world::WORLD];
+    let world_layer_archive_reads: &[&str] = &[
+        crate::world_layer_archive::WORLD_LAYER_ARCHIVE,
+        crate::scene_layers::SCENE_LAYERS,
+    ];
+    let paths_reads: &[&str] = &[crate::paths::SPATIAL_PATH];
+    let path_transform_reads: &[&str] = &[
+        crate::paths::SPATIAL_PATH,
+        crate::paths::PATH_FOLLOWER,
+        crate::paths::PATH_FOLLOWER_STATE,
+        crate::paths::transform::PATH_TRANSFORM,
+        engine_model::TRANSFORM,
+        crate::ANIMATION,
+        crate::sequence::SEQUENCE,
+    ];
+    let transform_constraints_reads: &[&str] = &[
+        crate::transform_constraints::TRANSFORM_CONSTRAINT,
+        crate::transform_constraints::TRANSFORM_CONSTRAINT_STATE,
+        engine_model::TRANSFORM,
+        crate::ANIMATION,
+        crate::sequence::SEQUENCE,
+    ];
     for &(name, triggers, blockers) in gated {
-        let reads = match name {
+        let reads: &[&str] = match name {
             "engine.rig.scene@1"
+            | "engine.two_bone_ik.scene@1"
+            | "engine.full_body_ik.scene@1"
+            | "engine.foot_surface.scene@1"
+            | "engine.joint_constraint.scene@1"
             | "engine.animation_machine.scene@1"
             | "engine.animation_blend.scene@1"
             | "engine.animation_controller.scene@1"
+            | "engine.root_motion.scene@1"
+            | "engine.motion_warp.scene@1"
             | "engine.follow_camera.scene@1"
             | "engine.audio_mixer.scene@1"
             | "engine.audio_environment@1"
             | "engine.audio_rooms@1" => &animation_camera_audio_reads,
+            "engine.gpu_particles.scene@1" => gpu_particles_reads,
+            "engine.level_map.projection@1" => level_map_reads,
+            "engine.tile_animation.scene@1" => tile_animation_reads,
+            "engine.perception.admission@1" => perception_reads,
+            "engine.world.singleton@1" | "engine.scene_layers.structure@1" => &[],
+            crate::background::WORLD_BACKGROUND => world_background_reads,
+            "engine.world_archive@1" => world_archive_reads,
+            crate::world_layer_archive::WORLD_LAYER_ARCHIVE => world_layer_archive_reads,
+            "engine.paths.scene@1" => paths_reads,
+            "engine.path_transform.scene@1" => path_transform_reads,
+            "engine.transform_constraints.scene@1" => transform_constraints_reads,
             _ => &all_reads,
         };
         registry.declare_builtin_scene_validator_reads_with_blockers(
@@ -927,5 +988,118 @@ mod tests {
             .err()
             .expect("live UI parent cycle must be rejected");
         assert!(err.contains("cycle"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn narrowed_feature_validators_keep_hot_components_withheld() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+        let present = BTreeSet::from([
+            crate::tiles::LEVEL_MAP,
+            crate::tile_animation::TILE_ANIMATION_STATE,
+            crate::perception::PERCEPTION,
+            crate::paths::SPATIAL_PATH,
+            crate::paths::transform::PATH_TRANSFORM,
+            crate::transform_constraints::TRANSFORM_CONSTRAINT,
+            crate::gpu_particles::GPU_PARTICLE_EMITTER,
+            crate::world::WORLD,
+            crate::background::WORLD_BACKGROUND,
+            crate::scene_layers::SCENE_LAYERS,
+            crate::ik::TWO_BONE_IK,
+            crate::root_motion::ROOT_MOTION,
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+            crate::RIG,
+            crate::navigation::NAVIGATION_MESH,
+            "engine.sprite@1",
+        ]);
+        let withheld = builder
+            .model_registry()
+            .runtime_validation_components(&present);
+        for key in [
+            crate::UI,
+            crate::UI_STATE,
+            crate::ui_layout::UI_LAYOUT,
+            crate::ui_text::UI_TEXT,
+            crate::particles::PARTICLE_STATE,
+            crate::RIG,
+            crate::navigation::NAVIGATION_MESH,
+            "engine.sprite@1",
+        ] {
+            assert!(
+                withheld.contains(key),
+                "expected {key} to remain withheld alongside narrowed feature validators, got {withheld:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_runtime_component_hash_matches_full_snapshot_hash() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesPlugin).unwrap();
+        let texture = "a".repeat(64);
+        let scene: engine_model::Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "d9000000-0000-4000-8000-000000000010",
+            "label": "Streaming hash parity",
+            "entities": {
+                "d9000000-0000-4000-8000-000000000011": {
+                    "label": "HUD root",
+                    "parent": null,
+                    "components": {
+                        "engine.ui@1": {"kind": "panel", "rect": [0, 0, 200, 80]},
+                        "engine.ui_layout@1": {"padding": [4, 4, 4, 4]}
+                    }
+                },
+                "d9000000-0000-4000-8000-000000000012": {
+                    "label": "HUD text",
+                    "parent": null,
+                    "components": {
+                        "engine.ui@1": {"kind": "text", "text": "Score", "rect": [0, 0, 120, 24]},
+                        "engine.ui_layout@1": {"parent": "d9000000-0000-4000-8000-000000000011"},
+                        "engine.ui_text@1": {"wrap": "word", "align": "center"}
+                    }
+                },
+                "d9000000-0000-4000-8000-000000000013": {
+                    "label": "Animated sprite",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [1.5, -2.0, 0.0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.sprite@1": {"texture": texture},
+                        "engine.sprite_animation@1": {
+                            "frames": {
+                                "a": {"uv_rect": [0, 0, 0.5, 1]},
+                                "b": {"uv_rect": [0.5, 0, 1.0, 1]}
+                            },
+                            "clips": {
+                                "idle": {"looped": true, "frames": [{"frame": "a", "duration_ticks": 4}, {"frame": "b", "duration_ticks": 4}]}
+                            },
+                            "initial_clip": "idle",
+                            "autoplay": true
+                        }
+                    }
+                },
+                "d9000000-0000-4000-8000-000000000014": {
+                    "label": "Particle pool",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+                        "engine.particle_emitter@1": {"capacity": 16, "autoplay": true, "burst": 4, "lifetime_ticks": [30, 30]}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut engine = builder.build(scene, 7).unwrap();
+        for _ in 0..6 {
+            engine.step(engine_core::InputState::default()).unwrap();
+            assert_eq!(
+                engine.state_hash().unwrap(),
+                engine.snapshot().unwrap().state_hash
+            );
+        }
     }
 }

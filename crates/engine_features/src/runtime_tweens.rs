@@ -224,12 +224,10 @@ fn assert_unowned(
     registry: &SequenceTargetRegistry,
     target: &SequenceTarget,
 ) -> Result<(), String> {
-    for id in world.ids() {
-        if let Some(sequence) = world.get::<Sequence>(&id) {
-            for track in &sequence.tracks {
-                if registry.conflicts(target, &track.target)? {
-                    return Err("Sequence already owns this tween target".into());
-                }
+    for (_, sequence) in world.iter::<Sequence>() {
+        for track in &sequence.tracks {
+            if registry.conflicts(target, &track.target)? {
+                return Err("Sequence already owns this tween target".into());
             }
         }
     }
@@ -244,8 +242,13 @@ pub fn start_tween(world: &mut EngineWorld, request: TweenRequest) -> Result<Twe
     }
     request.easing.validate()?;
     let registry = targets(world)?;
-    let scene = world.scene()?;
-    registry.validate_scene_target(&scene, &request.target, Some(&request.end))?;
+    let mut fallback_scene = None;
+    registry.validate_world_target(
+        world,
+        &request.target,
+        Some(&request.end),
+        &mut fallback_scene,
+    )?;
     assert_unowned(world, &registry, &request.target)?;
     let start = registry.read(world, &request.target)?;
     let owner = world
@@ -419,8 +422,10 @@ fn update(world: &mut EngineWorld, domain: Option<&str>) -> Result<(), String> {
             )?
         };
         let value = registry.clamp_eased(&entry.target, value)?;
-        // Recheck authority after runtime component/structural edits.
-        registry.validate_scene_target(&world.scene()?, &entry.target, Some(&value))?;
+        // Recheck authority after runtime component/structural edits without
+        // materializing the full scene unless a custom ownership adapter needs it.
+        let mut fallback_scene = None;
+        registry.validate_world_target(world, &entry.target, Some(&value), &mut fallback_scene)?;
         registry.write(world, &entry.target, &value)?;
         let state = world.resource_mut::<Tweens>().unwrap();
         if elapsed >= duration {
@@ -443,10 +448,10 @@ pub(crate) fn validate_target_authority(world: &EngineWorld) -> Result<(), Strin
         return Ok(());
     }
     let registry = targets(world)?;
-    let scene = world.scene()?;
+    let mut fallback_scene = None;
     for entry in state.entries.values() {
         if world.entity_lifetime(&entry.owner.entity_id).as_ref() == Some(&entry.owner) {
-            registry.validate_scene_target(&scene, &entry.target, None)?;
+            registry.validate_world_target(world, &entry.target, None, &mut fallback_scene)?;
         }
     }
     Ok(())
@@ -465,11 +470,11 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         // built-in payloads may omit serialization through the core contract.
         return world.check_component_projection();
     }
-    // Retain the existing ownership of the registry and complete scene for
-    // nonempty admissions, including custom target callbacks.
+    // Retain the existing ownership of the registry and lazily materialize a
+    // scene only if a custom ownership adapter requires it.
     let registry = registry.clone();
     let entries = state.entries.values().collect::<Vec<_>>();
-    let scene = world.scene()?;
+    let mut fallback_scene = None;
     for (index, entry) in entries.iter().enumerate() {
         world.validate_entity_lifetime_history(&entry.owner)?;
         if entry.id.scene_id != world.scene_id() {
@@ -491,8 +496,18 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         }
         // Stale target incarnations are history until the next accepted sample.
         if world.entity_lifetime(&entry.owner.entity_id).as_ref() == Some(&entry.owner) {
-            registry.validate_scene_target(&scene, &entry.target, Some(&entry.start))?;
-            registry.validate_scene_target(&scene, &entry.target, Some(&entry.end))?;
+            registry.validate_world_target(
+                world,
+                &entry.target,
+                Some(&entry.start),
+                &mut fallback_scene,
+            )?;
+            registry.validate_world_target(
+                world,
+                &entry.target,
+                Some(&entry.end),
+                &mut fallback_scene,
+            )?;
             assert_unowned(world, &registry, &entry.target)?;
             let expected = entry.start.interpolate_eased(
                 &entry.end,
@@ -510,6 +525,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 return Err("Competing retained tween writers".into());
             }
         }
+    }
+    if fallback_scene.is_none() {
+        world.check_component_projection()?;
     }
     Ok(())
 }

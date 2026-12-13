@@ -13,11 +13,11 @@ mod runtime;
 #[path = "sprite_animation_validation.rs"]
 mod validation;
 pub use preview::{SpriteAnimationPreview, preview_sprite_animation};
-pub(crate) use runtime::{initialize, update};
 pub use runtime::{
-    sprite_frame, sprite_pause, sprite_play, sprite_restart, sprite_seek, sprite_set_clip,
-    sprite_set_flips,
+    SpriteFlipbook, SpriteFlipbookSample, sample_sprite_clip_at, sprite_frame, sprite_pause,
+    sprite_play, sprite_restart, sprite_seek, sprite_set_clip, sprite_set_flips,
 };
+pub(crate) use runtime::{initialize, update};
 pub(crate) use validation::validate_world;
 pub use validation::{
     sprite_animation_source_hash, validate_sprite_animation, validate_sprite_animation_state,
@@ -124,6 +124,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         SPRITE_ANIMATION,
         live_validation::eligible,
     )?;
+    builder.enable_runtime_component_hash::<SpriteAnimation>(SPRITE_ANIMATION)?;
     // RowLocal (CONT-5): `project` reads only the row and its own entity's
     // `SpriteAnimation` and `SpriteAnimationState` (the source memo is a pure cache).
     builder.add_scoped_presentation_modifier(

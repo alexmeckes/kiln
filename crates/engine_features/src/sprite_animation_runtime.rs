@@ -61,6 +61,214 @@ pub fn sprite_frame<'a>(
     let name = &clip.frames[step_at(clip, state.position_ticks)].frame;
     Ok((name, &source.frames[name]))
 }
+
+/// Entity-free sampled frame from an authored [`SpriteAnimation`] clip.
+/// Intended for high-count `SpriteBatches2d` instances that reuse authored clips
+/// without per-entity ECS playback state or per-call source hashing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteFlipbookSample<'a> {
+    pub frame: &'a str,
+    pub step: usize,
+    pub uv_rect: [f32; 4],
+    pub anchor: [f32; 2],
+    pub size: Option<[f32; 2]>,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub position_ticks: u32,
+    pub cycles: u64,
+    pub finished: bool,
+}
+
+impl SpriteFlipbookSample<'_> {
+    /// Apply this sampled frame onto a [`engine_core::SpriteInstance2d`], combining
+    /// frame flips with caller-owned flip flags (matching entity `SpriteAnimation`).
+    pub fn apply_to_instance(
+        &self,
+        flip_x: bool,
+        flip_y: bool,
+        instance: &mut engine_core::SpriteInstance2d,
+    ) {
+        instance.uv_rect = self.uv_rect;
+        instance.anchor = self.anchor;
+        if let Some(size) = self.size {
+            instance.size = size;
+        }
+        instance.flip_x = self.flip_x ^ flip_x;
+        instance.flip_y = self.flip_y ^ flip_y;
+    }
+}
+
+/// Pure, zero-hash clip sampling for entity-free batched sprites.
+/// Loops `elapsed_ticks` when `clip.looped` is true; otherwise clamps to the last
+/// frame and reports `finished = true` once `elapsed_ticks >= duration_ticks`.
+pub fn sample_sprite_clip_at<'a>(
+    source: &'a SpriteAnimation,
+    clip_name: &str,
+    elapsed_ticks: u64,
+) -> Result<SpriteFlipbookSample<'a>, String> {
+    let clip = source
+        .clips
+        .get(clip_name)
+        .ok_or_else(|| format!("Unknown sprite animation clip {clip_name}"))?;
+    let duration = u64::from(clip.duration_ticks());
+    if clip.frames.is_empty() || duration == 0 {
+        return Err(format!(
+            "Sprite animation clip {clip_name} has zero duration"
+        ));
+    }
+    let (position_ticks, cycles, finished) = if clip.looped {
+        (
+            (elapsed_ticks % duration) as u32,
+            elapsed_ticks / duration,
+            false,
+        )
+    } else if elapsed_ticks >= duration {
+        ((duration - 1) as u32, 0, true)
+    } else {
+        (elapsed_ticks as u32, 0, false)
+    };
+    let step = step_at(clip, position_ticks);
+    let frame_name = clip.frames[step].frame.as_str();
+    let frame = source.frames.get(frame_name).ok_or_else(|| {
+        format!("Sprite animation clip {clip_name} references unknown frame {frame_name}")
+    })?;
+    Ok(SpriteFlipbookSample {
+        frame: frame_name,
+        step,
+        uv_rect: frame.uv_rect,
+        anchor: frame.pivot,
+        size: frame.size,
+        flip_x: frame.flip_x,
+        flip_y: frame.flip_y,
+        position_ticks,
+        cycles,
+        finished,
+    })
+}
+
+#[derive(Clone, Debug)]
+struct FlipbookFrame {
+    name: String,
+    uv_rect: [f32; 4],
+    anchor: [f32; 2],
+    size: Option<[f32; 2]>,
+    flip_x: bool,
+    flip_y: bool,
+}
+
+#[derive(Clone, Debug)]
+struct FlipbookClip {
+    name: String,
+    looped: bool,
+    duration_ticks: u32,
+    step_ends: Vec<u32>,
+    step_frames: Vec<usize>,
+}
+
+/// Pre-validated, pre-indexed flipbook derived once from a [`SpriteAnimation`] for
+/// O(log steps), zero-hash, zero-allocation sampling across thousands of batched sprites.
+#[derive(Clone, Debug)]
+pub struct SpriteFlipbook {
+    frames: Vec<FlipbookFrame>,
+    clips: Vec<FlipbookClip>,
+}
+
+impl SpriteFlipbook {
+    /// Validate and compile a [`SpriteAnimation`] into an indexed flipbook.
+    pub fn from_animation(source: &SpriteAnimation) -> Result<Self, String> {
+        validation::validate_sprite_animation(source)?;
+        let mut frames = Vec::with_capacity(source.frames.len());
+        let mut frame_indices = std::collections::BTreeMap::new();
+        for (name, frame) in &source.frames {
+            frame_indices.insert(name.as_str(), frames.len());
+            frames.push(FlipbookFrame {
+                name: name.clone(),
+                uv_rect: frame.uv_rect,
+                anchor: frame.pivot,
+                size: frame.size,
+                flip_x: frame.flip_x,
+                flip_y: frame.flip_y,
+            });
+        }
+        let mut clips = Vec::with_capacity(source.clips.len());
+        for (name, clip) in &source.clips {
+            let mut end = 0_u32;
+            let mut step_ends = Vec::with_capacity(clip.frames.len());
+            let mut step_frames = Vec::with_capacity(clip.frames.len());
+            for step in &clip.frames {
+                end += step.duration_ticks;
+                step_ends.push(end);
+                step_frames.push(frame_indices[step.frame.as_str()]);
+            }
+            clips.push(FlipbookClip {
+                name: name.clone(),
+                looped: clip.looped,
+                duration_ticks: end,
+                step_ends,
+                step_frames,
+            });
+        }
+        Ok(Self { frames, clips })
+    }
+
+    /// Look up a stable clip index (alphabetical by clip name) for hot loops.
+    pub fn clip_index(&self, clip_name: &str) -> Option<usize> {
+        self.clips
+            .binary_search_by(|clip| clip.name.as_str().cmp(clip_name))
+            .ok()
+    }
+
+    /// Sample a clip by pre-resolved index at `elapsed_ticks`.
+    pub fn sample_clip(
+        &self,
+        clip_index: usize,
+        elapsed_ticks: u64,
+    ) -> Option<SpriteFlipbookSample<'_>> {
+        let clip = self.clips.get(clip_index)?;
+        let duration = u64::from(clip.duration_ticks);
+        let (position_ticks, cycles, finished) = if clip.looped {
+            (
+                (elapsed_ticks % duration) as u32,
+                elapsed_ticks / duration,
+                false,
+            )
+        } else if elapsed_ticks >= duration {
+            ((duration - 1) as u32, 0, true)
+        } else {
+            (elapsed_ticks as u32, 0, false)
+        };
+        let step = clip
+            .step_ends
+            .partition_point(|&end| position_ticks >= end)
+            .min(clip.step_frames.len() - 1);
+        let frame = &self.frames[clip.step_frames[step]];
+        Some(SpriteFlipbookSample {
+            frame: frame.name.as_str(),
+            step,
+            uv_rect: frame.uv_rect,
+            anchor: frame.anchor,
+            size: frame.size,
+            flip_x: frame.flip_x,
+            flip_y: frame.flip_y,
+            position_ticks,
+            cycles,
+            finished,
+        })
+    }
+
+    /// Sample a clip by name at `elapsed_ticks`.
+    pub fn sample(
+        &self,
+        clip_name: &str,
+        elapsed_ticks: u64,
+    ) -> Result<SpriteFlipbookSample<'_>, String> {
+        let index = self
+            .clip_index(clip_name)
+            .ok_or_else(|| format!("Unknown sprite animation clip {clip_name}"))?;
+        self.sample_clip(index, elapsed_ticks)
+            .ok_or_else(|| format!("Unknown sprite animation clip {clip_name}"))
+    }
+}
 type SpriteEvent = (&'static str, String, Option<AnimationOccurrence>);
 #[derive(Serialize)]
 struct FrameEventPayload<'a> {
@@ -384,4 +592,79 @@ pub(super) fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Res
         sprite.flip_y ^= frame.flip_y ^ state.flip_y;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod flipbook_tests {
+    use super::*;
+
+    fn sample_animation() -> SpriteAnimation {
+        serde_json::from_value(serde_json::json!({
+            "frames": {
+                "a": {"uv_rect": [0.0, 0.0, 0.5, 1.0], "pivot": [0.5, 0.25], "size": [2.0, 3.0], "flip_x": false, "flip_y": false},
+                "b": {"uv_rect": [0.5, 0.0, 1.0, 1.0], "pivot": [0.25, 0.75], "flip_x": true, "flip_y": false}
+            },
+            "clips": {
+                "loop_walk": {"looped": true, "frames": [{"frame": "a", "duration_ticks": 3}, {"frame": "b", "duration_ticks": 2}]},
+                "once_hit": {"looped": false, "frames": [{"frame": "a", "duration_ticks": 2}, {"frame": "b", "duration_ticks": 3}]}
+            },
+            "initial_clip": "loop_walk",
+            "autoplay": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn flipbook_and_stateless_sampler_match_sprite_frame_and_handle_loop_clamp() {
+        let animation = sample_animation();
+        let flipbook = SpriteFlipbook::from_animation(&animation).unwrap();
+        let walk_idx = flipbook.clip_index("loop_walk").unwrap();
+        let hit_idx = flipbook.clip_index("once_hit").unwrap();
+        let hash = validation::sprite_animation_source_hash(&animation).unwrap();
+
+        for tick in 0..14_u64 {
+            let direct = sample_sprite_clip_at(&animation, "loop_walk", tick).unwrap();
+            let compiled = flipbook.sample_clip(walk_idx, tick).unwrap();
+            assert_eq!(direct, compiled);
+            assert_eq!(compiled.cycles, tick / 5);
+            assert!(!compiled.finished);
+
+            let state = SpriteAnimationState {
+                source_hash: hash.clone(),
+                clip: "loop_walk".into(),
+                position_ticks: compiled.position_ticks,
+                cycles: compiled.cycles,
+                playing: true,
+                flip_x: false,
+                flip_y: false,
+            };
+            let (expected_name, expected_frame) = sprite_frame(&animation, &state).unwrap();
+            assert_eq!(compiled.frame, expected_name);
+            assert_eq!(compiled.uv_rect, expected_frame.uv_rect);
+            assert_eq!(compiled.anchor, expected_frame.pivot);
+            assert_eq!(compiled.size, expected_frame.size);
+            assert_eq!(compiled.flip_x, expected_frame.flip_x);
+            assert_eq!(compiled.flip_y, expected_frame.flip_y);
+        }
+
+        // Non-looping clip clamps to final frame and reports finished = true at duration (5).
+        let mid = flipbook.sample("once_hit", 1).unwrap();
+        assert_eq!(mid.frame, "a");
+        assert!(!mid.finished);
+        let done = flipbook.sample_clip(hit_idx, 5).unwrap();
+        assert_eq!(done.frame, "b");
+        assert_eq!(done.position_ticks, 4);
+        assert!(done.finished);
+        let past = sample_sprite_clip_at(&animation, "once_hit", 999).unwrap();
+        assert_eq!(past, done);
+
+        // apply_to_instance updates UV, anchor, size, and XORs flip flags cleanly.
+        let mut instance = engine_core::SpriteInstance2d::default();
+        done.apply_to_instance(true, true, &mut instance);
+        assert_eq!(instance.uv_rect, [0.5, 0.0, 1.0, 1.0]);
+        assert_eq!(instance.anchor, [0.25, 0.75]);
+        // frame "b" has flip_x = true, caller passes true => XOR => false; flip_y = false ^ true => true.
+        assert!(!instance.flip_x);
+        assert!(instance.flip_y);
+    }
 }

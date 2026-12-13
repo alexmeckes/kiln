@@ -144,6 +144,9 @@ pub fn tile_animation_seek(
 }
 
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<LevelMap>() {
+        return Ok(());
+    }
     for id in world.query::<LevelMap>() {
         let source = world.get::<LevelMap>(&id).unwrap();
         if source.tileset.frame_animations.is_empty()
@@ -159,6 +162,9 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     initialize(world, context)?;
+    if !world.has_component_type::<TileAnimationState>() {
+        return Ok(());
+    }
     for id in world.query::<TileAnimationState>() {
         let (next_position, stop) = {
             let source = world
@@ -187,6 +193,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
 }
 
 pub(super) fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
+    if !world.has_component_type::<LevelMap>() {
+        return Ok(());
+    }
     for entity in entities {
         let Some(source) = world.get::<LevelMap>(&entity.id) else {
             continue;

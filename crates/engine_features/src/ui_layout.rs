@@ -2036,6 +2036,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         }
     }),validate_ui_layout)?;
     builder.enable_runtime_component_validation::<UiLayout>(UI_LAYOUT, layout_wire_eligible)?;
+    builder.enable_runtime_component_hash::<UiLayout>(UI_LAYOUT)?;
     builder
         .model_registry_mut()
         .register_context_scene_validator("engine.ui_layout.scene@1", |context| {

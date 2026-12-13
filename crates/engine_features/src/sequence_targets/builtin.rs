@@ -55,7 +55,7 @@ pub(super) fn registry() -> SequenceTargetRegistry {
                 },
                 $validator,
                 |_, _| Ok(()),
-            )).expect("Unique valid builtin sequence target");
+            ).with_builtin_ownership()).expect("Unique valid builtin sequence target");
         };
     }
     field!(
@@ -270,24 +270,27 @@ pub(super) fn registry() -> SequenceTargetRegistry {
         ("ui.size", 2, [1., 8192.]),
     ] {
         registry
-            .register(SequenceTargetAdapter::component::<UiElement>(
-                descriptor(property, "engine.ui@1", SequenceValueType::Vec2, bounds),
-                move |component, _| {
-                    Ok(SequenceValue::Vec2([
-                        component.rect[start],
-                        component.rect[start + 1],
-                    ]))
-                },
-                move |component, _, value| {
-                    let SequenceValue::Vec2(value) = value else {
-                        return Err("UI rectangle targets require vec2".into());
-                    };
-                    component.rect[start..start + 2].copy_from_slice(value);
-                    Ok(())
-                },
-                crate::validate_ui,
-                |_, _| Ok(()),
-            ))
+            .register(
+                SequenceTargetAdapter::component::<UiElement>(
+                    descriptor(property, "engine.ui@1", SequenceValueType::Vec2, bounds),
+                    move |component, _| {
+                        Ok(SequenceValue::Vec2([
+                            component.rect[start],
+                            component.rect[start + 1],
+                        ]))
+                    },
+                    move |component, _, value| {
+                        let SequenceValue::Vec2(value) = value else {
+                            return Err("UI rectangle targets require vec2".into());
+                        };
+                        component.rect[start..start + 2].copy_from_slice(value);
+                        Ok(())
+                    },
+                    crate::validate_ui,
+                    |_, _| Ok(()),
+                )
+                .with_builtin_ownership(),
+            )
             .expect("Valid unique UI rectangle target");
     }
     registry
@@ -316,6 +319,7 @@ fn surface_adapter() -> SequenceTargetAdapter {
         |value| validate_builtin("engine.surface@1", value),
         |_, _| Ok(()),
     )
+    .with_builtin_ownership()
     .with_parameters(|source| {
         source["parameters"]
             .as_object()

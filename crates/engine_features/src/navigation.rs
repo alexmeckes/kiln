@@ -321,6 +321,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         NAVIGATION_MESH,
         mesh_wire_eligible,
     )?;
+    builder.enable_runtime_component_hash::<NavigationMesh>(NAVIGATION_MESH)?;
     builder
         .model_registry_mut()
         .cache_component_decode::<NavigationMesh>(NAVIGATION_MESH)
