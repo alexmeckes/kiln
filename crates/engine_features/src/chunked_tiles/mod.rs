@@ -134,11 +134,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .register_scene_validator("engine.chunked_level_map.scene@1", runtime::validate_scene)?;
     // Rows (CONT-5): a chunk row also reads its owner's `ChunkedLevelMap` frame
     // animations and `ChunkStreamState` clock, which live on another entity.
-    builder.add_scoped_presentation_modifier(
+    builder.add_scoped_presentation_modifier_when_present(
         "engine.chunked_level_map.animation@1",
         PresentationModifierScope::Rows {
             reads: vec![CHUNKED_LEVEL_MAP.into(), CHUNK_STREAM_STATE.into()],
         },
+        LEVEL_CHUNK,
         runtime::project_animation,
     )?;
     Ok(())

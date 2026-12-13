@@ -1,28 +1,41 @@
-//! Native CPU horde-scale benchmark: N moving `engine.sprite@1` entities under
+//! Native CPU horde-scale benchmark: N moving sprites under
 //! `ValidationPolicy::Full` and `ValidationPolicy::Periodic { every: 300 }`.
 //!
 //! Run in release mode:
-//! `cargo run --release -p engine_features --example horde_bench --locked -j2`
+//! - Entity mode (default):
+//!   `cargo run --release -p engine_features --example horde_bench --locked -j2`
+//! - Entities + `SpriteBatches2d` comparison table:
+//!   `cargo run --release -p engine_features --example horde_bench --locked -j2 -- --mode both --table`
 //!
-//! Measures simulation, validation, and presentation CPU work only; excludes
-//! GPU submission, windowing, and browser frame pacing.
+//! Measures simulation, validation, presentation maintenance, and 2-tick batch
+//! interpolation CPU work only; excludes GPU submission, windowing, and browser
+//! frame pacing.
 
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, PresentationMode, SystemDescriptor, TickContext,
-    Transform, ValidationPolicy,
+    EngineBuilder, EngineWorld, InputState, PresentationMode, SpriteBatch2d, SpriteBlend,
+    SpriteInstance2d, SystemDescriptor, TickContext, Transform, ValidationPolicy,
+    interpolate_sprite_batches,
 };
 use engine_features::FeaturesPlugin;
-use engine_model::{EntityDef, MAX_ENTITIES, Scene, Sprite};
+use engine_model::{EntityDef, MAX_2D_QUADS, MAX_ENTITIES, Scene, Sprite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::OnceLock, time::Instant};
+use std::{collections::BTreeMap, hint::black_box, sync::OnceLock, time::Instant};
 
-const DEFAULT_COUNTS: &[usize] = &[500, 2_000, 4_000];
+const DEFAULT_ENTITY_COUNTS: &[usize] = &[500, 2_000, 4_000];
+const DEFAULT_BATCH_COUNTS: &[usize] = &[500, 2_000, 4_000, 16_000, 65_000];
 const DEFAULT_WARMUP_TICKS: u32 = 60;
 const DEFAULT_MEASURED_TICKS: u32 = 300;
 const PERIODIC_EVERY: u32 = 300;
 const HORDE_CLOCK_RESOURCE: &str = "bench.horde_clock@1";
 const ARENA_HALF_EXTENT: f32 = 50.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BenchMode {
+    Entities,
+    Batches,
+    Both,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +45,9 @@ struct HordeClock {
 }
 
 struct BenchConfig {
-    counts: Vec<usize>,
+    mode: BenchMode,
+    entity_counts: Vec<usize>,
+    batch_counts: Vec<usize>,
     warmup_ticks: u32,
     measured_ticks: u32,
     table: bool,
@@ -136,6 +151,39 @@ fn build_scene(count: usize) -> Scene {
     }
 }
 
+fn build_empty_scene(count: usize) -> Scene {
+    Scene {
+        schema_version: 1,
+        id: "99000000-0000-4000-9000-000000000002".into(),
+        label: format!("Horde batch benchmark ({count} moving sprite instances)"),
+        entities: BTreeMap::new(),
+    }
+}
+
+fn step_position(index: usize, step: u64, dt: f32, x: f32, y: f32) -> (f32, f32) {
+    let flip = if (step / 120).is_multiple_of(2) {
+        1.0_f32
+    } else {
+        -1.0_f32
+    };
+    let vx = (1.5 + ((index % 17) as f32) * 0.25) * flip;
+    let vy =
+        (1.25 + ((index % 13) as f32) * 0.2) * if index.is_multiple_of(2) { flip } else { -flip };
+    let mut nx = x + vx * dt;
+    let mut ny = y + vy * dt;
+    if nx > ARENA_HALF_EXTENT {
+        nx -= 2.0 * ARENA_HALF_EXTENT;
+    } else if nx < -ARENA_HALF_EXTENT {
+        nx += 2.0 * ARENA_HALF_EXTENT;
+    }
+    if ny > ARENA_HALF_EXTENT {
+        ny -= 2.0 * ARENA_HALF_EXTENT;
+    } else if ny < -ARENA_HALF_EXTENT {
+        ny += 2.0 * ARENA_HALF_EXTENT;
+    }
+    (nx, ny)
+}
+
 fn horde_move(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let (count, step) = {
         let clock = world
@@ -146,31 +194,66 @@ fn horde_move(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     };
     let ids = entity_ids();
     let dt = context.dt;
-    let flip = if (step / 120).is_multiple_of(2) {
-        1.0_f32
-    } else {
-        -1.0_f32
-    };
     for (index, id) in ids.iter().take(count).enumerate() {
-        let vx = (1.5 + ((index % 17) as f32) * 0.25) * flip;
-        let vy = (1.25 + ((index % 13) as f32) * 0.2) * if index % 2 == 0 { flip } else { -flip };
         let transform = world
             .get_mut::<Transform>(id)
             .ok_or_else(|| format!("Missing Transform on horde sprite {id}"))?;
-        let mut x = transform.translation[0] + vx * dt;
-        let mut y = transform.translation[1] + vy * dt;
-        if x > ARENA_HALF_EXTENT {
-            x -= 2.0 * ARENA_HALF_EXTENT;
-        } else if x < -ARENA_HALF_EXTENT {
-            x += 2.0 * ARENA_HALF_EXTENT;
+        let (nx, ny) = step_position(
+            index,
+            step,
+            dt,
+            transform.translation[0],
+            transform.translation[1],
+        );
+        transform.translation[0] = nx;
+        transform.translation[1] = ny;
+    }
+    Ok(())
+}
+
+fn horde_move_batches(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    let (count, step) = {
+        let clock = world
+            .resource_mut::<HordeClock>()
+            .ok_or("Missing bench.horde_clock@1 resource")?;
+        clock.steps = clock.steps.saturating_add(1);
+        (clock.entity_count as usize, clock.steps)
+    };
+    let dt = context.dt;
+    let batches = world
+        .sprite_batches_mut()
+        .ok_or("SpriteBatches2d resource not enabled")?;
+    if batches.batches.is_empty() {
+        let texture = "a".repeat(64);
+        let mut instances = Vec::with_capacity(count);
+        let columns = 256_usize;
+        for index in 0..count {
+            let col = (index % columns) as f32;
+            let row = (index / columns) as f32;
+            instances.push(SpriteInstance2d {
+                id: (index as u32) + 1,
+                position: [
+                    ((col - 127.5) * 0.35).clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+                    ((row - 127.5) * 0.35).clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+                    (index as f32) * 0.00001,
+                ],
+                size: [1.0, 1.0],
+                ..SpriteInstance2d::default()
+            });
         }
-        if y > ARENA_HALF_EXTENT {
-            y -= 2.0 * ARENA_HALF_EXTENT;
-        } else if y < -ARENA_HALF_EXTENT {
-            y += 2.0 * ARENA_HALF_EXTENT;
-        }
-        transform.translation[0] = x;
-        transform.translation[1] = y;
+        batches.batches.push(SpriteBatch2d {
+            texture,
+            filter: "nearest".into(),
+            layer: 0,
+            blend: SpriteBlend::Alpha,
+            instances,
+        });
+    }
+    let batch = &mut batches.batches[0];
+    for (index, instance) in batch.instances.iter_mut().enumerate() {
+        let (nx, ny) = step_position(index, step, dt, instance.position[0], instance.position[1]);
+        instance.position[0] = nx;
+        instance.position[1] = ny;
     }
     Ok(())
 }
@@ -199,6 +282,9 @@ struct CaseReport {
     partial_steps: u64,
     presentation_rows: usize,
     dirty_rows_last_step: usize,
+    transform_patched_last_step: usize,
+    full_rebuilt_last_step: usize,
+    modifiers_run_last_step: usize,
     presentation_full_passes: u64,
     final_state_hash: String,
     matches_full_state: bool,
@@ -230,6 +316,9 @@ impl CaseReport {
                 "mode": PresentationMode::DirtyRows,
                 "rows": self.presentation_rows,
                 "dirty_rows_last_step": self.dirty_rows_last_step,
+                "transform_patched_last_step": self.transform_patched_last_step,
+                "full_rebuilt_last_step": self.full_rebuilt_last_step,
+                "modifiers_run_last_step": self.modifiers_run_last_step,
                 "full_passes": self.presentation_full_passes,
             },
             "final_state_hash": self.final_state_hash,
@@ -238,7 +327,45 @@ impl CaseReport {
     }
 }
 
-fn run_case(
+struct BatchCaseReport {
+    sprites: usize,
+    policy_label: &'static str,
+    validation_policy: ValidationPolicy,
+    tick: Stats,
+    systems: Stats,
+    validation: Stats,
+    presentation: Stats,
+    other: Stats,
+    interpolate_half: Stats,
+    full_steps: u64,
+    partial_steps: u64,
+    final_state_hash: String,
+}
+
+impl BatchCaseReport {
+    fn to_json(&self) -> Value {
+        json!({
+            "sprites": self.sprites,
+            "policy_label": self.policy_label,
+            "validation_policy": self.validation_policy,
+            "tick_ms": self.tick.to_json(),
+            "phases_ms": {
+                "systems": self.systems.to_json(),
+                "world_validation": self.validation.to_json(),
+                "presentation": self.presentation.to_json(),
+                "other": self.other.to_json(),
+            },
+            "interpolate_alpha_0_5_ms": self.interpolate_half.to_json(),
+            "validation_receipt": {
+                "full_steps": self.full_steps,
+                "partial_steps": self.partial_steps,
+            },
+            "final_state_hash": self.final_state_hash,
+        })
+    }
+}
+
+fn run_entity_case(
     count: usize,
     policy: ValidationPolicy,
     policy_label: &'static str,
@@ -323,7 +450,7 @@ fn run_case(
 
     let validation_receipt = engine.validation_receipt();
     let presentation_receipt = engine.presentation_receipt();
-    let final_state_hash = engine.snapshot()?.state_hash;
+    let final_state_hash = engine.state_hash()?;
 
     Ok(CaseReport {
         entities: count,
@@ -341,14 +468,150 @@ fn run_case(
         partial_steps: validation_receipt.partial_steps,
         presentation_rows: presentation_receipt.rows,
         dirty_rows_last_step: presentation_receipt.dirty_rows_last_step,
+        transform_patched_last_step: presentation_receipt.transform_patched_last_step,
+        full_rebuilt_last_step: presentation_receipt.full_rebuilt_last_step,
+        modifiers_run_last_step: presentation_receipt.modifiers_run_last_step,
         presentation_full_passes: presentation_receipt.full_passes,
         final_state_hash,
         matches_full_state: true,
     })
 }
 
+fn run_batch_case(
+    count: usize,
+    warmup_ticks: u32,
+    measured_ticks: u32,
+) -> Result<BatchCaseReport, String> {
+    let policy = ValidationPolicy::Periodic {
+        every: PERIODIC_EVERY,
+    };
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin)?;
+    builder.enable_sprite_batches()?;
+    builder.register_resource(
+        HORDE_CLOCK_RESOURCE,
+        HordeClock {
+            entity_count: count as u32,
+            steps: 0,
+        },
+        |clock| {
+            if (clock.entity_count as usize) <= MAX_2D_QUADS && clock.steps <= engine_core::MAX_TICK
+            {
+                Ok(())
+            } else {
+                Err("Invalid bench.horde_clock@1 state".into())
+            }
+        },
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("bench.horde_move_batches")
+            .writes(HORDE_CLOCK_RESOURCE)
+            .writes(engine_core::SPRITE_BATCHES2D),
+        horde_move_batches,
+    )?;
+
+    let mut engine = builder.build(build_empty_scene(count), 7)?;
+    engine.set_presentation_mode(PresentationMode::DirtyRows);
+    engine.set_validation_policy(policy)?;
+
+    for _ in 0..warmup_ticks {
+        engine.step(InputState::default())?;
+    }
+    let mut prev_batches = engine
+        .sprite_batches()
+        .cloned()
+        .ok_or("SpriteBatches2d missing after warmup")?;
+
+    let origin = Instant::now();
+    let mut now_ms = || origin.elapsed().as_secs_f64() * 1000.0;
+
+    let capacity = measured_ticks as usize;
+    let mut tick_samples = Vec::with_capacity(capacity);
+    let mut system_samples = Vec::with_capacity(capacity);
+    let mut validation_samples = Vec::with_capacity(capacity);
+    let mut presentation_samples = Vec::with_capacity(capacity);
+    let mut other_samples = Vec::with_capacity(capacity);
+    let mut interp_samples = Vec::with_capacity(capacity);
+
+    for _ in 0..measured_ticks {
+        let (result, profile) = engine.step_profiled(InputState::default(), &mut now_ms);
+        result?;
+        if !profile.clock_valid {
+            return Err(format!(
+                "Non-monotonic profiler clock on batch N={count} (periodic_300)"
+            ));
+        }
+        let curr_batches = engine
+            .sprite_batches()
+            .ok_or("SpriteBatches2d missing after step")?;
+        let interp_start = Instant::now();
+        let blended = interpolate_sprite_batches(&prev_batches, curr_batches, 0.5);
+        let interp_ms = interp_start.elapsed().as_secs_f64() * 1000.0;
+        black_box(&blended);
+        prev_batches = curr_batches.clone();
+
+        let systems_ms: f64 = profile
+            .systems
+            .iter()
+            .map(|sample| sample.duration_ms)
+            .sum();
+        let validation_ms = phase_duration(&profile.phases, "component_validation")
+            + phase_duration(&profile.phases, "world_validation")
+            + phase_duration(&profile.phases, "restore_validation");
+        let presentation_ms = phase_duration(&profile.phases, "presentation");
+        let other_ms = (profile.total_ms - systems_ms - validation_ms - presentation_ms).max(0.0);
+
+        tick_samples.push(profile.total_ms);
+        system_samples.push(systems_ms);
+        validation_samples.push(validation_ms);
+        presentation_samples.push(presentation_ms);
+        other_samples.push(other_ms);
+        interp_samples.push(interp_ms);
+    }
+
+    let validation_receipt = engine.validation_receipt();
+    let final_state_hash = engine.state_hash()?;
+
+    Ok(BatchCaseReport {
+        sprites: count,
+        policy_label: "periodic_300",
+        validation_policy: policy,
+        tick: Stats::from_samples(&mut tick_samples),
+        systems: Stats::from_samples(&mut system_samples),
+        validation: Stats::from_samples(&mut validation_samples),
+        presentation: Stats::from_samples(&mut presentation_samples),
+        other: Stats::from_samples(&mut other_samples),
+        interpolate_half: Stats::from_samples(&mut interp_samples),
+        full_steps: validation_receipt.full_steps,
+        partial_steps: validation_receipt.partial_steps,
+        final_state_hash,
+    })
+}
+
+fn parse_counts(raw: &str, max: usize, flag: &str) -> Result<Vec<usize>, String> {
+    let counts = raw
+        .split(',')
+        .map(|part| {
+            let count = part
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| format!("Invalid count in {flag}: {part}"))?;
+            if count == 0 || count > max {
+                return Err(format!("Count {count} for {flag} must be in 1..={max}"));
+            }
+            Ok(count)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if counts.is_empty() {
+        return Err(format!("{flag} must contain at least one count"));
+    }
+    Ok(counts)
+}
+
 fn parse_args() -> Result<BenchConfig, String> {
-    let mut counts = DEFAULT_COUNTS.to_vec();
+    let mut mode = BenchMode::Entities;
+    let mut entity_counts = DEFAULT_ENTITY_COUNTS.to_vec();
+    let mut batch_counts = DEFAULT_BATCH_COUNTS.to_vec();
     let mut warmup_ticks = DEFAULT_WARMUP_TICKS;
     let mut measured_ticks = DEFAULT_MEASURED_TICKS;
     let mut table = false;
@@ -356,6 +619,17 @@ fn parse_args() -> Result<BenchConfig, String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--mode" => {
+                let raw = args
+                    .next()
+                    .ok_or("--mode requires entities, batches, or both")?;
+                mode = match raw.as_str() {
+                    "entities" => BenchMode::Entities,
+                    "batches" => BenchMode::Batches,
+                    "both" => BenchMode::Both,
+                    _ => return Err(format!("Invalid --mode value: {raw}")),
+                };
+            }
             "--warmup" => {
                 let raw = args.next().ok_or("--warmup requires an integer value")?;
                 warmup_ticks = raw
@@ -375,24 +649,13 @@ fn parse_args() -> Result<BenchConfig, String> {
                 let raw = args
                     .next()
                     .ok_or("--counts requires a comma-separated list")?;
-                counts = raw
-                    .split(',')
-                    .map(|part| {
-                        let count = part
-                            .trim()
-                            .parse::<usize>()
-                            .map_err(|_| format!("Invalid entity count in --counts: {part}"))?;
-                        if count == 0 || count > MAX_ENTITIES {
-                            return Err(format!(
-                                "Entity count {count} must be in 1..={MAX_ENTITIES}"
-                            ));
-                        }
-                        Ok(count)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                if counts.is_empty() {
-                    return Err("--counts must contain at least one count".into());
-                }
+                entity_counts = parse_counts(&raw, MAX_ENTITIES, "--counts")?;
+            }
+            "--batch-counts" => {
+                let raw = args
+                    .next()
+                    .ok_or("--batch-counts requires a comma-separated list")?;
+                batch_counts = parse_counts(&raw, MAX_2D_QUADS, "--batch-counts")?;
             }
             "--table" => table = true,
             other => return Err(format!("Unknown argument: {other}")),
@@ -400,32 +663,64 @@ fn parse_args() -> Result<BenchConfig, String> {
     }
 
     Ok(BenchConfig {
-        counts,
+        mode,
+        entity_counts,
+        batch_counts,
         warmup_ticks,
         measured_ticks,
         table,
     })
 }
 
-fn print_table(cases: &[CaseReport], config: &BenchConfig) {
-    println!(
-        "| Entities | Validation | Tick median / p95 / max (ms) | Systems median (ms) | World validation median / max (ms) | Presentation median (ms) | Other median (ms) |"
-    );
-    println!("| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
-    for case in cases {
+fn print_table(cases: &[CaseReport], batch_cases: &[BatchCaseReport], config: &BenchConfig) {
+    if !cases.is_empty() {
         println!(
-            "| {} | {} | {:.3} / {:.3} / {:.3} | {:.3} | {:.3} / {:.3} | {:.3} | {:.3} |",
-            case.entities,
-            case.policy_label,
-            case.tick.median_ms,
-            case.tick.p95_ms,
-            case.tick.max_ms,
-            case.systems.median_ms,
-            case.validation.median_ms,
-            case.validation.max_ms,
-            case.presentation.median_ms,
-            case.other.median_ms,
+            "| Entities | Validation | Tick median / p95 / max (ms) | Systems median (ms) | World validation median / max (ms) | Presentation median (ms) | Other median (ms) | Patched / Rebuilt / Modifiers |"
         );
+        println!("| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for case in cases {
+            println!(
+                "| {} | {} | {:.3} / {:.3} / {:.3} | {:.3} | {:.3} / {:.3} | {:.3} | {:.3} | {} / {} / {} |",
+                case.entities,
+                case.policy_label,
+                case.tick.median_ms,
+                case.tick.p95_ms,
+                case.tick.max_ms,
+                case.systems.median_ms,
+                case.validation.median_ms,
+                case.validation.max_ms,
+                case.presentation.median_ms,
+                case.other.median_ms,
+                case.transform_patched_last_step,
+                case.full_rebuilt_last_step,
+                case.modifiers_run_last_step,
+            );
+        }
+    }
+    if !batch_cases.is_empty() {
+        if !cases.is_empty() {
+            println!();
+        }
+        println!(
+            "| Batch Sprites | Validation | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | Interp(0.5) median / p95 (ms) |"
+        );
+        println!("| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
+        for case in batch_cases {
+            println!(
+                "| {} | {} | {:.3} / {:.3} / {:.3} | {:.3} | {:.3} / {:.3} | {:.3} | {:.3} / {:.3} |",
+                case.sprites,
+                case.policy_label,
+                case.tick.median_ms,
+                case.tick.p95_ms,
+                case.tick.max_ms,
+                case.systems.median_ms,
+                case.validation.median_ms,
+                case.validation.max_ms,
+                case.presentation.median_ms,
+                case.interpolate_half.median_ms,
+                case.interpolate_half.p95_ms,
+            );
+        }
     }
     eprintln!(
         "profile={} warmup_ticks={} measured_ticks={} all_hashes_matched={}",
@@ -442,39 +737,52 @@ fn print_table(cases: &[CaseReport], config: &BenchConfig) {
 
 fn main() -> Result<(), String> {
     let config = parse_args()?;
-    let mut cases = Vec::with_capacity(config.counts.len() * 2);
+    let mut cases = Vec::new();
+    let mut batch_cases = Vec::new();
 
-    for &count in &config.counts {
-        let full = run_case(
-            count,
-            ValidationPolicy::Full,
-            "full",
-            config.warmup_ticks,
-            config.measured_ticks,
-        )?;
-        let mut periodic = run_case(
-            count,
-            ValidationPolicy::Periodic {
-                every: PERIODIC_EVERY,
-            },
-            "periodic_300",
-            config.warmup_ticks,
-            config.measured_ticks,
-        )?;
-        periodic.matches_full_state = periodic.final_state_hash == full.final_state_hash;
-        if !periodic.matches_full_state {
-            return Err(format!(
-                "State hash mismatch between Full and Periodic({PERIODIC_EVERY}) for N={count}"
-            ));
+    if matches!(config.mode, BenchMode::Entities | BenchMode::Both) {
+        for &count in &config.entity_counts {
+            let full = run_entity_case(
+                count,
+                ValidationPolicy::Full,
+                "full",
+                config.warmup_ticks,
+                config.measured_ticks,
+            )?;
+            let mut periodic = run_entity_case(
+                count,
+                ValidationPolicy::Periodic {
+                    every: PERIODIC_EVERY,
+                },
+                "periodic_300",
+                config.warmup_ticks,
+                config.measured_ticks,
+            )?;
+            periodic.matches_full_state = periodic.final_state_hash == full.final_state_hash;
+            if !periodic.matches_full_state {
+                return Err(format!(
+                    "State hash mismatch between Full and Periodic({PERIODIC_EVERY}) for N={count}"
+                ));
+            }
+            cases.push(full);
+            cases.push(periodic);
         }
-        cases.push(full);
-        cases.push(periodic);
+    }
+
+    if matches!(config.mode, BenchMode::Batches | BenchMode::Both) {
+        for &count in &config.batch_counts {
+            batch_cases.push(run_batch_case(
+                count,
+                config.warmup_ticks,
+                config.measured_ticks,
+            )?);
+        }
     }
 
     if config.table {
-        print_table(&cases, &config);
+        print_table(&cases, &batch_cases, &config);
     } else {
-        let report = json!({
+        let mut report = json!({
             "scope": "native_horde_moving_sprites",
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "presentation_mode": PresentationMode::DirtyRows,
@@ -484,6 +792,14 @@ fn main() -> Result<(), String> {
             "passed": cases.iter().all(|c| c.matches_full_state),
             "cases": cases.iter().map(CaseReport::to_json).collect::<Vec<_>>(),
         });
+        if !batch_cases.is_empty() {
+            report["batch_cases"] = json!(
+                batch_cases
+                    .iter()
+                    .map(BatchCaseReport::to_json)
+                    .collect::<Vec<_>>()
+            );
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&report).expect("serialize horde_bench report")
