@@ -372,3 +372,112 @@ fn runtime_validation_matches_json_for_finite_and_nonfinite_mutations() {
     let mut run = builder.build(demo::scene(), 7).unwrap();
     run.step(InputState::default()).unwrap();
 }
+
+#[test]
+fn gated_feature_modifiers_skip_plain_moving_sprites_and_partition_mixed_worlds() {
+    use engine_core::{EngineBuilder, PresentationMode, SystemDescriptor, Transform};
+    use engine_features::FeaturesPlugin;
+    use engine_model::{EntityDef, Scene, Sprite};
+    use std::collections::BTreeMap;
+
+    let texture = "a".repeat(64);
+    let plain_ids: Vec<String> = (0..10)
+        .map(|i| format!("9a000000-0000-4000-8000-{i:012}"))
+        .collect();
+
+    let make_plain_entities = || -> BTreeMap<String, EntityDef> {
+        plain_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                (
+                    id.clone(),
+                    EntityDef {
+                        label: format!("Plain sprite {i}"),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                "engine.transform3d@1".into(),
+                                serde_json::to_value(Transform::default()).unwrap(),
+                            ),
+                            (
+                                "engine.sprite@1".into(),
+                                serde_json::to_value(Sprite {
+                                    texture: texture.clone(),
+                                    ..Sprite::default()
+                                })
+                                .unwrap(),
+                            ),
+                        ]),
+                    },
+                )
+            })
+            .collect()
+    };
+
+    fn move_plain_sprites(
+        world: &mut engine_core::EngineWorld,
+        _: &engine_core::TickContext,
+    ) -> Result<(), String> {
+        for i in 0..10 {
+            let id = format!("9a000000-0000-4000-8000-{i:012}");
+            world.get_mut::<Transform>(&id).unwrap().translation[0] += 0.25;
+        }
+        Ok(())
+    }
+    let make_builder = || {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.move_plain_sprites").writes("engine.transform3d@1"),
+                move_plain_sprites,
+            )
+            .unwrap();
+        builder
+    };
+
+    // 1. Plain moving sprites with full FeaturesPlugin: 0 modifiers run, all 10 take TransformPatch.
+    let plain_scene = Scene {
+        schema_version: 1,
+        id: "99000000-0000-4000-9000-000000000011".into(),
+        label: "Plain sprite horde".into(),
+        entities: make_plain_entities(),
+    };
+    let mut plain_engine = make_builder().build(plain_scene, 7).unwrap();
+    plain_engine.set_presentation_mode(PresentationMode::DirtyRows);
+    plain_engine.step(InputState::default()).unwrap();
+    plain_engine.step(InputState::default()).unwrap();
+    let receipt = plain_engine.presentation_receipt();
+    assert_eq!(receipt.rows, 10);
+    assert_eq!(receipt.modifiers_run_last_step, 0);
+    assert_eq!(receipt.full_rebuilt_last_step, 0);
+    assert_eq!(receipt.transform_patched_last_step, 10);
+
+    // 2. Mixed world (10 plain moving sprites + 1 SpriteAnimation): the 10 plain sprites
+    // stay on TransformPatch while the animated sprite runs its modifier and matches PerTick.
+    let mut mixed_entities = make_plain_entities();
+    let animated_id = demo::ACTOR.to_owned();
+    let mut animated_entity = demo::scene().entities.remove(&animated_id).unwrap();
+    animated_entity.parent = None;
+    mixed_entities.insert(animated_id, animated_entity);
+    let mixed_scene = Scene {
+        schema_version: 1,
+        id: "99000000-0000-4000-9000-000000000012".into(),
+        label: "Mixed plain + animated sprites".into(),
+        entities: mixed_entities,
+    };
+    let mut dirty = make_builder().build(mixed_scene.clone(), 7).unwrap();
+    let mut per_tick = make_builder().build(mixed_scene, 7).unwrap();
+    dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    per_tick.set_presentation_mode(PresentationMode::PerTick);
+    for _ in 0..4 {
+        dirty.step(InputState::default()).unwrap();
+        per_tick.step(InputState::default()).unwrap();
+        assert_eq!(dirty.presentation_ref(), per_tick.presentation_ref());
+    }
+    let mixed_receipt = dirty.presentation_receipt();
+    assert_eq!(mixed_receipt.rows, 11);
+    assert_eq!(mixed_receipt.transform_patched_last_step, 10);
+    assert_eq!(mixed_receipt.modifiers_run_last_step, 1);
+}

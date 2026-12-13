@@ -127,9 +127,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.enable_runtime_component_hash::<SpriteAnimation>(SPRITE_ANIMATION)?;
     // RowLocal (CONT-5): `project` reads only the row and its own entity's
     // `SpriteAnimation` and `SpriteAnimationState` (the source memo is a pure cache).
-    builder.add_scoped_presentation_modifier(
+    builder.add_scoped_presentation_modifier_when_present(
         "engine.sprite_animation.presentation@1",
         PresentationModifierScope::RowLocal,
+        SPRITE_ANIMATION,
         runtime::project,
     )?;
     Ok(())

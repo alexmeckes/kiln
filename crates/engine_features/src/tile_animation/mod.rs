@@ -74,9 +74,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .register_scene_validator("engine.tile_animation.scene@1", validation::validate_scene)?;
     // RowLocal (CONT-5): `project` reads only the row and its own entity's `LevelMap`
     // and `TileAnimationState` (the shared clock lives on the map entity itself).
-    builder.add_scoped_presentation_modifier(
+    builder.add_scoped_presentation_modifier_when_present(
         "engine.tile_animation.presentation@1",
         PresentationModifierScope::RowLocal,
+        crate::LEVEL_MAP,
         runtime::project,
     )?;
     Ok(())

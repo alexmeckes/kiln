@@ -3360,28 +3360,80 @@ To measure CPU tick cost above the 64-actor composition fixture and 1,000-entity
 microbenchmarks, run the deterministic horde-scale benchmark in release mode:
 
 ```sh
-cargo run --release -p engine_features --example horde_bench --locked -j2
+cargo run --release -p engine_features --example horde_bench --locked -j2 -- --mode both --table
 ```
 
-Pass `--table` for a Markdown summary table instead of JSON, or customize
-`--counts 500,2000,4000`, `--warmup 60`, and `--ticks 300`.
+Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
+`--counts 500,2000,4000`, `--batch-counts 500,2000,4000,16000,65000`,
+`--warmup 60`, and `--ticks 300`.
 
 ### Workload and protocol
 
-- **Scene**: `N = 500`, `2,000`, and `4,000` flat entities (within
-  `MAX_ENTITIES = 4096`), each carrying `engine.transform3d@1` and
-  `engine.sprite@1`, with the full `FeaturesPlugin` registered.
-- **Per-tick work**: one deterministic system (`bench.horde_move`) updates
-  every entity's `Transform.translation` on every tick.
-- **Modes compared**: `ValidationPolicy::Full` vs
-  `ValidationPolicy::Periodic { every: 300 }`, both with
-  `PresentationMode::DirtyRows`. Each case runs 60 warmup ticks followed by 300
-  measured ticks via `Engine::step_profiled`, and verifies identical
-  `final_state_hash` between `Full` and `Periodic { every: 300 }`.
-- **Scope**: native CPU simulation, validation, and presentation maintenance
-  only; excludes GPU submission, windowing, and browser frame timing.
+- **Entity mode (`--mode entities`)**: `N = 500`, `2,000`, and `4,000` flat
+  entities (within `MAX_ENTITIES = 4096`), each carrying `engine.transform3d@1`
+  and `engine.sprite@1`, with the full `FeaturesPlugin` registered. One
+  deterministic system (`bench.horde_move`) updates every entity's
+  `Transform.translation` on every tick. Compares `ValidationPolicy::Full` vs
+  `ValidationPolicy::Periodic { every: 300 }` with `PresentationMode::DirtyRows`
+  (60 warmup + 300 measured ticks via `Engine::step_profiled`), verifying
+  identical `final_state_hash` and reporting `PresentationReceipt` counters
+  (`transform_patched_last_step`, `full_rebuilt_last_step`,
+  `modifiers_run_last_step`).
+- **Batch mode (`--mode batches`)**: `N = 500`, `2,000`, `4,000`, `16,000`, and
+  `65,000` moving `SpriteInstance2d` entries inside `engine.sprite_batches@1`
+  (`EngineBuilder::enable_sprite_batches()`), updated every tick by
+  `bench.horde_move_batches` under `ValidationPolicy::Periodic { every: 300 }`,
+  plus per-tick 2-tick interpolation timing via
+  `interpolate_sprite_batches(&prev, &curr, 0.5)`.
+- **Scope**: native CPU simulation, validation, presentation maintenance, and
+  2-tick batch interpolation only; excludes GPU submission, windowing, and
+  browser frame timing.
 
-### Measured baseline (2026-12-07)
+### Measured results after gated modifiers, direct-live sprite validation, and `SpriteBatches2d` (2026-12-13)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU (no concurrent builds active), commit `7c98b8ed` + Wave B modifier gating.
+
+#### Entity sprites (`engine.sprite@1`, before `b8310c68` → after `2026-12-13`)
+
+| Entities | Validation | Tick median before → after (ms) | Tick p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation before → after (ms) | Patched / Rebuilt / Modifiers |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | `full` | `2.942` → `0.772` (`-73.8%`) | `1.643` / `2.666` | `0.161` | `0.364` / `1.180` | `1.997` → `0.244` (`-87.8%`) | `500 / 0 / 0` |
+| 500 | `periodic_300` | `2.185` → `0.541` (`-75.2%`) | `0.900` / `2.719` | `0.152` | `0.155` / `0.514` | `1.900` → `0.219` (`-88.5%`) | `500 / 0 / 0` |
+| 2,000 | `full` | `16.147` → `4.292` (`-73.4%`) | `5.807` / `6.529` | `0.793` | `1.744` / `3.207` | `12.207` → `1.664` (`-86.4%`) | `2000 / 0 / 0` |
+| 2,000 | `periodic_300` | `13.371` → `1.887` (`-85.9%`) | `4.263` / `6.847` | `0.505` | `0.374` / `2.757` | `12.260` → `0.959` (`-92.2%`) | `2000 / 0 / 0` |
+| 4,000 | `full` | `37.073` → `7.718` (`-79.2%`) | `10.681` / `22.566` | `1.397` | `2.900` / `11.010` | `26.991` → `2.977` (`-89.0%`) | `4000 / 0 / 0` |
+| 4,000 | `periodic_300` | `29.670` → `4.489` (`-84.9%`) | `7.424` / `9.827` | `1.275` | `0.765` / `3.327` | `27.191` → `2.378` (`-91.3%`) | `4000 / 0 / 0` |
+
+- **Gated presentation modifiers**: gating `FeaturesPlugin`'s three scoped
+  modifiers (`engine.sprite_animation.presentation@1` on `engine.sprite_animation@1`,
+  `engine.tile_animation.presentation@1` on `engine.level_map@1`, and
+  `engine.chunked_level_map.animation@1` on `engine.level_chunk@1`) keeps
+  `modifiers_run_last_step = 0` and `full_rebuilt_last_step = 0`, routing all
+  500–4,000 moving sprites onto the zero-clone `TransformPatch` path and cutting
+  `phase.presentation` by **86%–92%** (`27.191 → 2.378 ms` at 4,000 sprites).
+- **Direct-live sprite validation**: unlocking `validate_direct_live` for live
+  asset-referencing built-ins (`engine.sprite@1`) cuts `Full` validation at
+  4,000 entities from `8.360 → 2.900 ms` (`-65.3%`) and cuts the every-300th-tick
+  `Periodic { every: 300 }` validation spike from `15.160 → 3.327 ms` (`-78.1%`).
+
+#### Game-owned sprite batches (`engine.sprite_batches@1`, `Periodic { every: 300 }`)
+
+| Batch Sprites | Validation | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | `Interp(0.5)` median / p95 (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 500 | `periodic_300` | `0.023` / `0.041` / `0.154` | `0.013` | `0.005` / `0.134` | `0.000` | `0.024` / `0.040` |
+| 2,000 | `periodic_300` | `0.041` / `0.076` / `0.199` | `0.018` | `0.018` / `0.173` | `0.000` | `0.095` / `0.166` |
+| 4,000 | `periodic_300` | `0.073` / `0.182` / `1.658` | `0.025` | `0.040` / `0.202` | `0.000` | `0.217` / `0.570` |
+| 16,000 | `periodic_300` | `0.282` / `0.545` / `0.880` | `0.100` | `0.156` / `0.397` | `0.002` | `1.239` / `3.205` |
+| 65,000 | `periodic_300` | `1.355` / `2.075` / `3.113` | `0.630` | `0.654` / `1.714` | `0.005` | `13.660` / `18.988` |
+
+At `N = 4,000`, `SpriteBatches2d` steps in `0.073 ms` median (**61× faster**
+than 4,000 moving sprite entities), and scales past the 4,096-entity scene cap
+to `16,000` moving sprites in `0.282 ms` and `65,000` moving sprites in
+`1.355 ms` per simulation tick.
+
+### Historical baseline before modifier gating (2026-12-07)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
 (`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
