@@ -109,6 +109,14 @@ impl WasmSimulation {
         self.runtime.simulation()
     }
 
+    pub(crate) fn sprite_batches_shared(
+        &self,
+        alpha: f32,
+    ) -> Result<Option<std::sync::Arc<engine_model::SpriteBatches2d>>, String> {
+        self.presentation
+            .sprite_batches_shared(self.simulation().engine(), alpha)
+    }
+
     fn snap_presentation(&mut self) {
         self.visual_overrides = None;
         self.presentation.snap(self.runtime.simulation().engine());
@@ -658,7 +666,7 @@ impl WasmSimulation {
     }
 
     /// World-anchor points use the same transient local-TRS bracket as drawing.
-    pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<String, JsValue> {
+    pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<Option<String>, JsValue> {
         let engine = self.simulation().engine();
         presentation::checked_alpha(alpha).map_err(error)?;
         if engine
@@ -666,7 +674,7 @@ impl WasmSimulation {
             .query::<engine_features::UiWorldAnchor>()
             .is_empty()
         {
-            return Ok("{}".into());
+            return Ok(None);
         }
         let matrices = self
             .presentation
@@ -674,7 +682,7 @@ impl WasmSimulation {
             .map_err(error)?;
         let points = engine_features::ui_world_anchor_points(engine.world(), Some(&matrices))
             .map_err(error)?;
-        json_f64::to_string(&points).map_err(error)
+        json_f64::to_string(&points).map(Some).map_err(error)
     }
     pub fn ui_layout_projected(
         &self,

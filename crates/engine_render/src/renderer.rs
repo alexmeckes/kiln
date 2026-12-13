@@ -559,6 +559,7 @@ struct ViewContainers {
     effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
     xy_draws: Vec<trails::XyDraw<'static>>,
     cutout_batches: Vec<sprites::QuadBatch<'static>>,
+    sprite_quads: Vec<sprites::Quad<'static>>,
     transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
@@ -628,6 +629,11 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.transparent_order = Vec::new();
+        }
+        if self.sprite_quads.capacity() * std::mem::size_of::<sprites::Quad<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.sprite_quads = Vec::new();
         }
         if self.transparent_draws.capacity() * std::mem::size_of::<TransparentDraw<'static>>()
             > staging::PER_BUFFER_LIMIT
@@ -861,6 +867,68 @@ impl SceneBuilder {
     }
 }
 
+/// How the most recent host UI overlay frame reached the GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiUploadMode {
+    #[default]
+    None,
+    Skipped,
+    Partial,
+    Full,
+}
+
+/// Zero-allocation snapshot of per-frame renderer telemetry for host HUDs and diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RenderFrameStats {
+    pub sprite_quads: u32,
+    pub culled_sprites: usize,
+    pub sprite_batches: u32,
+    pub ui_upload_mode: UiUploadMode,
+    pub ui_upload_bytes: usize,
+    pub ui_overlay_uploads: u64,
+    pub present_mode: &'static str,
+    pub backend: &'static str,
+}
+
+fn backend_label(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "Dx12",
+        wgpu::Backend::Gl => "Gl",
+        wgpu::Backend::BrowserWebGpu => "BrowserWebGpu",
+        wgpu::Backend::Noop => "Noop",
+    }
+}
+
+fn present_mode_name(mode: wgpu::PresentMode) -> &'static str {
+    match mode {
+        wgpu::PresentMode::Fifo => "fifo",
+        wgpu::PresentMode::FifoRelaxed => "fifo_relaxed",
+        wgpu::PresentMode::Mailbox => "mailbox",
+        wgpu::PresentMode::Immediate => "immediate",
+        wgpu::PresentMode::AutoVsync => "auto_vsync",
+        wgpu::PresentMode::AutoNoVsync => "auto_no_vsync",
+    }
+}
+
+fn camera_bits(camera: &Camera) -> [u32; 11] {
+    [
+        camera.target.x.to_bits(),
+        camera.target.y.to_bits(),
+        camera.target.z.to_bits(),
+        camera.yaw.to_bits(),
+        camera.pitch.to_bits(),
+        camera.distance.to_bits(),
+        camera.ortho_height.to_bits(),
+        camera.fov_y.to_bits(),
+        camera.near.to_bits(),
+        camera.far.to_bits(),
+        u32::from(camera.perspective) | (u32::from(camera.flat_2d) << 1),
+    ]
+}
+
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
@@ -876,7 +944,12 @@ pub struct SceneRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     ui_overlay_uploads: u64,
     #[cfg(not(target_arch = "wasm32"))]
+    last_ui_upload_mode: UiUploadMode,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_ui_upload_bytes: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     supported_present_modes: Vec<wgpu::PresentMode>,
+    backend_name: &'static str,
     surface: Option<wgpu::Surface<'static>>,
     #[cfg(not(target_arch = "wasm32"))]
     offscreen_output: Option<wgpu::TextureView>,
@@ -916,7 +989,7 @@ pub struct SceneRenderer {
     sprite_count: u32,
     sprite_batch_count: u32,
     sprite_visibility: sprites::VisibilityStatistics,
-    sprite_batches: Rc<engine_model::SpriteBatches2d>,
+    sprite_batches: Arc<engine_model::SpriteBatches2d>,
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
@@ -1017,6 +1090,8 @@ pub struct SceneRenderer {
     morph_uploads: usize,
     morph_vertices: usize,
     camera: Camera,
+    camera_revision: u64,
+    last_camera_bits: [u32; 11],
     snapping_primary: bool,
     render_camera: Camera,
     view_projection: Mat4,
@@ -1114,6 +1189,7 @@ impl SceneRenderer {
             .await
             .map_err(error)?;
         let info = adapter.get_info();
+        let backend_name = backend_label(info.backend);
         let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let hdr_supported = hdr_features.allowed_usages.contains(
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -1568,7 +1644,12 @@ impl SceneRenderer {
             #[cfg(not(target_arch = "wasm32"))]
             ui_overlay_uploads: 0,
             #[cfg(not(target_arch = "wasm32"))]
+            last_ui_upload_mode: UiUploadMode::None,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_ui_upload_bytes: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             supported_present_modes,
+            backend_name,
             ui_views,
             ui_view_surfaces: Vec::new(),
             surface,
@@ -1608,7 +1689,7 @@ impl SceneRenderer {
             sprite_count: 0,
             sprite_batch_count: 0,
             sprite_visibility: Default::default(),
-            sprite_batches: Rc::new(engine_model::SpriteBatches2d::default()),
+            sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
             post_passes,
             render_cache,
             hdr_supported,
@@ -1702,6 +1783,8 @@ impl SceneRenderer {
             morph_uploads: 0,
             morph_vertices: 0,
             camera: Camera::default(),
+            camera_revision: 1,
+            last_camera_bits: camera_bits(&Camera::default()),
             snapping_primary: true,
             render_camera: Camera::default(),
             view_projection: Mat4::IDENTITY,
@@ -1812,6 +1895,33 @@ impl SceneRenderer {
         self.ui_overlay_uploads
     }
 
+    /// Zero-allocation snapshot of the latest frame's sprite/UI/backend statistics.
+    pub fn frame_stats(&self) -> RenderFrameStats {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (ui_upload_mode, ui_upload_bytes, ui_overlay_uploads) = (
+            self.last_ui_upload_mode,
+            self.last_ui_upload_bytes,
+            self.ui_overlay_uploads,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let (ui_upload_mode, ui_upload_bytes, ui_overlay_uploads) = (UiUploadMode::None, 0, 0);
+        RenderFrameStats {
+            sprite_quads: self.sprite_count,
+            culled_sprites: self.sprite_visibility.culled_sprites,
+            sprite_batches: self.sprite_batch_count,
+            ui_upload_mode,
+            ui_upload_bytes,
+            ui_overlay_uploads,
+            present_mode: present_mode_name(self.config.present_mode),
+            backend: self.backend_name,
+        }
+    }
+
+    /// Monotonic revision counter that increments only when `camera_json()`'s state changes.
+    pub fn camera_revision(&self) -> u64 {
+        self.camera_revision
+    }
+
     /// Upload straight-alpha, sRGB RGBA8 UI pixels. UI remains host-owned presentation.
     /// Identical consecutive buffers skip the GPU texture upload.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1827,12 +1937,16 @@ impl SceneRenderer {
         let signature = (width > 0 && height > 0 && expected == Some(rgba.len()))
             .then(|| overlay_signature(width, height, rgba));
         if signature.is_some() && self.ui_overlay_signature == signature {
+            self.last_ui_upload_mode = UiUploadMode::Skipped;
+            self.last_ui_upload_bytes = 0;
             return Ok(());
         }
         self.ui_overlay
             .upload(&self.device, &self.queue, [width, height], rgba)?;
         self.ui_overlay_signature = signature;
         self.ui_overlay_uploads = self.ui_overlay_uploads.saturating_add(1);
+        self.last_ui_upload_mode = UiUploadMode::Full;
+        self.last_ui_upload_bytes = rgba.len();
         Ok(())
     }
 
@@ -1849,7 +1963,16 @@ impl SceneRenderer {
             .upload_region(&self.queue, origin, size, rgba)?;
         self.ui_overlay_signature = None;
         self.ui_overlay_uploads = self.ui_overlay_uploads.saturating_add(1);
+        self.last_ui_upload_mode = UiUploadMode::Partial;
+        self.last_ui_upload_bytes = rgba.len();
         Ok(())
+    }
+
+    /// Record that the host skipped uploading an unchanged overlay frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn mark_ui_overlay_skipped(&mut self) {
+        self.last_ui_upload_mode = UiUploadMode::Skipped;
+        self.last_ui_upload_bytes = 0;
     }
 
     /// Draw the overlay texture with its top-left at `origin_px` (surface pixels) and every
@@ -1869,6 +1992,8 @@ impl SceneRenderer {
     pub fn clear_ui_overlay(&mut self) {
         self.ui_overlay.clear();
         self.ui_overlay_signature = None;
+        self.last_ui_upload_mode = UiUploadMode::None;
+        self.last_ui_upload_bytes = 0;
     }
 
     pub fn capabilities_json(&self) -> String {
@@ -2854,6 +2979,12 @@ impl SceneRenderer {
             .cloned()
             .collect();
         textures.extend(particle_textures);
+        textures.extend(
+            self.sprite_batches
+                .batches
+                .iter()
+                .map(|batch| batch.texture.clone()),
+        );
         textures.extend(self.lut_textures(entities));
         let programs = self.program_ids(entities);
         let cache = self.programs.borrow();
@@ -3023,6 +3154,14 @@ impl SceneRenderer {
                 .filter(|id| !self.textures.contains_key(id)),
         );
         missing.extend(
+            self.sprite_batches
+                .batches
+                .iter()
+                .map(|batch| &batch.texture)
+                .filter(|id| !self.textures.contains_key(id.as_str()))
+                .cloned(),
+        );
+        missing.extend(
             self.lut_textures(entities)
                 .into_iter()
                 .filter(|id| !self.textures.contains_key(id)),
@@ -3161,6 +3300,14 @@ impl SceneRenderer {
             {
                 return true;
             }
+        }
+        if self
+            .sprite_batches
+            .batches
+            .iter()
+            .any(|batch| !self.textures.contains_key(&batch.texture))
+        {
+            return true;
         }
         {
             let cache = self.render_cache.borrow();
@@ -4588,7 +4735,20 @@ impl SceneRenderer {
         batches: engine_model::SpriteBatches2d,
     ) -> Result<(), RenderError> {
         batches.validate().map_err(error)?;
-        self.sprite_batches = Rc::new(batches);
+        self.sprite_batches = Arc::new(batches);
+        Ok(())
+    }
+    /// Install shared game-owned 2D sprite batches without cloning the instance vectors.
+    /// Skips re-validation when the exact `Arc` is already staged.
+    pub fn set_sprite_batches_shared(
+        &mut self,
+        batches: Arc<engine_model::SpriteBatches2d>,
+    ) -> Result<(), RenderError> {
+        if Arc::ptr_eq(&self.sprite_batches, &batches) {
+            return Ok(());
+        }
+        batches.validate().map_err(error)?;
+        self.sprite_batches = batches;
         Ok(())
     }
     /// Interpolate and install two game-owned 2D sprite batch snapshots at `alpha` in `[0, 1]`.
@@ -4600,12 +4760,14 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         let sampled =
             engine_model::interpolate_sprite_batches(previous, current, alpha).map_err(error)?;
-        self.sprite_batches = Rc::new(sampled);
+        self.sprite_batches = Arc::new(sampled);
         Ok(())
     }
     /// Clear any staged game-owned 2D sprite batches from subsequent draws.
     pub fn clear_sprite_batches(&mut self) {
-        self.sprite_batches = Rc::new(engine_model::SpriteBatches2d::default());
+        if !self.sprite_batches.batches.is_empty() {
+            self.sprite_batches = Arc::new(engine_model::SpriteBatches2d::default());
+        }
     }
     /// Read the currently staged game-owned 2D sprite batches.
     pub fn sprite_batches(&self) -> &engine_model::SpriteBatches2d {
@@ -5475,6 +5637,11 @@ impl SceneRenderer {
         Ok(())
     }
     fn update_camera(&mut self) {
+        let bits = camera_bits(&self.camera);
+        if bits != self.last_camera_bits {
+            self.last_camera_bits = bits;
+            self.camera_revision = self.camera_revision.saturating_add(1);
+        }
         self.render_camera = self.camera_snap().0;
         if self.drawing_views && self.snapping_primary && !self.camera.perspective {
             let resolved = self.primary_resolution();
@@ -6164,18 +6331,26 @@ impl SceneRenderer {
         }
         // Validate the complete lighting candidate before writing any frame buffers.
         let lighting2d = lighting2d::extract(entities).map_err(error)?;
-        let sprite_batches = Rc::clone(&self.sprite_batches);
-        let sprite_frame = {
+        let sprite_batches = Arc::clone(&self.sprite_batches);
+        let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
+            BorrowedVecLease::new(&mut staging.containers.sprite_quads);
+        let sprite_statistics = {
             #[cfg(feature = "allocation-tracing")]
             let _preparation = crate::allocation_probe::PreparationScope::new(0);
             let view_projection = self.effective_camera().matrix(self.aspect());
-            let mut frame =
-                sprites::extract_visible_quads(entities, view_projection).map_err(error)?;
-            if !sprite_batches.batches.is_empty() {
-                sprites::append_batch_quads(&sprite_batches, Some(view_projection), &mut frame)
+            let mut statistics =
+                sprites::extract_visible_quads_into(entities, view_projection, &mut sprite_quads)
                     .map_err(error)?;
+            if !sprite_batches.batches.is_empty() {
+                sprites::append_validated_batch_quads(
+                    &sprite_batches,
+                    Some(view_projection),
+                    &mut sprite_quads,
+                    &mut statistics,
+                )
+                .map_err(error)?;
             }
-            frame
+            statistics
         };
         for batch in &sprite_batches.batches {
             if batch.instances.iter().any(|inst| inst.tint[3] > 0.)
@@ -6187,8 +6362,7 @@ impl SceneRenderer {
                 )));
             }
         }
-        self.sprite_visibility = sprite_frame.statistics;
-        let mut sprite_quads = sprite_frame.quads;
+        self.sprite_visibility = sprite_statistics;
         let sprite_materials = &mut staging.containers.sprite_materials;
         let sprite_material_used = &mut staging.containers.sprite_material_used;
         let sprite_material_cache = &mut staging.containers.sprite_material_cache;
@@ -6408,16 +6582,6 @@ impl SceneRenderer {
         for quad in &mut sprite_quads[blend_count..] {
             quad.instance.pixel[3] = self.outline_frame.owner(quad.entity).unwrap_or(0) as f32;
         }
-        for quad in sprite_quads
-            .iter()
-            .chain(particle_frame.billboards.iter().map(|p| &p.quad))
-        {
-            if let Some(texture) = quad.texture
-                && !self.textures.contains_key(texture)
-            {
-                return Err(error(format!("Quad texture {texture} is not loaded")));
-            }
-        }
         let mut xy_draws: BorrowedVecLease<'_, trails::XyDraw<'static>, trails::XyDraw<'_>> =
             BorrowedVecLease::new(&mut staging.containers.xy_draws);
         fill_xy_draws(
@@ -6435,6 +6599,30 @@ impl SceneRenderer {
             blend_count as u32,
             &mut cutout_batches,
         );
+        // Validate textures once per draw batch (and per billboard particle) instead of
+        // repeating up to 65,536 hashmap lookups per quad.
+        for draw in xy_draws.iter() {
+            if let trails::XyDraw::Quads(batch) = draw
+                && let Some(texture) = batch.texture
+                && !self.textures.contains_key(texture)
+            {
+                return Err(error(format!("Quad texture {texture} is not loaded")));
+            }
+        }
+        for batch in cutout_batches.iter() {
+            if let Some(texture) = batch.texture
+                && !self.textures.contains_key(texture)
+            {
+                return Err(error(format!("Quad texture {texture} is not loaded")));
+            }
+        }
+        for billboard in &particle_frame.billboards {
+            if let Some(texture) = billboard.quad.texture
+                && !self.textures.contains_key(texture)
+            {
+                return Err(error(format!("Quad texture {texture} is not loaded")));
+            }
+        }
         self.sprite_count = sprite_quads.len() as u32;
         self.sprite_batch_count = xy_draws
             .iter()
@@ -8430,5 +8618,80 @@ mod capabilities_parity_tests {
             .set_ui_overlay(4, 4, &frame_b)
             .expect("upload after region");
         assert_eq!(renderer.ui_overlay_uploads(), 5);
+    }
+
+    #[test]
+    fn frame_stats_camera_revision_and_sprite_batch_admission() {
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+            .expect("native offscreen renderer");
+
+        // Camera revision starts at 0, stays unchanged on identical set_camera, bumps on change.
+        let rev0 = renderer.camera_revision();
+        let initial_camera = renderer.camera_json();
+        renderer.set_camera(&initial_camera).expect("same camera");
+        assert_eq!(renderer.camera_revision(), rev0);
+        renderer.set_camera_2d(5.0, -3.0, 12.0).expect("move 2d");
+        let rev1 = renderer.camera_revision();
+        assert!(rev1 > rev0);
+        renderer.set_camera_2d(5.0, -3.0, 12.0).expect("same 2d");
+        assert_eq!(renderer.camera_revision(), rev1);
+
+        // Frame stats track UI upload mode & bytes without JSON serialization.
+        let stats0 = renderer.frame_stats();
+        assert_eq!(stats0.ui_upload_mode, UiUploadMode::None);
+        assert_eq!(stats0.ui_upload_bytes, 0);
+        assert!(!stats0.backend.is_empty());
+
+        let pixels = vec![255u8; 8 * 8 * 4];
+        renderer.set_ui_overlay(8, 8, &pixels).expect("full upload");
+        let stats1 = renderer.frame_stats();
+        assert_eq!(stats1.ui_upload_mode, UiUploadMode::Full);
+        assert_eq!(stats1.ui_upload_bytes, 8 * 8 * 4);
+
+        renderer
+            .set_ui_overlay(8, 8, &pixels)
+            .expect("unchanged skipped");
+        let stats2 = renderer.frame_stats();
+        assert_eq!(stats2.ui_upload_mode, UiUploadMode::Skipped);
+        assert_eq!(stats2.ui_upload_bytes, 0);
+
+        renderer
+            .set_ui_overlay_region([0, 0], [2, 2], &[1u8; 2 * 2 * 4])
+            .expect("partial region");
+        let stats3 = renderer.frame_stats();
+        assert_eq!(stats3.ui_upload_mode, UiUploadMode::Partial);
+        assert_eq!(stats3.ui_upload_bytes, 2 * 2 * 4);
+
+        // Staged sprite batch textures appear in render_asset_ids, missing_textures, and has_missing_resources.
+        let tex_id = "e".repeat(64);
+        let shared = std::sync::Arc::new(engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: tex_id.clone(),
+                filter: "linear".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Alpha,
+                instances: vec![engine_model::SpriteInstance2d::default()],
+            }],
+        });
+        renderer
+            .set_sprite_batches_shared(std::sync::Arc::clone(&shared))
+            .expect("stage batches");
+        // Re-staging the same Arc hits the ptr_eq fast path.
+        renderer
+            .set_sprite_batches_shared(shared)
+            .expect("stage same arc");
+        let missing: Vec<String> =
+            serde_json::from_str(&renderer.missing_textures(&[], Vec::new())).unwrap();
+        assert!(missing.contains(&tex_id));
+        assert!(renderer.has_missing_resources(&[]));
+        let refs: serde_json::Value =
+            serde_json::from_str(&renderer.render_asset_ids(&[], Vec::new())).unwrap();
+        assert!(
+            refs["textures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(tex_id.as_str()))
+        );
     }
 }

@@ -235,6 +235,7 @@ impl Resources {
         let mut textures = engine_features::particle_texture_ids(engine.world());
         textures.extend(engine_features::trail_texture_ids(engine.world()));
         textures.extend(engine_features::ui_texture_ids(engine.world()));
+        textures.extend(super::sprite_batch_texture_ids(engine));
         let references: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&renderer.render_asset_ids(engine.presentation_ref(), textures))
                 .map_err(|e| e.to_string())?;

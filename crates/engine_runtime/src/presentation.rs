@@ -8,6 +8,7 @@ use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view}
 use glam::{Mat4, Quat, Vec3};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 pub type PresentationMatrices = BTreeMap<String, Mat4>;
 /// One read-only pose sample; optional matrices let world UI reuse the renderer's bracket.
@@ -35,7 +36,7 @@ struct PoseFrame {
     poses: BTreeMap<String, LocalPose>,
     joints: BTreeMap<String, Vec<String>>,
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
-    sprite_batches: Option<SpriteBatches2d>,
+    sprite_batches: Option<Arc<SpriteBatches2d>>,
     owners: BTreeMap<String, String>,
     camera_id: Option<String>,
     camera_override: bool,
@@ -45,7 +46,7 @@ struct PoseFrame {
 }
 
 impl PoseFrame {
-    fn capture(engine: &Engine) -> Self {
+    fn capture(engine: &Engine, previous_batches: Option<&Arc<SpriteBatches2d>>) -> Self {
         let world = engine.world();
         let poses = world
             .ids()
@@ -100,7 +101,15 @@ impl PoseFrame {
                     (id, skin)
                 })
                 .collect(),
-            sprite_batches: world.sprite_batches().cloned(),
+            sprite_batches: world.sprite_batches().map(|live| {
+                if let Some(prev) = previous_batches
+                    && prev.as_ref() == live
+                {
+                    Arc::clone(prev)
+                } else {
+                    Arc::new(live.clone())
+                }
+            }),
             owners: world
                 .query::<NetworkOwner>()
                 .into_iter()
@@ -329,11 +338,21 @@ impl PresentationHistory {
     }
 
     pub fn snap(&mut self, engine: &Engine) {
+        let prev = self
+            .current
+            .as_ref()
+            .and_then(|f| f.sprite_batches.as_ref());
+        let captured = self.enabled.then(|| PoseFrame::capture(engine, prev));
         self.previous = None;
-        self.current = self.enabled.then(|| PoseFrame::capture(engine));
+        self.current = captured;
         self.snaps = self.snaps.saturating_add(1);
         if let Some(network) = &mut self.network {
-            let frame = PoseFrame::capture(engine);
+            let frame = PoseFrame::capture(
+                engine,
+                self.current
+                    .as_ref()
+                    .and_then(|f| f.sprite_batches.as_ref()),
+            );
             network.cursor = frame.tick as f64;
             network.local_reset_epoch = frame.reset_epoch;
             network.frames = VecDeque::from([frame]);
@@ -361,7 +380,12 @@ impl PresentationHistory {
         if !self.enabled {
             return;
         }
-        let next = PoseFrame::capture(engine);
+        let next = PoseFrame::capture(
+            engine,
+            self.current
+                .as_ref()
+                .and_then(|f| f.sprite_batches.as_ref()),
+        );
         self.captures = self.captures.saturating_add(1);
         self.previous = self.current.take().filter(|prior| prior.compatible(&next));
         if self.previous.is_none() {
@@ -394,7 +418,7 @@ impl PresentationHistory {
     }
 
     pub fn network_connect(&mut self, engine: &Engine, peer: String, epoch: u64) {
-        let frame = PoseFrame::capture(engine);
+        let frame = PoseFrame::capture(engine, None);
         self.network = Some(NetworkPresentation {
             cursor: frame.tick as f64,
             frames: VecDeque::from([frame]),
@@ -405,7 +429,11 @@ impl PresentationHistory {
     }
     pub fn network_observe(&mut self, engine: &Engine, epoch: u64) {
         if let Some(network) = &mut self.network {
-            network.push(PoseFrame::capture(engine), epoch);
+            let prev = network
+                .frames
+                .back()
+                .and_then(|f| f.sprite_batches.as_ref());
+            network.push(PoseFrame::capture(engine, prev), epoch);
         }
     }
     pub fn network_disconnect(&mut self) {
@@ -424,7 +452,12 @@ impl PresentationHistory {
     }
     fn sampled(&self, engine: &Engine, alpha: f32) -> Result<PoseFrame, String> {
         checked_alpha(alpha)?;
-        let mut sampled = PoseFrame::capture(engine);
+        let mut sampled = PoseFrame::capture(
+            engine,
+            self.current
+                .as_ref()
+                .and_then(|f| f.sprite_batches.as_ref()),
+        );
         if let Some((previous, current)) = self.pair(engine, alpha) {
             let mask = previous.sampling_mask(current);
             for (id, pose) in &mut sampled.poses {
@@ -542,6 +575,18 @@ impl PresentationHistory {
         engine: &Engine,
         alpha: f32,
     ) -> Result<Option<SpriteBatches2d>, String> {
+        self.sprite_batches_shared(engine, alpha)
+            .map(|opt| opt.map(|arc| (*arc).clone()))
+    }
+
+    /// Zero-copy shared variant of `sprite_batches`: avoids cloning up to 65,536
+    /// `SpriteInstance2d`s when `alpha == 1.0`, interpolation is disabled, or consecutive
+    /// ticks carry identical sprite batch buffers.
+    pub fn sprite_batches_shared(
+        &self,
+        engine: &Engine,
+        alpha: f32,
+    ) -> Result<Option<Arc<SpriteBatches2d>>, String> {
         checked_alpha(alpha)?;
         let Some(live) = engine.sprite_batches() else {
             return Ok(None);
@@ -550,10 +595,23 @@ impl PresentationHistory {
             && let (Some(prev_batches), Some(curr_batches)) =
                 (&previous.sprite_batches, &current.sprite_batches)
         {
-            return interpolate_sprite_batches(prev_batches, curr_batches, alpha).map(Some);
+            if alpha == 1.0 || Arc::ptr_eq(prev_batches, curr_batches) {
+                curr_batches.validate()?;
+                return Ok(Some(Arc::clone(curr_batches)));
+            }
+            return interpolate_sprite_batches(prev_batches, curr_batches, alpha)
+                .map(|sampled| Some(Arc::new(sampled)));
+        }
+        if let Some(current) = self.current.as_ref()
+            && current.tick == engine.tick()
+            && let Some(curr_batches) = &current.sprite_batches
+            && curr_batches.as_ref() == live
+        {
+            curr_batches.validate()?;
+            return Ok(Some(Arc::clone(curr_batches)));
         }
         live.validate()?;
-        Ok(Some(live.clone()))
+        Ok(Some(Arc::new(live.clone())))
     }
 
     pub fn camera(&self, engine: &Engine, alpha: f32) -> Result<Option<FollowCameraView>, String> {
@@ -1252,11 +1310,11 @@ mod tests {
         history.set_enabled(true, &engine);
         engine.step(InputState::default()).unwrap();
         history.observe(&engine);
-        let previous = PoseFrame::capture(&engine);
+        let previous = PoseFrame::capture(&engine, None);
         assert!(!previous.camera_override);
         engine.step(InputState::default()).unwrap();
         history.observe(&engine);
-        let current = PoseFrame::capture(&engine);
+        let current = PoseFrame::capture(&engine, previous.sprite_batches.as_ref());
         assert!(!current.camera_override);
         assert!(!previous.camera_continuous(&current));
         let exact = follow_camera_view(engine.world()).unwrap();
@@ -1762,5 +1820,67 @@ mod tests {
         let checkpoint = engine.checkpoint().unwrap();
         engine.restore(checkpoint).unwrap();
         assert_eq!(engine.sprite_batches().unwrap().total_instances(), 5000);
+    }
+
+    #[test]
+    fn sprite_batches_shared_reuses_arc_on_unchanged_and_alpha_one() {
+        use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
+        use engine_model::{Scene, SpriteBatch2d, SpriteBlend, SpriteInstance2d};
+        use std::sync::Arc;
+
+        fn seed_once(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+            if ctx.tick == 0 {
+                let batches = world.sprite_batches_mut().expect("sprite batches enabled");
+                batches.batches.push(SpriteBatch2d {
+                    texture: "c".repeat(64),
+                    filter: "linear".into(),
+                    layer: 0,
+                    blend: SpriteBlend::Alpha,
+                    instances: vec![SpriteInstance2d {
+                        id: 1,
+                        position: [1.0, 2.0, 0.0],
+                        ..Default::default()
+                    }],
+                });
+            }
+            Ok(())
+        }
+
+        let mut builder = EngineBuilder::new();
+        builder.enable_sprite_batches().unwrap();
+        builder
+            .add_system(SystemDescriptor::new("seed_once"), seed_once)
+            .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "33000000-0000-4000-8000-000000000099".into(),
+            label: "Shared sprite batch Arc reuse".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let first = history
+            .sprite_batches_shared(&engine, 1.0)
+            .unwrap()
+            .expect("batches present");
+        let again = history
+            .sprite_batches_shared(&engine, 1.0)
+            .unwrap()
+            .expect("batches present");
+        assert!(Arc::ptr_eq(&first, &again));
+
+        // Next tick leaves sprite_batches untouched: PoseFrame::capture reuses the Arc,
+        // and even mid-frame alpha 0.5 returns the same Arc without cloning or interpolating.
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let unchanged_mid = history
+            .sprite_batches_shared(&engine, 0.5)
+            .unwrap()
+            .expect("batches present");
+        assert!(Arc::ptr_eq(&first, &unchanged_mid));
     }
 }

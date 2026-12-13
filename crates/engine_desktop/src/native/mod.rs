@@ -13,6 +13,7 @@ pub mod mobile_scene;
 #[cfg(any(feature = "mobile", test))]
 mod mobile_viewport;
 mod runtime;
+pub(crate) mod ui_upload;
 #[cfg(feature = "native")]
 mod window;
 #[cfg(feature = "native")]
@@ -224,6 +225,21 @@ pub(super) fn data_dir(app_id: &str) -> Result<PathBuf> {
     let root: PathBuf = return Err("Native desktop saves require macOS, Windows, or Linux".into());
     Ok(root.join(app_id).join("saves"))
 }
+/// Collect deduplicated texture IDs referenced by `engine.sprite_batches@1`, if enabled.
+pub(crate) fn sprite_batch_texture_ids(engine: &engine_core::Engine) -> Vec<String> {
+    let Some(batches) = engine.sprite_batches() else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = batches
+        .batches
+        .iter()
+        .map(|batch| batch.texture.clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 impl VerifiedPackage {
     pub fn file(&self, path: &str) -> Result<&[u8]> {
         self.files

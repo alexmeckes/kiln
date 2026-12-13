@@ -1808,6 +1808,16 @@ impl Host {
             faults.filter_particles(&mut particles);
             faults.filter_trails(&mut trails);
         }
+        if let Some(batches) = engine.sprite_batches() {
+            let faults = faults::lock(&self.faults);
+            let mut filtered = batches.clone();
+            filtered
+                .batches
+                .retain(|batch| !faults.contains(&batch.texture));
+            devices.renderer.set_sprite_batches(filtered)?;
+        } else {
+            devices.renderer.clear_sprite_batches();
+        }
         let drawn = devices
             .renderer
             .draw_entities_with_trails(&rows, &particles, &trails);

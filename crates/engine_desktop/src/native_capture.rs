@@ -232,6 +232,11 @@ impl NativeCapture {
         renderer
             .set_presentation_tick(tick.saturating_sub(1), if tick == 0 { 0. } else { alpha })?;
         renderer.set_presentation_time((tick % 60_000_000) as f32 / engine_core::TICK_HZ as f32)?;
+        if let Some(batches) = history.sprite_batches_shared(engine, alpha)? {
+            renderer.set_sprite_batches_shared(batches)?;
+        } else {
+            renderer.clear_sprite_batches();
+        }
         pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
         renderer.draw_entities_with_trails(
             &entities,
@@ -352,6 +357,9 @@ fn admit_assets(
         Ok(bytes)
     };
     let mut ids = declared_assets(engine)?;
+    if let Some(batches) = engine.sprite_batches() {
+        ids.extend(batches.batches.iter().map(|batch| batch.texture.clone()));
+    }
     for asset in &assets {
         if ids.contains(&asset.asset_id) && asset.kind == "material_program" {
             let source = read(asset)?;

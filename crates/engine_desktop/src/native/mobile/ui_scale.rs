@@ -12,7 +12,7 @@ use engine_core::EngineWorld;
 use engine_render::SceneRenderer;
 use serde::Serialize;
 
-const TILE: u32 = 64;
+use crate::native::ui_upload::dirty_rect;
 /// `NativeUi`'s limits (4,096 per side, 8 Mi pixels): a larger raster takes a larger divisor.
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 8 * 1024 * 1024;
@@ -161,38 +161,6 @@ impl FitCache {
         let fit = receipt();
         std::mem::replace(&mut self.fit, fit) != fit
     }
-}
-
-/// The rectangle of 64×64 tiles that differ, as `[x, y, w, h]`; `None` when the rasters are equal.
-/// Both slices are `size[0]` × `size[1]` RGBA.
-fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Option<[u32; 4]> {
-    let [width, height] = size;
-    let stride = width as usize * 4;
-    let mut bounds: Option<[u32; 4]> = None; // min/max tile x, min/max tile y
-    for ty in 0..height.div_ceil(TILE) {
-        let rows = ty * TILE..((ty + 1) * TILE).min(height);
-        for tx in 0..width.div_ceil(TILE) {
-            let columns = (tx * TILE) as usize * 4..(((tx + 1) * TILE).min(width)) as usize * 4;
-            let differs = rows.clone().any(|y| {
-                let row = y as usize * stride;
-                previous[row + columns.start..row + columns.end]
-                    != current[row + columns.start..row + columns.end]
-            });
-            if differs {
-                let [x0, x1, y0, y1] = bounds.unwrap_or([tx, tx, ty, ty]);
-                bounds = Some([x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)]);
-            }
-        }
-    }
-    bounds.map(|[x0, x1, y0, y1]| {
-        let (x, y) = (x0 * TILE, y0 * TILE);
-        [
-            x,
-            y,
-            ((x1 + 1) * TILE).min(width) - x,
-            ((y1 + 1) * TILE).min(height) - y,
-        ]
-    })
 }
 
 /// What `upload` sends, decided without a device.
