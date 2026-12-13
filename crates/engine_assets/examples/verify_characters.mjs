@@ -1,10 +1,10 @@
 // Exact complete-data import comparison; no browser/GPU is required here.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const run = (program, args, capture = false) =>
@@ -13,11 +13,11 @@ const run = (program, args, capture = false) =>
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
   });
-run('cargo', ['build', '--locked', '-j3', '-p', 'engine_assets', '--example', 'inspect_character']);
+run('cargo', ['build', '--locked', '-j2', '-p', 'engine_assets', '--example', 'inspect_character']);
 run('cargo', [
   'build',
   '--locked',
-  '-j3',
+  '-j2',
   '-p',
   'engine_assets',
   '--example',
@@ -26,15 +26,8 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/inspect_character.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/character-parser-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = require(resolve(root, 'target/character-parser-node/inspect_character.js'));
+const binary = 'target/wasm32-unknown-unknown/release/examples/inspect_character.wasm';
+const wasm = loadNodeBindings(run, binary);
 const reports = [];
 for (const name of ['Fox', 'CesiumMan']) {
   const file = resolve(root, `test-assets/characters/${name}/${name}.glb`);

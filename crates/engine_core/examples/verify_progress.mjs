@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { withNodeBindingsSync } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const run = (program, args, capture = false) =>
@@ -34,17 +35,19 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/progress_contract.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/progress-contract-node',
-]);
+const binary = 'target/wasm32-unknown-unknown/release/examples/progress_contract.wasm';
 const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/progress-contract-node/progress_contract.js')).run_progress_demo(),
-);
+const hashFile = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const { wasm, bindingHashes } = withNodeBindingsSync(run, binary, (entry) => ({
+  wasm: JSON.parse(require(entry).run_progress_demo()),
+  // Preserve the original report keys while hashing the temporary files before cleanup.
+  bindingHashes: {
+    'target/progress-contract-node/progress_contract.js': hashFile(entry),
+    'target/progress-contract-node/progress_contract_bg.wasm': hashFile(
+      resolve(dirname(entry), 'progress_contract_bg.wasm'),
+    ),
+  },
+}));
 assert.equal(native.ok, true, JSON.stringify(native));
 assert.deepEqual(wasm, native);
 assert.equal(native.result.prepared.steps.length, 2);
@@ -79,19 +82,13 @@ const report = {
   preparation_hash: native.result.prepared.preparation_hash,
   state_hash: native.result.snapshot.state_hash,
   host_sections: combined,
-  build_identity: Object.fromEntries(
-    [
-      'Cargo.lock',
-      'target/debug/examples/progress_contract',
-      'target/progress-contract-node/progress_contract.js',
-      'target/progress-contract-node/progress_contract_bg.wasm',
-    ].map((path) => [
-      path,
-      createHash('sha256')
-        .update(readFileSync(resolve(root, path)))
-        .digest('hex'),
-    ]),
-  ),
+  build_identity: {
+    'Cargo.lock': hashFile(resolve(root, 'Cargo.lock')),
+    'target/debug/examples/progress_contract': hashFile(
+      resolve(root, 'target/debug/examples/progress_contract'),
+    ),
+    ...bindingHashes,
+  },
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(

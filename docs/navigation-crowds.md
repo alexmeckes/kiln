@@ -66,8 +66,9 @@ survive continuation. Destroyed neighbors disappear on resampling. This proof
 checks reproducibility and cleanup, not that a congested crowd reaches every goal.
 
 It requires 12 GiB free, an evidence tree within the 8 GiB budget, the pinned
-wasm-bindgen and a fresh output directory. It retains compressed reports/bindings,
-checks source hashes before and after, and invokes `finish_proof` from `finally`.
+wasm-bindgen and a fresh output directory. It retains compressed native and Wasm
+traces and `report.json`, checks source hashes before and after, and invokes
+`finish_proof` from `finally`.
 No independent game cache is created. This does not establish browser rendering,
 audio, device input, mobile performance or a target frame rate.
 

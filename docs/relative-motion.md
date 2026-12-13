@@ -114,7 +114,7 @@ checkpoints are compared exactly. No new game, browser/device or performance cla
 
 The verifier requires pinned Rust/Wasm tools, wasm-bindgen 0.2.129, 12 GiB free and
 a fresh output directory. It uses the repository target with two Cargo jobs and
-retains compressed traces, Node bindings and artifact hashes. See
+retains compressed traces and artifact hashes. Node bindings are temporary. See
 [acceptance evidence](relative-motion-acceptance.json).
 
 For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).

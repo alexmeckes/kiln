@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check replay report selection; stub bindings exercise transport, not simulation."""
+"""Check native replay and CPU admission using stub bindings and player replies."""
 import ast
 import importlib.util
 import json
@@ -7,12 +7,68 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location(
-    'native_replay_case_proof', Path(__file__).with_name('check-native-player.py'))
-proof = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = proof
-spec.loader.exec_module(proof)
+def load_helper(name):
+    spec = importlib.util.spec_from_file_location(
+        name.replace('-', '_'), Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+proof = load_helper('check-native-player')
+resources = load_helper('check-resource-loading')
+
+
+class ResourceAdmission(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='resource-admission-')
+        self.addCleanup(temporary.cleanup)
+        self.output = Path(temporary.name)
+        self.package = self.output / 'resources'
+        (self.package / 'player').mkdir(parents=True)
+        resources.write(self.package / 'player/world.json', {'scenes': {'a': {}, 'b': {}, 'c': {}}})
+        self.result = {'verified': True, 'app_id': 'com.engine.resource-fixture', 'runtime': 'native',
+                       'content_admission': 'passed', 'device_admission': 'not_run', 'catalog_hash': 'a' * 64}
+
+    def reply(self, **changes):
+        # The real player emits one line. Other diagnostics can precede it.
+        response = {'ok': True, 'result': {**self.result, **changes}}
+        (self.output / 'verify.log').write_text('diagnostic\n' + json.dumps(response) + '\n')
+
+    def test_content_only_uses_bundled_fixture_and_stops_before_devices(self):
+        self.reply()
+        report = {}
+        with patch.object(resources, 'require_build_space'), \
+                patch.object(resources, 'require_unlocked_desktop', side_effect=RuntimeError('locked')), \
+                patch.object(resources.helper, 'artifact_identity', return_value={}), \
+                patch.object(resources, 'run', return_value=0) as run:
+            resources.execute(self.output, False, report, content_only=True)
+            self.assertTrue(report['passed'])
+            self.assertEqual(report['content'], self.result)
+            commands = {call.args[2]: call.args[1] for call in run.call_args_list}
+            self.assertEqual(list(commands), ['build-native', 'build-fixture', 'prepare', 'verify'])
+            fixture = commands['build-fixture']
+            self.assertEqual(fixture[fixture.index('--features') + 1], 'bundled-arena')
+            self.assertIn('--verify', commands['verify'])
+            with self.assertRaisesRegex(RuntimeError, 'locked'):
+                resources.execute(self.output, True, {})
+            self.assertEqual(run.call_count, 4)
+
+    def test_exit_zero_is_insufficient_and_errors_include_the_player_reason(self):
+        with patch.object(resources, 'run', return_value=0) as run:
+            for change in ({'verified': False}, {'device_admission': 'passed'},
+                           {'content_admission': 'failed'}, {'catalog_hash': ''},
+                           {'runtime': 'web'}, {'app_id': 'another.game'}):
+                self.reply(**change)
+                with self.subTest(change=change), self.assertRaises(AssertionError):
+                    resources.verify_content(self.output, 'player', self.package)
+            run.return_value = 1
+            (self.output / 'verify.log').write_text('{"ok":false,"error":{"message":"wrong catalog"}}')
+            with self.assertRaisesRegex(RuntimeError, 'wrong catalog'):
+                resources.verify_content(self.output, 'player', self.package)
 
 
 class ReplayCases(unittest.TestCase):

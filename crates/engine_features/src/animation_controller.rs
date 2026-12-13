@@ -434,7 +434,10 @@ fn validate_state(state: &AnimationControllerState) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+fn validate_scene(
+    context: &ValidationContext<'_>,
+    rig_registration: &engine_model::RuntimeComponentRegistration,
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for (id, entity) in &context.scene().entities {
         let Some(controller) = context
@@ -456,9 +459,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             {
                 return Err("AnimationController cannot share standalone graph, machine or RigState authority".into());
             }
-            let rig = context
-                .decode::<Rig>(id, RIG)?
-                .ok_or("Controller requires Rig")?;
+            let rig = crate::rig::validation_rig(context, id)?.ok_or("Controller requires Rig")?;
             let params = context
                 .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)?
                 .ok_or("Controller requires AnimationParameters")?;
@@ -470,12 +471,18 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                     names.insert(joint.name.clone());
                 }
             }
-            validate_mapping(
-                &controller,
-                &rig,
-                &params,
-                &names.iter().map(String::as_str).collect(),
-            )
+            let names = names.iter().map(String::as_str).collect();
+            // A live rig has already passed validate_rig in this scene pass.
+            // On any error, preserve the full path and its secondary diagnostics.
+            if let Some(checked) =
+                context.validated_runtime_component::<Rig>(id, RIG, rig_registration)
+            {
+                validate_animation_controller(&controller)?;
+                crate::animation_machine::validate_parameters(&params)?;
+                validate_bindings(&controller, checked, &params, &names)
+            } else {
+                validate_mapping(&controller, &rig, &params, &names)
+            }
         })();
         if let Err(message) = result {
             errors.push(Diagnostic::new(
@@ -526,7 +533,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }),validate_state)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<AnimationController>(ANIMATION_CONTROLLER)?;
-    registry
-        .register_context_scene_validator("engine.animation_controller.scene@1", validate_scene)?;
+    let rig_registration = registry
+        .capture_runtime_component_registration(RIG)
+        .ok_or("Controller requires the registered rig validator")?;
+    registry.register_context_scene_validator(
+        "engine.animation_controller.scene@1",
+        move |context| validate_scene(context, &rig_registration),
+    )?;
     Ok(())
 }

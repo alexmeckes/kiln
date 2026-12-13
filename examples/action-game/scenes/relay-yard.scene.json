@@ -147633,10 +147633,10 @@
           "action": null,
           "anchor": "top_left",
           "background": [
-            0,
-            0,
-            0,
-            0
+            0.025,
+            0.06,
+            0.09,
+            0.9
           ],
           "binding": {
             "format": "{value}",
@@ -147684,10 +147684,10 @@
           "action": null,
           "anchor": "top_left",
           "background": [
-            0,
-            0,
-            0,
-            0
+            0.025,
+            0.06,
+            0.09,
+            0.9
           ],
           "binding": {
             "format": "{value}",
@@ -147724,6 +147724,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Integrity and energy",
@@ -147752,7 +147759,7 @@
             1
           ],
           "fit_viewport": false,
-          "font_size": 11,
+          "font_size": 12,
           "kind": "text",
           "rect": [
             0,
@@ -147775,6 +147782,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Mission status",
@@ -147857,6 +147871,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Restart",
@@ -147953,6 +147974,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Return to dispatch",
@@ -148032,7 +148060,7 @@
             1
           ],
           "fit_viewport": false,
-          "font_size": 12,
+          "font_size": 11,
           "kind": "text",
           "rect": [
             0,
@@ -148055,6 +148083,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Campaign travel status",
@@ -149201,7 +149236,7 @@
             "value": 47
           },
           "max_size": [
-            640,
+            360,
             180
           ],
           "overflow": "scroll",
@@ -149257,7 +149292,7 @@
             "value": 168
           },
           "max_size": [
-            620,
+            360,
             32768
           ],
           "overflow": "visible",
@@ -149665,6 +149700,13 @@
             "kind": "px",
             "value": 104
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "MOVE",
@@ -149714,6 +149756,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Jump",
@@ -149763,6 +149812,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Pulse",
@@ -149812,6 +149868,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Sprint",
@@ -149861,6 +149924,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Relay",
@@ -149910,6 +149980,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Orbit −",
@@ -149959,6 +150036,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "line_height": 1.2,
+          "max_lines": 1,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Orbit +",

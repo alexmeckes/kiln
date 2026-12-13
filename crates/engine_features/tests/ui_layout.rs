@@ -1186,3 +1186,46 @@ fn horizontal_row_auto_height_stretch_supports_unstated_child_height_and_wrapped
         assert!(err.contains(&id(1)) && err.contains("axis 1"), "{err}");
     }
 }
+
+#[test]
+fn layout_skips_unrelated_entities_but_still_reports_the_first_orphan() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesTypesPlugin).unwrap();
+    let mut source = scene();
+    add(&mut source, 1, [0., 0., 10., 10.], None);
+    for index in 2..=4 {
+        source.entities.insert(
+            id(index),
+            EntityDef {
+                label: format!("Other {index}"),
+                parent: None,
+                components: BTreeMap::from([(
+                    engine_model::TRANSFORM.into(),
+                    json!(engine_core::Transform::default()),
+                )]),
+            },
+        );
+    }
+    assert!(
+        source
+            .validate_with_registry(builder.model_registry())
+            .is_empty()
+    );
+    for (index, key) in [(4, UI_MASK), (3, UI_VIEWPORT)] {
+        source
+            .entities
+            .get_mut(&id(index))
+            .unwrap()
+            .components
+            .insert(key.into(), json!({}));
+    }
+    let errors = source.validate_with_registry(builder.model_registry());
+    let tree = errors
+        .iter()
+        .find(|error| error.code == "ui_layout_tree")
+        .unwrap();
+    assert_eq!(
+        tree.message,
+        format!("UI layout/control {} requires {UI}", id(3))
+    );
+}

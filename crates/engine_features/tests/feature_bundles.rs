@@ -166,12 +166,16 @@ fn mixing_or_reinstalling_bundles_is_explicit_and_transactional() {
 
 #[test]
 fn focused_capacity_limits_match_the_full_bundle() {
-    for component in [UI, INPUT_MAP] {
+    for (component, limit, focused_code) in [
+        (UI, MAX_UI_ELEMENTS, "ui_capacity"),
+        (INPUT_MAP, 256, "input_capacity"),
+    ] {
         let mut source = scene(json!({}));
         source.entities.clear();
-        for index in 0..257 {
+        // The scene UUID ends in 999, inside the UI range. Keep entity IDs disjoint.
+        for index in 0..=limit {
             source.entities.insert(
-                format!("b9000000-0000-4000-8000-{index:012}"),
+                format!("b9000001-0000-4000-8000-{index:012}"),
                 EntityDef {
                     label: "Capacity owner".into(),
                     parent: None,
@@ -195,18 +199,24 @@ fn focused_capacity_limits_match_the_full_bundle() {
             } else {
                 builder.add_plugin(InputTypesPlugin).unwrap();
             }
+            let expected = if full {
+                "feature_capacity"
+            } else {
+                focused_code
+            };
             assert!(
                 source
                     .validate_with_registry(builder.model_registry())
                     .iter()
-                    .any(|d| d.code.ends_with("capacity"))
+                    .any(|d| d.code == expected),
+                "expected {expected} above {limit} owners of {component}"
             );
             let mut at_limit = source.clone();
             at_limit.entities.pop_last();
+            let errors = at_limit.validate_with_registry(builder.model_registry());
             assert!(
-                at_limit
-                    .validate_with_registry(builder.model_registry())
-                    .is_empty()
+                errors.is_empty(),
+                "{component} at {limit} owners: {errors:?}"
             );
         }
     }

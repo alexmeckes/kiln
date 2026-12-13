@@ -31,19 +31,33 @@ standard `~0` and `~1` escapes. An empty pointer selects the entire snapshot and
 will normally exceed the individual detail budget. Invalid pointers or bounds
 reject before startup; unknown paths are valid observations with `exists:false`.
 
-Add `"numeric": "big"` to an `eq`, `lt`, `lte`, `gt` or `gte` assertion to compare
-[big numbers](big-numbers.md) beyond JSON's 2^53 limit exactly:
+Use `eq` or `ne` for equality and `lt`, `lte`, `gt` or `gte` for ordering.
+`contains` checks for an array member or a substring. Give each comparison
+one literal `value` or a second JSON pointer in `other`. Both pointers must
+resolve in the same snapshot, even for `ne`. For example, this assertion
+checks a live counter against its limit.
+
+```json
+{ "path": "/resources/my_game.state@1/score", "op": "lte", "other": "/resources/my_game.state@1/limit" }
+```
+
+Use `exists` to test presence or absence. It accepts an optional boolean
+`value` that defaults to `true` and rejects `other`.
+
+Add `"numeric": "big"` to an equality or ordering assertion to compare
+[big numbers](big-numbers.md) beyond JSON's 2^53 limit.
 
 ```json
 { "path": "/resources/my_game.wallet@1/gold", "op": "gte", "value": "1.5e300", "numeric": "big" }
 ```
 
-The `value` is a string such as `"1.5e300"` or `"50.625E299"` (at most 64
-characters, within BigNum range; an underflow reads as zero) or a non-negative
-number. The state at the pointer is read the same way, so `"1.5e3"` equals `"1500"`,
-and a missing or non-numeric state fails the row. `exists` with `numeric`, a
-negative or boolean value and an overflowing or malformed string reject as
-`invalid_assertion` before startup. Result rows keep their keys and add
+Use a non-negative number or a string such as `"1.5e300"` or `"50.625E299"`
+(at most 64 characters, within BigNum range). Underflow reads as zero.
+The engine reads both operands the same way, so `"1.5e3"` equals `"1500"`.
+A missing or non-numeric operand in the snapshot fails the row. The engine
+rejects `numeric` on `exists` and `contains`. These combinations and invalid
+literals such as negative numbers, booleans and malformed or overflowing strings
+return `invalid_assertion` before startup. Result rows keep their keys and add
 `"numeric":"big"`. The same field works in `ui_observations` assertions.
 
 Compact output includes:
@@ -129,8 +143,8 @@ For example, add this field to a Workshop Focus scenario that holds `focus`:
 
 This fragment supplements a complete scenario, including its existing final-state
 `assertions`. Use the queried game's entity IDs and expected values. Each UI
-assertion addresses the **complete layout report**, not the simulation snapshot.
-The existing `eq`, `lt`, `lte`, `gt`, `gte` and `exists` operators apply. Use
+assertion addresses the **complete layout report**. All the operators above
+apply. Both `path` and `other` resolve in that boundary's layout. Use
 `/elements/ID/rect`, `/clip`, `/visible`, `/interactive`, text or routing fields as
 needed; an observation does not automatically impose a visual policy.
 

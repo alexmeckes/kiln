@@ -1,7 +1,7 @@
 // Full native/Wasm animation contract comparison; no rendering or game fixture.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -19,7 +19,7 @@ function run(program, args, capture = false) {
 }
 const common = [
   '--locked',
-  '-j3',
+  '-j2',
   '-p',
   'engine_features',
   '--example',
@@ -31,15 +31,11 @@ writeFileSync(resolve(output, 'native.json'), nativeText);
 const native = JSON.parse(nativeText);
 assert.equal(native.ok, true, JSON.stringify(native));
 run('cargo', ['build', ...common, '--target', 'wasm32-unknown-unknown']);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/animation_expansion.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  resolve(output, 'pkg'),
-]);
-const require = createRequire(import.meta.url);
-const wasmText = require(resolve(output, 'pkg/animation_expansion.js')).run_animation_expansion();
+);
+const wasmText = binding.run_animation_expansion();
 writeFileSync(resolve(output, 'wasm.json'), wasmText);
 assert.deepEqual(
   JSON.parse(wasmText),

@@ -2,10 +2,18 @@
 // Every retained request uses the original observed guards. This check never
 // publishes an edit; source/projection mutation tests use detached candidates.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import {
+  assertNativeSnapshot,
+  loadGamePublication,
+  replayContinuation,
+  runProofCommand,
+} from './game-conformance.mjs';
+import { courierInput, courierReaders } from './lab-courier.mjs';
+import { observationFrame } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const project = resolve(root, 'examples/engine-lab');
@@ -15,45 +23,40 @@ mkdirSync(dirname(output), { recursive: true });
 mkdirSync(output);
 const scenePath = 'scenes/terrain.scene.json';
 const mapId = '89000000-0000-4000-8000-000000000001';
-const heroId = '89000000-0000-4000-8000-000000000002';
+const seed = 17;
 const save = (name, value) =>
   writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n');
-const report = { ok: false, captures: [] };
-
-function run(executable, args) {
-  const envelope = JSON.parse(
-    execFileSync(executable, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }),
-  );
-  assert.equal(envelope.ok, true, JSON.stringify(envelope));
-  return envelope.result;
-}
+const report = { ok: false, captures: [], live_snapshot_reads: 0 };
 
 try {
-  const status = run(resolve(root, 'target/debug/engine'), ['build-status', '--project', project]);
-  assert.equal(status.status, 'ready');
-  assert.equal(status.stale, false, 'Build the current Engine Lab first');
-  save('build-status.json', status);
-  report.build_id = status.build_id;
+  const { build, WasmSimulation } = await loadGamePublication(project);
+  save('build-status.json', build);
+  report.build_id = build.build_id;
 
   function operation(command, name, request) {
-    save(`${name}.request.json`, request);
-    const result = run(status.native, [
-      command,
-      '--project',
-      project,
-      '--request',
-      resolve(output, `${name}.request.json`),
-    ]);
-    save(`${name}.result.json`, result);
+    const file = `${name}.request.json`;
+    save(file, request);
+    const { result } = runProofCommand(
+      build.native,
+      ['--compact', command, '--project', project, '--request', resolve(output, file)],
+      {
+        label: name,
+        record(reply) {
+          const trace = `${name}.result.json`;
+          save(trace, reply?.ok === true ? reply.result : reply);
+          return resolve(output, trace);
+        },
+      },
+    );
     return result;
   }
 
+  const source = readFileSync(resolve(project, scenePath), 'utf8');
   const observed = operation('tiles', 'inspect', {
     action: 'inspect',
     scene: scenePath,
     map: mapId,
   });
-  const before = readFileSync(resolve(project, scenePath), 'utf8');
   const prepared = operation('tiles', 'cut', {
     action: 'prepare',
     scene: scenePath,
@@ -64,7 +67,7 @@ try {
   });
   assert.equal(
     readFileSync(resolve(project, scenePath), 'utf8'),
-    before,
+    source,
     'Prepare stays read-only',
   );
   const original = observed.maps[0].resolved_cells;
@@ -86,109 +89,100 @@ try {
     modes: [...modes],
   };
 
-  const { initSync, WasmSimulation } = await import(
-    pathToFileURL(resolve(status.web, 'pkg/engine_web.js'))
-  );
-  initSync({ module: readFileSync(resolve(status.web, 'pkg/engine_web_bg.wasm')) });
-  const candidate = new WasmSimulation(JSON.stringify(prepared.preview.scene), 17);
-  candidate.action_step(5, JSON.stringify({ actions: {} }));
-  candidate.free();
+  const candidate = new WasmSimulation(JSON.stringify(prepared.preview.scene), seed);
+  try {
+    candidate.action_step(5, JSON.stringify({ actions: {} }));
+  } finally {
+    candidate.free();
+  }
   const drifted = structuredClone(prepared.preview.scene);
   const projected = drifted.entities[mapId].components['engine.tilemap@1'].tiles;
   projected[6 + 10 * 32] = 0;
-  assert.throws(() => new WasmSimulation(JSON.stringify(drifted), 17), /tiles_projection_drift/);
+  assert.throws(() => new WasmSimulation(JSON.stringify(drifted), seed), /tiles_projection_drift/);
 
-  const simulation = new WasmSimulation(before, 17);
+  const simulation = new WasmSimulation(source, seed);
+  const courier = courierReaders(simulation, { animation: true });
+  report.courier_observations = Object.fromEntries(
+    Object.entries(courier).map(([name, reader]) => [name, reader.stats]),
+  );
   const tape = [];
-  const state = () => JSON.parse(simulation.state_json());
-  function input(snapshot) {
-    const components = snapshot.scene.entities[heroId].components;
-    const [x] = components['engine.transform3d@1'].translation;
-    const target = [-9, -3.5, 8, 12.5][
-      Math.min(snapshot.resources['lab.course_state@1'].collected.length, 3)
-    ];
-    return {
-      actions: {
-        'lab.move': x < target - 0.12 ? 1 : x > target + 0.12 ? -1 : 0,
-        'lab.jump': Number(
-          components['engine.character_motor2d@1'].grounded &&
-            ((x > -6.2 && x < -4.8) || (x > 1.1 && x < 3.1)),
-        ),
-      },
-    };
+  function liveSnapshot() {
+    report.live_snapshot_reads++;
+    return JSON.parse(simulation.state_json());
   }
 
-  function capture(label) {
-    const snapshot = state();
+  function capture(label, current) {
+    const snapshot = current.snapshot();
+    for (const reader of Object.values(courier)) current.check(reader);
     const native = operation('scenario', label, {
       path: scenePath,
-      seed: 17,
+      seed,
       ticks: tape.length,
       actions: tape,
       assertions: [{ path: '/tick', op: 'eq', value: tape.length }],
     });
-    assert.equal(native.passed, true);
-    assert.deepEqual(native.snapshot, snapshot, `${label}: complete native/Wasm snapshot`);
     save(`${label}.wasm.json`, snapshot);
-    const restored = simulation.saved_candidate(simulation.save_game(label));
-    // Replay from startup so the reference has never passed through restore.
-    const continuing = new WasmSimulation(before, 17);
-    try {
-      for (const frame of tape) continuing.action_step(1, JSON.stringify(frame));
-      assert.deepEqual(JSON.parse(continuing.state_json()), snapshot);
-      assert.deepEqual(
-        JSON.parse(restored.checkpoint_json()),
-        JSON.parse(simulation.checkpoint_json()),
-      );
-      save(`${label}.checkpoint.json`, JSON.parse(simulation.checkpoint_json()));
-      save(`${label}.restored.checkpoint.json`, JSON.parse(restored.checkpoint_json()));
-      for (let tick = 0; tick < 60; tick++) {
-        const frame = JSON.stringify(input(JSON.parse(continuing.state_json())));
-        continuing.action_step(1, frame);
-        restored.action_step(1, frame);
-        assert.deepEqual(JSON.parse(restored.state_json()), JSON.parse(continuing.state_json()));
-        assert.deepEqual(
-          JSON.parse(restored.checkpoint_json()),
-          JSON.parse(continuing.checkpoint_json()),
-        );
-      }
-      save(`${label}.continued.checkpoint.json`, JSON.parse(continuing.checkpoint_json()));
-      save(`${label}.restored-continued.checkpoint.json`, JSON.parse(restored.checkpoint_json()));
-    } finally {
-      restored.free();
-      continuing.free();
-    }
+    assertNativeSnapshot(build, native, snapshot, label);
+    const phases = [];
+    const { trace } = replayContinuation({
+      WasmSimulation,
+      simulation,
+      source,
+      seed,
+      tape,
+      label,
+      before: snapshot,
+      ticks: 60,
+      inputAt: (_, state) => courierInput(courier, (reader) => reader.fromSnapshot(state)),
+      onCheckpoints(phase, original, restored) {
+        phases.push(phase);
+        const suffix = phase === 'saved' ? '' : '.continued';
+        const restoredSuffix = phase === 'saved' ? '.restored' : '.restored-continued';
+        save(`${label}${suffix}.checkpoint.json`, JSON.parse(original));
+        save(`${label}${restoredSuffix}.checkpoint.json`, JSON.parse(restored));
+      },
+    });
+    assert.deepEqual(phases, ['saved', 'continued']);
+    assert.equal(trace.length, 60);
     report.captures.push({
       label,
       tick: tape.length,
       state_hash: snapshot.state_hash,
-      restored_ticks: 60,
+      restored_ticks: trace.length,
     });
   }
 
   try {
+    assertLoadedApplicationIdentity(
+      JSON.parse(simulation.catalog_json()).application_identity,
+      build,
+    );
+    let current = observationFrame(liveSnapshot);
     let airborne = false;
     for (let tick = 0; tick < 900; tick++) {
-      const frame = input(state());
+      const frame = courierInput(courier, current.read);
       tape.push(frame);
       simulation.action_step(1, JSON.stringify(frame));
-      const snapshot = state();
-      if (
-        !airborne &&
-        tick > 40 &&
-        snapshot.scene.entities[heroId].components['engine.sprite_animation_state@1'].clip ===
-          'jump'
-      ) {
+      current = observationFrame(liveSnapshot);
+      // A legacy resource fallback can also serve animation and the next input.
+      const course = current.read(courier.course);
+      if (!airborne && tick > 40 && current.read(courier.animation).clip === 'jump') {
         airborne = true;
-        capture('airborne');
+        capture('airborne', current);
       }
-      if (snapshot.resources['lab.course_state@1'].won) break;
+      if (course.won) break;
     }
     assert.equal(airborne, true);
-    assert.equal(state().resources['lab.course_state@1'].won, true);
-    assert.equal(state().resources['lab.course_state@1'].deaths, 0);
-    assert.equal(state().resources['lab.course_state@1'].collected.length, 3);
-    capture('complete');
+    const course = current.read(courier.course);
+    assert.equal(course.won, true);
+    assert.equal(course.deaths, 0);
+    assert.equal(course.collected.length, 3);
+    capture('complete', current);
+    assert.equal(
+      readFileSync(resolve(project, scenePath), 'utf8'),
+      source,
+      'Terrain scene changed',
+    );
     report.ticks = tape.length;
     report.deaths = 0;
     report.ok = true;
@@ -197,6 +191,7 @@ try {
   }
 } catch (error) {
   report.error = String(error.stack || error);
+  if (error.diagnostic) report.diagnostic = error.diagnostic;
   throw error;
 } finally {
   save('report.json', report);

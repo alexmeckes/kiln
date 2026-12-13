@@ -66,6 +66,64 @@ fn partial_authoring_scenes_step_without_game_references_or_panics() {
 }
 
 #[test]
+fn live_rig_overlay_matches_materialized_scene_diagnostics() {
+    let builder = game::build().unwrap();
+    let scene = authored_scene(&builder);
+    let engine = builder.build(scene, 17).unwrap();
+    let world = engine.world();
+    let original = world.scene().unwrap();
+    let registry = world.model_registry();
+    let present = original
+        .entities
+        .values()
+        .flat_map(|e| e.components.keys().map(String::as_str))
+        .collect();
+    assert!(
+        registry
+            .runtime_validation_components(&present)
+            .contains(engine_features::RIG)
+    );
+    assert!(
+        world
+            .validate_scene_overlay(&BTreeMap::new())
+            .unwrap()
+            .is_empty()
+    );
+
+    let check_replacement = |id: &str, replacement: EntityDef| {
+        let overlay = BTreeMap::from([(id.to_owned(), replacement)]);
+        let diagnostics = world.validate_scene_overlay(&overlay).unwrap();
+        let mut candidate = original.clone();
+        candidate.entities.extend(overlay);
+        let expected = candidate.validate_with_registry(registry);
+        assert!(!expected.is_empty());
+        assert_eq!(diagnostics, expected);
+    };
+
+    // An untouched rig must still diagnose references to renamed joints.
+    let rig = world.get::<engine_features::Rig>(RIG).unwrap();
+    let name = &rig.clips.values().next().unwrap().tracks[0].joint;
+    let (id, joint) = original
+        .entities
+        .iter()
+        .find(|(_, e)| {
+            e.components
+                .get(engine_features::JOINT)
+                .is_some_and(|v| v["rig"] == RIG && v["name"] == name.as_str())
+        })
+        .unwrap();
+    let mut renamed = joint.clone();
+    renamed.components.get_mut(engine_features::JOINT).unwrap()["name"] = json!("renamed_joint");
+    check_replacement(id, renamed);
+
+    // A replaced rig must use the new definition, never the old live tracks.
+    let mut changed = original.entities[RIG].clone();
+    changed.components.get_mut(engine_features::RIG).unwrap()["clips"] = json!({});
+    check_replacement(RIG, changed);
+    assert_eq!(world.scene().unwrap(), original);
+}
+
+#[test]
 fn playable_scene_rejects_missing_player_rig_clips_and_relay_audio() {
     for (missing, expected) in [
         ("player", "player character controller"),
@@ -146,8 +204,10 @@ fn authored_relay_progress_survives_checkpoint_and_restart() {
     };
     let mut original = make();
     assert_eq!(state(&original).relays, 1);
+    assert!(state(&original).status.contains("Restore relay"));
     original.step(input(&[("interact", 1.)])).unwrap();
     assert_eq!(state(&original).relays, 2);
+    assert!(state(&original).status.starts_with("Amber relay"));
     let checkpoint = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
     let mut restored = make();
     restored
@@ -156,6 +216,7 @@ fn authored_relay_progress_survives_checkpoint_and_restart() {
     for engine in [&mut original, &mut restored] {
         engine.step(input(&[("restart", 1.)])).unwrap();
         assert_eq!(state(engine).relays, 1);
+        assert!(state(engine).status.contains("Restore relay"));
         assert_eq!(state(engine).phase, Phase::Playing);
         for id in engine.world().query::<game::Relay>() {
             let relay = engine.world().get::<game::Relay>(&id).unwrap();
@@ -183,9 +244,37 @@ fn all_authored_relays_allow_normal_input_extraction() {
         .unwrap()["translation"] = json!(game::EXTRACTION);
     let mut engine = builder.build(scene, 17).unwrap();
     assert_eq!(state(&engine).relays, 3);
+    assert!(state(&engine).status.contains("Extract and secure"));
     assert_eq!(state(&engine).phase, Phase::Playing);
     engine.step(input(&[("interact", 1.)])).unwrap();
     assert_eq!(state(&engine).phase, Phase::Complete);
+}
+
+#[test]
+fn yard_guidance_tracks_remaining_sentinels_and_the_authored_exit() {
+    let builder = game::build().unwrap();
+    let mut yard = scene::load(&builder, "relay-yard");
+    for entity in yard.entities.values_mut() {
+        if let Some(relay) = entity.components.get_mut(game::RELAY) {
+            relay["activated"] = json!(true);
+        }
+    }
+    let mut locked = builder.build(yard.clone(), 17).unwrap();
+    locked.step(input(&[("interact", 1.)])).unwrap();
+    assert_eq!(state(&locked).phase, Phase::Playing);
+    assert!(state(&locked).status.contains("4 remaining sentinels"));
+
+    let settings = yard
+        .entities
+        .values_mut()
+        .find_map(|entity| entity.components.get_mut(game::campaign::SETTINGS))
+        .unwrap();
+    settings["required_kills"] = json!(0);
+    settings["extraction"] = json!([0., 0.95, 14.]);
+    let mut moved = game::build().unwrap().build(yard, 17).unwrap();
+    moved.step(input(&[("interact", 1.)])).unwrap();
+    assert_eq!(state(&moved).phase, Phase::Playing);
+    assert_eq!(state(&moved).status, "Extraction  ·  behind  ·  6 m");
 }
 
 #[test]

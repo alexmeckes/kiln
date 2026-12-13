@@ -546,9 +546,8 @@ impl WorldSession {
                 source_state_hash: self
                     .active
                     .engine()
-                    .snapshot()
-                    .map_err(|e| SessionError::new("layer_source", e, json!({})))?
-                    .state_hash,
+                    .state_hash()
+                    .map_err(|e| SessionError::new("layer_source", e, json!({})))?,
                 world_revision: self.revision.clone(),
             };
             Ok(PreparedScene {

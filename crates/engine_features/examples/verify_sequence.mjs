@@ -1,7 +1,7 @@
 // Run from any directory: node crates/engine_features/examples/verify_sequence.mjs
 // Compare complete deterministic sequence state, controls, ordered cues and isolated preview.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -35,17 +35,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/sequence_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/sequence-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/sequence-node/sequence_demo.js')).run_sequence_demo(),
 );
+const wasm = JSON.parse(binding.run_sequence_demo());
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);

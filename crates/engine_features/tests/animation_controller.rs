@@ -385,7 +385,10 @@ fn malformed_live_clip_fails_before_sync_arithmetic_and_quarantines() {
     builder
         .add_system(
             SystemDescriptor::new("test.zero_duration").before("controller_probe.controls"),
-            |world, _| {
+            |world, context| {
+                if context.tick == 0 {
+                    return Ok(());
+                }
                 world
                     .get_mut::<Rig>(fixture::OWNER)
                     .unwrap()
@@ -398,6 +401,8 @@ fn malformed_live_clip_fails_before_sync_arithmetic_and_quarantines() {
         )
         .unwrap();
     let mut engine = builder.build(fixture::scene(), 43).unwrap();
+    engine.step(InputState::default()).unwrap();
+    engine.checkpoint().unwrap();
     assert!(engine.step(InputState::default()).is_err());
     assert!(engine.checkpoint().is_err());
 }

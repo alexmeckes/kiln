@@ -1,8 +1,8 @@
 // Exact pure resolution, generated scene and checkpoint agreement on both targets.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { writeFileSync } from 'node:fs';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,19 +31,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   `target/wasm32-unknown-unknown/release/examples/${example}.wasm`,
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/prefab-composition-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, `target/prefab-composition-node/${example}.js`),
-  ).run_prefab_composition_demo(),
 );
+const wasm = JSON.parse(binding.run_prefab_composition_demo());
 assert.deepEqual(wasm, native);
 for (const value of Object.values(native.result.cases)) {
   assert.equal(value.checkpoint_roundtrip, true);
@@ -85,6 +77,7 @@ const result = {
   cases: ['2d', '3d'],
   checkpoint_roundtrip: true,
 };
+mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(resolve(root, 'target/prefab-composition-native.json'), JSON.stringify(native));
 writeFileSync(resolve(root, 'target/prefab-composition-wasm.json'), JSON.stringify(wasm));
 writeFileSync(

@@ -24,6 +24,20 @@ compatibility. It is absent from generic production dependency graphs; the
 [architecture policy](architecture.json) requires it to remain optional and
 outside runtime defaults. This is a compile-time boundary, not runtime unloading.
 
+## Matching an SDK test to its player
+
+When an `engine_runtime` example supplies snapshots, checkpoints or a package
+catalog to the stock SDK browser or desktop player, build the example with
+`--features bundled-arena`. For example, use the [world archive
+commands](../scripts/README.md#dormant-world-archive-conformance). A plain
+`engine_runtime` build uses a different catalog and can assign different
+presentation roles. If native and Wasm agree in isolation but the browser
+rejects a checkpoint, check the two factories and rebuild matching payloads
+before investigating save corruption.
+
+Independent native and Wasm examples that only compare with each other
+can keep the same generic factory on both targets.
+
 ## Independent game manifests
 
 Stock CLI, web and desktop packages enable `bundled-arena` by default to retain

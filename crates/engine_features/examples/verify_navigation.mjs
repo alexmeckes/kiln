@@ -1,7 +1,7 @@
 // Run from any directory: node crates/engine_features/examples/verify_navigation.mjs
 // Exercises generated static navigation, bounded deterministic queries and exact restore through native and Wasm.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,17 +34,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/navigation_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/navigation-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/navigation-node/navigation_demo.js')).run_navigation_demo(),
 );
+const wasm = JSON.parse(binding.run_navigation_demo());
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.query_read_only, true);

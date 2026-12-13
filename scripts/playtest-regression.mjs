@@ -27,9 +27,9 @@ const raw = readFileSync(options.get('recording'));
 assert(raw.length <= 8 * 1024 * 1024, 'Recording exceeds 8 MiB');
 const bundle = JSON.parse(raw);
 const start = options.get('start') || 'checkpoint';
-const path = options.get('path') ?? recordedScenePath(bundle.metadata);
 // Validate the requested promotion before loading Wasm or replaying any inputs.
 // This builds the candidate in memory; verification below still gates publication.
+const path = options.get('path') ?? recordedScenePath(bundle.metadata);
 const request = playtestScenario(bundle, { path, assertions, start });
 const buildId = await withPlaytestBindings(
   { project: options.get('project'), pkg: options.get('pkg'), metadata: bundle.metadata },
@@ -37,6 +37,18 @@ const buildId = await withPlaytestBindings(
     // Establish provenance through the normal checkpoint/catalog/scene admission and
     // every recorded hash. Caller must use the original compatible runtime here.
     const source = JSON.stringify(bundle.scene);
+    if (start === 'fresh') {
+      const fresh = new module.WasmSimulation(source, bundle.checkpoint.seed);
+      try {
+        same(
+          bundle.initial_snapshot,
+          JSON.parse(fresh.state_json()),
+          'Fresh regression requires recording from unmodified startup. Record immediately after restart, before stepping.',
+        );
+      } finally {
+        fresh.free();
+      }
+    }
     const replay = module.WasmSimulation.from_checkpoint(source, JSON.stringify(bundle.checkpoint));
     try {
       same(bundle.initial_snapshot, JSON.parse(replay.state_json()), 'Initial checkpoint mismatch');
@@ -72,18 +84,6 @@ const buildId = await withPlaytestBindings(
       }
     } finally {
       replay.free();
-    }
-    if (start === 'fresh') {
-      const fresh = new module.WasmSimulation(source, bundle.checkpoint.seed);
-      try {
-        same(
-          bundle.initial_snapshot,
-          JSON.parse(fresh.state_json()),
-          'Fresh regression requires recording from unmodified startup. Record immediately after restart, before stepping.',
-        );
-      } finally {
-        fresh.free();
-      }
     }
   },
 );

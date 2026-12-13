@@ -1,7 +1,7 @@
 // Run from any directory: node crates/engine_features/examples/verify_animation_blend.mjs
 // Exercises masked pose graphs, changing 1D weights, independent clocks and exact paused restore through native and Wasm.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,19 +34,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/animation_blend_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/animation-blend-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/animation-blend-node/animation_blend_demo.js'),
-  ).run_animation_blend_demo(),
 );
+const wasm = JSON.parse(binding.run_animation_blend_demo());
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.override.checkpoint_roundtrip, true);

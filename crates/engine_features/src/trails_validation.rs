@@ -1,6 +1,6 @@
 use super::*;
 use engine_core::{EngineWorld, MAX_TICK, Transform};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use glam::{Mat4, Vec3};
 
 static TRAIL_SOURCE_HASH_CACHE: crate::SourceHashCache<TrailEmitter> =
@@ -209,25 +209,27 @@ pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let scene = context.scene();
     let mut errors = Vec::new();
     let mut count = 0;
     let mut capacity = 0u64;
-    for entity in scene.entities.values() {
-        if let Some(value) = entity.components.get(crate::PARTICLE_EMITTER)
-            && let Ok(source) = serde_json::from_value::<crate::ParticleEmitter>(value.clone())
+    // Attached and standalone trails draw from the same point budget. Reuse
+    // the particle validator's decode even when no standalone trail exists.
+    for (id, entity) in &scene.entities {
+        if entity.components.contains_key(crate::PARTICLE_EMITTER)
+            && let Ok(Some(source)) =
+                context.decode::<crate::ParticleEmitter>(id, crate::PARTICLE_EMITTER)
         {
             capacity += crate::particles::attached_trails::reserved(&source);
         }
-    }
-    for (id, entity) in &scene.entities {
-        let path = format!("/entities/{id}/components/{TRAIL_EMITTER}");
+        let path = || format!("/entities/{id}/components/{TRAIL_EMITTER}");
         if let Some(value) = entity.components.get(TRAIL_EMITTER) {
             count += 1;
             if !entity.components.contains_key("engine.transform3d@1") {
                 errors.push(Diagnostic::new(
                     "trail_transform",
-                    &path,
+                    path(),
                     "Trail owner requires Transform",
                 ));
             }
@@ -237,7 +239,7 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                     && let Ok(state) = serde_json::from_value::<TrailState>(state.clone())
                     && let Err(error) = validate_source_state(&source, &state)
                 {
-                    errors.push(Diagnostic::new("trail_source_state", &path, error));
+                    errors.push(Diagnostic::new("trail_source_state", path(), error));
                 }
                 if let Some(target) = source.sample_target
                     && scene.entities.get(&target).is_none_or(|target| {
@@ -246,7 +248,7 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 {
                     errors.push(Diagnostic::new(
                         "trail_target",
-                        &path,
+                        path(),
                         "Live trail target requires an existing Transform, including while dormant",
                     ));
                 }
@@ -254,7 +256,7 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         } else if entity.components.contains_key(TRAIL_STATE) {
             errors.push(Diagnostic::new(
                 "trail_dependency",
-                &path,
+                path(),
                 "Trail state requires an emitter",
             ));
         }

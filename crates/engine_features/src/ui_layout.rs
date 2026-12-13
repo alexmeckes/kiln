@@ -349,7 +349,10 @@ impl<'a> Tree<'a> {
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
         let source = source.into();
-        crate::ui_popup::validate_source(source.ui_source(), ui_ids)?;
+        // The popup validator also owns the first capacity diagnostic.
+        if ui_ids.len() > MAX_UI_ELEMENTS || source.may_have(crate::UI_POPUP) {
+            crate::ui_popup::validate_source(source.ui_source(), ui_ids)?;
+        }
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut themes = crate::ui_visual::UiThemes::new();
@@ -359,13 +362,8 @@ impl<'a> Tree<'a> {
         let mut image_bytes = 0u64;
         let mut shaped_labels = 0;
         let mut shaped_bytes = 0;
-        for id in source.layout_ids(ui_ids) {
-            if !source.has_ui(id) {
-                if source.has_layout_or_control(id) {
-                    return Err(format!("UI layout/control {id} requires {UI}"));
-                }
-                continue;
-            }
+        for node in source.layout_nodes(ui_ids) {
+            let id = node?;
             if nodes.len() == MAX_UI_ELEMENTS {
                 return Err(format!("UI tree exceeds {MAX_UI_ELEMENTS} elements"));
             }
@@ -734,8 +732,12 @@ impl<'a> Tree<'a> {
             heights: RefCell::new(BTreeMap::new()),
         };
         tree.measure_containers()?;
-        crate::ui_mask::validate_source(source.ui_source(), ui_ids)?;
-        crate::ui_viewport::validate_source(source.ui_source(), ui_ids)?;
+        if source.may_have(crate::UI_MASK) {
+            crate::ui_mask::validate_source(source.ui_source(), ui_ids)?;
+        }
+        if source.may_have(crate::UI_VIEWPORT) {
+            crate::ui_viewport::validate_source(source.ui_source(), ui_ids)?;
+        }
         Ok(tree)
     }
     fn measure_containers(&mut self) -> Result<(), String> {
@@ -2039,7 +2041,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .register_context_scene_validator("engine.ui_layout.scene@1", |context| {
             let validate = || {
                 let tree = Tree::read(UiReadSource::validation(context))?;
-                if crate::ui_grid::read(UiSource::Scene(context.scene()))?.is_some() {
+                if context.has_component(crate::UI_GRID)
+                    && crate::ui_grid::read(UiSource::Scene(context.scene()))?.is_some()
+                {
                     validate_grid_tree(&tree)?;
                 }
                 Ok::<_, String>(())

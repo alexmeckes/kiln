@@ -147,6 +147,11 @@ impl CampaignHarness {
             4,
             "Every sentinel must be cleared, not bypassed"
         );
+        assert!(
+            self.state().status.starts_with("Extraction"),
+            "{}",
+            self.state().status
+        );
         for target in [[6., -6.], [6., 8.], [0., 8.]] {
             self.move_to(target);
         }

@@ -1,8 +1,8 @@
-// Reuses the SDK Cargo target; generated bindings and all evidence stay in NEW_OUTPUT.
+// Reuses the SDK Cargo target and saves the comparison evidence in NEW_OUTPUT.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { mkdirSync, readFileSync, writeFileSync, statfsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +43,7 @@ try {
     root,
     'target/wasm32-unknown-unknown/release/examples/camera_composition_demo.wasm',
   );
-  run(bindgen, [wasmPath, '--target', 'nodejs', '--out-dir', resolve(output, 'pkg')]);
-  writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
-  const binding = createRequire(import.meta.url)(resolve(output, 'pkg/camera_composition_demo.js'));
+  const binding = loadNodeBindings(run, wasmPath, bindgen);
   const wasm = JSON.parse(binding.run_camera_composition_demo());
   writeFileSync(resolve(output, 'wasm.json'), JSON.stringify(wasm));
   assert.deepEqual(

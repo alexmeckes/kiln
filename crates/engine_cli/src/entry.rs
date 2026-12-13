@@ -389,6 +389,7 @@ mod tests {
                 timeout_ms: Some(1000),
                 batch: false,
                 captures: None,
+                capture_ui: None,
                 validation: None,
             },
         };

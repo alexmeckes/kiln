@@ -4,9 +4,11 @@ import {
   same,
   commandFailure,
   replayCase,
+  replayOptions,
   resolvedReplayRequest,
   verifySuiteSources,
 } from './verify-simulation.mjs';
+import { verifyReleaseScenario } from './release-replay.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +58,111 @@ const native = {
   continuation: { passed: true, checkpoint_at: 2, save: saved, restored_snapshot: snapshot },
 };
 assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
+
+// A copied status or prior native receipt cannot stand in for the current
+// release. The ordinary coordinator still requires its own dev build + suite.
+{
+  const args = ['--project', 'root', '--output', 'report'];
+  const selected = [...args, '--current-release'];
+  assert(replayOptions([...selected, '--gzip-snapshots']).has('gzip-snapshots'));
+  for (const extra of [
+    ['--build', 'status.json'],
+    ['--suite', 'suite.json'],
+    ['--native-evidence', 'receipt.json'],
+    ['--test-evidence', 'evidence.json'],
+    ['--current-release'],
+    ['--gzip-snapshots', 'true'],
+  ])
+    assert.throws(() => replayOptions([...selected, ...extra]));
+  assert.throws(() => replayOptions(args), /Missing --build/);
+  assert.throws(
+    () =>
+      replayOptions([
+        ...args,
+        '--build',
+        'status.json',
+        '--suite',
+        'suite.json',
+        '--gzip-snapshots',
+      ]),
+    /requires --current-release/,
+  );
+
+  const hash = (path) => createHash('sha256').update(path).digest('hex');
+  const identity = hash('factory');
+  const build = { identities: { simulation: identity } };
+  const publication = { ...build, source_hash: hash('source'), build_id: hash('release') };
+  class ReleaseSimulation extends Simulation {
+    catalog_json() {
+      return JSON.stringify({ application_identity: identity });
+    }
+  }
+  assert(replayCase(ReleaseSimulation, '{}', request, native, () => {}, { publication }).passed);
+  assert.throws(
+    () =>
+      replayCase(ReleaseSimulation, '{}', request, native, () => {}, {
+        publication: { ...publication, identities: { simulation: hash('other') } },
+      }),
+    /factory differs/,
+  );
+  const world = {
+    world_id: 'entry',
+    bundle: {},
+    world_revision: hash('bundle'),
+    valid: true,
+    document_revision: hash('root'),
+    scenes: [{ path: 'other', document_revision: hash('other') }],
+  };
+  const observed = {
+    ...world,
+    catalog: { application_identity: identity },
+    requested_ticks: request.ticks,
+    seed: request.seed,
+    fault: null,
+    state_hash: hash('snapshot'),
+    snapshot: { state_hash: hash('snapshot') },
+  };
+  const session = { ...request, path: 'root', mode: 'session' };
+  verifyReleaseScenario(build, observed, session, world, hash);
+  const platform = { ...request, path: 'root', platform: { policy: {} } };
+  assert.throws(
+    () => verifyReleaseScenario(build, observed, platform, null, hash),
+    /resolved platform input/,
+  );
+  const tape = { ...request, path: 'root' };
+  verifyReleaseScenario(build, { ...observed, resolved_request: tape }, platform, null, hash);
+  for (const change of [{ path: 'another' }, { ticks: 0 }, { seed: 8 }, { platform: {} }]) {
+    assert.throws(() =>
+      verifyReleaseScenario(
+        build,
+        { ...observed, resolved_request: { ...tape, ...change } },
+        platform,
+        null,
+        hash,
+      ),
+    );
+  }
+  for (const change of [
+    { catalog: { application_identity: hash('other') } },
+    { requested_ticks: request.ticks - 1 },
+    { seed: 0 },
+    { fault: {} },
+    { state_hash: hash('other') },
+    { document_revision: hash('other') },
+    { world_revision: hash('other') },
+    { scenes: [] },
+  ])
+    assert.throws(() =>
+      verifyReleaseScenario(build, { ...observed, ...change }, session, world, hash),
+    );
+  assert.throws(
+    () =>
+      verifyReleaseScenario(build, observed, session, world, (path) =>
+        hash(path === 'other' ? 'changed' : path),
+      ),
+    /World member changed/,
+  );
+}
 // A recorded hash mismatch must retain the runtime and the input boundary even
 // when the simulation clock stands still between inputs.
 {
@@ -121,6 +228,20 @@ assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
   // Without a platform section, or without a tape, the request is replayed as authored.
   assert.equal(resolvedReplayRequest(request, merged), request);
   assert.equal(resolvedReplayRequest(authored, native), authored);
+  const declared = { at: 2, assertions: [{ path: '/score', op: 'eq', value: 7 }] };
+  const withUi = { ...authored, ui_observations: [declared] };
+  for (const ui_observations of [undefined, [], [{ ...declared, at: 1 }]]) {
+    const response = {
+      ...merged,
+      resolved_request: { ...merged.resolved_request, ui_observations },
+    };
+    const effective = resolvedReplayRequest(withUi, response);
+    assert.deepEqual(effective.ui_observations, [declared]);
+    assert.throws(
+      () => replayCase(Simulation, '{}', effective, response, () => {}),
+      /UI evidence is missing/,
+    );
+  }
 }
 const retained = [];
 assert.throws(
@@ -510,6 +631,7 @@ const uiRequest = {
       { path: '/elements/counter/text', op: 'eq', value: at === 0 ? '0' : at === 4 ? '5' : '1' },
       { path: '/elements/counter/visible', op: 'exists' },
       { path: '/absent', op: 'exists', value: false },
+      { path: '/viewport/0', op: 'ne', other: '/viewport/1', numeric: 'big' },
     ],
   })),
 };
@@ -550,6 +672,17 @@ const uiRows = uiRequest.ui_observations.map((observation, index) => {
         expected: false,
         actual: null,
         actual_exists: false,
+        passed: true,
+      },
+      {
+        path: '/viewport/0',
+        op: 'ne',
+        numeric: 'big',
+        other: '/viewport/1',
+        other_exists: true,
+        expected: observation.viewport[1],
+        actual: observation.viewport[0],
+        actual_exists: true,
         passed: true,
       },
     ],
@@ -634,6 +767,21 @@ for (const tamper of [
   (value) => {
     value.ui_observations[0].assertions[0].op = 'exists';
   },
+  (value) => {
+    value.ui_observations[1].assertions[0].numeric = 'big';
+  },
+  (value) => {
+    delete value.ui_observations[1].assertions[3].numeric;
+  },
+  (value) => {
+    value.ui_observations[1].assertions[3].other = '/viewport/0';
+  },
+  (value) => {
+    value.ui_observations[1].assertions[3].other_exists = false;
+  },
+  (value) => {
+    value.ui_observations[1].assertions[3].expected = 1;
+  },
   (value) => delete value.continuation.restored_ui_observations,
   (value) => delete value.continuation.restored_ui_observation_summary,
   (value) => {
@@ -650,6 +798,21 @@ for (const tamper of [
   const changed = structuredClone(uiNative);
   tamper(changed);
   assert.throws(() => replayCase(UiSimulation, '{}', uiRequest, changed, () => {}));
+}
+// Neither missing operand can substantiate a passing comparison, even for ne.
+for (const [pointer, exists, operand] of [
+  ['other', 'other_exists', 'expected'],
+  ['path', 'actual_exists', 'actual'],
+]) {
+  const declared = structuredClone(uiRequest);
+  declared.ui_observations[1].assertions[3][pointer] = '/absent';
+  const changed = structuredClone(uiNative);
+  Object.assign(changed.ui_observations[1].assertions[3], {
+    [pointer]: '/absent',
+    [exists]: false,
+    [operand]: null,
+  });
+  assert.throws(() => replayCase(UiSimulation, '{}', declared, changed, () => {}), /missing/i);
 }
 // Formatting may change across a read-only query. Compare full JSON values
 // when the serialized snapshots differ, and still reject real mutations below.
@@ -697,7 +860,10 @@ assert(replayCase(UiSimulation, '{}', uiRequest, zeroUiNative, () => {}).passed)
 const fractionalRequest = structuredClone(uiRequest);
 const fractionalNative = structuredClone(uiNative);
 fractionalRequest.ui_observations[1].viewport = [1280.1, 720.2];
-fractionalNative.ui_observations[1].layout.viewport = [1280.1, 720.2].map(Math.fround);
+const fractionalRow = fractionalNative.ui_observations[1];
+fractionalRow.layout.viewport = [1280.1, 720.2].map(Math.fround);
+fractionalRow.assertions[3].actual = Math.fround(1280.1);
+fractionalRow.assertions[3].expected = Math.fround(720.2);
 assert(replayCase(UiSimulation, '{}', fractionalRequest, fractionalNative, () => {}).passed);
 for (const checkpoint_at of [0, 4]) {
   const changed = structuredClone(uiNative);

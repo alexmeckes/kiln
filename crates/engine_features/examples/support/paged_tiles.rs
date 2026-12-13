@@ -25,6 +25,8 @@ pub fn fixture() -> (ChunkedLevelMap, BTreeMap<String, String>) {
 }
 pub fn admit(engine: &Engine, pages: &BTreeMap<String, String>) -> Result<Engine, String> {
     let plan = chunk_page_plan(engine)?;
+    // A plan guards the entire observed world, including unrelated components.
+    assert_eq!(plan.world_state_hash, engine.snapshot()?.state_hash);
     let selected = plan
         .owners
         .iter()

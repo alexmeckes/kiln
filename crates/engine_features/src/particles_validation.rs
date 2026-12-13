@@ -441,12 +441,11 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
     let mut errors = Vec::new();
     let mut capacity = 0u64;
     let mut count = 0;
-    let mut sources: std::collections::BTreeMap<&str, ParticleEmitter> =
-        std::collections::BTreeMap::new();
+    let mut sources = std::collections::BTreeMap::new();
     for (id, entity) in &scene.entities {
-        if let Some(value) = entity.components.get(PARTICLE_EMITTER) {
+        if entity.components.contains_key(PARTICLE_EMITTER) {
             count += 1;
-            if let Ok(source) = ParticleEmitter::deserialize(value) {
+            if let Ok(Some(source)) = context.decode::<ParticleEmitter>(id, PARTICLE_EMITTER) {
                 capacity += u64::from(source.capacity);
                 sources.insert(id.as_str(), source);
             }
@@ -489,8 +488,10 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
                 ));
             }
         }
-        let source_refs: std::collections::BTreeMap<&str, &ParticleEmitter> =
-            sources.iter().map(|(&id, source)| (id, source)).collect();
+        let source_refs: std::collections::BTreeMap<&str, &ParticleEmitter> = sources
+            .iter()
+            .map(|(&id, source)| (id, source.as_ref()))
+            .collect();
         if let Err(error) = validate_graph(&source_refs) {
             errors.push(Diagnostic::new("particle_links", "/entities", error));
         }

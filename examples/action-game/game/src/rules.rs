@@ -4,6 +4,12 @@ use engine_core::{EngineWorld, TickContext, Transform};
 use engine_physics::CharacterMotor;
 use glam::{Quat, Vec3};
 
+const RELAY_RANGE: f32 = 2.2;
+const EXTRACTION_RANGE: f32 = 2.5;
+const PULSE_COST: u32 = 15;
+const FALL_MESSAGE: &str = "Lost footing. Returned to the last relay.";
+const HIT_MESSAGE: &str = "Drone strike. Pulse with F or sprint away.";
+
 pub fn position(world: &EngineWorld, id: &str) -> Result<Vec3, String> {
     Ok(world.world_matrix(id)?.transform_point3(Vec3::ZERO))
 }
@@ -57,11 +63,6 @@ fn reset(world: &mut EngineWorld) -> Result<(), String> {
         relays: relay_count,
         initial_relays: initial_relays.clone(),
         objective: format!("RELAYS {relay_count} / 3   ·   DRONES 0 / 4"),
-        status: if relay_count == 3 {
-            "All relays online. Reach the northern extraction beacon.".into()
-        } else {
-            SignalState::default().status
-        },
         ..Default::default()
     };
     set_world_position(world, PLAYER, Vec3::from_array(spawn))?;
@@ -90,6 +91,17 @@ fn reset(world: &mut EngineWorld) -> Result<(), String> {
     world.spawn_batch(roster.entities)?;
     world.emit("signal.restarted", PLAYER, None, "Mission restarted");
     Ok(())
+}
+
+fn camera_yaw(world: &EngineWorld) -> Result<f32, String> {
+    Ok(engine_features::follow_camera_view(world)?
+        .map(|camera| camera.yaw)
+        .unwrap_or_else(|| {
+            world
+                .get::<engine_features::FollowCamera>(CAMERA)
+                .map(|camera| camera.yaw)
+                .unwrap_or(0.)
+        }))
 }
 
 /// Movement is camera-relative; controller input remains a world-space planar velocity.
@@ -125,15 +137,7 @@ pub fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     if direction.length_squared() > 1. {
         direction = direction.normalize();
     }
-    let yaw = engine_features::follow_camera_view(world)?
-        .map(|camera| camera.yaw)
-        .unwrap_or_else(|| {
-            world
-                .get::<engine_features::FollowCamera>(CAMERA)
-                .map(|camera| camera.yaw)
-                .unwrap_or(0.)
-        });
-    direction = Quat::from_rotation_y(yaw) * direction;
+    direction = Quat::from_rotation_y(camera_yaw(world)?) * direction;
     let moving = active && direction.length_squared() > 0.0001;
     let sprint = moving && context.input.action("sprint") > 0.5 && state.stamina > 0;
     if sprint {
@@ -157,8 +161,13 @@ pub fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     }
     state.jump_held = jump;
     let attack = context.input.action("attack") > 0.5;
-    if active && attack && !state.attack_held && state.pulse_cooldown == 0 && state.stamina >= 15 {
-        state.stamina -= 15;
+    if active
+        && attack
+        && !state.attack_held
+        && state.pulse_cooldown == 0
+        && state.stamina >= PULSE_COST
+    {
+        state.stamina -= PULSE_COST;
         state.pulse_cooldown = 45;
         state.pulse_ticks = 12;
         state.attacks = state.attacks.saturating_add(1);
@@ -232,6 +241,86 @@ fn damage(world: &mut EngineWorld, state: &mut SignalState, amount: u32, reason:
     }
 }
 
+/// Derived from the same post-physics positions and gates used by interaction.
+/// A bearing points to a target, without promising an unobstructed route.
+pub(crate) enum Guidance {
+    NoMission,
+    Approach {
+        target: &'static str,
+        relative: Vec3,
+    },
+    Restore,
+    Clear(u32),
+    Extract,
+}
+
+impl Guidance {
+    fn actionable(&self) -> bool {
+        matches!(self, Self::Restore | Self::Extract)
+    }
+
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::NoMission => String::new(),
+            Self::Restore => "[C / Y] Restore relay + set checkpoint".into(),
+            Self::Extract => "[C / Y] Extract and secure sector".into(),
+            Self::Clear(1) => "Relays online. Clear the last sentinel.".into(),
+            Self::Clear(count) => format!("Relays online. Clear {count} remaining sentinels."),
+            Self::Approach { target, relative } => {
+                let direction = if relative.y.abs() > relative.x.abs().max(relative.z.abs()) {
+                    if relative.y > 0. { "above" } else { "below" }
+                } else if relative.x.abs() > relative.z.abs() {
+                    if relative.x > 0. { "right" } else { "left" }
+                } else if relative.z > 0. {
+                    "behind"
+                } else {
+                    "ahead"
+                };
+                format!("{target}  ·  {direction}  ·  {:.0} m", relative.length())
+            }
+        }
+    }
+}
+
+pub(crate) fn guidance(
+    world: &EngineWorld,
+    state: &SignalState,
+    player: Vec3,
+) -> Result<Guidance, String> {
+    let (target, offset) = if state.relays < 3 {
+        let mut nearest: Option<Vec3> = None;
+        for (id, relay) in world.iter::<Relay>() {
+            if !relay.activated {
+                let delta = position(world, id)? - player;
+                if delta.length() < RELAY_RANGE {
+                    return Ok(Guidance::Restore);
+                }
+                if nearest.is_none_or(|best| delta.length_squared() < best.length_squared()) {
+                    nearest = Some(delta);
+                }
+            }
+        }
+        let Some(delta) = nearest else {
+            return Ok(Guidance::NoMission);
+        };
+        ("Amber relay", delta)
+    } else {
+        let remaining = crate::campaign::required_kills(world).saturating_sub(state.kills);
+        if remaining > 0 {
+            return Ok(Guidance::Clear(remaining));
+        }
+        let delta = Vec3::from(crate::campaign::extraction(world)) - player;
+        if delta.length() < EXTRACTION_RANGE {
+            return Ok(Guidance::Extract);
+        }
+        ("Extraction", delta)
+    };
+    Ok(Guidance::Approach {
+        target,
+        relative: Quat::from_rotation_y(-camera_yaw(world)?) * offset,
+    })
+}
+
 /// Relay checkpoints retain progress after falls; defeat and restart are explicit states.
 pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     if world.get::<CharacterMotor>(PLAYER).is_none() {
@@ -247,12 +336,7 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
         .min(engine_core::MAX_TICK);
     let player_position = position(world, PLAYER)?;
     if player_position.y < -5. {
-        damage(
-            world,
-            &mut state,
-            25,
-            "Lost footing. Returned to the last relay.",
-        );
+        damage(world, &mut state, 25, FALL_MESSAGE);
         state.respawn_pending = state.phase == Phase::Playing;
     }
     for id in world.query::<Drone>() {
@@ -263,29 +347,20 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
             && drone.cooldown == 0
             && position(world, &id)?.distance(player_position) < 1.45
         {
-            damage(
-                world,
-                &mut state,
-                15,
-                "Drone strike. Pulse with F; sprint to break away.",
-            );
+            damage(world, &mut state, 15, HIT_MESSAGE);
             drone.cooldown = 90;
         }
         world.insert(&id, drone)?;
     }
-    if state.phase == Phase::Playing && context.input.action("interact") > 0.5 {
+    let interacting = context.input.action("interact") > 0.5;
+    if state.phase == Phase::Playing && interacting {
         for id in world.query::<Relay>() {
             let mut relay = world.get::<Relay>(&id).unwrap().clone();
-            if !relay.activated && position(world, &id)?.distance(player_position) < 2.2 {
+            if !relay.activated && position(world, &id)?.distance(player_position) < RELAY_RANGE {
                 relay.activated = true;
                 state.relays += 1;
                 state.health = (state.health + 25).min(100);
                 state.respawn = player_position.to_array();
-                state.status = if state.relays == 3 {
-                    "All relays online. Reach the northern extraction beacon.".into()
-                } else {
-                    "Relay restored. Integrity repaired; checkpoint secured.".into()
-                };
                 world.insert(&id, relay)?;
                 crate::effects::relay_restored(world, position(world, &id)?.to_array())?;
                 world.emit(
@@ -302,10 +377,10 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
                 }
             }
         }
-        if state.relays == 3
-            && state.kills >= crate::campaign::required_kills(world)
-            && player_position.distance(Vec3::from(crate::campaign::extraction(world))) < 2.5
-        {
+    }
+    if state.phase == Phase::Playing {
+        let guidance = guidance(world, &state, player_position)?;
+        if interacting && matches!(guidance, Guidance::Extract) {
             state.phase = Phase::Complete;
             state.status = "SIGNAL RESTORED. Sector secured. Press R to run again.".into();
             world.emit(
@@ -314,10 +389,24 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
                 None,
                 "Mission extraction complete",
             );
+        } else {
+            // Keep damage feedback for half a second, but never retain an
+            // interaction prompt once the player leaves its range.
+            let showing_damage = state.invulnerable_ticks > 60
+                && matches!(state.status.as_str(), HIT_MESSAGE | FALL_MESSAGE);
+            if !showing_damage || guidance.actionable() {
+                state.status = guidance.message();
+            }
         }
     }
+    let pulse = match state.pulse_cooldown {
+        1.. => "CHARGING",
+        _ if state.stamina < PULSE_COST => "LOW ENERGY",
+        _ if state.attack_held => "RELEASE",
+        _ => "READY",
+    };
     state.vitals = format!(
-        "INTEGRITY {:03}  /  ENERGY {:03}",
+        "HP {:03}   EN {:03}   PULSE {pulse}",
         state.health, state.stamina
     );
     state.objective = format!(

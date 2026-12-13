@@ -91,27 +91,25 @@ pub(crate) fn validate_track_keys(
             "Animation tracks require duration1..216000 and1..4096 keys beginning at tick0".into(),
         );
     }
+    let (length, bounds) = match property {
+        AnimationProperty::Translation => (3, -100_000.0..=100_000.0),
+        AnimationProperty::Scale => (3, 0.001..=1000.0),
+        AnimationProperty::Rotation => (4, -1.0..=1.0),
+        AnimationProperty::Roughness | AnimationProperty::Metallic => (1, 0.0..=1.0),
+        AnimationProperty::Color => (3, 0.0..=1.0),
+    };
     let mut previous = None;
     for key in keys {
         if key.tick > duration || previous.is_some_and(|p| key.tick <= p) {
             return Err("Key ticks must be strictly increasing within clip duration".into());
         }
         previous = Some(key.tick);
-        let length = match property {
-            AnimationProperty::Rotation => 4,
-            AnimationProperty::Roughness | AnimationProperty::Metallic => 1,
-            _ => 3,
-        };
-        if key.value.len() != length || key.value.iter().any(|v| !v.is_finite()) {
-            return Err("Keyframe dimensions must match its property and be finite".into());
-        }
-        let range = match property {
-            AnimationProperty::Translation => (-100000., 100000.),
-            AnimationProperty::Scale => (0.001, 1000.),
-            AnimationProperty::Rotation => (-1., 1.),
-            _ => (0., 1.),
-        };
-        if key.value.iter().any(|v| *v < range.0 || *v > range.1) {
+        // Finite bounds also reject NaN and infinities. Only rescan invalid
+        // keys to preserve diagnostic priority across mixed failures.
+        if key.value.len() != length || !key.value.iter().all(|v| bounds.contains(v)) {
+            if key.value.len() != length || key.value.iter().any(|v| !v.is_finite()) {
+                return Err("Keyframe dimensions must match its property and be finite".into());
+            }
             return Err("Animation value exceeds property bounds".into());
         }
         if property == AnimationProperty::Rotation
@@ -122,6 +120,27 @@ pub(crate) fn validate_track_keys(
     }
     Ok(())
 }
+#[test]
+fn invalid_key_preserves_diagnostic_priority() {
+    let check =
+        |value| validate_track_keys(AnimationProperty::Color, &[Keyframe { tick: 0, value }], 1);
+    assert!(check(vec![0., 0.5, 1.]).is_ok());
+    assert_eq!(
+        check(vec![2., 0., 0.]).unwrap_err(),
+        "Animation value exceeds property bounds"
+    );
+    for values in [
+        vec![2., 0., f32::NAN],
+        vec![2., f32::INFINITY, 0.],
+        vec![2.],
+    ] {
+        assert_eq!(
+            check(values).unwrap_err(),
+            "Keyframe dimensions must match its property and be finite"
+        );
+    }
+}
+
 pub(crate) fn validate_markers(markers: &[AnimationMarker], duration: u32) -> Result<(), String> {
     if markers.len() > 128 {
         return Err("Animation exceeds 128 markers".into());

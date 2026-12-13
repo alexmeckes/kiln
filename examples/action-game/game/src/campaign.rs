@@ -147,6 +147,10 @@ pub(crate) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
             }
         },
     )?;
+    // This callback only counts membership and never reads a payload.
+    builder
+        .model_registry_mut()
+        .declare_builtin_scene_validator_reads("signal.campaign.singleton@1", &[], &[], None)?;
     Ok(())
 }
 
@@ -239,23 +243,22 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub fn settings(world: &EngineWorld) -> Option<CampaignSettings> {
+    current_settings(world).cloned()
+}
+
+fn current_settings(world: &EngineWorld) -> Option<&CampaignSettings> {
     world
-        .query::<CampaignSettings>()
-        .first()
-        .and_then(|id| world.get::<CampaignSettings>(id))
-        .cloned()
+        .iter::<CampaignSettings>()
+        .next()
+        .map(|(_, settings)| settings)
 }
 
 pub fn extraction(world: &EngineWorld) -> [f32; 3] {
-    settings(world)
-        .map(|settings| settings.extraction)
-        .unwrap_or(crate::EXTRACTION)
+    current_settings(world).map_or(crate::EXTRACTION, |settings| settings.extraction)
 }
 
 pub fn required_kills(world: &EngineWorld) -> u32 {
-    settings(world)
-        .map(|settings| settings.required_kills)
-        .unwrap_or(0)
+    current_settings(world).map_or(0, |settings| settings.required_kills)
 }
 
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
@@ -356,15 +359,6 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     state.progress = progress_label(&progression);
     if settings.role == CampaignRole::Hub {
         state.status = hub_message(&progression);
-    }
-    if settings.role == CampaignRole::Mission
-        && mission.relays == 3
-        && mission.kills < settings.required_kills
-    {
-        world.resource_mut::<SignalState>().unwrap().status = format!(
-            "Relays online. Clear {} remaining sentinel(s), then return to extraction.",
-            settings.required_kills - mission.kills
-        );
     }
     let held: BTreeSet<_> = settings
         .exits

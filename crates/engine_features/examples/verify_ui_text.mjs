@@ -1,7 +1,7 @@
 // Exact shared text metrics, rich runs, grid/intrinsic layout and read-only state.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -31,16 +31,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-const destination = resolve(root, 'target/ui-text-node');
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/ui_text.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  destination,
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(require(resolve(destination, 'ui_text.js')).run_ui_text());
+);
+const wasm = JSON.parse(binding.run_ui_text());
 assert.deepEqual(wasm, native, 'Complete native/Wasm text, layout and checkpoint differ');
 const output = resolve(root, 'target/ui-text-conformance');
 mkdirSync(output, { recursive: true });

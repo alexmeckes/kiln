@@ -59,6 +59,28 @@ dependencies already downloaded, add `--offline` to both commands.
   maintenance: profile cleanup removes active executables, and `--target` does
   not guarantee isolation from host artifacts. Record the paths and measured
   sizes before deletion, and verify the retained CLI afterward.
+- Use `python3 scripts/inventory-sdk-target.py` for a read-only breakdown.
+  Add `--details` for each candidate's path, size, newer source and Cargo
+  dependency file. The script checks the exact output rule for SDK libraries,
+  metadata and examples in the standard host and Wasm profiles. For debug
+  and release host tests it also requires a matching Cargo test fingerprint,
+  the expected Rust test entry point and a newer source in the same crate.
+  The `fingerprint` field identifies the marker. The inventory skips CLI and
+  other program binaries, ambiguous targets, linked files, directories
+  marked with `.keep`, mobile targets and unknown inputs. A newer source
+  indicates a possible rebuild. Review current use and any retained baselines
+  separately. Logical sizes can include shared disk blocks. This command
+  never removes files.
+- Add `--include-example-twins --details` to look for a second copy of an
+  outdated example, such as `examples/world_preload-<hash>` alongside
+  `examples/world_preload`. Cargo can list changed dependencies only in the
+  named output's rule. The optional scan requires both rules to identify the
+  same example, a unique matching Cargo fingerprint and identical SHA-256
+  digests. It skips ambiguous pairs and files over 512 MiB. The
+  `example_twins` subtotal is included in the overall count. Inspect
+  `sibling_newer_source` and `sibling_dep_info` on those rows to see which
+  dependency justified the match. Check for active jobs and retained baselines
+  before retiring either file.
 - New game workspaces keep incremental state for the game and its host wrappers.
   Cargo reuses compiled SDK and registry dependencies from the project's private
   target. Editing a dependency outside the workspace recompiles that crate in
@@ -172,6 +194,24 @@ independent tools and older JavaScript helpers do not all call that preflight;
 their owners must run the explicit check. This is a maintenance gate, not a
 filesystem quota or a promise that concurrent writers cannot exceed the limit.
 No preflight deletes evidence automatically.
+
+SDK checks that use [temporary Node bindings](../scripts/node-fixture-bindings.mjs)
+keep generated JavaScript and Wasm outside the report directory. The helper
+removes its private directory after the module loads or the worker exits,
+including after a failure. The original SDK build stays in `target`. Browser
+packages and retained native-player replay bindings have separate lifetimes.
+
+For repeated gameplay checks, pass `--gzip-snapshots` to
+`check-animation-controller-browser.mjs`, `check-audio-games.mjs`,
+`check-content2d-games.mjs`, `check-signal-animation.mjs` or
+`check-signal-navigation.mjs`. The [collection check](ui-collections.md)
+accepts the same option. They keep the complete observations and
+continuation traces in `.json.gz` files. Reports, screenshots, requests
+and action tapes keep their usual formats. Without the flag, the snapshot
+files remain plain JSON. Follow the paths in `report.json` and use
+`gzip -dc FILE.json.gz` to inspect a compressed file. File hashes cover
+stored bytes. The `snapshot_storage` fields give the file count, original
+JSON bytes and stored bytes for these snapshots only.
 
 Stop proof writers, inspect the retirement plan, then apply it:
 

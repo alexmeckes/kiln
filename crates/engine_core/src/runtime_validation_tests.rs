@@ -241,6 +241,77 @@ fn runtime_projection_opaque_raw_and_context_callbacks_get_full_original_values(
 }
 
 #[test]
+fn scene_overlay_new_reader_sees_complete_surviving_payload_only_when_needed() {
+    let mut builder = builder();
+    let registry = builder.model_registry_mut();
+    registry
+        .register_scene_validator("overlay.reader", |scene| {
+            if scene
+                .entities
+                .values()
+                .any(|e| e.components.contains_key(BLOCKER))
+            {
+                assert_eq!(scene.entities[ENTITY].components[PAYLOAD]["wide"], 1);
+                record("reader");
+            }
+            Vec::new()
+        })
+        .unwrap();
+    registry
+        .declare_builtin_scene_validator_reads(
+            "overlay.reader",
+            &[],
+            &[(&[BLOCKER], &[PAYLOAD])],
+            Some(&[BLOCKER]),
+        )
+        .unwrap();
+    fn incoming_reader() -> BTreeMap<String, EntityDef> {
+        BTreeMap::from([(
+            "bc200000-0000-4000-8000-000000000002".into(),
+            EntityDef {
+                label: "Reader".into(),
+                parent: None,
+                components: BTreeMap::from([(BLOCKER.into(), json!({}))]),
+            },
+        )])
+    }
+    builder.enable_restore_overlay_reuse();
+    builder.add_restore_validator(|world| {
+        assert!(world.validate_scene_overlay(&incoming_reader())?.is_empty());
+        Ok(())
+    });
+    let mut engine = builder.build(source(), 0).unwrap();
+    calls();
+    engine.step(InputState::default()).unwrap();
+    let observed = calls();
+    assert!(observed.contains(&"encode_payload"));
+    assert!(observed.contains(&"reader"));
+    let incoming = incoming_reader();
+    calls();
+    assert!(
+        engine
+            .world
+            .validate_scene_overlay(&incoming)
+            .unwrap()
+            .is_empty()
+    );
+    let observed = calls();
+    assert!(observed.contains(&"encode_payload"));
+    assert!(observed.contains(&"reader"));
+    assert!(
+        engine
+            .world
+            .validate_scene_overlay(&BTreeMap::new())
+            .unwrap()
+            .is_empty()
+    );
+    let observed = calls();
+    assert!(observed.contains(&"validate_payload"));
+    assert!(!observed.contains(&"encode_payload"));
+    assert!(!observed.contains(&"reader"));
+}
+
+#[test]
 fn runtime_projection_paired_metadata_blockers_and_declared_reads_are_conservative() {
     for reads_payload in [false, true] {
         let mut builder = builder();
@@ -631,4 +702,116 @@ fn builtin_transform_shape_body_live_validation_and_fast_encode_match_legacy_exa
     assert_eq!(engine.world.validate(), legacy(&engine.world));
     engine.world.insert(ENTITY, Transform::default()).unwrap();
     engine.world.validate().unwrap();
+}
+
+fn check_empty_overlay(world: &EngineWorld) -> Result<(), String> {
+    record("overlay");
+    assert!(world.validate_scene_overlay(&BTreeMap::new())?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn full_step_reuses_only_one_projection_and_reruns_every_overlay_validator() {
+    let mut builder = builder();
+    builder.enable_restore_overlay_reuse();
+    builder.add_restore_validator(check_empty_overlay);
+    builder.add_restore_validator(check_empty_overlay);
+    let mut engine = builder.build(source(), 0).unwrap();
+    calls();
+    for _ in 0..2 {
+        engine.step(InputState::default()).unwrap();
+        let observed = calls();
+        let first = observed.iter().position(|c| *c == "overlay").unwrap();
+        assert_eq!(
+            &observed[first..first + 7],
+            [
+                "overlay",
+                "validate_payload",
+                "validate_later",
+                "overlay",
+                "encode_later",
+                "validate_payload",
+                "validate_later",
+            ]
+        );
+    }
+    // Standalone diagnostics and checkpoints always use current, complete data.
+    engine
+        .validate_restore_validator(engine.restore_validator_count() - 1)
+        .unwrap();
+    assert_eq!(
+        calls(),
+        [
+            "overlay",
+            "encode_later",
+            "validate_payload",
+            "validate_later"
+        ]
+    );
+    assert_eq!(engine.checkpoint().unwrap().scene, source());
+}
+
+#[test]
+fn ordinary_and_late_component_bindings_preserve_second_encode_failures() {
+    for late in [false, true] {
+        let mut builder = builder();
+        if late {
+            #[derive(Component, Clone, Serialize, Deserialize)]
+            struct Extra {}
+            builder.enable_restore_overlay_reuse();
+            builder
+                .register_component::<Extra>("test.extra@1", json!({}), |_| Ok(()))
+                .unwrap();
+        }
+        builder.add_restore_validator(check_empty_overlay);
+        let mut engine = builder.build(source(), 0).unwrap();
+        calls();
+        LATER_PROJECTIONS.with(|p| p.set((0, Some(2))));
+        let error = engine.step(InputState::default()).unwrap_err();
+        LATER_PROJECTIONS.with(|p| p.set((0, None)));
+        assert_eq!(error, "later codec failed at selected projection");
+        assert!(calls().ends_with(&["overlay", "encode_later"]));
+    }
+}
+
+#[test]
+fn overlay_replacements_do_not_inherit_withheld_live_values() {
+    let mut builder = builder();
+    builder.enable_restore_overlay_reuse();
+    builder.add_restore_validator(|world| {
+        let mut replacement = source().entities;
+        replacement
+            .get_mut(ENTITY)
+            .unwrap()
+            .components
+            .get_mut(PAYLOAD)
+            .unwrap()["number"] = json!(-1.);
+        let errors = world.validate_scene_overlay(&replacement)?;
+        assert!(format!("{errors:?}").contains("Payload number must be nonnegative"));
+        Ok(())
+    });
+    let mut engine = builder.build(source(), 0).unwrap();
+    engine.step(InputState::default()).unwrap();
+    assert_eq!(engine.world.scene().unwrap(), source());
+}
+
+#[test]
+fn unused_projection_is_cleared_when_restore_validation_fails() {
+    let mut builder = builder();
+    builder.enable_restore_overlay_reuse();
+    builder.add_restore_validator(|world| {
+        if world.tick() == 0 {
+            Ok(())
+        } else {
+            Err("stop before overlay".into())
+        }
+    });
+    let mut engine = builder.build(source(), 0).unwrap();
+    assert_eq!(
+        engine.step(InputState::default()).unwrap_err(),
+        "stop before overlay"
+    );
+    calls();
+    check_empty_overlay(&engine.world).unwrap();
+    assert!(calls().contains(&"encode_later"));
 }

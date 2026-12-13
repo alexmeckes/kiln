@@ -12,6 +12,13 @@ no additional controller system to order. A physics-root-motion consumer remains
 after animation and before `physics.step`. Games choose movement authority: a
 controller also works with a velocity-driven body and in-place animation.
 
+Each controller operation checks the rig, graph definitions and joint bindings
+before sampling. The current sample and outgoing fades share those checks and
+the joint lookup for that operation. Each sample still checks its own clocks.
+A later update, seek, explicit sample or restore checks the definitions again,
+so edits from earlier systems take effect immediately. No validation state
+enters a checkpoint.
+
 ## Authored contract
 
 A compact example (the Rig must supply `walk`, `run` and `jump` clips):

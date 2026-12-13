@@ -1,11 +1,11 @@
 // Run from any directory: node crates/engine_core/examples/verify_motion.mjs
 // Exercises an independent Rust plugin through actual native and Wasm builds.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const run = (program, args, capture = false) =>
@@ -32,17 +32,8 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/motion_plugin.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/motion-plugin-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/motion-plugin-node/motion_plugin.js')).run_motion_demo(120),
-);
+const binary = 'target/wasm32-unknown-unknown/release/examples/motion_plugin.wasm';
+const wasm = JSON.parse(loadNodeBindings(run, binary).run_motion_demo(120));
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.watched_checkpoint_equal, true);

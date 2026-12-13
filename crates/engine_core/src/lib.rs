@@ -11,6 +11,7 @@ pub use engine_model::{
 };
 use engine_model::{ComponentRegistry, EntityDef, Scene};
 use glam::{Mat4, Quat, Vec3};
+use scene_projection::{Projection, SceneCodecs};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,6 +62,7 @@ pub mod random;
 pub mod relationships;
 pub mod reparent;
 pub mod reservations;
+mod scene_projection;
 pub mod scopes;
 pub mod spatial;
 pub mod spatial_overlaps;
@@ -539,8 +541,10 @@ struct ComponentBinding {
 struct RuntimeComponentBinding {
     registration: engine_model::RuntimeComponentRegistration,
     eligible: RuntimeComponentEligibility,
+    hash: Option<canonical_hash::state::ComponentWriter>,
 }
 type RuntimeComponentEligibility = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
+
 /// Scene resources are rebuilt on entry. Session resources explicitly opt into
 /// carrying portable, typed domain state between independently constructed worlds.
 /// Session scope does not make scene-local entity IDs or backend handles portable.
@@ -563,6 +567,18 @@ struct ResourceBinding {
     encode: fn(&dyn Any) -> Result<Value, String>,
     validate: ResourceValidator,
 }
+
+impl ResourceBinding {
+    fn encode_checked(&self, name: &str, resource: &dyn Any) -> Result<Value, String> {
+        let value = (self.encode)(resource)?;
+        validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+        // Reject non-roundtrippable serde output, such as an unguarded NaN
+        // encoded as null for a required floating-point field.
+        (self.decode)(&value)?;
+        Ok(value)
+    }
+}
+
 #[derive(Clone)]
 struct Registry {
     atomic_commands: Option<atomic_commands::AtomicRegistry>,
@@ -574,6 +590,7 @@ struct Registry {
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
+    reuse_restore_projection: bool,
     resources: BTreeMap<String, ResourceBinding>,
     // Derived lookup indexes only. Catalogs, snapshots and callbacks retain the
     // ordered name maps; a Rust type can have exactly one registered name.
@@ -646,6 +663,7 @@ impl EngineBuilder {
                 extensions: BTreeMap::new(),
                 big_numbers: false,
                 host_channels: Default::default(),
+                reuse_restore_projection: false,
             },
             authoring_identity: None,
             systems: vec![],
@@ -713,6 +731,14 @@ impl EngineBuilder {
         .expect("builtin runtime shape");
         out.enable_runtime_component_validation::<Body>(engine_model::BODY, body_runtime_eligible)
             .expect("builtin runtime body");
+        // Their checked encoders mirror derived serde for every value admitted
+        // by the corresponding live adapter. Other values keep the wire checks.
+        out.enable_runtime_component_hash::<Transform>(engine_model::TRANSFORM)
+            .expect("builtin transform digest");
+        out.enable_runtime_component_hash::<Shape>(engine_model::SHAPE)
+            .expect("builtin shape digest");
+        out.enable_runtime_component_hash::<Body>(engine_model::BODY)
+            .expect("builtin body digest");
         out.bind_component::<Decal>(engine_model::DECAL)
             .expect("builtin decal codec");
         out.bind_component::<Terrain>(engine_model::TERRAIN)
@@ -773,6 +799,8 @@ impl EngineBuilder {
             sprite_runtime_eligible,
         )
         .expect("builtin runtime sprite");
+        out.enable_runtime_component_hash::<Sprite>("engine.sprite@1")
+            .expect("builtin sprite digest");
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
@@ -845,6 +873,8 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate component name or Rust type: {name}"));
         }
+        // Never extend the application's codec promise to a later plugin.
+        self.registry.reuse_restore_projection = false;
         self.registry.components.insert(
             name.into(),
             ComponentBinding {
@@ -947,6 +977,7 @@ impl EngineBuilder {
             .model
             .enable_runtime_component_validation::<T>(name)?;
         binding.runtime_eligible = Some(RuntimeComponentBinding {
+            hash: None,
             registration: self
                 .registry
                 .model
@@ -960,6 +991,40 @@ impl EngineBuilder {
                 )
             }),
         });
+        Ok(self)
+    }
+
+    /// Let a pure built-in component write directly into the snapshot digest.
+    /// For every eligible value, hashing T directly must succeed and match
+    /// hashing the checked encoder's JSON value. This is stricter than a serde
+    /// roundtrip. For example, use string map keys and supported number types.
+    /// The checked encoder may be skipped. The value and serde output must stay
+    /// stable during all component and resource codecs in this immutable read.
+    /// Replacing the checked encoder or the validation adapter revokes this.
+    #[doc(hidden)]
+    pub fn enable_runtime_component_hash<T: Component + Serialize>(
+        &mut self,
+        name: &str,
+    ) -> Result<&mut Self, String> {
+        let binding = self
+            .registry
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Unknown component {name}"))?;
+        let adapter = binding
+            .runtime_eligible
+            .as_mut()
+            .filter(|adapter| {
+                binding.ty == TypeId::of::<T>()
+                    && self
+                        .registry
+                        .model
+                        .runtime_component_registration_matches(name, &adapter.registration)
+            })
+            .ok_or_else(|| {
+                format!("Component {name} requires a matching live validation adapter")
+            })?;
+        adapter.hash = canonical_hash::state::ComponentWriter::for_type::<T>();
         Ok(self)
     }
 
@@ -978,6 +1043,9 @@ impl EngineBuilder {
             .ok_or_else(|| format!("Unknown component {name}"))?;
         if binding.ty != TypeId::of::<T>() {
             return Err(format!("Component {name} has a different Rust type"));
+        }
+        if let Some(adapter) = &mut binding.runtime_eligible {
+            adapter.hash = None;
         }
         binding.encode_checked = |world, entity, comp_name| {
             world
@@ -1640,10 +1708,17 @@ impl<'a> EntityView<'a> {
         self.world.entity_generation_live(self.id)
     }
 }
+enum ValidationOutput<'a> {
+    Discard,
+    Complete,
+    Restore(&'a mut Option<entity_lifecycle::ProjectedScene>),
+}
+
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     typed_query_cache: typed_queries::QueryCache,
+    restore_projection: entity_lifecycle::RestoreProjection,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
@@ -1693,6 +1768,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities: BTreeMap::new(),
             resources: registry
@@ -1836,6 +1912,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities,
             resources,
@@ -1887,6 +1964,7 @@ impl EngineWorld {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
+            restore_projection: Default::default(),
             ecs,
             entities,
             resources: BTreeMap::new(),
@@ -2114,8 +2192,25 @@ impl EngineWorld {
         }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
-    /// Read one registered resource without serializing unrelated resources or physics buffers.
-    pub fn resource_json(&self, name: &str) -> Result<Value, String> {
+    /// Read one component from the current entity using the scene's checked wire codec.
+    ///
+    /// A registered component absent from an existing entity returns `None`. An
+    /// encoded JSON null is `Some(Value::Null)`. Unknown names and IDs are errors.
+    /// This observes only the requested value and does not validate or hash the world.
+    pub fn component_json(&self, id: &str, name: &str) -> Result<Option<Value>, String> {
+        let binding = self
+            .registry
+            .components
+            .get(name)
+            .ok_or_else(|| format!("Unknown component {name}"))?;
+        let meta = self
+            .entities
+            .get(id)
+            .ok_or_else(|| format!("Unknown entity {id}"))?;
+        (binding.encode_checked)(&self.ecs, meta.entity, name)
+    }
+
+    fn resource_binding(&self, name: &str) -> Result<(&ResourceBinding, &dyn Any), String> {
         let binding = self
             .registry
             .resources
@@ -2125,7 +2220,20 @@ impl EngineWorld {
             .resources
             .get(name)
             .ok_or_else(|| format!("Missing resource {name}"))?;
-        (binding.encode)(resource.as_ref())
+        Ok((binding, resource.as_ref()))
+    }
+
+    /// Serialize one registered resource for local use without checking its wire format.
+    pub fn resource_json(&self, name: &str) -> Result<Value, String> {
+        let (binding, resource) = self.resource_binding(name)?;
+        (binding.encode)(resource)
+    }
+
+    /// Read one resource with the same numeric and decode checks as a snapshot.
+    /// This runs no semantic validators and reads no other resources or components.
+    pub fn checked_resource_json(&self, name: &str) -> Result<Value, String> {
+        let (binding, resource) = self.resource_binding(name)?;
+        binding.encode_checked(name, resource)
     }
 
     /// Encode only one declared resource scope, avoiding unrelated backend state.
@@ -2142,10 +2250,7 @@ impl EngineWorld {
                 let resource = self.resources[name].as_ref();
                 (binding.validate)(resource)
                     .map_err(|error| format!("Resource {name}: {error}"))?;
-                let value = (binding.encode)(resource)?;
-                validate_wire_numbers(&value)
-                    .map_err(|error| format!("Resource {name}: {error}"))?;
-                (binding.decode)(&value)?;
+                let value = binding.encode_checked(name, resource)?;
                 Ok((name.clone(), value))
             })
             .collect()
@@ -2480,73 +2585,24 @@ impl EngineWorld {
         } else {
             engine_model::RuntimeValidationValues::default()
         };
-        // Resolve codecs and live-validation eligibility once per registered
-        // component type, then cache archetype membership in a flat Vec indexed
-        // by ArchetypeId for this immutable call only. Keeping registry order
-        // preserves error order. Never retain across mutations or world swaps.
-        let mut codec_ids = Vec::with_capacity(
-            self.registry
-                .components
-                .len()
-                .min(self.ecs.components().len()),
-        );
-        for (name, binding) in &self.registry.components {
-            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
-                continue;
-            };
-            let live_adapter =
-                if !MATERIALIZE || live_components.is_some_and(|names| names.contains(name)) {
-                    binding.runtime_eligible.as_ref().filter(|adapter| {
-                        self.registry.model.runtime_validation_type(name) == Some(binding.ty)
-                            && self
-                                .registry
-                                .model
-                                .runtime_component_registration_matches(name, &adapter.registration)
-                    })
-                } else {
-                    None
-                };
-            let has_asset_refs = self.registry.model.component_has_asset_references(name);
-            codec_ids.push((comp_id, name, binding, live_adapter, has_asset_refs));
-        }
-        let archetype_count = self.ecs.archetypes().len();
-        // Per archetype: `(start, end, mixed_asset_refs)`. Archetypes with 2+
-        // asset-ref components keep JSON encoding for those components so one
-        // shared `ResolutionBudget` covers all selectors on the entity.
-        let mut arch_ranges: Vec<Option<(usize, usize, bool)>> = vec![None; archetype_count];
-        let mut arch_codecs: Vec<usize> = Vec::with_capacity(codec_ids.len().saturating_mul(2));
+        let projection = if MATERIALIZE {
+            live_components.map_or(Projection::Document, Projection::Validation)
+        } else {
+            Projection::Discard
+        };
+        let mut codecs = SceneCodecs::new(self, projection);
         for (id, meta) in &self.entities {
             if skip(id) {
                 continue;
             }
-            let entity = self.ecs.entity(meta.entity);
-            let archetype = entity.archetype();
-            let arch_idx = archetype.id().index();
-            let (start, end, mixed_asset_refs) = *arch_ranges[arch_idx].get_or_insert_with(|| {
-                let s = arch_codecs.len();
-                let mut asset_ref_count = 0usize;
-                for (codec_idx, &(comp_id, _, _, _, has_asset_refs)) in codec_ids.iter().enumerate()
-                {
-                    if archetype.contains(comp_id) {
-                        arch_codecs.push(codec_idx);
-                        if has_asset_refs {
-                            asset_ref_count += 1;
-                        }
-                    }
-                }
-                (s, arch_codecs.len(), asset_ref_count >= 2)
-            });
             let mut components = BTreeMap::new();
-            for &codec_idx in &arch_codecs[start..end] {
-                let &(_, name, binding, live_adapter, has_asset_refs) = &codec_ids[codec_idx];
-                if let Some(adapter) = live_adapter
-                    && (!has_asset_refs || !mixed_asset_refs)
-                    && let Some(value) = (binding.read)(&self.ecs, meta.entity)
-                    && (adapter.eligible)(value)
-                {
+            for slot in codecs.for_entity(meta.entity) {
+                let name = slot.name;
+                let binding = slot.binding;
+                if let Some((_, value)) = slot.live {
                     if MATERIALIZE {
-                        // Membership remains complete. Only explicitly paired
-                        // callbacks see this private, withheld payload slot.
+                        // Membership remains complete. The private projection
+                        // records exactly which nulls stand for borrowed values.
                         components.insert(name.clone(), Value::Null);
                         live.insert(id, name, value);
                     }
@@ -2573,7 +2629,7 @@ impl EngineWorld {
         }
         Ok((
             MATERIALIZE.then(|| Scene {
-                schema_version: 1,
+                schema_version: scene_projection::SCHEMA_VERSION,
                 id: self.scene_id.clone(),
                 label: self.scene_label.clone(),
                 entities,
@@ -2647,9 +2703,17 @@ impl EngineWorld {
     ) -> Result<Option<()>, String> {
         let archetype_count = self.ecs.archetypes().len();
         let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
-        let mut arch_codecs: Vec<usize> = Vec::with_capacity(codecs.len().saturating_mul(2));
-        let mut arch_missing_requires: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
-        let mut missing_req_buf: Vec<&str> = Vec::new();
+        let mut arch_codecs = Vec::with_capacity(codecs.len().saturating_mul(2));
+        let mut missing_requirements = Vec::new();
+        // Resolve paths and validators once per component type. Eligibility and
+        // semantic checks still run for each value, in separate ordered passes.
+        let mut validators = Vec::with_capacity(codecs.len());
+        for (_, name, _, _) in codecs {
+            let Some(validator) = self.registry.model.live_component_validator(name) else {
+                return Ok(None);
+            };
+            validators.push((engine_model::pointer_segment_escaped(name), validator));
+        }
         let codec_requires: Vec<Vec<(&str, Option<bevy_ecs::component::ComponentId>)>> = codecs
             .iter()
             .map(|(_, name, _, _)| {
@@ -2675,21 +2739,22 @@ impl EngineWorld {
             let arch_idx = archetype.id().index();
             let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
                 let s = arch_codecs.len();
-                let ms = missing_req_buf.len();
                 for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
                     if archetype.contains(comp_id) {
-                        arch_codecs.push(codec_idx);
-                        for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
-                            if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
-                                missing_req_buf.push(req_name);
+                        // Record missing siblings per member so their diagnostics
+                        // follow that member's own validation errors.
+                        let first = missing_requirements.len();
+                        for &(name, id) in &codec_requires[codec_idx] {
+                            if !id.is_some_and(|id| archetype.contains(id)) {
+                                missing_requirements.push(name);
                             }
                         }
+                        arch_codecs.push((codec_idx, first..missing_requirements.len()));
                     }
                 }
-                arch_missing_requires[arch_idx] = Some((ms, missing_req_buf.len()));
                 (s, arch_codecs.len())
             });
-            for &codec_idx in &arch_codecs[start..end] {
+            for &(codec_idx, _) in &arch_codecs[start..end] {
                 let (_, _, binding, adapter) = codecs[codec_idx];
                 let Some(value) = (binding.read)(&self.ecs, meta.entity) else {
                     return Ok(None);
@@ -2723,9 +2788,14 @@ impl EngineWorld {
         let mut component_path = String::with_capacity(96);
         for (id, meta) in &self.entities {
             path.truncate("/entities/".len());
-            path.push_str(&engine_model::pointer_segment_escaped(id));
+            // Canonical UUIDs never contain JSON Pointer escape characters.
+            if engine_model::is_canonical_uuid(id) {
+                path.push_str(id);
+            } else {
+                path.push_str(&engine_model::pointer_segment_escaped(id));
+                engine_model::validate_id(id, &path, &mut diagnostics);
+            }
             let entity_path_len = path.len();
-            engine_model::validate_id(id, &path, &mut diagnostics);
             if id == &self.scene_id {
                 diagnostics.push(engine_model::Diagnostic::new(
                     "duplicate_id",
@@ -2763,52 +2833,25 @@ impl EngineWorld {
                 ));
                 continue;
             }
-            let (ms, me) = arch_missing_requires[arch_idx].expect("Visited archetype in pass 1");
-            if ms == me {
-                for &codec_idx in members {
-                    let (_, name, binding, _) = codecs[codec_idx];
-                    component_path.clear();
-                    component_path.push_str(&path);
-                    component_path.push_str("/components/");
-                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
-                    let value =
-                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
-                    let Some(live_diags) = self.registry.model.validate_live_component_at(
-                        name,
-                        value,
-                        &component_path,
-                    ) else {
-                        return Ok(None);
-                    };
-                    diagnostics.extend(live_diags);
-                }
-            } else {
-                let archetype = entity.archetype();
-                for &codec_idx in members {
-                    let (_, name, binding, _) = codecs[codec_idx];
-                    component_path.clear();
-                    component_path.push_str(&path);
-                    component_path.push_str("/components/");
-                    component_path.push_str(&engine_model::pointer_segment_escaped(name));
-                    let value =
-                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
-                    let Some(live_diags) = self.registry.model.validate_live_component_at(
-                        name,
-                        value,
-                        &component_path,
-                    ) else {
-                        return Ok(None);
-                    };
-                    diagnostics.extend(live_diags);
-                    for &(req_name, req_comp_id) in &codec_requires[codec_idx] {
-                        if !req_comp_id.is_some_and(|cid| archetype.contains(cid)) {
-                            diagnostics.push(engine_model::Diagnostic::new(
-                                "missing_component",
-                                format!("{path}/components"),
-                                format!("This entity requires component {req_name}."),
-                            ));
-                        }
-                    }
+            for &(codec_idx, ref missing) in members {
+                let (_, _, binding, _) = codecs[codec_idx];
+                let (segment, validator) = &validators[codec_idx];
+                component_path.clear();
+                component_path.push_str(&path);
+                component_path.push_str("/components/");
+                component_path.push_str(segment);
+                let value =
+                    (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                let Some(live_diags) = validator.validate_at(value, &component_path) else {
+                    return Ok(None);
+                };
+                diagnostics.extend(live_diags);
+                for req_name in &missing_requirements[missing.clone()] {
+                    diagnostics.push(engine_model::Diagnostic::new(
+                        "missing_component",
+                        format!("{path}/components"),
+                        format!("This entity requires component {req_name}."),
+                    ));
                 }
             }
         }
@@ -2818,41 +2861,36 @@ impl EngineWorld {
         }
         Ok(Some(()))
     }
+    /// Visit resources in canonical key order. Digest readers can release each
+    /// encoded value before allocating the next one.
+    fn checked_resources(&self) -> impl ExactSizeIterator<Item = Result<(&str, Value), String>> {
+        self.registry.resources.iter().map(|(name, binding)| {
+            let value = binding.encode_checked(name, self.resources[name].as_ref())?;
+            Ok((name.as_str(), value))
+        })
+    }
     fn resource_values(&self) -> Result<BTreeMap<String, Value>, String> {
-        self.registry
-            .resources
-            .iter()
-            .map(|(name, binding)| {
-                let value = (binding.encode)(self.resources[name].as_ref())?;
-                validate_wire_numbers(&value).map_err(|e| format!("Resource {name}: {e}"))?;
-                // Reject non-roundtrippable serde output (for example unguarded NaN -> null).
-                (binding.decode)(&value)?;
-                Ok((name.clone(), value))
-            })
+        self.checked_resources()
+            .map(|row| row.map(|(name, value)| (name.to_owned(), value)))
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_stages(None)
+        self.validate_world_inner(None, ValidationOutput::Discard)
+            .map(|_| ())
     }
 
     pub(crate) fn validate_and_scene(&self) -> Result<Scene, String> {
-        self.validate_world_inner(None, true)
+        self.validate_world_inner(None, ValidationOutput::Complete)
             .map(|scene| scene.expect("Materialized validated scene"))
-    }
-
-    fn validate_stages(
-        &self,
-        profiler: Option<&mut profiling::TickProfiler<'_>>,
-    ) -> Result<(), String> {
-        self.validate_world_inner(profiler, false).map(|_| ())
     }
 
     fn validate_world_inner(
         &self,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
-        need_scene: bool,
+        output: ValidationOutput<'_>,
     ) -> Result<Option<Scene>, String> {
         use profiling::observe_world_stage;
+        let need_scene = matches!(output, ValidationOutput::Complete);
         observe_world_stage(&mut profiler, "invariants", || {
             self.validate_lifecycle()?;
             jobs::validate_world(self)?;
@@ -2939,6 +2977,10 @@ impl EngineWorld {
             };
             let had_live = !live.is_empty();
             if errors.is_empty() {
+                if let ValidationOutput::Restore(slot) = output {
+                    *slot = Some(entity_lifecycle::ProjectedScene::new(scene, &live));
+                    return Ok(None);
+                }
                 Ok(need_scene.then_some((scene, had_live)))
             } else {
                 Err(serde_json::to_string(&errors).unwrap())
@@ -3592,11 +3634,19 @@ impl Engine {
             .validation
             .decide(&marks, self.world.tick, gameplay_admitted, host_message);
         let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
+        let mut projection = None;
         if full.is_some() {
             if periodic {
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
-            if let Err(error) = profiling::observe_world_validation(&mut profiler, &self.world) {
+            let output = if self.world.registry.reuse_restore_projection {
+                ValidationOutput::Restore(&mut projection)
+            } else {
+                ValidationOutput::Discard
+            };
+            if let Err(error) =
+                profiling::observe_world_validation(&mut profiler, &self.world, output)
+            {
                 self.fault = Some(error.clone());
                 return Err(error);
             }
@@ -3618,12 +3668,14 @@ impl Engine {
             self.world.tick += 1;
         }
         if full.is_some() {
-            let restored = profiling::observe_restore_validation(
-                &mut profiler,
-                &self.restore_validators,
-                &self.restore_validator_names,
-                &self.world,
-            );
+            let restored = self.world.restore_projection.with_scene(projection, || {
+                profiling::observe_restore_validation(
+                    &mut profiler,
+                    &self.restore_validators,
+                    &self.restore_validator_names,
+                    &self.world,
+                )
+            });
             if let Err(error) = restored {
                 self.fault = Some(error.clone());
                 return Err(error);
@@ -3809,7 +3861,7 @@ impl Engine {
     /// The authoritative digest from `snapshot()`, without projecting render entities.
     /// Reads the same wire-checked scene and resources, including fallible codecs.
     pub fn state_hash(&self) -> Result<String, String> {
-        self.hash_snapshot_state(&self.world.scene()?, &self.world.resource_values()?)
+        canonical_hash::state::hash(self)
     }
 
     fn hash_snapshot_state(

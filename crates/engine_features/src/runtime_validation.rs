@@ -242,15 +242,19 @@ pub(crate) fn declare_ui_scene_validator_reads(
     // `engine.ui_layout.scene@1` borrows live `UiElement`, `UiState`, `UiLayout`,
     // and `UiText` via `ValidationContext::runtime_component` (falling back to
     // JSON decode). Optional non-live UI components are requested only when
-    // present; `UI_LAYOUT` is also materialized when `UI_POPUP` or
-    // `UI_WORLD_ANCHOR` invokes its `UiSource::Scene` helper.
+    // present. Popup and world-anchor helpers read layout from the raw scene.
+    // Tooltip admission also reads each member's UiElement to reject actions.
     registry.declare_builtin_scene_validator_reads(
         "engine.ui_layout.scene@1",
         &[],
         &[
             (
                 &[crate::ui_popup::UI_POPUP],
-                &[crate::ui_popup::UI_POPUP, crate::ui_layout::UI_LAYOUT],
+                &[
+                    crate::ui_popup::UI_POPUP,
+                    crate::ui_layout::UI_LAYOUT,
+                    crate::UI,
+                ],
             ),
             (
                 &[crate::ui_world_anchor::UI_WORLD_ANCHOR],
@@ -740,11 +744,42 @@ pub(crate) fn declare_feature_scene_validator_reads(
         ),
     ];
 
+    // The four animation callbacks use validation_rig. The camera and
+    // audio callbacks never inspect rig payloads. None of these eight read
+    // HUD, navigation mesh or particle state. Keep every other possible read, including the
+    // full vocabulary for any new gated callback.
+    let animation_camera_audio_reads: Vec<_> = all_reads
+        .iter()
+        .copied()
+        .filter(|&key| {
+            !matches!(
+                key,
+                crate::RIG
+                    | crate::navigation::NAVIGATION_MESH
+                    | crate::UI
+                    | crate::UI_STATE
+                    | crate::ui_layout::UI_LAYOUT
+                    | crate::ui_text::UI_TEXT
+                    | crate::particles::PARTICLE_STATE
+            )
+        })
+        .collect();
     for &(name, triggers, blockers) in gated {
+        let reads = match name {
+            "engine.rig.scene@1"
+            | "engine.animation_machine.scene@1"
+            | "engine.animation_blend.scene@1"
+            | "engine.animation_controller.scene@1"
+            | "engine.follow_camera.scene@1"
+            | "engine.audio_mixer.scene@1"
+            | "engine.audio_environment@1"
+            | "engine.audio_rooms@1" => &animation_camera_audio_reads,
+            _ => &all_reads,
+        };
         registry.declare_builtin_scene_validator_reads_with_blockers(
             name,
             &[],
-            &[(triggers, &all_reads)],
+            &[(triggers, reads)],
             Some(triggers),
             blockers,
         )?;
@@ -784,6 +819,42 @@ mod tests {
                 .has_active_scene_validators(&transform_only),
             "Transform-only scenes should skip all feature scene validators"
         );
+    }
+
+    #[test]
+    fn animation_camera_and_audio_allow_live_hud_and_rig_without_overriding_other_readers() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
+        let mut present = BTreeSet::from([
+            crate::RIG,
+            crate::ANIMATION_CONTROLLER,
+            crate::ANIMATION_PARAMETERS,
+            crate::ANIMATION_BLEND_STATE,
+            crate::FOLLOW_CAMERA,
+            crate::AUDIO_MIXER,
+            crate::UI,
+            crate::UI_STATE,
+            crate::UI_LAYOUT,
+            crate::UI_TEXT,
+            crate::PARTICLE_STATE,
+        ]);
+        let registry = builder.model_registry();
+        let live = registry.runtime_validation_components(&present);
+        for key in [
+            crate::RIG,
+            crate::UI,
+            crate::UI_STATE,
+            crate::UI_LAYOUT,
+            crate::UI_TEXT,
+            crate::PARTICLE_STATE,
+        ] {
+            assert!(live.contains(key), "expected a live {key}");
+        }
+        present.insert(crate::UI_POPUP);
+        let live = registry.runtime_validation_components(&present);
+        assert!(!live.contains(crate::UI_LAYOUT));
+        assert!(!live.contains(crate::UI));
+        assert!(live.contains(crate::RIG));
     }
 
     #[test]

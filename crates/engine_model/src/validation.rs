@@ -59,6 +59,14 @@ impl<'world> RuntimeValidationValues<'world> {
         }
     }
 
+    /// Exact withheld slots. A serialized JSON null alone is not evidence of omission.
+    #[doc(hidden)]
+    pub fn slots(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.values
+            .iter()
+            .map(|&(entity, component, _)| (entity, component))
+    }
+
     pub(crate) fn get_hinted(
         &self,
         hint: &Cell<usize>,
@@ -180,6 +188,7 @@ pub struct ValidationContext<'scene> {
     shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
     live: Option<&'scene RuntimeValidationValues<'scene>>,
     live_hint: Cell<usize>,
+    checked_registry: Option<&'scene ComponentRegistry>,
 }
 
 impl<'scene> ValidationContext<'scene> {
@@ -231,14 +240,47 @@ impl<'scene> ValidationContext<'scene> {
             component_names: Vec::new(),
             live,
             live_hint: Cell::new(0),
+            checked_registry: None,
         }
     }
 
-    pub(crate) fn set_component_names(&mut self, names: Vec<&'scene str>) {
+    pub(crate) fn finish_components(
+        &mut self,
+        names: Vec<&'scene str>,
+        checked_registry: Option<&'scene ComponentRegistry>,
+    ) {
         self.component_names = names;
+        self.checked_registry = checked_registry;
     }
 
-    pub(crate) fn has_component(&self, component: &str) -> bool {
+    /// Borrow a live value already checked by this exact registration in the
+    /// current pass. A failed component pass can include skipped values (e.g.
+    /// an overfull entity), so no caller can assume success in that case.
+    /// This says nothing about bindings, hierarchy or other scene constraints.
+    #[doc(hidden)]
+    pub fn validated_runtime_component<T: Any>(
+        &self,
+        entity: &str,
+        component: &str,
+        registration: &crate::RuntimeComponentRegistration,
+    ) -> Option<&T> {
+        let registry = self.checked_registry?;
+        if !registry.runtime_component_registration_matches(component, registration)
+            || !self
+                .scene
+                .entities
+                .get(entity)?
+                .components
+                .contains_key(component)
+        {
+            return None;
+        }
+        self.runtime_component(entity, component)
+    }
+
+    /// Membership in this immutable scene, including withheld, malformed and
+    /// over-limit entries. Presence says nothing about successful validation.
+    pub fn has_component(&self, component: &str) -> bool {
         self.component_names.binary_search(&component).is_ok()
     }
 

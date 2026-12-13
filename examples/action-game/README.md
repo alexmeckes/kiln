@@ -13,11 +13,20 @@ southern extraction bay. Both sectors feed persistent campaign progression.
 Returning early abandons the current mission. Revisits reconstruct fresh enemies,
 relays and local mission state; completed-sector records remain.
 
-Restore three amber relays and reach the northern extraction beacon. The raised
+In District, restore three amber relays and reach the northern extraction beacon. The raised
 terrace has a mesh ramp and stairs. The two districts are separated by a real gap;
 jump across it. Sentinel drones patrol, route around fixed obstacles to pursue nearby players, and return home when pursuit ends. Pulse twice to disable a
 drone, or sprint away. Restored relays repair integrity and become fall checkpoints.
 Losing all integrity ends the mission; Restart restores its authored initial state.
+
+The HUD points toward the closest inactive relay relative to the camera and
+shows straight-line distance. Watch for the restore prompt when in reach.
+Once the relays are online, the HUD shows any required kills, then guides you
+to that sector's exit. A pulse costs 15 energy. Release the button between
+pulses, even after the cooldown ends.
+
+Run the [pulse HUD check](../../docs/native-feedback-capture.md) to see ready,
+charging, held and rearmed states in four screenshots from one scenario.
 
 | Input | Action |
 | --- | --- |
@@ -52,7 +61,10 @@ jq '{scenario: {path, seed, ticks, actions, assertions}, runs: 2, warmup_runs: 0
 
 Each entry names a game invariant. For example,
 `restore_validator.signal.spawn_definitions` checks whether saved drone groups
-can be restored in the live scene. Its time is included in
+can be restored in the live scene. It uses `EngineWorld::validate_scene_overlay`
+to check the saved definitions against the installed scene validators, including
+the game's audio and follow-rig rules, without changing the world. Untouched
+animation tracks can stay borrowed. Its time is included in
 `phase.restore_validation`. See the [CPU profiling contract](../../docs/performance-api.md)
 for the timing fields and replay checks.
 
@@ -130,13 +142,22 @@ before transmission. Full regeneration also installs the same controller through
 Focused acceptance for the current controller:
 
 ```sh
-node scripts/check-signal-animation.mjs --output test-results/signal-animation
-node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all
+node scripts/check-signal-animation.mjs --output test-results/signal-animation --gzip-snapshots
+node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all --gzip-snapshots
 ```
 
-Use fresh output directories. These checks include typed transition decisions,
+Use fresh output directories. The animation and navigation probes
+[poll a single component](../../docs/game-verification.md#reading-one-live-component)
+while waiting for a transition. They compare each component with the complete
+snapshot at named phases. See `component_observations` in each report.
+These checks include typed transition decisions,
 phase handoff, physical controls and complete saved continuation during interrupted
-blends. Full mission and campaign scenarios still exercise the same game rules.
+blends. The browser check records HUD labels, frame work on the browser thread
+and Wasm memory capacity. Full mission and campaign scenarios still exercise
+the same game rules. Omit `--gzip-snapshots` to keep plain JSON.
+The [storage guide](../../docs/build-storage.md#retaining-test-evidence-and-old-packages)
+lists other checks with compressed output. For paired release measurements
+on native, Node and Chromium, see [Signal Run simulation](../../docs/performance.md#signal-run-simulation).
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable
@@ -169,7 +190,7 @@ The separate `scenes/navigation.scene.json` course stays outside the campaign gr
 Keys **1**, **2**, **3** request a wall detour, a disconnected island and return home;
 **B** toggles a physical corridor barrier. Enable Studio's **Routes** overlay to
 inspect the planned route and progress. `node scripts/check-signal-navigation.mjs
---output NEW_DIRECTORY` from the SDK root checks complete native/Wasm snapshots
+--output NEW_DIRECTORY --gzip-snapshots` from the SDK root checks complete native/Wasm snapshots
 and saved route continuation; `scripts/check-navigation-browser.mjs` exercises
 physical controls, both GPU backends and the shipped overlay. See
 [engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.

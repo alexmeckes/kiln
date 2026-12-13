@@ -2,7 +2,7 @@
 // no disposable game project or target copy. Reports include exact solver saves.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -34,15 +34,7 @@ try {
   writeFileSync(resolve(output, 'atlas.png'), Uint8Array.from(native.png));
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const binary = `target/wasm32-unknown-unknown/release/examples/${example}.wasm`;
-  run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-    binary,
-    '--target',
-    'nodejs',
-    '--out-dir',
-    resolve(output, 'pkg'),
-  ]);
-  const require = createRequire(import.meta.url);
-  const wasmText = require(resolve(output, `pkg/${example}.js`)).run_atlas_packing();
+  const wasmText = loadNodeBindings(run, binary).run_atlas_packing();
   writeFileSync(resolve(output, 'wasm.json'), wasmText);
   const wasm = JSON.parse(wasmText);
   assert.deepEqual(wasm, native, 'Exact atlas PNG bytes and metadata');

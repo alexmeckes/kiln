@@ -179,3 +179,112 @@ fn horizontal_carrier_carries_exactly_once_and_docks() {
 fn carrier_velocity_edits_reconcile_without_advancing_and_restore_exactly() {
     run_carrier_velocity_edit().unwrap();
 }
+
+#[test]
+fn borrowed_carrier_checks_require_the_registered_mesh_type() {
+    // A project can install physics without the feature types and supply
+    // a wire-compatible component at the same name. It cannot lend &NavigationMesh.
+    #[derive(engine_core::Component, Clone, serde::Deserialize, serde::Serialize)]
+    #[serde(transparent)]
+    struct WrappedMesh(NavigationMesh);
+
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(PhysicsTypesPlugin).unwrap();
+    builder
+        .register_component::<WrappedMesh>(NAVIGATION_MESH, json!({}), |value| {
+            validate_navigation_mesh(&value.0)
+        })
+        .unwrap()
+        .enable_runtime_component_validation::<WrappedMesh>(NAVIGATION_MESH, |value| {
+            validate_navigation_mesh(&value.0).is_ok()
+        })
+        .unwrap();
+    let mut source = scene(false);
+    source.entities.retain(|id, _| id == MESH);
+    let engine = builder.build(source, 1).unwrap();
+    let result = engine.edited_candidate(|world| {
+        let mesh = world.get_mut::<WrappedMesh>(MESH).unwrap();
+        mesh.0.links.get_mut(LINK).unwrap().kind = NavigationLinkKind::Ride;
+        let materialized = world
+            .scene()?
+            .validate_with_registry(world.model_registry());
+        assert!(materialized.iter().any(|d| d.code == "navigation_carriers"));
+        Ok(())
+    });
+    let error = result
+        .err()
+        .expect("live validation accepted an unbound ride");
+    assert!(error.contains("Ride links require explicit physical carrier bindings"));
+}
+
+#[test]
+fn live_mesh_still_rejects_unbound_ride_links_and_retains_wire_failures() {
+    let builder = builder().unwrap();
+    let registry = builder.model_registry();
+    let mut present = std::collections::BTreeSet::from([NAVIGATION_MESH, NAV_AGENT]);
+    assert!(
+        registry
+            .runtime_validation_components(&present)
+            .contains(NAVIGATION_MESH)
+    );
+    present.insert(NAVIGATION_CARRIERS);
+    assert!(
+        !registry
+            .runtime_validation_components(&present)
+            .contains(NAVIGATION_MESH)
+    );
+
+    let engine = builder.build(scene(false), 1).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let error = engine
+        .edited_candidate(|world| {
+            world
+                .get_mut::<NavigationMesh>(MESH)
+                .unwrap()
+                .links
+                .get_mut(LINK)
+                .unwrap()
+                .kind = NavigationLinkKind::Ride;
+            let materialized = world
+                .scene()?
+                .validate_with_registry(world.model_registry());
+            assert!(
+                materialized
+                    .iter()
+                    .any(|error| error.code == "navigation_carriers")
+            );
+            assert_eq!(
+                world.validate().unwrap_err(),
+                serde_json::to_string(&materialized).unwrap()
+            );
+            Ok(())
+        })
+        .err()
+        .expect("unbound ride must fail");
+    assert!(error.contains("Ride links require explicit physical carrier bindings"));
+
+    for value in [f32::NAN, -f32::INFINITY, 9_007_199_254_740_992.0_f32] {
+        let error = engine.edited_candidate(|world| {
+            world
+                .get_mut::<NavigationMesh>(MESH)
+                .unwrap()
+                .links
+                .get_mut(LINK)
+                .unwrap()
+                .extra_cost = value;
+            // Non-finite values become null during serde projection, while
+            // oversized numbers fail the wire check before model validation.
+            let expected = match world.scene() {
+                Ok(scene) => {
+                    serde_json::to_string(&scene.validate_with_registry(world.model_registry()))
+                        .unwrap()
+                }
+                Err(error) => error,
+            };
+            assert_eq!(world.validate().unwrap_err(), expected);
+            Ok(())
+        });
+        assert!(error.is_err());
+    }
+    assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+}

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Watchdog and protected-state envelope for the frozen campaign headless evaluator."""
+"""Run a frozen campaign evaluation or summarize a completed cohort."""
 import argparse
+import json
+import math
 from pathlib import Path
 
 from launch import EXECUTABLE_PATHS
@@ -26,13 +28,72 @@ def validate_fixture(path):
     return fixture
 
 
+def summarize_attempts(report):
+    """Count the full scheduled cohort, including failed and timed-out work."""
+    if report.get("format") != "engine-campaign-agent-results-v1" or report.get("status") != "complete":
+        raise ValueError("Supply a completed campaign evaluation")
+    attempts = report["attempts"]
+    planned = report["denominator"]["planned"]
+    if not attempts or len(attempts) != planned or len({row["id"] for row in attempts}) != planned:
+        raise ValueError("Expected one distinct result for every planned attempt")
+    verdicts = [row["full_prespecified_protocol_passed"] for row in attempts]
+    if any(type(value) is not bool for value in verdicts):
+        raise ValueError("Each attempt needs a boolean full protocol verdict")
+    passed = sum(verdicts)
+    if passed != report["denominator"]["full_prespecified_protocol_passed"]:
+        raise ValueError("Attempt verdicts disagree with the recorded total")
+
+    participants = [row["participant"] for row in attempts]
+
+    def total(rows, field):
+        values = [row.get(field) for row in rows]
+        for value in values:
+            if value is not None and (type(value) not in (float, int) or not math.isfinite(value) or value < 0):
+                raise ValueError(f"Invalid participant {field}")
+        return None if None in values else sum(values)
+
+    seconds = total(participants, "seconds")
+    billed = total(participants, "billed_usd")
+    # Multiple usage events could be cumulative. Only aggregate unambiguous
+    # records, keeping cached tokens separate from (and included in) input.
+    tokens = None
+    if all(len(row.get("usage") or []) == 1 for row in participants):
+        usage = [row["usage"][0] for row in participants]
+        tokens = {field: total(usage, field)
+                  for field in ("input_tokens", "cached_input_tokens", "output_tokens")}
+    return {
+        "sdk_commit": report["sdk"]["commit"],
+        "planned": planned,
+        "verified": passed,
+        "failed_attempts": [row["id"] for row in attempts if not row["full_prespecified_protocol_passed"]],
+        "verified_fraction": passed / planned,
+        "participant_seconds": seconds,
+        "seconds_per_verified_task": seconds / passed if passed and seconds is not None else None,
+        "participant_billed_usd": billed,
+        "usd_per_verified_task": billed / passed if passed and billed is not None else None,
+        "participant_tokens": tokens,
+        "commands": total(participants, "commands"),
+        "failed_commands": total(participants, "failed_commands"),
+        "coordinator_followups": report["denominator"]["coordinator_followups_to_participants"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("fixture", "project", "export", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--summarize", type=Path, help="Read a completed campaign report without launching a scorer")
+    inputs = ("fixture", "project", "export", "output")
+    for name in inputs:
+        parser.add_argument("--" + name, type=Path)
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--submission-freeze", type=Path)
     args = parser.parse_args()
+    if args.summarize:
+        if any(getattr(args, name) for name in inputs) or args.submission_freeze:
+            parser.error("--summarize takes only a completed results file")
+        print(json.dumps(summarize_attempts(read(args.summarize)), indent=2))
+        return
+    if not all(getattr(args, name) for name in inputs):
+        parser.error("scoring requires --fixture, --project, --export and --output")
     project, exported, output = args.project.resolve(), args.export.resolve(), args.output.resolve()
     if project.is_relative_to(SDK) or output.is_relative_to(project) or exported.is_relative_to(output):
         raise ValueError("Use an external project and a fresh separate evidence directory")
@@ -78,7 +139,7 @@ def main():
             report["protected_state_unchanged"] = before == after
             report["automated_passed"] = report["automated_passed"] and before == after
         write_new(output / "report.json", report)
-    print(__import__("json").dumps({"automated_passed": report["automated_passed"], "report": str(output / "report.json")}))
+    print(json.dumps({"automated_passed": report["automated_passed"], "report": str(output / "report.json")}))
     raise SystemExit(0 if report["automated_passed"] else 1)
 
 

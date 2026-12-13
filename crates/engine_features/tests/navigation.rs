@@ -262,14 +262,30 @@ fn mesh_admission_validates_off_mesh_links_and_nonfinite_geometry() {
     assert_eq!(baked.links, source.links);
 
     // Disabled links must pass the same checks as currently traversable links.
+    source.links.get_mut(&link_id).unwrap().exit[1] = 0.01;
+    let error = bake_navigation(&source).unwrap_err();
+    assert_eq!(error.code, "link_anchor");
+    assert_eq!(error.path, format!("/links/{link_id}/exit"));
+    assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
+
+    // With multiple errors, both entry points must still diagnose regions
+    // before portals, then links, in the original source order.
     source.links.get_mut(&link_id).unwrap().extra_cost = f32::INFINITY;
     let error = bake_navigation(&source).unwrap_err();
     assert_eq!(error.code, "link_bounds");
+    assert_eq!(error.path, format!("/links/{link_id}"));
+    assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
+
+    source.portals.get_mut(&id(10)).unwrap().to = id(99);
+    let error = bake_navigation(&source).unwrap_err();
+    assert_eq!(error.code, "portal_reference");
+    assert_eq!(error.path, format!("/portals/{}/to", id(10)));
     assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
 
     source.regions.get_mut(&id(1)).unwrap().vertices[0][1] = f32::NAN;
     let error = bake_navigation(&source).unwrap_err();
     assert_eq!(error.code, "point_bounds");
+    assert_eq!(error.path, format!("/regions/{}/vertices/0", id(1)));
     assert_eq!(validate_navigation_mesh(&source), Err(error.to_string()));
 }
 

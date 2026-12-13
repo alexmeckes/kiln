@@ -25,9 +25,9 @@ The popup requires `engine.ui@1` and `engine.ui_layout@1`. Its UI parent must eq
 its distinct, existing UI anchor UUID. Both references participate in ordinary
 reference validation and prefab remapping. Repair both when changing the anchor.
 An anchor cannot belong to any popup subtree, so nested popups, self-anchors and
-anchor cycles are rejected. The ordinary UI limits still apply: 256 elements and
-32 logical ancestry levels. Gap and margin are finite CSS pixels in `[0,1024]`;
-delay is an integer in `[0,60000]` milliseconds.
+anchor cycles are rejected. Popups share the scene’s limits of 1,024 UI elements
+and 32 logical ancestry levels. Gap and margin are finite CSS pixels in `[0,1024]`.
+Delay is an integer in `[0,60000]` milliseconds.
 
 Authoring deletion must leave a reference-valid candidate: remove the popup subtree
 with its anchor, or rebind both `anchor` and `ui_layout.parent` in the same guarded

@@ -8,12 +8,14 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { readSnapshot, snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
+const snapshots = snapshotWriter(options);
 assert.ok(
   options.has('output'),
-  'Use --output NEW_DIRECTORY [--project ROOT] [--backend all|webgpu|webgl]',
+  'Use --output NEW_DIRECTORY [--project ROOT] [--backend all|webgpu|webgl] [--gzip-snapshots]',
 );
 const project = resolve(String(options.get('project') || resolve(root, 'examples/action-game')));
 const output = resolve(String(options.get('output')));
@@ -97,8 +99,7 @@ window.ready=(async () => {
     document.getElementById('toggle').setAttribute('aria-pressed',String(enabled));
     overlay.update(sim,renderer);
   });
-  const observe=()=> {
-    const before=state(), checkpoint=sim.checkpoint_json();
+  const observe=(before=state(), checkpoint=sim.checkpoint_json())=> {
     draw(); renderer.draw_interpolated(sim,0.35); draw();
     equal(state(),before,'Draw/overlay mutated authoritative state');
     if(sim.checkpoint_json()!==checkpoint) throw new Error('Draw/overlay changed checkpoint bytes');
@@ -128,27 +129,33 @@ window.ready=(async () => {
     renderer.set_camera(camera); draw();
     equal(state(),before,'Presentation controls mutated authoritative state');
     if(sim.checkpoint_json()!==checkpoint) throw new Error('Presentation controls changed checkpoint bytes');
-    return observe();
+    return observe(before, checkpoint);
   };
   const saveContinuation=()=> {
     const saved=sim.save_game('Navigation route continuation'),before=state(),checkpoint=sim.checkpoint_json();
+    if(!Number.isSafeInteger(before.tick) || before.fault!==null) throw new Error('Invalid saved route state');
     const candidate=sim.saved_candidate(saved),trace=[];
     try {
       equal(JSON.parse(candidate.state_json()),before,'Saved candidate differs');
       if(candidate.checkpoint_json()!==checkpoint) throw new Error('Saved checkpoint differs');
+      const input=JSON.stringify({actions:{}});
+      let continued=before, continuedCheckpoint=checkpoint;
       for(let i=0;i<60;i++) {
-        const input=JSON.stringify({actions:{}});
         sim.action_step(1,input); candidate.action_step(1,input);
-        equal(JSON.parse(candidate.state_json()),state(),'Restored full state differs at '+i);
-        if(candidate.checkpoint_json()!==sim.checkpoint_json()) throw new Error('Restored physics checkpoint differs at '+i);
-        trace.push({tick:state().tick,state_hash:state().state_hash});
+        continued=state();
+        if(continued.tick!==before.tick+i+1 || continued.fault!==null)
+          throw new Error('Fault or wrong tick in route continuation at '+(before.tick+i+1));
+        equal(JSON.parse(candidate.state_json()),continued,'Restored full state differs at '+continued.tick);
+        continuedCheckpoint=sim.checkpoint_json();
+        if(candidate.checkpoint_json()!==continuedCheckpoint) throw new Error('Restored physics checkpoint differs at '+continued.tick);
+        trace.push({tick:continued.tick,state_hash:continued.state_hash});
       }
-      const continued=state();
       const invalid=JSON.parse(saved); invalid.checksum='0'.repeat(64);
       let rejected=false;
       try {sim.load_game(JSON.stringify(invalid));} catch {rejected=true;}
       if(!rejected) throw new Error('Corrupt save accepted');
       equal(state(),continued,'Rejected save changed owner');
+      if(sim.checkpoint_json()!==continuedCheckpoint) throw new Error('Rejected save changed checkpoint bytes');
       sim.load_game(saved); equal(state(),before,'Saved route was not restored');
       if(sim.checkpoint_json()!==checkpoint) throw new Error('Original checkpoint not restored');
       draw();
@@ -184,16 +191,33 @@ const report = {
   scope:
     'Private static page using published game factory, real GameHost keys, shipped navigation overlay and actual renderer. Exact state/checkpoint and saved continuation checks. Not a Studio service, performance, physical-mobile or artistic acceptance claim.',
   software_forced: options.has('software'),
+  snapshot_storage: snapshots.stats,
   runs: [],
 };
 const persist = () =>
   writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+
+// Progress reports are rewritten between cases. Store completed traces once
+// in compressed mode, keeping the default inline format for existing readers.
+async function archiveTrace(run) {
+  if (snapshots.stats.encoding !== 'gzip') return;
+  const path = snapshots.write(resolve(output, `${run.case}-${run.backend}-trace.json`), run.trace);
+  run.trace_file = { path, frames: run.trace.length, sha256: hash(await readFile(path)) };
+  delete run.trace;
+}
+
+function readTrace(run) {
+  if (!run.trace_file) return run.trace;
+  const trace = readSnapshot(run.trace_file.path);
+  assert.equal(trace.length, run.trace_file.frames);
+  return trace;
+}
 const follower = (view) => view.agents.find((agent) => agent.id === actorId);
 const observedFollower = (observed) => follower(observed.navigation);
 async function capture(page, run, label, observed) {
-  const path = resolve(output, `${run.case}-${run.backend}-${label}.json`);
-  const screenshot = resolve(output, `${run.case}-${run.backend}-${label}.png`);
-  await writeFile(path, JSON.stringify(observed, null, 2) + '\n');
+  const stem = `${run.case}-${run.backend}-${label}`;
+  const path = snapshots.write(resolve(output, `${stem}.json`), observed);
+  const screenshot = resolve(output, `${stem}.png`);
   await page.screenshot({ path: screenshot });
   run.captures.push({
     label,
@@ -228,14 +252,14 @@ async function until(page, run, predicate, label, max = 900) {
 }
 async function save(page, run, label) {
   const evidence = await page.evaluate(() => navigationProbe.saveContinuation());
-  const path = resolve(output, `${run.case}-${run.backend}-${label}-save.json`);
-  await writeFile(path, JSON.stringify(evidence, null, 2) + '\n');
+  const stem = `${run.case}-${run.backend}-${label}-save`;
+  const path = snapshots.write(resolve(output, `${stem}.json`), evidence);
   run.saves.push({
     label,
     path,
     sha256: hash(await readFile(path)),
     tick: evidence.saved_state.tick,
-    continuation_ticks: 60,
+    continuation_ticks: evidence.continuation_ticks,
   });
   run.checks.push(`${label}_60_tick_exact_save_and_corrupt_rejection`);
 }
@@ -411,6 +435,7 @@ try {
       } finally {
         tearingDown = true;
         await context.close();
+        await archiveTrace(run);
         run.completed_at = new Date().toISOString();
         await persist();
       }
@@ -419,11 +444,16 @@ try {
   if (backends.length === 2 && report.runs.every((run) => run.passed)) {
     for (const gpu of report.runs.filter((run) => run.backend === 'webgpu')) {
       const gl = report.runs.find((run) => run.backend === 'webgl' && run.case === gpu.case);
+      assert.deepEqual(
+        readTrace(gpu),
+        readTrace(gl),
+        `${gpu.case}: input or navigation trace differs between renderer backends`,
+      );
       for (const capture of gpu.captures) {
         const peer = gl.captures.find((other) => other.label === capture.label);
         assert.ok(peer);
-        const first = JSON.parse(await readFile(capture.state, 'utf8'));
-        const second = JSON.parse(await readFile(peer.state, 'utf8'));
+        const first = readSnapshot(capture.state);
+        const second = readSnapshot(peer.state);
         assert.deepEqual(first.state, second.state);
         assert.deepEqual(first.navigation, second.navigation);
         report.backend_comparisons.push({
@@ -437,8 +467,9 @@ try {
         const peer = gl.saves.find((other) => other.label === saved.label);
         assert.ok(peer);
         assert.deepEqual(
-          JSON.parse(await readFile(saved.path, 'utf8')),
-          JSON.parse(await readFile(peer.path, 'utf8')),
+          readSnapshot(saved.path),
+          readSnapshot(peer.path),
+          `${gpu.case}/${saved.label}: full save continuation differs between renderer backends`,
         );
       }
     }

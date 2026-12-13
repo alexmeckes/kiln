@@ -254,9 +254,54 @@ impl NavigationError {
 }
 
 pub fn validate_navigation_mesh(mesh: &NavigationMesh) -> Result<(), String> {
-    geometry::validated_regions(mesh)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    geometry::validate_geometry(mesh, |_, _, _| {}).map_err(|e| e.to_string())
+}
+
+// Only the floating-point fields can lose information on this derived serde
+// roundtrip. Keep the regular codec and its ordered diagnostics for unsafe
+// values. Geometry and link admission still run on every eligible mesh.
+fn mesh_wire_eligible(mesh: &NavigationMesh) -> bool {
+    fn safe(v: f32) -> bool {
+        v.abs() < 9_007_199_254_740_992.0_f32
+    }
+    fn point(p: &[f32; 3]) -> bool {
+        p.iter().copied().all(safe)
+    }
+    fn dimensions(NavigationClearance { radius, height }: NavigationClearance) -> bool {
+        safe(radius) && safe(height)
+    }
+
+    let NavigationMesh {
+        regions,
+        portals,
+        links,
+    } = mesh;
+    regions.values().all(
+        |NavigationRegion {
+             vertices,
+             clearance,
+         }| { dimensions(*clearance) && vertices.iter().all(point) },
+    ) && portals.values().all(|portal| {
+        let NavigationPortal {
+            from: _,
+            to: _,
+            endpoints,
+            bidirectional: _,
+        } = portal;
+        endpoints.iter().all(point)
+    }) && links.values().all(|link| {
+        let NavigationLink {
+            from: _,
+            to: _,
+            entry,
+            exit,
+            kind: _,
+            clearance,
+            enabled: _,
+            extra_cost,
+        } = link;
+        point(entry) && point(exit) && dimensions(*clearance) && safe(*extra_cost)
+    })
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -271,5 +316,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "smoothing": "PreparedNavigation::smooth_route: opt-in bounded corridor shortcuts, preserving per-region crossing gates and traversal anchors. 2..64 lookahead; 1..16384 portal tests. Search cost and corridor remain unchanged.",
         "query": "Explicit radius/height/slope/projection-distance/visited budget. Deterministic shortest route within the portal-midpoint graph; not a continuous geodesic. Reports rejected projections, disconnected regions and exhausted budget. Physics remains collision authority.",
         "geometry_tolerance_metres": NAVIGATION_GEOMETRY_EPSILON
-    }), validate_navigation_mesh).map(|_| ())
+    }), validate_navigation_mesh)?;
+    builder.enable_runtime_component_validation::<NavigationMesh>(
+        NAVIGATION_MESH,
+        mesh_wire_eligible,
+    )?;
+    builder
+        .model_registry_mut()
+        .cache_component_decode::<NavigationMesh>(NAVIGATION_MESH)
 }

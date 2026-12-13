@@ -54,32 +54,50 @@ def compare_states(output_root, pair, program):
     candidate_files = sorted(
         path.name for path in candidate.glob('*.json') if path.name != 'report.json'
     )
-    assert files and files == candidate_files
+    if not files or files != candidate_files:
+        raise ValueError(f'Missing or different state files: {pair}/{program}')
     for name in files:
-        assert (baseline / name).read_bytes() == (candidate / name).read_bytes(), (
-            f'State mismatch: {pair}/{program}/{name}'
-        )
+        if (baseline / name).read_bytes() != (candidate / name).read_bytes():
+            raise ValueError(f'State mismatch: {pair}/{program}/{name}')
 
 
-def median_comparison(cohorts, read_median):
-    """Give each run equal weight by comparing medians of per-run medians."""
+def median_comparison(cohorts, measure):
+    """Give each run equal weight, including when comparing tail latencies."""
     row = {
-        side: statistics.median(read_median(cohort['results'][side]) for cohort in cohorts)
+        side: statistics.median(measure(cohort['results'][side]) for cohort in cohorts)
         for side in SIDES
     }
-    row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline'])
+    row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline']) if row['baseline'] else None
     return row
 
 
 def summarize(cohorts):
     summary = {}
-    runtime_results = cohorts[0]['results']['baseline']['runtime_hotpaths_bench']['results']
-    for workload in runtime_results:
+    baseline = cohorts[0]['results']['baseline']
+    for workload in baseline['runtime_hotpaths_bench']['results']:
+        def runtime(result):
+            return result['runtime_hotpaths_bench']['results'][workload]
+
         for operation in OPERATIONS:
             summary[f'{workload}/{operation}'] = median_comparison(
-                cohorts,
-                lambda result: result['runtime_hotpaths_bench']['results'][workload][operation]['median_ms'],
+                cohorts, lambda result: runtime(result)[operation]['median_ms'],
             )
+        summary[f'{workload}/complete_tick_p95'] = median_comparison(
+            cohorts, lambda result: runtime(result)['complete_tick']['p95_ms'],
+        )
+        summary[f'{workload}/world_validation'] = median_comparison(
+            cohorts, lambda result: runtime(result)['profiled_phases']['world_validation']['median_ms'],
+        )
+        # Aggregate the full measured intervals. A reciprocal median would hide stalls.
+        summary[f'{workload}/ticks_per_second'] = {
+            side: statistics.median(
+                1000 / statistics.mean(runtime(pair['results'][side])['complete_tick']['samples_ms'])
+                for pair in cohorts
+            )
+            for side in SIDES
+        }
+    if 'sprite_animation_bench' not in baseline:
+        return summary
     for workload in SPRITE_WORKLOADS:
         summary[f'sprites/{workload}'] = median_comparison(
             cohorts,
@@ -93,10 +111,13 @@ def main():
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--runtime-only', action='store_true',
+                        help='Compare only runtime_hotpaths_bench; no sprite binaries needed')
     args = parser.parse_args()
+    programs = ('runtime_hotpaths_bench',) if args.runtime_only else PROGRAMS
     args.output.mkdir(parents=False, exist_ok=False)
     binaries = {
-        side: {program: resolve_program(getattr(args, side), program) for program in PROGRAMS}
+        side: {program: resolve_program(getattr(args, side), program) for program in programs}
         for side in SIDES
     }
     report = {
@@ -115,11 +136,11 @@ def main():
             cohort = {'order': order, 'results': {}}
             for side in order:
                 cohort['results'][side] = {}
-                for program in PROGRAMS:
+                for program in programs:
                     cohort['results'][side][program] = run_benchmark(
                         binaries[side][program], args.output, pair, side, program,
                     )
-            for program in PROGRAMS:
+            for program in programs:
                 compare_states(args.output, pair, program)
             # A failed or incomplete pair never contributes to the summary.
             report['cohorts'].append(cohort)

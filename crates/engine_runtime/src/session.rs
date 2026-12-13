@@ -868,26 +868,36 @@ impl WorldSession {
         })
     }
 
-    pub fn snapshot(&self) -> Result<SessionSnapshot, String> {
-        let active = self.active.engine().snapshot()?;
+    /// The authoritative digest from `snapshot()` without cloning presentation
+    /// or archives. Prepared candidates and control epochs stay outside replay state.
+    pub fn state_hash(&self) -> Result<String, String> {
+        self.hash_snapshot_state(&self.active.engine().state_hash()?)
+    }
+
+    fn hash_snapshot_state(&self, active_hash: &str) -> Result<String, String> {
         let state_hash = canonical_hash(&(
             &self.bundle.root_scene,
             &self.revision,
             &self.active_scene,
             self.session_tick,
             self.transition_sequence,
-            &active.state_hash,
+            active_hash,
         ))?;
         let state_hash = if self.archives.is_empty() {
             state_hash
         } else {
             canonical_hash(&(state_hash, &self.archives))?
         };
-        let state_hash = if self.layer_archives.is_empty() {
-            state_hash
+        if self.layer_archives.is_empty() {
+            Ok(state_hash)
         } else {
-            canonical_hash(&(state_hash, &self.layer_archives))?
-        };
+            canonical_hash(&(state_hash, &self.layer_archives))
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<SessionSnapshot, String> {
+        let active = self.active.engine().snapshot()?;
+        let state_hash = self.hash_snapshot_state(&active.state_hash)?;
         Ok(SessionSnapshot {
             world_id: self.bundle.root_scene.clone(),
             world_revision: self.revision.clone(),
@@ -1132,9 +1142,8 @@ impl WorldSession {
             let source_state_hash = self
                 .active
                 .engine()
-                .snapshot()
-                .map_err(|error| SessionError::new("transition_source", error, json!({})))?
-                .state_hash;
+                .state_hash()
+                .map_err(|error| SessionError::new("transition_source", error, json!({})))?;
             let mut resources = self
                 .active
                 .engine()
@@ -1314,9 +1323,8 @@ impl WorldSession {
                 != self
                     .active
                     .engine()
-                    .snapshot()
+                    .state_hash()
                     .map_err(|error| SessionError::new("transition_source", error, json!({})))?
-                    .state_hash
         {
             return Err(SessionError::new(
                 "stale_transition",

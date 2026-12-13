@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const output = resolve(root, 'target/navigation-crowd-conformance');
 mkdirSync(output, { recursive: true });
@@ -21,15 +21,8 @@ const common = ['--locked', '-p', 'engine_physics', '--example', 'navigation_cro
 const native = JSON.parse(run('cargo', ['run', '--quiet', ...common], true));
 assert.equal(native.ok, true, native.error);
 run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-  'target/wasm32-unknown-unknown/release/examples/navigation_crowd.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  resolve(output, 'pkg'),
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(require(resolve(output, 'pkg/navigation_crowd.js')).run_navigation_crowd());
+const binary = 'target/wasm32-unknown-unknown/release/examples/navigation_crowd.wasm';
+const wasm = JSON.parse(loadNodeBindings(run, binary).run_navigation_crowd());
 assert.deepEqual(wasm, native, 'Complete crowd/solver checkpoints and save continuation');
 assert.deepEqual(
   native.result.cases.map((c) => c.agents),

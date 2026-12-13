@@ -1,6 +1,7 @@
 // Reproduce one immutable change case in matching Wasm, then capture its exact
 // final checkpoint in a real browser. Every output directory must be new.
 import assert from 'node:assert/strict';
+import { playtestStateHash } from '../web/playtest-recorder.js';
 import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -106,8 +107,10 @@ try {
           simulation.activate_prepared(simulation.take_prepared(status.epoch));
         }
       }
+      // The committed tick trace only needs the authoritative digest. Keep
+      // the full snapshot and checkpoint comparisons at the endpoint below.
       assert.equal(
-        JSON.parse(simulation.state_json()).state_hash,
+        playtestStateHash(simulation),
         result.hashes[tick],
         `Native/Wasm state diverged at tick ${tick + 1}`,
       );

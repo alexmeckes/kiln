@@ -20,17 +20,48 @@ adapter bound to the exact component registration. Its pure eligibility check
 must prove deterministic, side-effect-free serde roundtrip equivalence and numeric
 transport safety. Every scene callback must explicitly declare its payload reads;
 unknown raw/context callbacks and dynamic full-scene consumers retain the original
-projection. Preserve codec/error/callback order, metadata, membership and the
-original semantic validator. Added asset selectors, replaced registrations and
+projection. A context validator that borrows a component supplied by another
+plugin must declare the expected type with
+`declare_builtin_scene_validator_borrow::<T>` after declaring its reads. A
+different Rust type under the same component name needs the JSON payload.
+Resolve that choice against the current registry so installation order and
+replacement cannot hide an invalid edit. Preserve the order of codecs, errors
+and callbacks, metadata, membership and the original semantic validator.
+Added asset selectors, replaced registrations and
 JSON-validator overrides disable omission. Public scenes, snapshots and saves
-remain complete; no validation result is cached across calls. See the
+remain complete. Within one scene pass, `validated_runtime_component` can
+reuse a live component check only after an error-free component pass and
+with the exact captured registration. Keep checking scene bindings and
+sampled state. No validation result is cached across calls. See the
 [live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
+
+An application may call `EngineBuilder::enable_restore_overlay_reuse()` after
+installing its plugins if all component values and codecs stay stable and
+side-effect-free throughout read-only validation. Adding a component binding
+resets this opt-in. A full step can then pass its projected scene to the first
+`validate_scene_overlay` call during restore validation. Rebind only the exact
+withheld slots on surviving entities. If incoming definitions introduce a
+reader that needs any withheld payload, project the survivors again. Always
+run the complete candidate scene checks. Drop the projection when the restore
+callbacks finish or fail. Standalone checks and checkpoint loads start fresh.
 
 Discard-only component projection admission has no scene consumer. It preserves
 ordinary/custom codec calls and wire-error order while omitting only payloads
 covered by the same pure, exact-registration adapter and eligibility proof. It
 does not run semantic, asset-reference, resource or complete-world validation;
 never substitute its success for those checks.
+
+An exact replay digest may stream a live component only after a separate
+`enable_runtime_component_hash` opt-in on the same live adapter. For every
+eligible value, canonical serialization of the typed value must succeed and
+equal canonical serialization of its checked JSON. Ensure the value stays
+stable throughout the read. Replaced adapters and checked encoders revoke
+the opt-in. Keep `scene_projection::SceneCodecs` shared by document,
+validation and digest reads. Preserve sorted UUIDs, registered names,
+field names, field counts and wire errors when changing the
+[digest writer](runtime-validation-work.md#replay-digests). Keep the
+complete snapshot path independent and verify [every replay digest](performance.md#timing-replay-digests)
+against it. World sessions still include session and archive identity.
 
 `docs/input-contexts.md` defines scene-local stack routing, shared action edges,
 release barriers and bounded buffered presses. Sample routes once before systems;

@@ -338,9 +338,10 @@ build unchanged and reports `acceptance:false`. Add `--batch` with a
 one build and immutable source preparation while creating a fresh runtime per
 case. Each batch rechecks its sources before returning. For a project's first
 native build, you can [reuse host dependencies from a compatible dev project](docs/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request).
-Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
-feedback request for native GPU screenshots at chosen input boundaries, without
-packaging or building Wasm. Ordinary feedback remains CPU-only.
+For [native screenshots](docs/native-feedback-capture.md), add `--capture-ui DIR`
+to one feedback request. It renders each scenario UI observation at its own tick
+and viewport. Use `--captures CAPTURES.json` for other frames. Both skip packaging
+and Wasm. Ordinary feedback remains CPU-only.
 
 To discover and wire newly compiled actions or components before building Wasm,
 use [native authoring](docs/native-authoring.md): `native-authoring --project
@@ -355,12 +356,20 @@ results. Omit `--compact` when you need the full evidence requested by the scena
 
 Follow with `verify --mode iteration` for matching native/Wasm state and saves,
 then [full target verification](#verify-and-export) for packaging and devices.
+If a current release is already selected, [replay its complete scenario
+suite](docs/game-verification.md#replay-the-selected-release) without compiling
+another build or opening a browser.
 
 The [quickstart check table](docs/agent-quickstart.md#choose-the-smallest-useful-check)
 covers successive scene edits, HUD assertions, frame captures and target acceptance.
 Use [isolated debugger experiments](docs/debugger.md) to inspect runtime state,
 [promote a playtest recording](docs/playtest-recording.md) for a reproducible bug,
 or [batch captures](docs/batch-capture.md) when you need many frames.
+When polling a running Wasm simulation, [read one component](docs/game-verification.md#reading-one-live-component)
+with `component_json(entityId, name)` or [one resource](docs/game-verification.md#reading-one-live-resource)
+with `resource_json(name)`. Both avoid serializing the entire world every tick.
+For [exact replay checks](docs/performance.md#timing-replay-digests), compare
+`state_hash()` at each input boundary and keep full snapshots for inspection.
 
 ## Capabilities
 

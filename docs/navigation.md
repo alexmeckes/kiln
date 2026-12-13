@@ -370,10 +370,13 @@ cargo test -p engine_cli --test it --locked -- collider:: navigation::
 node crates/engine_physics/examples/verify_navigation_advanced.mjs
 ```
 
-These are engine-only fixtures: physical jump/drop and head-on avoidance, dynamic
-obstacle closure/reopening, rejected capability/availability, source-frame asset
-preparation and exact midair/crowd checkpoint continuation. They exercise no game
-rules and do not establish general crowd throughput or arbitrary mesh bake quality.
+These engine fixtures cover physical jumps and drops, head-on avoidance,
+dynamic obstacle closure and reopening, rejected capabilities, source-frame asset
+preparation and exact midair and crowd checkpoint continuation. The carrier
+regression checks that changing a jump into a ride without physical bindings
+fails both live and authored validation. That check covers the built-in mesh
+and a custom component with the same serialized representation. These tests
+leave general crowd throughput and arbitrary mesh bake quality unmeasured.
 
 ## Runtime carving
 
@@ -477,6 +480,17 @@ measurement below excludes it. Projection still examines eligible regions.
 ```sh
 node scripts/check-navigation-scaling.mjs test-results/NEW_NAVIGATION_SCALING
 ```
+
+Use `validate_navigation_mesh` to check an authored mesh without retaining a
+bake. It checks the original regions, portals and links in UUID order using
+scratch space for at most 16 vertices. Only baking copies polygons and computes
+slopes. Both paths report the same first error and source path.
+
+The verifier counts heap allocations during one successful native mesh check,
+excluding mesh construction, baking and routing. On December 12, checking the
+512-region grid went from 6,084 allocation calls requesting 283,824 bytes to
+zero. All four grid sizes must stay at zero. Invalid meshes can still allocate
+their diagnostic text. The result appears under `work[].candidate.mesh_validation`.
 
 The shared-cache verifier checks 16/64/256/512-region grids: forward/reverse
 routes, equal-cost choices, budget exhaustion, a disconnected exclusion wall

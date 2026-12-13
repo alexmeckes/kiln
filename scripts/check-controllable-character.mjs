@@ -2,7 +2,7 @@
 // Fresh output retains complete saves and reports. No browser/GPU claim.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -39,17 +39,7 @@ try {
     root,
     'target/wasm32-unknown-unknown/release/examples/controllable_character.wasm',
   );
-  run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-    binary,
-    '--target',
-    'nodejs',
-    '--out-dir',
-    resolve(output, 'pkg'),
-  ]);
-  const require = createRequire(import.meta.url);
-  const wasmText = require(
-    resolve(output, 'pkg/controllable_character.js'),
-  ).run_controllable_character();
+  const wasmText = loadNodeBindings(run, binary).run_controllable_character();
   writeFileSync(resolve(output, 'wasm.json'), wasmText);
   assert.deepEqual(
     JSON.parse(wasmText),

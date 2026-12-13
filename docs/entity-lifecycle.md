@@ -212,9 +212,10 @@ respawns the same instance. It compares complete native/Node-Wasm checkpoints an
 presentation data across seven observations, with exact restored continuation.
 This checks presentation membership, not GPU rendering or browser input.
 
-It reuses the SDK Cargo target and writes logs/results/generated bindings only to
-a fresh evidence directory. It creates no game, project build cache or export.
-Require 12 GiB free and pinned wasm-bindgen; follow [storage discipline](build-storage.md)
+The fixture reuses the SDK Cargo target and writes `native.json`, `wasm.json`
+and `report.json` to a fresh evidence directory. The generated Node bindings
+are temporary. It creates no game, project build cache or export.
+Use the pinned wasm-bindgen and allow 12 GiB free. Follow [storage discipline](build-storage.md)
 when the shared SDK target reaches 8 GiB.
 
 ### Deferred boundary proof

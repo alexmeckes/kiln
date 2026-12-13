@@ -1,7 +1,7 @@
 // Compare complete GPU particle saved inputs, composed presentation, checkpoints and continuation.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -32,17 +32,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/gpu_particles.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/gpu_particles-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/gpu_particles-node/gpu_particles.js')).run_gpu_particles(),
 );
+const wasm = JSON.parse(binding.run_gpu_particles());
 assert.equal(native.ok, true, JSON.stringify(native));
 assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);

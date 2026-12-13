@@ -198,8 +198,8 @@ The core's historically named restore validators also run after startup,
 completed ticks and candidate edits. Focused UI/input retain those invariant
 checks; the callback counts below count scheduled systems, not validators.
 
-The focused UI and input capacities are the same as the full bundle: at most
-256 UI elements and 256 input-map owners. Selected applications keep the existing
+Focused plugins and the full bundle both support up to 1,024 UI elements
+and 256 input-map owners. Selected applications keep the existing
 [validation read contracts](composition-scaling.md#live-validation-projection--2026-10-26);
 custom scene callbacks remain conservative unless explicitly declared.
 

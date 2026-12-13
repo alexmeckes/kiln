@@ -1,6 +1,6 @@
 use super::*;
 use engine_core::{EngineWorld, MAX_TICK};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use std::collections::BTreeSet;
 pub fn audio_mixer_source_hash(source: &AudioMixer) -> Result<String, String> {
     engine_core::canonical_hash(&("engine-audio-mixer-v1", source))
@@ -425,16 +425,16 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     let mut errors = vec![];
     let mut count = 0;
-    for (id, entity) in &scene.entities {
-        if let Some(value) = entity.components.get(AUDIO_MIXER) {
+    for (id, entity) in &context.scene().entities {
+        if entity.components.contains_key(AUDIO_MIXER) {
+            // Malformed mixers still count toward the scene limit. The component
+            // validators own decode diagnostics for both source and state.
             count += 1;
-            if let (Ok(source), Some(state)) = (
-                serde_json::from_value::<AudioMixer>(value.clone()),
-                entity.components.get(AUDIO_MIXER_STATE),
-            ) && let Ok(state) = serde_json::from_value::<AudioMixerState>(state.clone())
+            if let Ok(Some(source)) = context.decode::<AudioMixer>(id, AUDIO_MIXER)
+                && let Ok(Some(state)) = context.decode::<AudioMixerState>(id, AUDIO_MIXER_STATE)
                 && let Err(message) = validate_pair(&source, &state)
             {
                 errors.push(Diagnostic::new(

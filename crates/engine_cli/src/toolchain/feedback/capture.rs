@@ -14,6 +14,41 @@ pub struct FeedbackCapture {
     pub height: u32,
 }
 
+impl FeedbackCapture {
+    /// The CLI shorthand only expands requests. Normal capture admission still
+    /// guards every output, boundary and size before building the worker.
+    pub(crate) fn for_ui(
+        observations: &[crate::scenario::UiObservation],
+        directory: &std::path::Path,
+    ) -> Result<Vec<Self>, CliError> {
+        if observations.is_empty() {
+            return Err(invalid(
+                "--capture-ui requires scenario ui_observations. Use --captures for arbitrary frames.",
+                json!({}),
+            ));
+        }
+        let directory = directory
+            .canonicalize()
+            .map_err(|error| CliError::io(directory, error))?;
+        observations.iter().enumerate().map(|(index, observation)| {
+            let [width, height] = observation.viewport;
+            if !observation.scroll.is_empty() || width.fract() != 0. || height.fract() != 0. {
+                return Err(invalid(
+                    "UI captures require whole-pixel viewports without layout-only scroll overrides",
+                    json!({"index": index, "viewport": observation.viewport}),
+                ));
+            }
+            let at = observation.at;
+            Ok(Self {
+                at,
+                output: directory.join(format!("ui-{index:02}-at-{at}.png")),
+                width: width as u32,
+                height: height as u32,
+            })
+        }).collect()
+    }
+}
+
 fn invalid(message: &str, details: Value) -> CliError {
     CliError::new("invalid_feedback_capture", message, details)
 }
@@ -373,6 +408,31 @@ mod tests {
             width: 63,
             height: 17,
         }
+    }
+
+    #[test]
+    fn ui_captures_keep_request_order_and_reject_unrepresentable_layouts() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path();
+        let mut rows: Vec<crate::scenario::UiObservation> = serde_json::from_value(json!([
+            {"at": 5, "viewport":[390,844], "assertions":[]},
+            {"at": 0, "viewport":[1280,720], "assertions":[]},
+            {"at": 5, "viewport":[390,844], "assertions":[]}
+        ]))
+        .unwrap();
+        let requests = FeedbackCapture::for_ui(&rows, directory).unwrap();
+        validate(&requests, 5).unwrap();
+        assert_eq!(requests[0].at, 5);
+        assert_eq!([requests[0].width, requests[0].height], [390, 844]);
+        assert!(requests[1].output.ends_with("ui-01-at-0.png"));
+        assert!(requests[2].output.ends_with("ui-02-at-5.png"));
+        assert!(FeedbackCapture::for_ui(&[], directory).is_err());
+        rows[0].viewport[0] = 390.5;
+        assert!(FeedbackCapture::for_ui(&rows, directory).is_err());
+        rows[0].viewport[0] = 390.;
+        rows[0].scroll.insert("list".into(), [0., 1.]);
+        assert!(FeedbackCapture::for_ui(&rows, directory).is_err());
+        assert_eq!(directory.read_dir().unwrap().count(), 0);
     }
 
     #[test]

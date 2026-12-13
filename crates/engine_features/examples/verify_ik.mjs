@@ -1,7 +1,7 @@
 // Two-bone IK native/Wasm proof. Complete parsed outputs, no tolerances.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -24,15 +24,11 @@ writeFileSync(resolve(output, 'native.json'), nativeText);
 const native = JSON.parse(nativeText);
 assert.equal(native.ok, true, JSON.stringify(native));
 run('cargo', ['build', ...common, '--target', 'wasm32-unknown-unknown']);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/ik_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  resolve(output, 'pkg'),
-]);
-const require = createRequire(import.meta.url);
-const wasmText = require(resolve(output, 'pkg/ik_demo.js')).run_ik_demo();
+);
+const wasmText = binding.run_ik_demo();
 writeFileSync(resolve(output, 'wasm.json'), wasmText);
 const wasm = JSON.parse(wasmText);
 assert.deepEqual(

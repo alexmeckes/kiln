@@ -152,7 +152,7 @@ pending job completion, owner reuse, paused expiry, scoped spawning and bounded
 capacity/release. The verifier compares complete native/Node-Wasm snapshots,
 checkpoints and adapter observations. It reuses the SDK target with two Cargo
 jobs, requires 12 GiB free and pinned wasm-bindgen, and writes compressed traces
-and Node bindings to a fresh output directory. It creates no game or private
+and `report.json` to a fresh output directory. It creates no game or private
 compiler cache and makes no GPU or device-input claim.
 
 The [recorded acceptance](ownership-scopes-acceptance.json) contains 118 focused

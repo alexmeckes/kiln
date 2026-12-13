@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
 import { mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,15 +53,7 @@ try {
     console.error(`${name}: build release Wasm fixture`);
     run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
     const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
-    run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-      wasm,
-      '--target',
-      'nodejs',
-      '--out-dir',
-      resolve(dir, 'pkg'),
-    ]);
-    writeFileSync(resolve(dir, 'pkg/package.json'), '{"type":"commonjs"}\n');
-    const binding = createRequire(import.meta.url)(resolve(dir, `pkg/${name}.js`));
+    const binding = loadNodeBindings(run, wasm);
     console.error(`${name}: compare complete native/Wasm continuation`);
     const actual = JSON.parse(binding.run_perception_budgeted());
     writeFileSync(resolve(dir, 'wasm.json.gz'), gzipSync(JSON.stringify(actual)));

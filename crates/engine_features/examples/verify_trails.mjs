@@ -1,6 +1,6 @@
 // Full native/Wasm equality, including history, clocks, projection and checkpoints.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,17 +34,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/trails_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/trails-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(resolve(root, 'target/trails-node/trails_demo.js')).run_trails_demo(),
 );
+const wasm = JSON.parse(binding.run_trails_demo());
 assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);
 assert.equal(native.result.observation_read_only, true);

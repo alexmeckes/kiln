@@ -1,5 +1,6 @@
 //! Bounded live outgoing graphs. Interruption retains the existing blend tree,
 //! so its clocks keep moving without capturing IK or synthesizing root travel.
+use super::runtime::CheckedController;
 use super::*;
 type Pose = BTreeMap<String, Transform>;
 pub(super) const MAX_LIVE_SOURCES: usize = 4;
@@ -70,7 +71,7 @@ pub(super) fn advance(
 
 pub(super) fn prepare(
     world: &EngineWorld,
-    id: &str,
+    checked: &CheckedController<'_>,
     controller: &AnimationController,
     parameters: &AnimationParameters,
     fade: &mut Option<AnimationControllerFade>,
@@ -87,36 +88,36 @@ pub(super) fn prepare(
         let graph = &controller.graphs[&node.graph];
         source.blend.sampled_parameters = crate::animation_blend::parameters(graph, parameters)?;
         source.blend.sampled_tick = world.tick();
-        source.blend.weights =
-            crate::animation_blend::evaluate_graph(world, id, graph, &source.blend)?.1;
-        prepare(world, id, controller, parameters, &mut source.fade)?;
+        source.blend.weights = checked.evaluate(world, graph, &source.blend)?.1;
+        prepare(world, checked, controller, parameters, &mut source.fade)?;
     }
     Ok(())
 }
 
 pub(super) fn apply(
     world: &EngineWorld,
-    id: &str,
+    checked: &CheckedController<'_>,
     controller: &AnimationController,
     state: &AnimationControllerState,
     poses: &mut Pose,
 ) -> Result<(), String> {
     if let Some(fade) = &state.fade {
         validate_shape(fade, 0)?;
-        apply_inner(world, id, controller, &state.state, state, fade, poses)?;
+        apply_inner(world, checked, controller, &state.state, state, fade, poses)?;
     }
     Ok(())
 }
 
 fn apply_inner(
     world: &EngineWorld,
-    id: &str,
+    checked: &CheckedController<'_>,
     controller: &AnimationController,
     selected: &str,
     state: &AnimationControllerState,
     fade: &AnimationControllerFade,
     poses: &mut Pose,
 ) -> Result<(), String> {
+    let id = checked.id;
     let transition = controller
         .transitions
         .get(fade.transition as usize)
@@ -157,8 +158,7 @@ fn apply_inner(
         {
             return Err("Live outgoing clocks or sampled parameters disagree".into());
         }
-        let (mut from, weights) =
-            crate::animation_blend::evaluate_graph(world, id, graph, &source.blend)?;
+        let (mut from, weights) = checked.evaluate(world, graph, &source.blend)?;
         if weights != source.blend.weights {
             return Err("Live outgoing graph weights disagree".into());
         }
@@ -166,7 +166,7 @@ fn apply_inner(
         if let Some(nested) = &source.fade {
             apply_inner(
                 world,
-                id,
+                checked,
                 controller,
                 &source.state,
                 state,

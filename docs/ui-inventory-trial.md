@@ -109,11 +109,15 @@ Actual friction, in order of consequence:
 
 ## Reproduction
 
-Run the builds serially alongside other SDK work, with the existing warm cache:
+The browser popup phases use the SDK's bundled `dash` action as a focusable
+placeholder. Enable `bundled-arena` on both fixture builds to match the SDK
+browser factory. Without it, startup rejects the unregistered action. This
+setting applies to the test fixture only. Run the builds serially using the
+existing SDK cache.
 
 ```sh
-cargo build -p engine_runtime --example ui_inventory_trial --locked -j 2
-cargo build -p engine_runtime --example ui_inventory_trial --target wasm32-unknown-unknown --release --locked -j 2
+cargo build -p engine_runtime --example ui_inventory_trial --features bundled-arena --locked -j 2
+cargo build -p engine_runtime --example ui_inventory_trial --features bundled-arena --target wasm32-unknown-unknown --release --locked -j 2
 node scripts/check-ui-inventory-trial.mjs test-results/NEW_INVENTORY_TRIAL
 ```
 

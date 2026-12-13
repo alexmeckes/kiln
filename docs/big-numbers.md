@@ -78,7 +78,13 @@ Display is presentation only and **floors**, so a player never sees an amount th
 
 ## Scenario assertions
 
-Scenario assertions gain `"numeric": "big"` for `eq`, `lt`, `lte`, `gt` and `gte`, accepting canonical or lenient operands at a JSON pointer ([scenario feedback](scenario-feedback.md)). The `value` is a string read with `BigNum::parse_lenient` (underflow flushes to zero; overflow and malformed text are `invalid_assertion`) or a non-negative JSON number. The actual value at the pointer is read by the same rule and compared with `BigNum`'s ordering, so `"1.5e3"` equals `"1500"`; a missing or unparseable actual value fails the row. Above 2^53 authors use strings, because JSON numbers stay inside the wire contract. Result rows gain `"numeric":"big"`.
+[Scenario assertions](scenario-feedback.md) accept `"numeric": "big"` for
+`eq`, `ne`, `lt`, `lte`, `gt` and `gte`. Supply a literal `value` or a second
+JSON pointer in `other`. Each operand can be a non-negative JSON number or a
+string read with `BigNum::parse_lenient`, so `"1.5e3"` equals `"1500"`.
+Use strings above 2^53. Underflow becomes zero. Overflow or malformed text
+in a literal returns `invalid_assertion`. A missing or unparseable value
+at either pointer fails the row. Results include `"numeric":"big"`.
 
 ## Proof
 

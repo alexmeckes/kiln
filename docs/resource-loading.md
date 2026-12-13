@@ -172,6 +172,19 @@ for iteration only. See the [recorded scope](native-pages-acceptance.json).
 
 ## Verification
 
+For a quick check without a display, prepare the three-scene package and
+run CPU admission in the real native player.
+
+```sh
+python3 scripts/check-resource-loading.py --content-only --output test-results/resource-content-new
+```
+
+This builds the native player and the fixture with matching SDK features.
+The report records the catalog, `content.content_admission: "passed"`,
+`content.device_admission: "not_run"` and `window_tested: false`. It skips
+the CLI and web builds, device creation, travel and save tests. Use the
+full check below for those paths.
+
 ```sh
 cargo test -p engine_assets --test it --locked -- resource_loading::
 cargo test -p engine_desktop --features native --lib --locked

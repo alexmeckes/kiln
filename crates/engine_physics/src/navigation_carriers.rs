@@ -297,19 +297,32 @@ pub(super) fn validate_sample(
 }
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<NavigationCarriers>(NAVIGATION_CARRIERS,json!({"requires":[NAVIGATION_MESH],"entity_references":["/entities"],"description":"Ride link UUID to explicit carrier/entry_support/exit_support binding indices. Stations fixed; all bindings marked3D character platforms; carriers may opt into bounded world-Y yaw, docking requires axis alignment. Dock, board, ride and leave use sampled physics support."}),validate)?;
-    builder.model_registry_mut().register_scene_validator(
-        "engine.navigation_carriers@1",
-        |scene| {
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("engine.navigation_carriers@1", |context| {
+            let scene = context.scene();
             let mut errors = Vec::new();
             for (id, e) in &scene.entities {
                 let Some(value) = e.components.get(NAVIGATION_CARRIERS) else {
-                    if e.components
-                        .get(NAVIGATION_MESH)
-                        .and_then(|v| serde_json::from_value::<NavigationMesh>(v.clone()).ok())
-                        .is_some_and(|m| {
-                            m.links.values().any(|l| l.kind == NavigationLinkKind::Ride)
-                        })
-                    {
+                    if !e.components.contains_key(NAVIGATION_MESH) {
+                        continue;
+                    }
+                    let has_ride = |mesh: &NavigationMesh| {
+                        mesh.links
+                            .values()
+                            .any(|link| link.kind == NavigationLinkKind::Ride)
+                    };
+                    let unbound =
+                        match context.runtime_component::<NavigationMesh>(id, NAVIGATION_MESH) {
+                            Some(mesh) => has_ride(mesh),
+                            None => context
+                                .decode::<NavigationMesh>(id, NAVIGATION_MESH)
+                                .ok()
+                                .flatten()
+                                .as_deref()
+                                .is_some_and(has_ride),
+                        };
+                    if unbound {
                         errors.push(engine_model::Diagnostic::new(
                             "navigation_carriers",
                             format!("/entities/{id}"),
@@ -390,7 +403,6 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 }
             }
             errors
-        },
-    )?;
+        })?;
     Ok(())
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,19 +43,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/controller_conformance_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/controller-conformance-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/controller-conformance-node/controller_conformance_demo.js'),
-  ).run_controller_conformance(),
 );
+const wasm = JSON.parse(binding.run_controller_conformance());
 assert.deepEqual(wasm, native);
 const payload = JSON.stringify(native) + '\n';
 const report = {

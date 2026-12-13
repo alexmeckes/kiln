@@ -2,7 +2,7 @@
 // no disposable game project or target copy. Reports include exact solver saves.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from './node-fixture-bindings.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -31,15 +31,7 @@ try {
   const native = JSON.parse(nativeText);
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const binary = 'target/wasm32-unknown-unknown/release/examples/navigation3.wasm';
-  run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-    binary,
-    '--target',
-    'nodejs',
-    '--out-dir',
-    resolve(output, 'pkg'),
-  ]);
-  const require = createRequire(import.meta.url);
-  const wasmText = require(resolve(output, 'pkg/navigation3.js')).run_navigation3();
+  const wasmText = loadNodeBindings(run, binary).run_navigation3();
   writeFileSync(resolve(output, 'wasm.json'), wasmText);
   const wasm = JSON.parse(wasmText);
   assert.deepEqual(

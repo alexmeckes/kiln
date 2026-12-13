@@ -1,7 +1,30 @@
 # Native feedback screenshots
 
-Add `--captures` to a single [native feedback](native-feedback.md) scenario to
-see its running state without a Wasm build, export, window or audio device:
+Use one [native feedback](native-feedback.md) run to check gameplay and inspect
+the HUD. From the SDK root, try Signal Run's pulse and save scenario on a machine
+with a native GPU.
+
+```sh
+PROJECT="$PWD/examples/action-game"
+mkdir -p "$PROJECT/.engine/evidence"
+FRAMES=$(mktemp -d "$PROJECT/.engine/evidence/pulse.XXXXXX")
+target/debug/engine feedback --project "$PROJECT" \
+  --request "$PROJECT/tests/pulse-hud.scenario.json" \
+  --capture-ui "$FRAMES" --timeout-ms 120000
+```
+
+`--capture-ui` expands the scenario's `ui_observations` in request order.
+For example, `ui-01-at-1.png` is the second observation, after one tick.
+Use an existing directory with unused filenames each run. The CLI accepts
+1–16 observations with whole-pixel viewports and no layout-only scroll overrides.
+Each dimension must be 1–2048 pixels. Check `result.passed` and
+inspect the PNGs for contrast, framing and readability. Assertions check state
+and layout, and a passing run alone cannot establish visual quality.
+
+## Choose other frames
+
+For arbitrary frames, use `--captures` instead. Both options work on a single
+scenario without a Wasm build, export, window or audio device.
 
 ```sh
 target/debug/engine feedback --project /absolute/game \

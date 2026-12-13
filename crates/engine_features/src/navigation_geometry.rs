@@ -6,7 +6,7 @@ pub(super) fn error(code: &str, path: impl Into<String>, message: &str) -> Navig
     NavigationError::new(code, path, message)
 }
 pub(super) fn valid_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|id_value| id_value.hyphenated().to_string() == id)
+    engine_model::is_canonical_uuid(id)
 }
 pub(super) fn point(value: [f32; 3]) -> Result<Vec3, NavigationError> {
     let point = Vec3::from_array(value);
@@ -43,41 +43,47 @@ pub(super) fn closest_edge(point: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     a + direction * t
 }
 pub(super) fn inside(region: &NavigationBakedRegion, point: Vec3) -> bool {
-    let normal = Vec3::from_array(region.normal);
-    region.vertices.iter().enumerate().all(|(i, a)| {
+    inside_polygon(&region.vertices, Vec3::from_array(region.normal), point)
+}
+
+fn inside_polygon(vertices: &[[f32; 3]], normal: Vec3, point: Vec3) -> bool {
+    vertices.iter().enumerate().all(|(i, a)| {
         let a = Vec3::from_array(*a);
-        let b = Vec3::from_array(region.vertices[(i + 1) % region.vertices.len()]);
+        let b = Vec3::from_array(vertices[(i + 1) % vertices.len()]);
         (b - a).cross(point - a).dot(normal) >= -NAVIGATION_GEOMETRY_EPSILON * (b - a).length()
     })
 }
-fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion, NavigationError> {
+
+fn plane_cross(vertices: &[[f32; 3]]) -> Vec3 {
+    let [a, b, c] = [vertices[0], vertices[1], vertices[2]].map(Vec3::from_array);
+    (b - a).cross(c - b)
+}
+
+fn validate_region(value: &NavigationRegion, id: &str) -> Result<Vec3, NavigationError> {
     if !(3..=MAX_NAVIGATION_VERTICES).contains(&value.vertices.len()) {
         return Err(error(
             "vertex_budget",
-            path,
+            format!("/regions/{id}"),
             "Each region needs 3..16 convex polygon vertices",
         ));
     }
     clearance(value.clearance).map_err(|mut e| {
-        e.path = format!("{path}/clearance");
+        e.path = format!("/regions/{id}/clearance");
         e
     })?;
-    let points: Vec<Vec3> = value
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            point(*p).map_err(|mut e| {
-                e.path = format!("{path}/vertices/{i}");
-                e
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    let cross = (points[1] - points[0]).cross(points[2] - points[1]);
+    let mut scratch = [Vec3::ZERO; MAX_NAVIGATION_VERTICES];
+    let points = &mut scratch[..value.vertices.len()];
+    for (i, vertex) in value.vertices.iter().enumerate() {
+        points[i] = point(*vertex).map_err(|mut e| {
+            e.path = format!("/regions/{id}/vertices/{i}");
+            e
+        })?;
+    }
+    let cross = plane_cross(&value.vertices);
     if !cross.is_finite() || cross.length_squared() <= NAVIGATION_GEOMETRY_EPSILON.powi(4) {
         return Err(error(
             "degenerate_region",
-            path,
+            format!("/regions/{id}"),
             "Consecutive polygon vertices must define a nonzero plane",
         ));
     }
@@ -85,7 +91,7 @@ fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion,
     if normal.y <= 0.00001 {
         return Err(error(
             "region_winding",
-            path,
+            format!("/regions/{id}"),
             "Regions must be upward-wound floor surfaces, not vertical walls",
         ));
     }
@@ -93,7 +99,7 @@ fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion,
         if ((*p - points[0]).dot(normal)).abs() > NAVIGATION_GEOMETRY_EPSILON {
             return Err(error(
                 "nonplanar_region",
-                format!("{path}/vertices/{i}"),
+                format!("/regions/{id}/vertices/{i}"),
                 "Polygon exceeds 0.0001 metre coplanarity tolerance",
             ));
         }
@@ -104,7 +110,7 @@ fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion,
         {
             return Err(error(
                 "nonconvex_region",
-                path,
+                format!("/regions/{id}"),
                 "Polygon must be strictly convex with distinct noncollinear vertices",
             ));
         }
@@ -116,19 +122,15 @@ fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion,
         }) {
             return Err(error(
                 "nonconvex_region",
-                path,
+                format!("/regions/{id}"),
                 "Polygon edges must bound a convex interior",
             ));
         }
     }
-    Ok(NavigationBakedRegion {
-        vertices: value.vertices.clone(),
-        clearance: value.clearance,
-        normal: normal.to_array(),
-        slope_degrees: Vec3::Y.angle_between(normal).to_degrees(),
-    })
+    Ok(normal)
 }
-fn boundary_segment(region: &NavigationBakedRegion, endpoints: [Vec3; 2]) -> bool {
+
+fn boundary_segment(region: &NavigationRegion, endpoints: [Vec3; 2]) -> bool {
     region.vertices.iter().enumerate().any(|(i, a)| {
         let a = Vec3::from_array(*a);
         let b = Vec3::from_array(region.vertices[(i + 1) % region.vertices.len()]);
@@ -137,7 +139,7 @@ fn boundary_segment(region: &NavigationBakedRegion, endpoints: [Vec3; 2]) -> boo
             .all(|p| edge_distance(*p, a, b) <= NAVIGATION_GEOMETRY_EPSILON)
     })
 }
-fn centroid(region: &NavigationBakedRegion) -> Vec3 {
+fn centroid(region: &NavigationRegion) -> Vec3 {
     region
         .vertices
         .iter()
@@ -147,22 +149,30 @@ fn centroid(region: &NavigationBakedRegion) -> Vec3 {
 }
 fn validate_portal(
     portal: &NavigationPortal,
-    regions: &BTreeMap<String, NavigationBakedRegion>,
-    path: &str,
+    regions: &BTreeMap<String, NavigationRegion>,
+    id: &str,
 ) -> Result<(), NavigationError> {
     if portal.from == portal.to {
         return Err(error(
             "portal_reference",
-            path,
+            format!("/portals/{id}"),
             "Portal endpoints must name distinct regions",
         ));
     }
-    let from = regions
-        .get(&portal.from)
-        .ok_or_else(|| error("portal_reference", format!("{path}/from"), "Unknown region"))?;
-    let to = regions
-        .get(&portal.to)
-        .ok_or_else(|| error("portal_reference", format!("{path}/to"), "Unknown region"))?;
+    let from = regions.get(&portal.from).ok_or_else(|| {
+        error(
+            "portal_reference",
+            format!("/portals/{id}/from"),
+            "Unknown region",
+        )
+    })?;
+    let to = regions.get(&portal.to).ok_or_else(|| {
+        error(
+            "portal_reference",
+            format!("/portals/{id}/to"),
+            "Unknown region",
+        )
+    })?;
     let endpoints = [point(portal.endpoints[0])?, point(portal.endpoints[1])?];
     let edge = endpoints[1] - endpoints[0];
     if edge.length() <= NAVIGATION_GEOMETRY_EPSILON
@@ -170,14 +180,14 @@ fn validate_portal(
     {
         return Err(error(
             "portal_degenerate",
-            path,
+            format!("/portals/{id}"),
             "Portal requires a nonzero shared floor boundary segment",
         ));
     }
     if !boundary_segment(from, endpoints) || !boundary_segment(to, endpoints) {
         return Err(error(
             "portal_boundary",
-            path,
+            format!("/portals/{id}"),
             "Both portal endpoints must lie on the same boundary edge of both regions; gaps are unsupported",
         ));
     }
@@ -185,7 +195,7 @@ fn validate_portal(
     if side(centroid(from)) * side(centroid(to)) >= 0. {
         return Err(error(
             "portal_overlap",
-            path,
+            format!("/portals/{id}"),
             "Connected floor regions must lie on opposite sides of their shared boundary in XZ",
         ));
     }
@@ -194,8 +204,8 @@ fn validate_portal(
 
 fn validate_link(
     link: &NavigationLink,
-    regions: &BTreeMap<String, NavigationBakedRegion>,
-    path: &str,
+    regions: &BTreeMap<String, NavigationRegion>,
+    id: &str,
 ) -> Result<(), NavigationError> {
     clearance(link.clearance)?;
     if link.from == link.to
@@ -204,27 +214,34 @@ fn validate_link(
     {
         return Err(error(
             "link_bounds",
-            path,
+            format!("/links/{id}"),
             "Links need distinct regions and finite nonnegative cost <=100000",
         ));
     }
-    for (name, id, anchor) in [
+    for (name, region_id, anchor) in [
         ("entry", &link.from, link.entry),
         ("exit", &link.to, link.exit),
     ] {
-        let region = regions
-            .get(id)
-            .ok_or_else(|| error("link_reference", path, "Link names unknown region"))?;
+        let region = regions.get(region_id).ok_or_else(|| {
+            error(
+                "link_reference",
+                format!("/links/{id}"),
+                "Link names unknown region",
+            )
+        })?;
         let anchor = point(anchor)?;
-        if !inside(region, anchor)
-            || (anchor - glam::Vec3::from_array(region.vertices[0]))
-                .dot(glam::Vec3::from_array(region.normal))
+        // All regions were admitted first. Recompute this plane only for
+        // actual link endpoints, with the exact arithmetic used by the bake.
+        let normal = plane_cross(&region.vertices).normalize();
+        if !inside_polygon(&region.vertices, normal, anchor)
+            || (anchor - Vec3::from_array(region.vertices[0]))
+                .dot(normal)
                 .abs()
                 > NAVIGATION_GEOMETRY_EPSILON
         {
             return Err(error(
                 "link_anchor",
-                format!("{path}/{name}"),
+                format!("/links/{id}/{name}"),
                 "Link anchor must lie on its incident walkable region",
             ));
         }
@@ -233,7 +250,7 @@ fn validate_link(
         {
             return Err(error(
                 "link_clearance",
-                path,
+                format!("/links/{id}"),
                 "Link clearance cannot exceed either incident region",
             ));
         }
@@ -245,7 +262,7 @@ fn validate_link(
     {
         return Err(error(
             "link_span",
-            path,
+            format!("/links/{id}"),
             "Link length must be nonzero and <=1000; drops must descend",
         ));
     }
@@ -257,9 +274,12 @@ pub fn navigation_source_hash(mesh: &NavigationMesh) -> Result<String, Navigatio
         .map_err(|message| error("serialization", "", &message))
 }
 
-pub(super) fn validated_regions(
+/// Both admission paths perform the same checks in UUID order. Only a bake
+/// needs to own the admitted polygons. Its private output is discarded on error.
+pub(super) fn validate_geometry(
     mesh: &NavigationMesh,
-) -> Result<BTreeMap<String, NavigationBakedRegion>, NavigationError> {
+    mut on_region: impl FnMut(&str, &NavigationRegion, Vec3),
+) -> Result<(), NavigationError> {
     if mesh.regions.is_empty()
         || mesh.regions.len() > MAX_NAVIGATION_REGIONS
         || mesh.portals.len() > MAX_NAVIGATION_PORTALS
@@ -271,7 +291,6 @@ pub(super) fn validated_regions(
             "Navigation allows 1..512 regions and at most1024 portals",
         ));
     }
-    let mut regions = BTreeMap::new();
     for (id, value) in &mesh.regions {
         if !valid_id(id) {
             return Err(error(
@@ -280,7 +299,7 @@ pub(super) fn validated_regions(
                 "Region IDs must be canonical UUIDs",
             ));
         }
-        regions.insert(id.clone(), region(value, &format!("/regions/{id}"))?);
+        on_region(id, value, validate_region(value, id)?);
     }
     for (id, portal) in &mesh.portals {
         if !valid_id(id) {
@@ -290,7 +309,7 @@ pub(super) fn validated_regions(
                 "Portal IDs must be canonical UUIDs",
             ));
         }
-        validate_portal(portal, &regions, &format!("/portals/{id}"))?;
+        validate_portal(portal, &mesh.regions, id)?;
     }
     for (id, link) in &mesh.links {
         if !valid_id(id) || mesh.portals.contains_key(id) {
@@ -300,13 +319,24 @@ pub(super) fn validated_regions(
                 "Link IDs must be canonical and distinct from portal IDs",
             ));
         }
-        validate_link(link, &regions, &format!("/links/{id}"))?;
+        validate_link(link, &mesh.regions, id)?;
     }
-    Ok(regions)
+    Ok(())
 }
 
 pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, NavigationError> {
-    let regions = validated_regions(mesh)?;
+    let mut regions = BTreeMap::new();
+    validate_geometry(mesh, |id, source, normal| {
+        regions.insert(
+            id.to_owned(),
+            NavigationBakedRegion {
+                vertices: source.vertices.clone(),
+                clearance: source.clearance,
+                normal: normal.to_array(),
+                slope_degrees: Vec3::Y.angle_between(normal).to_degrees(),
+            },
+        );
+    })?;
     Ok(NavigationBake {
         links: mesh.links.clone(),
         format: "engine-navigation".into(),

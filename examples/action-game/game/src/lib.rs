@@ -94,7 +94,7 @@ impl Default for SignalState {
             respawn_pending: false,
             initial_relays: BTreeSet::new(),
             status: "Restore three relays. Reach the extraction beacon.".into(),
-            vitals: "INTEGRITY 100  /  ENERGY 100".into(),
+            vitals: "HP 100   EN 100   PULSE READY".into(),
             objective: "RELAYS 0 / 3".into(),
         }
     }
@@ -212,7 +212,8 @@ impl Plugin for SignalPlugin {
         progress::register(builder)?;
         effects::register(builder)?;
         audio::register(builder)?;
-        builder.add_named_restore_validator("signal.spawn_definitions", validate_spawn_definitions)?;
+        builder
+            .add_named_restore_validator("signal.spawn_definitions", validate_spawn_definitions)?;
         Ok(())
     }
 }
@@ -318,9 +319,9 @@ fn validate_spawn_definitions(world: &EngineWorld) -> Result<(), String> {
         .resource::<DroneRoster>()
         .ok_or("Missing drone roster")?;
     if !roster.entities.is_empty() {
-        let mut scene = world.scene()?;
-        scene.entities.extend(roster.entities.clone());
-        let errors = scene.validate_with_registry(spawn_registry());
+        // Check the complete candidate with the live game's scene validators.
+        // Unchanged animation tracks can stay borrowed during this check.
+        let errors = world.validate_scene_overlay(&roster.entities)?;
         if !errors.is_empty() {
             return Err(format!(
                 "Saved drone groups cannot be restored in this scene: {errors:?}"
@@ -413,13 +414,17 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         .into_iter()
         .filter(|id| world.get::<Relay>(id).unwrap().activated)
         .collect::<BTreeSet<_>>();
-    let state = world.resource_mut::<SignalState>().unwrap();
+    let mut state = world.resource::<SignalState>().unwrap().clone();
     state.relays = active.len() as u32;
     state.initial_relays = active;
     state.objective = format!("RELAYS {} / 3   ·   DRONES 0 / 4", state.relays);
-    if state.relays == 3 {
-        state.status = "All relays online. Reach the northern extraction beacon.".into();
+    if world
+        .get::<engine_physics::CharacterMotor>(PLAYER)
+        .is_some()
+    {
+        state.status = rules::guidance(world, &state, rules::position(world, PLAYER)?)?.message();
     }
+    *world.resource_mut::<SignalState>().unwrap() = state;
     Ok(())
 }
 
@@ -430,6 +435,9 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsCameraPlugin)?;
     builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
     builder.add_plugin(SignalPlugin)?;
+    // All installed component serializers are stable across read-only validation.
+    // The saved drone overlay still runs the complete scene validator set.
+    builder.enable_restore_overlay_reuse();
     Ok(builder)
 }
 

@@ -311,6 +311,81 @@ runs full iteration and resume checks, and cleans its owned compiler cache.
 Reports retain timings and compilation counts; busy-host elapsed times are not
 portable performance guarantees.
 
+## Reading one live component
+
+When a probe waits for a landing or a music cue, use the fixed-step simulation
+directly. For example, with a current `WasmSimulation` and a known player UUID:
+
+```js
+const raw = simulation.component_json(playerId, 'engine.character_motor@1');
+if (raw === undefined) throw new Error('Player has no character motor');
+const grounded = JSON.parse(raw).grounded;
+```
+
+Rust exposes `engine.world().component_json(id, name)?` as `Option<Value>`.
+Both paths use the scene's checked component encoder. An absent registered
+component returns `None` or `undefined`. A present JSON null returns
+`Some(Value::Null)` or the string `"null"`. Unknown entity IDs, unregistered
+component names and codec failures return errors or throw. Each call resolves
+the ID in the current scene. A prepared destination has its own view before
+activation. A reused UUID can describe a different entity after a transition.
+
+The read excludes unrelated components, physics resources, presentation and
+state hashing. It cannot establish whole-world validity or replay equivalence.
+Keep complete snapshot and checkpoint comparisons at assertion and save
+boundaries. [Signal Run](../examples/action-game/README.md) uses this pattern
+for animation, navigation and audio. Its checks fall back to full snapshots
+when older bindings lack `component_json`.
+
+## Reading one live resource
+
+Use a resource for state that belongs to a scene or session. For example,
+Engine Lab's courier reads the course before choosing the next input.
+
+```js
+const course = JSON.parse(simulation.resource_json('lab.course_state@1'));
+const progress = { collected: course.collected.length, won: course.won };
+```
+
+In Rust, `engine.world().checked_resource_json(name)?` returns a JSON value.
+In Wasm, `simulation.resource_json(name)` returns JSON text. Both apply the
+same wire number and decode checks as a complete snapshot to that resource
+only. Unknown names, failed codecs and unrepresentable values are errors.
+A registered resource containing null returns JSON null. Rust's existing
+`world.resource_json(name)` remains an unchecked local serialization.
+
+The owner reads its active world. A prepared destination reads its own
+resources. Read again after stepping, loading or activating a scene. A
+single read runs no semantic validators, computes no digest and makes no
+claim about the rest of the world. The [audio probe](audio.md) checks
+each polled value against a complete snapshot at its save points.
+
+## Diagnosing a failed game probe
+
+The [audio and sprite probes](../scripts/example-game-probe.mjs) use the
+selected native worker and load Wasm from the same verified publication.
+They require a current build. Use a new output directory for each run.
+
+```sh
+node scripts/check-content2d-games.mjs --game tactics --output test-results/tactics-sprites --gzip-snapshots
+```
+
+Read `report.json` first. Check `ok`, then `diagnostic` when present.
+
+- A runtime fault takes precedence over goals marked failed by that fault.
+- For `scenario_assertion_failed`, inspect `path`, `op`, `expected` and
+  `actual`. The full reply at `diagnostic.evidence` survives a nonzero exit.
+- For `exact_snapshot_mismatch`, the JSON pointer identifies the first
+  difference. The report bounds long values. Replay the corresponding
+  `*.request.json` to inspect the full native response.
+
+`tape.json` records inputs through the attempted tick. The optional flag
+compresses full observations. Requests, input tapes and reports stay readable
+as plain JSON. The report's `live_snapshot_reads` counts full reads on the
+live Wasm run only. Each save check separately replays the original inputs
+from startup and compares the restored simulation with that uninterrupted
+reference, including complete state and checkpoint bytes on every step.
+
 ## Batched Wasm replay
 
 The parity stage groups identical logical scene inputs into calls of at most
@@ -675,11 +750,62 @@ cases or explicit boundaries for moving physics, held buttons, pause, active
 effects and world travel. A midpoint alone does not cover every save state. Seeds
 must fit the Wasm API's unsigned 32-bit range; unsupported seeds fail explicitly.
 
-This proves final-state parity for the declared traces and one checkpoint per
-case in the selected development build. It does not compare every intermediate
-native tick, import Wasm saves back into native, prove arbitrary gameplay, or
-establish release-build parity. The separately built release package is checked
-in a real browser. Save files in evidence may contain game progress.
+The `engine verify` coordinator checks these traces and one checkpoint per
+case in the selected development build. It checks the exported player separately.
+To compare the native and Wasm simulations used by a release, run the replay
+below. Both checks compare final state and immediate restore state. They leave
+intermediate native ticks and Wasm-to-native save import untested. Evidence
+can include game progress.
+
+## Replay the selected release
+
+Use this after a release build to check gameplay and saves without switching
+profiles or paying for a second compilation. From the SDK checkout, with a
+current `target/debug/engine` and Node installed, choose a fresh output directory.
+
+```sh
+PROJECT="$PWD/examples/action-game"
+mkdir -p test-results
+node scripts/verify-simulation.mjs --current-release --project "$PROJECT" \
+  --output test-results/release-replay --gzip-snapshots
+```
+
+The command reads `build-status` and `test-suite` itself. It needs a current,
+selected release with both native and Wasm payloads. If the last build used
+`--native-only`, select a paired release with
+`target/debug/engine build --project "$PROJECT" --profile release` first.
+The replay never builds, exports or reuses earlier native verdicts.
+It runs every declared case against the native worker at its verified
+publication path. Node loads a private copy of the verified Wasm bindings.
+Use regular verification for Rust tests, project diagnostics,
+packaging and browser or native player coverage.
+
+The worker runs against a temporary copy of the authored inputs. Omitting
+`engine.toml` from that copy prevents a concurrent build from redirecting the
+request to another worker. The original manifest remains part of the source
+checks. Replay rejects symlinks in authored inputs and limits the copy to
+512 MiB, 10,000 files and 64 MiB per file. The system temporary directory must
+be outside manifest projects. Generated directories and hidden files stay out
+of the copy. Keep evidence outside the game or under its `.engine/evidence/`
+or `test-results/` directory. After replay the verifier rechecks both sets of
+inputs, the selected publication and the suite, then removes the private copy.
+On POSIX systems, stopping a replay with SIGINT or SIGTERM lets the verifier
+remove the copy and record the signal in `report.json` under `interrupted`.
+This can wait for the active native command or Wasm case. A forced kill
+cannot run cleanup.
+
+Read `passed` in `report.json` and the command's exit status. On failure check
+`cases[].stage`, `diagnostic`, `error` and `not_run`. Reports, requests and logs
+stay readable. `--gzip-snapshots` compresses successful native replies, world
+bundles and Wasm saves to `.json.gz` and records byte counts in
+`snapshot_storage`. A failed native command keeps its original stdout in
+`case-NNN-native.json`, even when the process stopped partway through writing.
+Omit the flag for plain JSON throughout.
+
+To [compare releases on the same suite](performance.md#compare-retained-releases),
+retain each publication along with this output. The case rows pin the SHA-256
+of each native reply and world bundle before compression. Keep `suite.json`,
+`build.json` and the case files together.
 
 ## Browser readiness and game-specific checks
 

@@ -1,7 +1,7 @@
 // Run from any directory: node crates/engine_features/examples/verify_sprite_animation.mjs
 // Exercises pooled sprite_animation, private seed sampling, saturation, pause, curves and atlases and exact restore through native and Wasm.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,19 +34,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/sprite_animation_demo.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/sprite_animation-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/sprite_animation-node/sprite_animation_demo.js'),
-  ).run_sprite_animation_demo(),
 );
+const wasm = JSON.parse(binding.run_sprite_animation_demo());
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.observation_read_only, true);

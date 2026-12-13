@@ -2,7 +2,7 @@
 // Compare the game-owned hold interaction, UI binding and JSON save continuation.
 // Headless kernel evidence; does not exercise browser rendering or device storage.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { loadNodeBindings } from '../../../scripts/node-fixture-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -35,19 +35,11 @@ run('cargo', [
   'wasm32-unknown-unknown',
   '--release',
 ]);
-run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+const binding = loadNodeBindings(
+  run,
   'target/wasm32-unknown-unknown/release/examples/interaction_patterns.wasm',
-  '--target',
-  'nodejs',
-  '--out-dir',
-  'target/interaction-patterns-node',
-]);
-const require = createRequire(import.meta.url);
-const wasm = JSON.parse(
-  require(
-    resolve(root, 'target/interaction-patterns-node/interaction_patterns.js'),
-  ).run_interaction_patterns(),
 );
+const wasm = JSON.parse(binding.run_interaction_patterns());
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 for (const check of [

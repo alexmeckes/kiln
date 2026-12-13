@@ -112,8 +112,8 @@ cargo test -p engine_physics --test it --locked -- motion_warp:: root_motion_cha
 node scripts/check-advanced-animation.mjs test-results/NEW-ANIMATION-PROOF
 ```
 
-The proof uses the existing SDK native-dev/release-Wasm caches, requires 12 GiB
-free, and writes raw outputs, a small Wasm binding package and `report.json` into a
-fresh output directory. It compares complete snapshots/checkpoints and continued
-saves for body rigs/graphs, moving surfaces, paused targets, capped/blocked warp
-and physical receipts. This is simulation evidence, not visual-quality evidence.
+The proof reuses the SDK native-dev and release-Wasm caches and requires 12 GiB
+free. It writes `native.json`, `wasm.json` and `report.json` to a fresh output
+directory. It compares complete snapshots, checkpoints and save continuations
+for body rigs and graphs, moving surfaces, paused targets, capped or blocked
+warp and physical receipts. These checks cover simulation only.

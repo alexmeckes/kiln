@@ -6,12 +6,23 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import {
+  argumentsMap,
+  distribution,
+  launchBrowser,
+  staticServer,
+  withTimeout,
+} from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { readSnapshot, snapshotWriter } from './verification-snapshots.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
-assert.ok(options.has('output'), 'Use --output NEW_DIRECTORY [--backend all|webgpu|webgl]');
+const snapshots = snapshotWriter(options);
+assert.ok(
+  options.has('output'),
+  'Use --output NEW_DIRECTORY [--backend all|webgpu|webgl] [--gzip-snapshots]',
+);
 const project = resolve(String(options.get('project') || resolve(root, 'examples/action-game')));
 const output = resolve(String(options.get('output')));
 const backend = String(options.get('backend') || 'all');
@@ -64,7 +75,8 @@ const equal = (a,b,label) => {
 };
 window.hostErrors = [];
 window.ready = (async () => {
-  await init(); initialize();
+  const wasm = await init();
+  initialize();
   const source = await (await fetch('/__scene.json')).text();
   const sim = new WasmSimulation(source,17);
   const canvas = document.getElementById('canvas');
@@ -79,6 +91,19 @@ window.ready = (async () => {
   host.configure(JSON.parse(source));
   host.enabled=true;
   const state = () => JSON.parse(sim.state_json());
+  const player = ${JSON.stringify(PLAYER)};
+  const rig = ${JSON.stringify(RIG)};
+  const transform = ${JSON.stringify(TRANSFORM)};
+  let componentChecks = 0;
+  const checkComponent = (target, snapshot) => {
+    if (typeof target.component_json !== 'function') return;
+    const actual = JSON.parse(target.component_json(player, transform));
+    equal(actual, snapshot.scene.entities[player].components[transform], 'Player transform differs from snapshot');
+    if (target.component_json(rig, 'engine.character_motor@1') !== undefined) {
+      throw new Error('Rig unexpectedly owns a character motor');
+    }
+    componentChecks++;
+  };
   const draw = (target=sim) => {
     configureGameCamera(renderer,target);
     host.update(JSON.parse(target.game_host_state_json()), {
@@ -88,19 +113,30 @@ window.ready = (async () => {
   };
   const observation = () => {
     const before = state(), checkpoint = sim.checkpoint_json();
+    checkComponent(sim, before);
     draw(); renderer.draw_interpolated(sim,0.35); draw();
     equal(state(),before,'Rendering changed complete authoritative state');
     if (sim.checkpoint_json()!==checkpoint) throw new Error('Rendering changed checkpoint bytes');
     return { state:before, renderer:JSON.parse(renderer.capabilities_json()), camera:JSON.parse(renderer.camera_json()) };
   };
+  const frameWorkMs = [];
+  const phases = { input: [], simulation: [], presentation: [] };
   const advance = async (ticks) => {
     const mapped=[];
     for(let tick=0;tick<ticks;tick++) {
       await new Promise(requestAnimationFrame);
+      const start = performance.now();
       const input=host.input(sim);
       mapped.push(input);
+      const mappedAt = performance.now();
       sim.action_step(1,JSON.stringify(input));
+      const steppedAt = performance.now();
       draw();
+      const submittedAt = performance.now();
+      phases.input.push(mappedAt - start);
+      phases.simulation.push(steppedAt - mappedAt);
+      phases.presentation.push(submittedAt - steppedAt);
+      frameWorkMs.push(submittedAt - start);
     }
     return { ...observation(), mapped };
   };
@@ -110,19 +146,22 @@ window.ready = (async () => {
     const candidate = sim.saved_candidate(saved);
     try {
       equal(JSON.parse(candidate.state_json()),before,'Save candidate differs from full original state');
+      checkComponent(candidate, before);
       if(candidate.checkpoint_json()!==checkpoint) throw new Error('Save candidate checkpoint differs');
       draw(candidate);
       if(candidate.checkpoint_json()!==checkpoint) throw new Error('Candidate drawing mutated checkpoint');
       equal(state(),before,'Candidate drawing changed original owner');
       const trace=[];
+      let continued=before;
       for(let tick=0;tick<frames.length;tick++) {
         const frame=JSON.stringify({actions:frames[tick]});
         sim.action_step(1,frame); candidate.action_step(1,frame);
-        equal(JSON.parse(candidate.state_json()),state(),'Restored full-state continuation differs at '+tick);
+        continued=state();
+        equal(JSON.parse(candidate.state_json()),continued,'Restored full-state continuation differs at '+tick);
+        checkComponent(candidate, continued);
         if(candidate.checkpoint_json()!==sim.checkpoint_json()) throw new Error('Restored checkpoint differs at '+tick);
-        trace.push({tick:state().tick,state_hash:state().state_hash});
+        trace.push({tick:continued.tick,state_hash:continued.state_hash});
       }
-      const continued=state();
       const invalid=JSON.parse(saved);
       invalid.checksum='0'.repeat(64);
       let rejected=false;
@@ -136,7 +175,12 @@ window.ready = (async () => {
       return { saved_state:before,continued_state:continued,trace,continuation_ticks:frames.length,corrupt_save_rejected:true };
     } finally { candidate.free(); }
   };
-  window.controllerProbe={advance,observation,savedContinuation};
+  window.controllerProbe = {
+    advance,
+    observation,
+    savedContinuation,
+    metrics: () => ({ frameWorkMs, phases, componentChecks, wasmMemoryBytes: wasm.memory.buffer.byteLength }),
+  };
   return { catalog:JSON.parse(sim.catalog_json()),...observation() };
 })();
 window.ready.catch(()=>{});
@@ -164,6 +208,7 @@ const report = {
   scope:
     'Private static page, published Signal Run factory, real keyboard through GameHost, actual renderer. Complete render/save/checkpoint comparisons. Functional desktop evidence, not Studio or IndexedDB acceptance, artistic grading, audio audibility, mobile or performance evidence.',
   software_forced: options.has('software'),
+  snapshot_storage: snapshots.stats,
   runs: [],
 };
 const components = (observation, id) => observation.state.scene.entities[id].components;
@@ -175,9 +220,8 @@ async function persist() {
 }
 async function capture(page, run, label, observation) {
   const stem = `${run.backend}-${label}`;
-  const state = resolve(output, `${stem}.json`),
-    screenshot = resolve(output, `${stem}.png`);
-  await writeFile(state, JSON.stringify(observation, null, 2) + '\n');
+  const state = snapshots.write(resolve(output, `${stem}.json`), observation);
+  const screenshot = resolve(output, `${stem}.png`);
   await page.screenshot({ path: screenshot, timeout: 30000 });
   run.captures.push({
     label,
@@ -207,8 +251,7 @@ async function saveCheck(page, run, label, frames) {
     (frames) => controllerProbe.savedContinuation(frames),
     frames,
   );
-  const path = resolve(output, `${run.backend}-${label}-save.json`);
-  await writeFile(path, JSON.stringify(evidence, null, 2) + '\n');
+  const path = snapshots.write(resolve(output, `${run.backend}-${label}-save.json`), evidence);
   run.saves.push({
     label,
     path,
@@ -265,6 +308,27 @@ function assertMarker(observed, marker, leaf) {
     'Only the authored event leader emits markers',
   );
 }
+async function checkHud(page, observation, pulse) {
+  const state = observation.state.resources['signal.state@1'];
+  assert.ok(state.vitals.endsWith('PULSE ' + pulse), state.vitals);
+  for (const [suffix, text] of [
+    ['602', state.vitals],
+    ['603', state.status],
+  ]) {
+    const element = page.locator(
+      '[data-entity-id="30000000-0000-4000-8000-000000000' + suffix + '"]',
+    );
+    assert.ok(await element.isVisible(), 'Missing visible HUD element ' + suffix);
+    assert.equal(await element.getAttribute('aria-label'), text);
+    const box = await element.boundingBox();
+    const { width, height } = page.viewportSize();
+    assert.ok(
+      box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+      'HUD outside viewport: ' + suffix,
+    );
+  }
+}
+
 async function exercise(page, run, initial) {
   assert.ok(
     components(initial, RIG)[CONTROLLER],
@@ -289,6 +353,8 @@ async function exercise(page, run, initial) {
     false,
     'Pulse condition must be visibly unmatched without attack',
   );
+  await checkHud(page, idle, 'READY');
+  assert.match(idle.state.resources['signal.state@1'].status, /^Amber relay/);
   await capture(page, run, 'idle', idle);
   await page.keyboard.down('KeyA');
   const walking = await advance(page, 12);
@@ -373,6 +439,7 @@ async function exercise(page, run, initial) {
     pulse.state.resources['signal.state@1'].attacks >
       landing.state.resources['signal.state@1'].attacks,
   );
+  await checkHud(page, pulse, 'CHARGING');
   await capture(page, run, 'pulse-interruption', pulse);
   await saveCheck(
     page,
@@ -383,10 +450,13 @@ async function exercise(page, run, initial) {
       jump: tick === 2 ? 1 : 0,
     })),
   );
+  await checkHud(page, pulse, 'CHARGING');
   const stopped = await advance(page, 45);
   assertState(stopped, 'idle');
+  await checkHud(page, stopped, 'READY');
   await capture(page, run, 'idle-after-pulse', stopped);
   run.checks.push(
+    'visible_mission_and_pulse_feedback_after_input_and_restore',
     'physics_drives_fall_and_landing',
     'pulse_interrupts_landing_fade',
     'explicit_action_and_landing_markers',
@@ -452,6 +522,20 @@ try {
       run.adapter = initial.renderer.adapter;
       run.checks.push('matching_factory_and_actual_backend');
       await exercise(page, run, initial);
+      const metrics = await page.evaluate(() => controllerProbe.metrics());
+      run.frame_work_ms = distribution(metrics.frameWorkMs);
+      assert.ok(run.frame_work_ms.count > 0);
+      run.frame_phases_ms = {};
+      for (const [phase, samples] of Object.entries(metrics.phases)) {
+        const stats = distribution(samples);
+        assert.equal(stats.count, run.frame_work_ms.count);
+        run.frame_phases_ms[phase] = stats;
+      }
+      run.wasm_linear_memory_bytes = metrics.wasmMemoryBytes;
+      run.component_checks = metrics.componentChecks;
+      if (run.component_checks > 0) run.checks.push('component_reads_match_complete_snapshots');
+      run.measurement_scope =
+        'Input, one Wasm step, UI and draw submission per sampled frame. Excludes RAF waits, GPU completion, screenshots and save probes. Memory is final Wasm capacity.';
       assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
       assert.deepEqual(run.errors, []);
       assert.deepEqual(run.request_failures, []);
@@ -483,8 +567,8 @@ try {
     for (const capture of gpu.captures) {
       const counterpart = gl.captures.find((other) => other.label === capture.label);
       assert.ok(counterpart, `Missing WebGL capture for ${capture.label}`);
-      const first = JSON.parse(await readFile(capture.state, 'utf8'));
-      const second = JSON.parse(await readFile(counterpart.state, 'utf8'));
+      const first = readSnapshot(capture.state);
+      const second = readSnapshot(counterpart.state);
       assert.deepEqual(
         first.state,
         second.state,
@@ -498,8 +582,8 @@ try {
     }
     for (const saved of gpu.saves) {
       const counterpart = gl.saves.find((other) => other.label === saved.label);
-      const first = JSON.parse(await readFile(saved.path, 'utf8'));
-      const second = JSON.parse(await readFile(counterpart.path, 'utf8'));
+      const first = readSnapshot(saved.path);
+      const second = readSnapshot(counterpart.path);
       assert.deepEqual(
         first,
         second,

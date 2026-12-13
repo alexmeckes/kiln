@@ -133,7 +133,7 @@ pub fn chunk_page_plan(engine: &Engine) -> Result<ChunkPagePlan, String> {
         }
     }
     Ok(ChunkPagePlan {
-        world_state_hash: engine.snapshot()?.state_hash,
+        world_state_hash: engine.state_hash()?,
         owners,
         terrain: crate::terrain::stream::plans(world)?,
     })

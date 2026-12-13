@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync, statfsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { withNodeBindingsSync } from './node-fixture-bindings.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const timeoutMs = 600_000;
 const maxBuffer = 256 * 1024 * 1024;
@@ -55,37 +56,31 @@ try {
   }
   run('cargo', ['build', ...common, '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${fixture}.wasm`);
-  run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
-    wasm,
-    '--target',
-    'nodejs',
-    '--out-dir',
-    resolve(output, 'pkg'),
-  ]);
-  writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
   // A synchronous Wasm export cannot be interrupted by a timer in this process.
   // Run it in a separate Node process so execFileSync owns the wall-time bound;
   // timeout/failure returns only after the worker has exited, preserving native evidence.
-  report.wasm_worker.status = 'running';
-  let wasmText;
-  try {
-    wasmText = run(
-      process.execPath,
-      [
-        '--input-type=commonjs',
-        '-e',
-        'process.stdout.write(require(process.argv[1]).run_composition_scaling_demo());',
-        resolve(output, `pkg/${fixture}.js`),
-      ],
-      true,
-    );
-    report.wasm_worker.status = 'completed';
-  } catch (error) {
-    report.wasm_worker.status = error.code === 'ETIMEDOUT' ? 'timed_out' : 'failed';
-    report.wasm_worker.error_code = error.code ?? null;
-    report.wasm_worker.signal = error.signal ?? null;
-    throw error;
-  }
+  const wasmText = withNodeBindingsSync(run, wasm, (entry) => {
+    report.wasm_worker.status = 'running';
+    try {
+      const text = run(
+        process.execPath,
+        [
+          '--input-type=commonjs',
+          '-e',
+          'process.stdout.write(require(process.argv[1]).run_composition_scaling_demo());',
+          entry,
+        ],
+        true,
+      );
+      report.wasm_worker.status = 'completed';
+      return text;
+    } catch (error) {
+      report.wasm_worker.status = error.code === 'ETIMEDOUT' ? 'timed_out' : 'failed';
+      report.wasm_worker.error_code = error.code ?? null;
+      report.wasm_worker.signal = error.signal ?? null;
+      throw error;
+    }
+  });
   writeFileSync(resolve(output, 'wasm.json.gz'), gzipSync(wasmText));
   const actual = JSON.parse(wasmText);
   assert.deepEqual(

@@ -9,6 +9,23 @@ window.ready = (async () => {
   const proof = await (await fetch('/proof.json')).json();
   let scene = proof.scene;
   const sim = new WasmSimulation(JSON.stringify(scene), 17);
+  const resourceReads = { direct: 0, snapshots: 0, checked: [] };
+  function readEvents(name) {
+    // Check each event stream against one full snapshot. Subsequent pointer
+    // and keyboard observations only need the current frame's events.
+    const direct = typeof sim.resource_json === 'function';
+    const value = direct ? JSON.parse(sim.resource_json(name)) : undefined;
+    if (direct) resourceReads.direct++;
+    if (!direct || !resourceReads.checked.includes(name)) {
+      const full = JSON.parse(sim.state_json()).resources[name];
+      resourceReads.snapshots++;
+      if (!direct) return full.events;
+      if (JSON.stringify(value) !== JSON.stringify(full))
+        throw new Error(`Resource differs from snapshot: ${name}`);
+      resourceReads.checked.push(name);
+    }
+    return value.events;
+  }
   const canvas = document.getElementById('canvas');
   const renderer = await ArenaRenderer.create(
     canvas,
@@ -35,6 +52,7 @@ window.ready = (async () => {
   }
   let saved;
   window.lab = {
+    resourceReads,
     commit() {
       const input = host.input(sim);
       sim.action_step(1, JSON.stringify(input));
@@ -92,10 +110,10 @@ window.ready = (async () => {
         : null;
     },
     activations() {
-      return JSON.parse(sim.state_json()).resources['engine.ui_collection_events@1'].events;
+      return readEvents('engine.ui_collection_events@1');
     },
     events() {
-      return JSON.parse(sim.state_json()).resources['engine.ui_drag_events@1'].events;
+      return readEvents('engine.ui_drag_events@1');
     },
     async stage(name, reset = true) {
       staging = true;

@@ -395,11 +395,38 @@ impl WasmSimulation {
         }
     }
 
+    /// Read one component in the active scene. Returns JSON text, or undefined
+    /// for a known component absent from an existing entity. Unknown IDs and
+    /// names throw. Use state_json() for complete state and its digest.
+    pub fn component_json(&self, entity: &str, name: &str) -> Result<Option<String>, JsValue> {
+        self.simulation()
+            .engine()
+            .world()
+            .component_json(entity, name)
+            .map_err(error)?
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .map_err(error)
+    }
+
+    /// Read one registered resource in the active scene as JSON text.
+    /// Unknown names and snapshot codec or wire errors throw. A prepared
+    /// destination reads its own resources before activation.
+    pub fn resource_json(&self, name: &str) -> Result<String, JsValue> {
+        let value = self
+            .simulation()
+            .engine()
+            .world()
+            .checked_resource_json(name)
+            .map_err(error)?;
+        serde_json::to_string(&value).map_err(error)
+    }
+
     /// Exact top-level digest from `state_json()`. World sessions keep their
     /// session and archive identity, which differs from the active scene alone.
     pub fn state_hash(&self) -> Result<String, JsValue> {
         match &self.runtime {
-            BrowserRuntime::World(session) => session.snapshot().map(|state| state.state_hash),
+            BrowserRuntime::World(session) => session.state_hash(),
             _ => self.simulation().engine().state_hash(),
         }
         .map_err(error)

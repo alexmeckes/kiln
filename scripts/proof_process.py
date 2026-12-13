@@ -32,15 +32,23 @@ def stop_process_group(child):
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGTERM)
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
+    while True:
         child.poll()  # Reap the leader so its zombie cannot keep the group visible.
         try:
             os.killpg(child.pid, 0)
         except ProcessLookupError:
             break
+        except PermissionError:
+            # On Darwin a group whose last process is exiting can briefly
+            # return EPERM before it disappears. Retry only the existence
+            # probe. A persistent denial must still block cache maintenance.
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            if time.monotonic() >= deadline:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                break
         time.sleep(0.02)
-    else:
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
     if child.poll() is None:
         child.wait(timeout=5)

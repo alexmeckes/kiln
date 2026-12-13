@@ -3,7 +3,8 @@
 Use `engine.ui_widget@1` with `control.kind: "collection"` for a large fixed-height
 list or grid. One entity owns the collection. Rust projects only the rows that
 intersect its viewport; the browser reuses a cell pool and the native painter
-paints the same bounded cells. The 256-entity UI limit is unchanged.
+paints the same bounded cells. Each collection counts as one of the scene’s
+1,024 UI elements.
 
 ```json
 {
@@ -362,32 +363,40 @@ into an empty container. The engine never inserts, deletes or rearranges items.
 
 Custom compact hosts send `UiDragCell` values (ID, local rectangle, disabled flag)
 only for source hit testing and release-time destination hit testing. Motion needs
-no cell labels or item declarations. The Wasm request byte limit is 16 MiB; shared
-validation still caps reports at 256 UI owners and 128 cells per collection.
+no cell labels or item declarations. The Wasm request byte limit is 16 MiB.
+Shared validation caps reports at 1,024 UI owners and 128 cells per collection.
 
 ## Repeatable checks
 
-Reuse the SDK target directory and limit Cargo concurrency:
+Build both examples with `bundled-arena`. Their checkpoints must match the
+stock SDK browser factory as well as each other. Reuse the SDK target
+directory and limit Cargo concurrency.
 
 ```sh
 cargo test -p engine_features --test it --locked -j2 -- ui_collection:: ui_collection_presentation:: ui_collection_touch:: ui_drag:: ui_drop_items:: ui_widgets:: ui_layout::
 cargo test -p engine_desktop --features native --lib native_ui --locked -j2
-cargo build -p engine_runtime --example ui_collections --locked -j2
-cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
-node scripts/check-ui-collections.mjs test-results/collections-parity
+cargo build -p engine_runtime --features bundled-arena --example ui_collections --locked -j2
+cargo build -p engine_runtime --features bundled-arena --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
+node scripts/check-ui-collections.mjs test-results/collections-parity --gzip-snapshots
 cargo build -p engine_cli --locked -j2
 CARGO_BUILD_JOBS=2 ./scripts/build-web.sh
 node scripts/check-ui-collections-browser.mjs --proof test-results/collections-parity --output test-results/collections-browser
 ```
 
-Use fresh output directories. The fixture extends the existing UI lab in memory;
-there is no new game or private build cache. It compares full native/Wasm checkpoints
-and collection reports, including save continuation, source replacement, scroll-during-drag identity and
-queued stale-drop rejection, same/cross-collection destinations and before/onto/after
-placement. Real
-browser input checks run on WebGPU and WebGL, including trusted touch taps,
-swipes/inertia, hold-drops, cancellation, source replacement and save/load resets. Native adapter tests exercise RGBA
-painting and device routing; actual window acceptance is separately required by
+Use fresh output directories. The first check extends the existing UI lab in
+memory. It compares full native/Wasm checkpoints and collection reports,
+including save continuation, source replacement, scrolling during a drag,
+stale queued drops, destinations and placement. Omit `--gzip-snapshots` to
+keep the results as plain JSON. Either way, keep `report.json` with the traces.
+
+The browser check reads the passing report, verifies the full native trace
+against `proof_sha256` when recorded and sends just the scenes and named
+checkpoints to the page. Compare `proof_bytes` and `browser_input_bytes` for
+the sizes of the compact JSON before and after that selection. Each backend's
+`resource_reads` counts event queries and the snapshots used to verify them.
+WebGPU and WebGL exercise real touch taps, swipes, inertia, hold-drops,
+cancellation, source replacement and save/load resets. Native adapter tests
+exercise RGBA painting and device routing. Window acceptance follows
 [the native player contract](native-player.md).
 
 The [item drag acceptance record](ui-collection-drag-acceptance.json) pins the

@@ -399,18 +399,25 @@ fn gameplay_requests_freeze_and_transfer_only_session_resources_before_startup()
     let source = game.snapshot().unwrap();
     assert_eq!(source.active_scene, HUB);
     assert_eq!(source.session_tick, 2);
+    assert_eq!(game.state_hash().unwrap(), source.state_hash);
     assert_eq!(
         game.step(InputState::default()).unwrap_err().code,
         "session_paused"
     );
     assert_eq!(source, game.snapshot().unwrap());
     let prepared = game.take_prepared(game.status().epoch).unwrap();
+    assert_eq!(
+        prepared.ticket().source_state_hash,
+        source.active.state_hash
+    );
     let candidate = prepared.simulation().engine().snapshot().unwrap();
     assert_eq!(candidate.resources["test.progress@1"]["score"], 2);
     assert_eq!(candidate.resources["test.local@1"]["steps"], 0);
     assert_eq!(candidate.resources["test.local@1"]["score_at_startup"], 2);
     game.activate(prepared).unwrap();
     let arrived = game.snapshot().unwrap();
+    assert_eq!(game.state_hash().unwrap(), arrived.state_hash);
+    assert_ne!(arrived.state_hash, source.state_hash);
     assert_eq!(arrived.active_scene, LEVEL);
     assert_eq!(arrived.active.tick, 0);
     assert_eq!(arrived.session_tick, 2);

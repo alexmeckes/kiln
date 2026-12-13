@@ -354,9 +354,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
                     "Blend graph cannot share an entity with AnimationMachine or RigState".into(),
                 );
             }
-            let rig = context
-                .decode::<Rig>(id, crate::RIG)?
-                .ok_or("Blend graph requires Rig")?;
+            let rig = crate::rig::validation_rig(context, id)?.ok_or("Blend graph requires Rig")?;
             let values = context
                 .decode::<AnimationParameters>(id, crate::ANIMATION_PARAMETERS)?
                 .ok_or("Blend graph requires AnimationParameters")?;
@@ -824,19 +822,18 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 /// Sample an explicit graph through the same evaluator as standalone playback.
 pub(crate) type GraphPoses = BTreeMap<String, Transform>;
 pub(crate) type GraphWeights = BTreeMap<String, BTreeMap<String, f32>>;
-pub(crate) fn evaluate_graph(
-    world: &EngineWorld,
-    id: &str,
+// Controller admission checked every graph and its rig before any clocks
+// advanced. Incoming and outgoing samples still need their own clock checks.
+pub(crate) fn evaluate_controller_graph(
+    rig: &Rig,
+    joints: &crate::rig::RigJoints,
     graph: &AnimationBlendGraph,
     state: &AnimationBlendState,
 ) -> Result<(GraphPoses, GraphWeights), String> {
-    let rig = world.get::<Rig>(id).ok_or("Graph requires Rig")?;
-    crate::rig::validate_rig(rig)?;
-    validate_blend_graph(graph)?;
     validate_clocks(graph, rig, state)?;
-    let rest = crate::rig::joints(world, id)
-        .into_iter()
-        .map(|(name, (_, pose))| (name, pose))
+    let rest = joints
+        .iter()
+        .map(|(name, (_, pose))| (name.clone(), pose.clone()))
         .collect();
     let evaluated = eval::evaluate(graph, rig, &rest, state)?;
     Ok((evaluated.poses, evaluated.weights))
