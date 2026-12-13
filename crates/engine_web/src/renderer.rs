@@ -151,6 +151,10 @@ impl ArenaRenderer {
         self.renderer.camera_json()
     }
 
+    pub fn camera_revision(&self) -> u64 {
+        self.renderer.camera_revision()
+    }
+
     /// Device-only world target dimensions and placement within the full UI surface.
     pub fn viewport_mapping_json(&self) -> String {
         self.renderer.viewport_mapping_json()
@@ -423,10 +427,9 @@ impl ArenaRenderer {
     /// then release unreachable GPU/CPU caches after commit or cancellation.
     pub fn render_asset_ids(&self, simulation: &WasmSimulation) -> String {
         let engine = simulation.simulation().engine();
-        let base = self.renderer.render_asset_ids(
-            engine.presentation_ref(),
-            effect_texture_ids(engine.world()),
-        );
+        let base = self
+            .renderer
+            .render_asset_ids(engine.presentation_ref(), effect_texture_ids(engine));
         let particle_meshes = engine_features::particle_mesh_ids(engine.world());
         if particle_meshes.is_empty() {
             return base;
@@ -482,10 +485,8 @@ impl ArenaRenderer {
 
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
         let engine = simulation.simulation().engine();
-        self.renderer.missing_textures(
-            engine.presentation_ref(),
-            effect_texture_ids(engine.world()),
-        )
+        self.renderer
+            .missing_textures(engine.presentation_ref(), effect_texture_ids(engine))
     }
 
     pub fn streaming_mesh_assets(&self, simulation: &WasmSimulation) -> String {
@@ -555,6 +556,16 @@ impl ArenaRenderer {
             }) {
                 return true;
             }
+        }
+        if let Some(batches) = engine.sprite_batches()
+            && batches.batches.iter().any(|batch| {
+                !self
+                    .renderer
+                    .has_render_asset("texture", &batch.texture)
+                    .unwrap_or(false)
+            })
+        {
+            return true;
         }
         false
     }
@@ -690,6 +701,7 @@ impl ArenaRenderer {
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         self.validate_and_extract_effects(engine.world())?;
+        self.stage_sprite_batches(simulation.sprite_batches_shared(1.).map_err(error)?)?;
         if simulation.active_visual_overrides().is_some() {
             let entities = simulation.visual_entities(1.).map_err(error)?;
             self.renderer.draw_entities_with_trails(
@@ -725,6 +737,7 @@ impl ArenaRenderer {
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation.visual_entities(alpha).map_err(error)?;
         self.validate_and_extract_effects(engine.world())?;
+        self.stage_sprite_batches(simulation.sprite_batches_shared(alpha).map_err(error)?)?;
         self.renderer.draw_entities_with_trails(
             &entities,
             &self.particle_scratch,
@@ -735,17 +748,33 @@ impl ArenaRenderer {
     }
 }
 
-/// Authored texture declarations include dormant emitters. Admission and cache
-/// retention must not depend on whether an effect happens to be drawing now.
-fn effect_texture_ids(world: &engine_core::EngineWorld) -> Vec<String> {
+/// Authored texture declarations include dormant emitters and staged sprite batches.
+/// Admission and cache retention must not depend on whether an effect happens to be drawing now.
+fn effect_texture_ids(engine: &engine_core::Engine) -> Vec<String> {
+    let world = engine.world();
     let mut ids = engine_features::particle_texture_ids(world);
     ids.extend(engine_features::trail_texture_ids(world));
+    if let Some(batches) = engine.sprite_batches() {
+        ids.extend(batches.batches.iter().map(|batch| batch.texture.clone()));
+    }
     ids.sort();
     ids.dedup();
     ids
 }
 
 impl ArenaRenderer {
+    fn stage_sprite_batches(
+        &mut self,
+        batches: Option<std::sync::Arc<engine_model::SpriteBatches2d>>,
+    ) -> Result<(), JsValue> {
+        match batches {
+            Some(batches) => self.renderer.set_sprite_batches_shared(batches),
+            None => {
+                self.renderer.clear_sprite_batches();
+                Ok(())
+            }
+        }
+    }
     fn validate_and_extract_effects(
         &mut self,
         world: &engine_core::EngineWorld,

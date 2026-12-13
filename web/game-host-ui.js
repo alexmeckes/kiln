@@ -140,6 +140,9 @@ export class GameHostUi {
     this.eligibleControls = null;
     this.lastReportJson = null;
     this.lastLayoutKey = null;
+    this.lastGridScene = null;
+    this.lastGridRevision = undefined;
+    this.lastHasUiGrid = false;
     this.reconciledFocus = null;
     this.lastChanged = false;
     this.viewportElements = [];
@@ -253,6 +256,9 @@ export class GameHostUi {
     this.eligibleControls = null;
     this.lastReportJson = null;
     this.lastLayoutKey = null;
+    this.lastGridScene = null;
+    this.lastGridRevision = undefined;
+    this.lastHasUiGrid = false;
     this.reconciledFocus = null;
     this.lastChanged = false;
     this.viewportElements = [];
@@ -314,13 +320,25 @@ export class GameHostUi {
       this.deviceFacts?.surface?.[0] === surface[0] && this.deviceFacts?.surface?.[1] === surface[1]
         ? this.deviceFacts
         : null;
+    const cacheKey =
+      hasUi && typeof simulation.ui_layout_cache_key === 'function'
+        ? simulation.ui_layout_cache_key()
+        : undefined;
+    const gridRevision = cacheKey ?? scene.revision;
+    if (this.lastGridScene !== scene || this.lastGridRevision !== gridRevision) {
+      this.lastGridScene = scene;
+      this.lastGridRevision = gridRevision;
+      this.lastHasUiGrid = Object.values(scene.entities).some(
+        (e) => e.components['engine.ui_grid@1'],
+      );
+    }
     const request = JSON.stringify({
       viewport: [
         clamp(this.layer.clientWidth || 1, 1, 32768),
         clamp(this.layer.clientHeight || 1, 1, 32768),
       ],
       scroll: this.scroll,
-      ...(Object.values(scene.entities).some((e) => e.components['engine.ui_grid@1'])
+      ...(this.lastHasUiGrid
         ? {
             device: {
               surface,
@@ -331,23 +349,28 @@ export class GameHostUi {
           }
         : {}),
     });
-    let projections = {};
+    let projections = null;
     if (hasUi && simulation.ui_world_anchor_points && projectWorldPoints) {
-      const points = Object.entries(JSON.parse(simulation.ui_world_anchor_points(alpha)));
-      const present = points.filter(([, point]) => point !== null);
-      const projected = present.length ? projectWorldPoints(present.map(([, point]) => point)) : [];
-      projections = Object.fromEntries(points.map(([id]) => [id, null]));
-      present.forEach(([id], index) => {
-        projections[id] = projected[index]?.slice(0, 2) ?? null;
-      });
+      const rawAnchors = simulation.ui_world_anchor_points(alpha);
+      if (rawAnchors && rawAnchors !== '{}') {
+        const points = Object.entries(JSON.parse(rawAnchors));
+        const present = points.filter(([, point]) => point !== null);
+        const projected = present.length
+          ? projectWorldPoints(present.map(([, point]) => point))
+          : [];
+        projections = Object.fromEntries(points.map(([id]) => [id, null]));
+        present.forEach(([id], index) => {
+          projections[id] = projected[index]?.slice(0, 2) ?? null;
+        });
+      }
     }
     const previousLifetimes = this.report.routing?.lifetimes;
     const projectionsJson =
-      hasUi && simulation.ui_layout_projected ? JSON.stringify(projections) : '';
-    const cacheKey =
-      hasUi && typeof simulation.ui_layout_cache_key === 'function'
-        ? simulation.ui_layout_cache_key()
-        : undefined;
+      hasUi && simulation.ui_layout_projected
+        ? projections
+          ? JSON.stringify(projections)
+          : '{}'
+        : '';
     const sameLayout =
       hasUi &&
       cacheKey !== undefined &&

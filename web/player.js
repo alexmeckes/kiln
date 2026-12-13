@@ -72,7 +72,7 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
     renderer ? JSON.parse(renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (renderer ? JSON.parse(renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) => {
-    if (!renderer || JSON.parse(renderer.camera_json()).projection !== '2d') return null;
+    if (!renderer || readCamera()?.projection !== '2d') return null;
     return JSON.parse(renderer.screen_to_world_2d(x, y, 0));
   },
 });
@@ -97,7 +97,7 @@ const playtestOptions = {
       throw new Error('Wait for the player to finish loading.');
     return restart();
   },
-  camera: () => JSON.parse(renderer.camera_json()),
+  camera: () => readCamera(),
 };
 const runtimeGeneration = new RuntimeGeneration();
 const presentationClock = new PresentationClock();
@@ -116,7 +116,29 @@ let running = true,
   snapshot,
   snapshotHostSim = null,
   snapshotHostKey = undefined,
-  snapshotHostMethod = null;
+  snapshotHostMethod = null,
+  cachedCameraRenderer = null,
+  cachedCameraRevision = undefined,
+  cachedCamera = null;
+
+function readCamera() {
+  if (!renderer) return null;
+  if (typeof renderer.camera_revision === 'function') {
+    const rev = renderer.camera_revision();
+    if (
+      cachedCameraRenderer === renderer &&
+      cachedCameraRevision === rev &&
+      cachedCamera !== null
+    ) {
+      return cachedCamera;
+    }
+    cachedCameraRenderer = renderer;
+    cachedCameraRevision = rev;
+    cachedCamera = JSON.parse(renderer.camera_json());
+    return cachedCamera;
+  }
+  return JSON.parse(renderer.camera_json());
+}
 let tick = 0,
   frames = 0,
   droppedSeconds = 0;
@@ -192,7 +214,7 @@ function updateHost() {
     simulation,
     running: playing() && !loadingAssets && !operationBusy,
     playing: true,
-    camera: JSON.parse(renderer.camera_json()),
+    camera: readCamera(),
   });
 }
 
@@ -383,7 +405,7 @@ function installSimulation({ candidate, restored }) {
       simulation: candidate,
       running: false,
       playing: true,
-      camera: JSON.parse(renderer.camera_json()),
+      camera: readCamera(),
     });
   } catch (error) {
     candidate.free();
@@ -831,7 +853,7 @@ function draw(now) {
       running: playing() && !loadingAssets,
       audioRunning: playing() && (!loadingAssets || transitionLoading),
       playing: true,
-      camera: JSON.parse(renderer.camera_json()),
+      camera: readCamera(),
     });
     frame.host_update_ms = performance.now() - hostStart;
     const missing =

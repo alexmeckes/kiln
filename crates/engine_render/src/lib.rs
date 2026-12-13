@@ -16,7 +16,10 @@ mod renderer_tests;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use platform::{Admission, RenderError};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
-pub use renderer::{PreparedMesh, PreparedTexture, RenderStatus, SceneRenderer, UploadProgress};
+pub use renderer::{
+    PreparedMesh, PreparedTexture, RenderFrameStats, RenderStatus, SceneRenderer, UiUploadMode,
+    UploadProgress,
+};
 
 #[cfg(target_arch = "wasm32")]
 fn error(message: impl ToString) -> wasm_bindgen::JsValue {

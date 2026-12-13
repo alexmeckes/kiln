@@ -1,6 +1,7 @@
 use super::{
     DesktopHostStats, Options, PageLoader, PlayerRuntime, PresentModeOption, TraceMode, WindowMode,
     count_events_at_tick, data_dir, dispatch_desktop_host_requests, resources::Resources,
+    sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
 };
 use crate::{
     Result, SaveStore, VerifiedPackage,
@@ -292,6 +293,7 @@ fn prepare_devices(
     let mut texture_ids = engine_features::particle_texture_ids(engine.world());
     texture_ids.extend(engine_features::trail_texture_ids(engine.world()));
     texture_ids.extend(engine_features::ui_texture_ids(engine.world()));
+    texture_ids.extend(sprite_batch_texture_ids(engine));
     let textures: Vec<String> =
         serde_json::from_str(&renderer.missing_textures(engine.presentation_ref(), texture_ids))
             .map_err(|error| error.to_string())?;
@@ -331,6 +333,11 @@ fn prepare_devices(
         renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
+        if let Some(batches) = engine.sprite_batches() {
+            renderer.set_sprite_batches(batches.clone())?;
+        } else {
+            renderer.clear_sprite_batches();
+        }
         renderer.draw_entities_with_trails(
             engine.presentation_ref(),
             &engine_features::extract_particles(engine.world())?,
@@ -416,6 +423,7 @@ struct Player {
     recovery_clock_reset: bool,
     audio: NativeAudio,
     ui: NativeUi,
+    ui_upload: DesktopUiUpload,
     input: NativeInput,
     gamepads: crate::native_gamepad::NativeGamepads,
     controller_ui: crate::native_gamepad::ControllerUi,
@@ -1302,6 +1310,7 @@ impl Player {
         self.renderer.resize(width, height)?;
         self.renderer
             .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.ui_upload.invalidate();
         self.pixel_fit_stale = true;
         // Window systems may repeat their initial size after input has begun.
         // Only a real logical viewport change invalidates pointer/key capture.
@@ -1341,6 +1350,7 @@ impl Player {
         }
         // No runtime, input, audio, UI capture or save object is replaced.
         self.renderer.replace(candidate);
+        self.ui_upload.invalidate();
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         Ok(())
@@ -1382,17 +1392,19 @@ impl Player {
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         if self.perf_overlay.enabled {
             let mut rgba = overlay.rgba.into_owned();
+            let stats = self.renderer.frame_stats();
             stamp_perf_overlay(
                 &mut rgba,
                 overlay.size,
                 &self.perf_overlay,
                 engine.presentation_ref().len(),
+                Some(stats),
             );
-            self.renderer
-                .set_ui_overlay(overlay.size[0], overlay.size[1], &rgba)?;
+            self.ui_upload
+                .upload(&mut self.renderer, overlay.size, &rgba)?;
         } else {
-            self.renderer
-                .set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
+            self.ui_upload
+                .upload(&mut self.renderer, overlay.size, &overlay.rgba)?;
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(
@@ -1406,6 +1418,14 @@ impl Player {
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
+        if let Some(batches) = self
+            .presentation
+            .sprite_batches_shared(engine, self.presentation_alpha)?
+        {
+            self.renderer.set_sprite_batches_shared(batches)?;
+        } else {
+            self.renderer.clear_sprite_batches();
+        }
         if !self
             .renderer
             .render_pipeline_ready(engine.presentation_ref())
@@ -2071,6 +2091,7 @@ fn window_report(player: &Player) -> Value {
         "fullscreen":player.window.fullscreen().is_some(),
         "present_mode":player.renderer.as_ref().map(|r| present_mode_label(r.present_mode())),
         "ui_overlay_uploads":player.renderer.as_ref().map_or(0, SceneRenderer::ui_overlay_uploads),
+        "frame_stats":player.renderer.as_ref().map(SceneRenderer::frame_stats),
         "monitor":player.window.current_monitor().map(|monitor| {
             let size = monitor.size();
             json!({"size_px":[size.width, size.height], "scale":monitor.scale_factor()})
@@ -2284,17 +2305,23 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
         b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
         b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        b'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
         b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        b'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
         b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
         b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
         b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
         b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
         b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
         b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        b'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
         b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
         b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
         b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
@@ -2304,7 +2331,13 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
 
 /// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
 /// Strictly presentation-only; safely clips to any surface size without panicking.
-fn stamp_perf_overlay(rgba: &mut [u8], size: [u32; 2], perf: &PerfOverlay, entities: usize) {
+fn stamp_perf_overlay(
+    rgba: &mut [u8],
+    size: [u32; 2],
+    perf: &PerfOverlay,
+    entities: usize,
+    frame_stats: Option<engine_render::RenderFrameStats>,
+) {
     let [width, height] = size;
     if width == 0
         || height == 0
@@ -2317,15 +2350,34 @@ fn stamp_perf_overlay(rgba: &mut [u8], size: [u32; 2], perf: &PerfOverlay, entit
     }
     let line1 = format!("FPS {:5.1}  FRAME {:5.2}MS", perf.fps(), perf.frame_ms);
     let line2 = format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities);
+    let line3 = frame_stats.map(|stats| {
+        let mode = match stats.ui_upload_mode {
+            engine_render::UiUploadMode::None => "NONE",
+            engine_render::UiUploadMode::Skipped => "SKIP",
+            engine_render::UiUploadMode::Partial => "PART",
+            engine_render::UiUploadMode::Full => "FULL",
+        };
+        format!(
+            "Q {:5} B {:3} UI {} {:4}K",
+            stats.sprite_quads,
+            stats.sprite_batches,
+            mode,
+            stats.ui_upload_bytes / 1024
+        )
+    });
+    let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
+    if let Some(ref extra) = line3 {
+        lines.push(extra.as_bytes());
+    }
     let scale: u32 = if width >= 1200 { 2 } else { 1 };
     let pad = 6 * scale;
     let char_w = 6 * scale;
     let line_h = 9 * scale;
-    let max_chars = line1.len().max(line2.len()) as u32;
+    let max_chars = lines.iter().map(|line| line.len()).max().unwrap_or(0) as u32;
     let box_x = 8 * scale;
     let box_y = 8 * scale;
     let box_w = pad * 2 + max_chars * char_w;
-    let box_h = pad * 2 + line_h * 2;
+    let box_h = pad * 2 + line_h * lines.len() as u32;
     let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
         if x < width && y < height {
             let offset = ((y as usize) * (width as usize) + (x as usize)) * 4;
@@ -2344,7 +2396,7 @@ fn stamp_perf_overlay(rgba: &mut [u8], size: [u32; 2], perf: &PerfOverlay, entit
             put(rgba, x, y, color);
         }
     }
-    for (row_index, text) in [line1.as_bytes(), line2.as_bytes()].into_iter().enumerate() {
+    for (row_index, text) in lines.into_iter().enumerate() {
         let base_y = box_y + pad + (row_index as u32) * line_h;
         for (col_index, &ch) in text.iter().enumerate() {
             let glyph = glyph_5x7(ch);
@@ -2510,6 +2562,7 @@ pub(super) fn run(
         recovery_clock_reset: false,
         audio,
         ui: NativeUi::new(),
+        ui_upload: DesktopUiUpload::default(),
         input: NativeInput::default(),
         gamepads: crate::native_gamepad::NativeGamepads::new()?,
         controller_ui: Default::default(),
@@ -2909,14 +2962,29 @@ mod tests {
 
         // Tiny surfaces must not panic.
         let mut tiny = vec![0u8; 4];
-        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5);
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None);
         let mut empty = Vec::new();
-        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0);
+        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None);
 
         // Standard surface receives non-zero HUD background and glyph pixels.
         let size = [320, 120];
         let mut rgba = vec![0u8; (size[0] * size[1] * 4) as usize];
-        stamp_perf_overlay(&mut rgba, size, &perf, 1497);
+        stamp_perf_overlay(
+            &mut rgba,
+            size,
+            &perf,
+            1497,
+            Some(engine_render::RenderFrameStats {
+                sprite_quads: 4000,
+                culled_sprites: 120,
+                sprite_batches: 3,
+                ui_upload_mode: engine_render::UiUploadMode::Partial,
+                ui_upload_bytes: 16384,
+                ui_overlay_uploads: 5,
+                present_mode: "fifo",
+                backend: "Dx12",
+            }),
+        );
         let (pixels, _) = rgba.as_chunks::<4>();
         let non_zero_pixels = pixels.iter().filter(|px| px[3] > 0).count();
         let glyph_pixels = pixels

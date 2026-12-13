@@ -225,9 +225,51 @@ pub(super) struct VisibilityStatistics {
     pub culled_sprites: usize,
 }
 
+#[cfg(test)]
 pub(super) struct Frame<'a> {
     pub quads: Vec<Quad<'a>>,
     pub statistics: VisibilityStatistics,
+}
+
+/// Precomputed view matrix + elementwise absolute value, shared across all quads
+/// in one view so `absolute(view)` is never recomputed per sprite.
+#[derive(Clone, Copy)]
+struct ViewClip {
+    view: Mat4,
+    abs_view: Mat4,
+}
+
+impl ViewClip {
+    fn new(view: Mat4) -> Self {
+        Self {
+            view,
+            abs_view: Mat4::from_cols(
+                view.x_axis.abs(),
+                view.y_axis.abs(),
+                view.z_axis.abs(),
+                view.w_axis.abs(),
+            ),
+        }
+    }
+
+    /// Exact clip-space visibility for a unit quad `[0, 1] x [0, 1]` transformed by `model`,
+    /// avoiding two full 4x4 matrix multiplies per sprite by transforming only `col0`, `col1`, `col3`.
+    fn quad_visible(&self, model: Mat4) -> bool {
+        let c0 = self.view * model.w_axis;
+        let cx = self.view * model.x_axis;
+        let cy = self.view * model.y_axis;
+        let points = [c0, c0 + cx, c0 + cx + cy, c0 + cy];
+        let a0 = self.abs_view * model.w_axis.abs();
+        let ax = self.abs_view * model.x_axis.abs();
+        let ay = self.abs_view * model.y_axis.abs();
+        let tolerance = (a0 + ax + ay).max_element().max(1_f32) * (32. * f32::EPSILON);
+        if !tolerance.is_finite() || points.iter().any(|point| !point.is_finite()) {
+            return true;
+        }
+        let distances =
+            points.map(|p| [p.x + p.w, p.w - p.x, p.y + p.w, p.w - p.y, p.z, p.w - p.z]);
+        !(0..6).any(|plane| distances.iter().all(|d| d[plane] < -tolerance))
+    }
 }
 
 /// Use all four corners and the GPU's homogeneous clip planes (0 <= Z <= W).
@@ -244,18 +286,16 @@ enum Visibility {
     Inside,
 }
 impl ClipTransform {
-    fn new(view: Mat4, model: Mat4) -> Self {
-        fn absolute(matrix: Mat4) -> Mat4 {
-            Mat4::from_cols(
-                matrix.x_axis.abs(),
-                matrix.y_axis.abs(),
-                matrix.z_axis.abs(),
-                matrix.w_axis.abs(),
-            )
-        }
+    fn from_view(view: ViewClip, model: Mat4) -> Self {
+        let abs_model = Mat4::from_cols(
+            model.x_axis.abs(),
+            model.y_axis.abs(),
+            model.z_axis.abs(),
+            model.w_axis.abs(),
+        );
         Self {
-            matrix: view * model,
-            magnitude: absolute(view) * absolute(model),
+            matrix: view.view * model,
+            magnitude: view.abs_view * abs_model,
         }
     }
     fn visible(&self, min: [f32; 2], max: [f32; 2]) -> bool {
@@ -290,7 +330,8 @@ impl ClipTransform {
 }
 
 pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> {
-    let mut quads = assemble(entities, None)?.quads;
+    let mut quads = Vec::new();
+    assemble_into(entities, None, &mut quads)?;
     sort_quads(&mut quads);
     Ok(quads)
 }
@@ -306,15 +347,29 @@ pub(super) fn visible_quads(
 }
 
 /// Preserve source order until the renderer adds XY particles and sorts once.
+#[cfg(test)]
 pub(super) fn extract_visible_quads(
     entities: &[RenderEntity],
     view_projection: Mat4,
 ) -> Result<Frame<'_>, String> {
-    assemble(entities, Some(view_projection))
+    let mut quads = Vec::new();
+    let statistics = assemble_into(entities, Some(view_projection), &mut quads)?;
+    Ok(Frame { quads, statistics })
+}
+
+/// Pooled variant: writes visible quads directly into caller-owned scratch storage
+/// to avoid per-frame multi-MiB heap allocations at horde scale.
+pub(super) fn extract_visible_quads_into<'a>(
+    entities: &'a [RenderEntity],
+    view_projection: Mat4,
+    quads: &mut Vec<Quad<'a>>,
+) -> Result<VisibilityStatistics, String> {
+    assemble_into(entities, Some(view_projection), quads)
 }
 
 /// Append validated game-owned 2D sprite batches into an assembled 2D frame, sharing the
 /// `MAX_2D_QUADS` (65,536) renderer budget while bypassing the 4,096-entity cap.
+#[cfg(test)]
 pub(super) fn append_batch_quads<'a>(
     batches: &'a engine_model::SpriteBatches2d,
     view_projection: Option<Mat4>,
@@ -324,17 +379,37 @@ pub(super) fn append_batch_quads<'a>(
         return Ok(());
     }
     batches.validate()?;
+    append_validated_batch_quads(
+        batches,
+        view_projection,
+        &mut frame.quads,
+        &mut frame.statistics,
+    )
+}
+
+/// Fast path for batches already validated on admission (`set_sprite_batches` /
+/// `set_interpolated_sprite_batches`): skips redundant per-draw validation and uses
+/// precomputed `ViewClip` culling directly into caller-owned quad storage.
+pub(super) fn append_validated_batch_quads<'a>(
+    batches: &'a engine_model::SpriteBatches2d,
+    view_projection: Option<Mat4>,
+    quads: &mut Vec<Quad<'a>>,
+    statistics: &mut VisibilityStatistics,
+) -> Result<(), String> {
+    if batches.batches.is_empty() {
+        return Ok(());
+    }
     let batch_instances = batches.total_instances();
-    let total_cells = frame
-        .statistics
+    let total_cells = statistics
         .source_cells
         .checked_add(batch_instances)
         .ok_or("2D quad count overflow")?;
     if total_cells > engine_model::MAX_2D_QUADS {
         return Err("2D presentation exceeds 65,536 sprite/tile/batch quads".into());
     }
-    frame.statistics.source_cells = total_cells;
-    frame.quads.reserve(if view_projection.is_some() {
+    statistics.source_cells = total_cells;
+    let view_clip = view_projection.map(ViewClip::new);
+    quads.reserve(if view_clip.is_some() {
         batch_instances.min(4096)
     } else {
         batch_instances
@@ -364,11 +439,9 @@ pub(super) fn append_batch_quads<'a>(
                     1.,
                 ),
             );
-            frame.statistics.tested_quads += 1;
-            if view_projection
-                .is_some_and(|view| !ClipTransform::new(view, model).visible([0., 0.], [1., 1.]))
-            {
-                frame.statistics.culled_sprites += 1;
+            statistics.tested_quads += 1;
+            if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
+                statistics.culled_sprites += 1;
                 continue;
             }
             let mut uv_rect = inst.uv_rect;
@@ -378,7 +451,7 @@ pub(super) fn append_batch_quads<'a>(
             if inst.flip_y {
                 uv_rect.swap(1, 3);
             }
-            frame.quads.push(Quad {
+            quads.push(Quad {
                 entity: "",
                 texture,
                 surface: None,
@@ -400,7 +473,7 @@ pub(super) fn append_batch_quads<'a>(
             });
         }
     }
-    frame.statistics.emitted_quads = frame.quads.len();
+    statistics.emitted_quads = quads.len();
     Ok(())
 }
 
@@ -451,7 +524,11 @@ fn validate_and_deform(
     Ok(deformed)
 }
 
-fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<Frame<'_>, String> {
+fn assemble_into<'a>(
+    entities: &'a [RenderEntity],
+    view_projection: Option<Mat4>,
+    result: &mut Vec<Quad<'a>>,
+) -> Result<VisibilityStatistics, String> {
     let mut deformed = validate_and_deform(entities, true)?.into_iter();
     // Admission always sees the full active source, even when every cell is offscreen.
     let count = entities
@@ -476,12 +553,17 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
         source_cells: count,
         ..Default::default()
     };
+    let view_clip = view_projection.map(ViewClip::new);
     // A large source no longer forces a large frame allocation when it is hidden.
-    let mut result = Vec::with_capacity(if view_projection.is_some() {
+    result.clear();
+    let reserve_target = if view_clip.is_some() {
         count.min(256)
     } else {
         count
-    });
+    };
+    if result.capacity() < reserve_target {
+        result.reserve(reserve_target - result.len());
+    }
     for (entity_index, entity) in entities.iter().enumerate().filter(|(_, e)| e.active) {
         let world = super::transform::entity_matrix(entity);
         if let Some(sprite) = &entity.sprite {
@@ -507,9 +589,7 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
                                 a.extend(1.),
                             );
                         statistics.tested_quads += 1;
-                        if view_projection.is_some_and(|view| {
-                            !ClipTransform::new(view, model).visible([0., 0.], [1., 1.])
-                        }) {
+                        if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
                             statistics.culled_sprites += 1;
                             continue;
                         }
@@ -544,9 +624,8 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
                     place_pixel_sprite(&mut quad, sprite, world, view);
                 }
                 statistics.tested_quads += 1;
-                if view_projection.is_none_or(|view| {
-                    ClipTransform::new(view, Mat4::from_cols_array_2d(&quad.instance.model))
-                        .visible([0., 0.], [1., 1.])
+                if view_clip.is_none_or(|clip| {
+                    clip.quad_visible(Mat4::from_cols_array_2d(&quad.instance.model))
                 }) {
                     result.push(quad);
                 } else {
@@ -562,7 +641,7 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
             }
             let columns = map.columns as usize;
             let rows = map.tiles.len().div_ceil(columns);
-            let clip = view_projection.map(|view| ClipTransform::new(view, world));
+            let clip = view_clip.map(|view| ClipTransform::from_view(view, world));
             let map_visibility = clip.as_ref().map_or(Visibility::Inside, |clip| {
                 clip.classify(
                     [0., -(rows as f32) * map.tile_size[1]],
@@ -642,29 +721,65 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
         }
     }
     statistics.emitted_quads = result.len();
-    Ok(Frame {
-        quads: result,
-        statistics,
-    })
+    Ok(statistics)
+}
+
+#[inline]
+fn quad_cmp(a: &Quad<'_>, b: &Quad<'_>) -> std::cmp::Ordering {
+    a.layer
+        .cmp(&b.layer)
+        .then_with(|| a.depth.total_cmp(&b.depth))
+        .then_with(|| a.entity.cmp(b.entity))
+        .then_with(|| a.index.cmp(&b.index))
 }
 
 /// Sprites and XY particles share one painter order; batching never changes it.
+/// Uses a zero-allocation monotonic check first, and for large unsorted frames (>64 quads)
+/// sorts compact 4-byte indices + in-place cycle permutation to avoid moving ~256-byte
+/// `Quad` structs O(N log N) times.
 pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(2);
     #[cfg(feature = "allocation-tracing")]
     let mut comparisons = 0;
-    super::sort::stable_by(result, |a, b| {
+    let already_sorted = result.windows(2).all(|pair| {
         #[cfg(feature = "allocation-tracing")]
         {
             comparisons += 1;
         }
-        a.layer
-            .cmp(&b.layer)
-            .then_with(|| a.depth.total_cmp(&b.depth))
-            .then_with(|| a.entity.cmp(b.entity))
-            .then_with(|| a.index.cmp(&b.index))
+        !quad_cmp(&pair[0], &pair[1]).is_gt()
     });
+    if !already_sorted {
+        if result.len() <= 64 {
+            result.sort_by(|a, b| {
+                #[cfg(feature = "allocation-tracing")]
+                {
+                    comparisons += 1;
+                }
+                quad_cmp(a, b)
+            });
+        } else {
+            let mut order: Vec<u32> = (0..result.len() as u32).collect();
+            order.sort_by(|&ia, &ib| {
+                #[cfg(feature = "allocation-tracing")]
+                {
+                    comparisons += 1;
+                }
+                quad_cmp(&result[ia as usize], &result[ib as usize])
+            });
+            // In-place cycle permutation moves each ~256B Quad at most once.
+            for start in 0..order.len() {
+                let mut current = start;
+                while order[current] as usize != start {
+                    let next = order[current] as usize;
+                    result.swap(current, next);
+                    order[current] = current as u32;
+                    current = next;
+                }
+                order[current] = current as u32;
+            }
+        }
+    }
     #[cfg(feature = "allocation-tracing")]
     crate::allocation_probe::record_sort(0, result.len(), comparisons);
 }
@@ -861,5 +976,69 @@ mod tests {
         assert!(src.contains("textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv))"));
         // Cutout outline prepass stays on mip 0.
         assert!(src.contains("textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.).a"));
+    }
+
+    #[test]
+    fn view_clip_matches_clip_transform_and_sorts_large_unsorted_quads() {
+        let camera = super::super::camera::Camera::authored_2d(
+            Vec3::new(3.5, -2.0, 0.0),
+            12.0,
+            12.0,
+            [0.0; 4],
+            [800.0, 600.0],
+            800.0 / 600.0,
+        );
+        let vp = camera.matrix(800.0 / 600.0);
+        let view_clip = ViewClip::new(vp);
+        let models = [
+            Mat4::from_translation(Vec3::new(3.5, -2.0, 0.0)),
+            Mat4::from_translation(Vec3::new(200.0, 0.0, 0.0)),
+            Mat4::from_translation(Vec3::new(-200.0, 0.0, 0.0)),
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(2.5, 1.5, 1.0),
+                glam::Quat::from_rotation_z(0.75),
+                Vec3::new(9.0, -2.0, 0.0),
+            ),
+            Mat4::from_translation(Vec3::new(f32::NAN, 0.0, 0.0)),
+        ];
+        for model in models {
+            let expected = ClipTransform::from_view(view_clip, model).visible([0., 0.], [1., 1.]);
+            assert_eq!(view_clip.quad_visible(model), expected);
+        }
+
+        // Exercise the >64 unsorted compact index sort + in-place cycle permutation path.
+        let mut quads: Vec<Quad<'static>> = (0..128)
+            .map(|i| {
+                let layer = ((i * 37) % 11) as i32 - 5;
+                let depth = ((i * 19) % 23) as f32 * 0.25;
+                Quad {
+                    entity: if i % 2 == 0 { "b" } else { "a" },
+                    texture: Some("tex"),
+                    surface: None,
+                    normal_texture: None,
+                    additive: false,
+                    linear: false,
+                    layer,
+                    depth,
+                    index: 128 - i,
+                    instance: Instance {
+                        model: Mat4::IDENTITY.to_cols_array_2d(),
+                        uv_rect: [0., 0., 1., 1.],
+                        tint: [1.; 4],
+                        lighting: [0.; 4],
+                        triangle_uv01: [0.; 4],
+                        triangle_uv2: [0.; 4],
+                        pixel: [0.; 4],
+                    },
+                }
+            })
+            .collect();
+        let mut expected_indices: Vec<usize> = (0..quads.len()).collect();
+        expected_indices.sort_by(|&a, &b| quad_cmp(&quads[a], &quads[b]));
+        let expected_order: Vec<usize> = expected_indices.iter().map(|&i| quads[i].index).collect();
+        sort_quads(&mut quads);
+        let actual_order: Vec<usize> = quads.iter().map(|q| q.index).collect();
+        assert_eq!(actual_order, expected_order);
+        assert!(quads.windows(2).all(|w| !quad_cmp(&w[0], &w[1]).is_gt()));
     }
 }
