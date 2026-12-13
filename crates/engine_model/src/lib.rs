@@ -94,8 +94,9 @@ mod validation_equivalence;
 pub use presentation2d::{
     Camera2d, MAX_2D_QUADS, MAX_SPRITE_BATCHES2D, MAX_SPRITE_TINT_RGB, SPRITE_BATCHES2D, Sprite,
     SpriteAlpha, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteDepth, SpriteInstance2d,
-    SpriteOrientation, Tilemap, interpolate_sprite_batches, validate_camera2d_fields,
-    validate_sprite_geometry, validate_tilemap_fields,
+    SpriteOrientation, Tilemap, interpolate_sprite_batches,
+    interpolate_sprite_batches_validated_into, validate_camera2d_fields, validate_sprite_geometry,
+    validate_tilemap_fields,
 };
 pub use validation::{RuntimeValidationValues, ValidationContext};
 

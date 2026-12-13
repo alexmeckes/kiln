@@ -361,3 +361,94 @@ fn streaming_state_hash_matches_snapshot_oracle_across_resources_components_and_
         std::any::type_name::<SpriteBatches2d>(),
     );
 }
+
+#[test]
+fn last_step_delta_tracks_entities_resources_structural_and_events_deterministically() {
+    fn scripted_step(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        match ctx.tick {
+            // Tick 0: first step (post-build world_swapped)
+            0 => {}
+            // Tick 1: mutate one entity + sprite_batches + emit 2 events
+            1 => {
+                world.get_mut::<Transform>(&uuid(1)).unwrap().translation[0] += 2.0;
+                world.sprite_batches_mut().unwrap().push_instance(
+                    &"a".repeat(64),
+                    "nearest",
+                    0,
+                    SpriteBlend::Alpha,
+                    SpriteInstance2d::default(),
+                );
+                world.emit("test.a", &uuid(1), None, "one");
+                world.emit("test.b", &uuid(1), None, "two");
+            }
+            // Tick 2: completely idle tick -> empty delta
+            2 => {}
+            // Tick 3: despawn entity 2 -> appears in changed_entities + entity_lifecycle touched
+            3 => {
+                world.despawn(&uuid(2))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder.enable_sprite_batches().unwrap();
+    builder
+        .add_system(SystemDescriptor::new("scripted"), scripted_step)
+        .unwrap();
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(555_555),
+        label: "Step delta".into(),
+        entities: BTreeMap::from([
+            (uuid(1), sprite_entity(0.0, None)),
+            (uuid(2), sprite_entity(5.0, None)),
+        ]),
+    };
+    let mut engine = builder.build(scene, 9).unwrap();
+
+    // Before stepping, delta is empty at tick 0.
+    let initial = engine.last_step_delta();
+    assert_eq!(initial.tick, 0);
+    assert!(initial.changed_entities.is_empty());
+    assert!(initial.touched_resources.is_empty());
+    assert_eq!(initial.event_count, 0);
+
+    // Step 1 (ctx.tick == 0 -> tick 1): post-build world_swapped covers all live entities & resources.
+    engine.step(InputState::default()).unwrap();
+    let d1 = engine.last_step_delta();
+    assert_eq!(d1.tick, 1);
+    assert_eq!(d1.changed_entities, vec![uuid(1), uuid(2)]);
+    assert_eq!(d1.event_count, 0);
+
+    // Step 2 (ctx.tick == 1 -> tick 2): only uuid(1), sprite_batches@1, and 2 events.
+    engine.step(InputState::default()).unwrap();
+    let d2 = engine.last_step_delta();
+    assert_eq!(d2.tick, 2);
+    assert_eq!(d2.changed_entities, vec![uuid(1)]);
+    assert_eq!(
+        d2.touched_resources,
+        vec![engine_core::SPRITE_BATCHES2D.to_owned()]
+    );
+    assert_eq!(d2.event_count, 2);
+
+    // Step 3 (ctx.tick == 2 -> tick 3): idle step -> completely empty.
+    engine.step(InputState::default()).unwrap();
+    let d3 = engine.last_step_delta();
+    assert_eq!(d3.tick, 3);
+    assert!(d3.changed_entities.is_empty());
+    assert!(d3.touched_resources.is_empty());
+    assert_eq!(d3.event_count, 0);
+
+    // Step 4 (ctx.tick == 3 -> tick 4): despawn uuid(2).
+    engine.step(InputState::default()).unwrap();
+    let d4 = engine.last_step_delta();
+    assert_eq!(d4.tick, 4);
+    assert_eq!(d4.changed_entities, vec![uuid(2)]);
+    assert_eq!(
+        d4.touched_resources,
+        vec![engine_core::ENTITY_LIFECYCLE.to_owned()]
+    );
+    assert_eq!(d4.event_count, 0);
+}

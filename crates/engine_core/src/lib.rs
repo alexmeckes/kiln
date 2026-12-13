@@ -8,6 +8,7 @@ pub use engine_model::{
     AssetKind, AssetPathSegment, AssetReferenceDeclaration, MAX_SPRITE_BATCHES2D,
     MAX_SPRITE_TINT_RGB, ResolvedAssetReference, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d,
     SpriteBlend, SpriteInstance2d, asset_reference_limits, interpolate_sprite_batches,
+    interpolate_sprite_batches_validated_into,
 };
 use engine_model::{ComponentRegistry, EntityDef, Scene};
 use glam::{Mat4, Quat, Vec3};
@@ -1645,6 +1646,7 @@ impl EngineBuilder {
             fault: None,
             validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
             component_check: ComponentCheck::default(),
+            last_step: LastStepRecord::default(),
         };
         Ok((engine, startup))
     }
@@ -1819,6 +1821,7 @@ pub struct EngineWorld {
     tick: u64,
     seed: u64,
     events: Vec<GameEvent>,
+    events_emitted: u64,
     // Debug observations are ephemeral and never participate in checkpoints or gameplay.
     trace_events: Option<Vec<GameEvent>>,
     trace_events_dropped: usize,
@@ -1873,6 +1876,7 @@ impl EngineWorld {
             tick: 0,
             seed,
             events: vec![],
+            events_emitted: 0,
             trace_events: None,
             trace_events_dropped: 0,
             presentation_epoch: 0,
@@ -2015,6 +2019,7 @@ impl EngineWorld {
             tick: self.tick,
             seed: self.seed,
             events: self.events.clone(),
+            events_emitted: self.events_emitted,
             trace_events: None,
             trace_events_dropped: 0,
             presentation_epoch: self.presentation_epoch.wrapping_add(1),
@@ -2067,6 +2072,7 @@ impl EngineWorld {
             tick: 0,
             seed: self.seed,
             events: Vec::new(),
+            events_emitted: 0,
             trace_events: None,
             trace_events_dropped: 0,
             presentation_epoch: 0,
@@ -2659,6 +2665,7 @@ impl EngineWorld {
             }
         }
         self.events.push(event);
+        self.events_emitted = self.events_emitted.saturating_add(1);
     }
     pub fn events(&self) -> &[GameEvent] {
         &self.events
@@ -3370,6 +3377,119 @@ pub struct Snapshot {
     pub events: Vec<GameEvent>,
     pub fault: Option<String>,
 }
+/// Deterministic read-only summary of mutations recorded during the most recent `Engine::step`.
+/// Diagnostics/observation only; never enters checkpoints, snapshots, or `state_hash`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StepDelta {
+    pub tick: u64,
+    pub changed_entities: Vec<String>,
+    pub touched_resources: Vec<String>,
+    pub event_count: usize,
+}
+
+#[derive(Clone, Default)]
+struct LastStepRecord {
+    has_stepped: bool,
+    tick: u64,
+    boundary: u32,
+    this_run: u32,
+    world_swapped: bool,
+    structural: Vec<String>,
+    touched_resource_indices: Vec<usize>,
+    event_count: usize,
+}
+
+impl LastStepRecord {
+    fn record(
+        &mut self,
+        world: &EngineWorld,
+        boundary: bevy_ecs::change_detection::Tick,
+        this_run: bevy_ecs::change_detection::Tick,
+        world_swapped: bool,
+        event_count: usize,
+    ) {
+        self.has_stepped = true;
+        self.tick = world.tick;
+        self.boundary = boundary.get();
+        self.this_run = this_run.get();
+        self.world_swapped = world_swapped;
+        self.event_count = event_count;
+        self.structural.clear();
+        self.structural
+            .extend(world.structural_changes().map(str::to_owned));
+        self.touched_resource_indices.clear();
+        if !world_swapped {
+            let mut touched_iter = world.touched_resources().peekable();
+            for (idx, name) in world.registry.resources.keys().enumerate() {
+                if touched_iter.peek() == Some(&name.as_str()) {
+                    self.touched_resource_indices.push(idx);
+                    touched_iter.next();
+                }
+            }
+        }
+    }
+
+    fn materialize(&self, world: &EngineWorld) -> StepDelta {
+        if !self.has_stepped {
+            return StepDelta {
+                tick: world.tick,
+                ..StepDelta::default()
+            };
+        }
+        let mut changed_entities: Vec<String> = if self.world_swapped {
+            world.entities.keys().cloned().collect()
+        } else {
+            let boundary = bevy_ecs::change_detection::Tick::new(self.boundary);
+            let this_run = bevy_ecs::change_detection::Tick::new(self.this_run);
+            let codecs: Vec<bevy_ecs::component::ComponentId> = world
+                .registry
+                .components
+                .values()
+                .filter_map(|binding| world.ecs.components().get_id(binding.ty))
+                .collect();
+            let mut out = Vec::new();
+            for (id, meta) in &world.entities {
+                let entity_ref = world.ecs.entity(meta.entity);
+                let archetype = entity_ref.archetype();
+                let changed = codecs.iter().any(|&comp_id| {
+                    archetype.contains(comp_id)
+                        && entity_ref
+                            .get_change_ticks_by_id(comp_id)
+                            .is_some_and(|ticks| ticks.is_changed(boundary, this_run))
+                });
+                if changed {
+                    out.push(id.clone());
+                }
+            }
+            out
+        };
+        if !self.structural.is_empty() {
+            changed_entities.extend(self.structural.iter().cloned());
+            changed_entities.sort_unstable();
+            changed_entities.dedup();
+        }
+        let touched_resources: Vec<String> = if self.world_swapped {
+            world.registry.resources.keys().cloned().collect()
+        } else {
+            let mut out = Vec::with_capacity(self.touched_resource_indices.len());
+            let mut idx_iter = self.touched_resource_indices.iter().copied().peekable();
+            for (idx, name) in world.registry.resources.keys().enumerate() {
+                if idx_iter.peek() == Some(&idx) {
+                    out.push(name.clone());
+                    idx_iter.next();
+                }
+            }
+            out
+        };
+        StepDelta {
+            tick: self.tick,
+            changed_entities,
+            touched_resources,
+            event_count: self.event_count,
+        }
+    }
+}
+
 pub struct Engine {
     world: EngineWorld,
     registry: Arc<Registry>,
@@ -3387,6 +3507,7 @@ pub struct Engine {
     fault: Option<String>,
     validation: validation_policy::ValidationSchedule,
     component_check: ComponentCheck,
+    last_step: LastStepRecord,
 }
 impl Engine {
     pub fn world(&self) -> &EngineWorld {
@@ -3464,6 +3585,11 @@ impl Engine {
         self.presentation.mode()
     }
     /// Rows, dirty rows of the latest step, full passes and the latest full pass's reason.
+    /// Deterministic summary of mutations recorded during the latest completed `step()`.
+    /// Computed lazily on read with zero overhead when never queried.
+    pub fn last_step_delta(&self) -> StepDelta {
+        self.last_step.materialize(&self.world)
+    }
     pub fn presentation_receipt(&self) -> PresentationReceipt {
         self.presentation.receipt()
     }
@@ -3549,6 +3675,7 @@ impl Engine {
             fault: None,
             validation,
             component_check: ComponentCheck::default(),
+            last_step: LastStepRecord::default(),
         })
     }
 
@@ -3699,7 +3826,8 @@ impl Engine {
             Ok(())
         })?;
         // F3: computed before the partition consumes the host-channel messages.
-        let host_message = self.validation.is_periodic() && {
+        let events_before = self.world.events_emitted;
+        let host_message = self.validation.is_periodic() && !input.messages.is_empty() && {
             let channels = self.host_channels();
             input
                 .messages
@@ -3814,12 +3942,12 @@ impl Engine {
         }
         // Validation policy (docs/validation-policy.md): complete-world validation at
         // every forced point, component-local checks of this step's writes otherwise.
-        let marks = self.validation.read_marks(&self.world);
+        self.validation.read_marks_into_scratch(&self.world);
         let tick_after = self.world.tick + u64::from(gameplay_admitted);
         let periodic = self.validation.is_periodic();
-        let full = self
-            .validation
-            .decide(&marks, self.world.tick, gameplay_admitted, host_message);
+        let full =
+            self.validation
+                .decide_from_scratch(self.world.tick, gameplay_admitted, host_message);
         let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
         let mut projection = None;
         if full.is_some() {
@@ -3872,12 +4000,22 @@ impl Engine {
         } else {
             profiling::skip_phase(&mut profiler, "restore_validation");
         }
-        self.validation.finish_step(marks);
+        self.validation.finish_step();
         // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
         // when every row and modifier succeeded, so a fault keeps the last good list.
         let (world, presentation) = (&mut self.world, &mut self.presentation);
         profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
             .inspect_err(|e| self.fault = Some(e.clone()))?;
+        let step_end = self.world.ecs.read_change_tick();
+        let step_boundary = bevy_ecs::change_detection::Tick::new(step_end.get().wrapping_sub(1));
+        let event_count = (self.world.events_emitted - events_before) as usize;
+        self.last_step.record(
+            &self.world,
+            step_boundary,
+            step_end,
+            self.world.world_swapped(),
+            event_count,
+        );
         self.world.finish_tick_dirty();
         Ok(())
     }
@@ -4043,6 +4181,7 @@ impl Engine {
             fault: None,
             validation,
             component_check: ComponentCheck::default(),
+            last_step: LastStepRecord::default(),
         })
     }
     /// The authoritative digest from `snapshot()`, without projecting render entities.

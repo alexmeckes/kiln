@@ -649,7 +649,7 @@ pub struct Camera2d {
 /// One sprite quad in a game-owned `SpriteBatch2d`, outside the 4,096-entity cap.
 /// When `id != 0`, 2-tick presentation interpolation matches instances by `id` within
 /// compatible batches; otherwise instances match positionally when lengths agree.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SpriteInstance2d {
     /// Stable caller-chosen identifier for 2-tick interpolation (`0` = positional).
@@ -840,7 +840,12 @@ impl SpriteBatches2d {
     }
 }
 
+#[inline]
 fn shortest_angle_2d(delta: f32) -> f32 {
+    // Fast path for normal per-tick angular deltas within (-PI, PI] avoids fmodf (`rem_euclid`).
+    if delta > -std::f32::consts::PI && delta <= std::f32::consts::PI {
+        return delta;
+    }
     let wrapped =
         (delta + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
     if wrapped == -std::f32::consts::PI {
@@ -850,23 +855,229 @@ fn shortest_angle_2d(delta: f32) -> f32 {
     }
 }
 
+#[inline]
 fn batch_key(batch: &SpriteBatch2d) -> (&str, &str, i32, SpriteBlend) {
     (&batch.texture, &batch.filter, batch.layer, batch.blend)
 }
 
+#[inline]
 fn interpolate_instance(
     previous: &SpriteInstance2d,
     current: &SpriteInstance2d,
     alpha: f32,
 ) -> SpriteInstance2d {
-    let mut out = current.clone();
-    for i in 0..3 {
-        out.position[i] =
-            previous.position[i] + (current.position[i] - previous.position[i]) * alpha;
+    let mut out = *current;
+    out.position[0] = previous.position[0] + (current.position[0] - previous.position[0]) * alpha;
+    out.position[1] = previous.position[1] + (current.position[1] - previous.position[1]) * alpha;
+    out.position[2] = previous.position[2] + (current.position[2] - previous.position[2]) * alpha;
+    if previous.rotation != current.rotation {
+        out.rotation =
+            previous.rotation + shortest_angle_2d(current.rotation - previous.rotation) * alpha;
     }
-    out.rotation =
-        previous.rotation + shortest_angle_2d(current.rotation - previous.rotation) * alpha;
     out
+}
+
+#[inline]
+fn is_strictly_ascending_nonzero_ids(slice: &[SpriteInstance2d]) -> bool {
+    let mut prev_id = 0u32;
+    for inst in slice {
+        if inst.id <= prev_id {
+            return false;
+        }
+        prev_id = inst.id;
+    }
+    true
+}
+
+fn copy_batch_into(src: &SpriteBatch2d, dst: &mut SpriteBatch2d) {
+    if dst.texture != src.texture {
+        dst.texture.clone_from(&src.texture);
+    }
+    if dst.filter != src.filter {
+        dst.filter.clone_from(&src.filter);
+    }
+    dst.layer = src.layer;
+    dst.blend = src.blend;
+    dst.instances.clear();
+    dst.instances.extend_from_slice(&src.instances);
+}
+
+fn interpolate_batch_instances_into(
+    prev: &[SpriteInstance2d],
+    curr: &[SpriteInstance2d],
+    alpha: f32,
+    out: &mut Vec<SpriteInstance2d>,
+) {
+    out.clear();
+    if curr.is_empty() {
+        return;
+    }
+    out.reserve(curr.len());
+
+    // Fast path A (zero-alloc direct loop): same length, strictly ascending non-zero IDs
+    // matching 1:1 (strict ascent proves uniqueness with zero HashMap).
+    if prev.len() == curr.len() {
+        let mut all_same_ascending = true;
+        let mut all_zero = true;
+        let mut prev_id = 0u32;
+        for (p, c) in prev.iter().zip(curr.iter()) {
+            if p.id != 0 || c.id != 0 {
+                all_zero = false;
+            }
+            if p.id <= prev_id || p.id != c.id {
+                all_same_ascending = false;
+                if !all_zero {
+                    break;
+                }
+            }
+            prev_id = p.id;
+        }
+        if all_same_ascending || all_zero {
+            for (p, c) in prev.iter().zip(curr.iter()) {
+                out.push(interpolate_instance(p, c, alpha));
+            }
+            return;
+        }
+    }
+
+    // Fast path B (zero-alloc two-pointer merge): strictly ascending non-zero IDs with
+    // spawns or despawns between ticks.
+    if is_strictly_ascending_nonzero_ids(prev) && is_strictly_ascending_nonzero_ids(curr) {
+        let mut pi = 0usize;
+        for c in curr {
+            while pi < prev.len() && prev[pi].id < c.id {
+                pi += 1;
+            }
+            if pi < prev.len() && prev[pi].id == c.id {
+                out.push(interpolate_instance(&prev[pi], c, alpha));
+                pi += 1;
+            } else {
+                out.push(*c);
+            }
+        }
+        return;
+    }
+
+    // General fallback: arbitrary, unsorted, mixed zero/non-zero, or duplicate IDs.
+    let any_prev_id = prev.iter().any(|i| i.id != 0);
+    let any_curr_id = curr.iter().any(|i| i.id != 0);
+    let prev_by_id = if any_prev_id && any_curr_id {
+        let mut map = std::collections::HashMap::<u32, Option<usize>>::with_capacity(prev.len());
+        for (idx, inst) in prev.iter().enumerate() {
+            if inst.id != 0 {
+                map.entry(inst.id)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(idx));
+            }
+        }
+        Some(map)
+    } else {
+        None
+    };
+    let positional_ok = prev.len() == curr.len();
+    for (idx, c) in curr.iter().enumerate() {
+        let matched = if c.id != 0 {
+            prev_by_id
+                .as_ref()
+                .and_then(|map| map.get(&c.id).copied().flatten())
+                .map(|prev_idx| &prev[prev_idx])
+        } else if positional_ok {
+            let candidate = &prev[idx];
+            (candidate.id == 0).then_some(candidate)
+        } else {
+            None
+        };
+        out.push(match matched {
+            Some(p) => interpolate_instance(p, c, alpha),
+            None => *c,
+        });
+    }
+}
+
+fn interpolate_sprite_batches_core(
+    previous: &SpriteBatches2d,
+    current: &SpriteBatches2d,
+    alpha: f32,
+    out: &mut SpriteBatches2d,
+) {
+    out.batches.truncate(current.batches.len());
+    if alpha >= 1.0 || previous.batches.is_empty() {
+        for (idx, curr_batch) in current.batches.iter().enumerate() {
+            if let Some(dst) = out.batches.get_mut(idx) {
+                copy_batch_into(curr_batch, dst);
+            } else {
+                out.batches.push(curr_batch.clone());
+            }
+        }
+        return;
+    }
+
+    for (batch_idx, curr_batch) in current.batches.iter().enumerate() {
+        let key = batch_key(curr_batch);
+        let prev_batch = previous
+            .batches
+            .get(batch_idx)
+            .filter(|candidate| batch_key(candidate) == key)
+            .or_else(|| {
+                let rank = current.batches[..batch_idx]
+                    .iter()
+                    .filter(|prior| batch_key(prior) == key)
+                    .count();
+                previous
+                    .batches
+                    .iter()
+                    .filter(|candidate| batch_key(candidate) == key)
+                    .nth(rank)
+            });
+
+        if batch_idx == out.batches.len() {
+            out.batches.push(SpriteBatch2d {
+                texture: curr_batch.texture.clone(),
+                filter: curr_batch.filter.clone(),
+                layer: curr_batch.layer,
+                blend: curr_batch.blend,
+                instances: Vec::with_capacity(curr_batch.instances.len()),
+            });
+        }
+        let dst = &mut out.batches[batch_idx];
+        let Some(prev_batch) = prev_batch else {
+            copy_batch_into(curr_batch, dst);
+            continue;
+        };
+        if dst.texture != curr_batch.texture {
+            dst.texture.clone_from(&curr_batch.texture);
+        }
+        if dst.filter != curr_batch.filter {
+            dst.filter.clone_from(&curr_batch.filter);
+        }
+        dst.layer = curr_batch.layer;
+        dst.blend = curr_batch.blend;
+        interpolate_batch_instances_into(
+            &prev_batch.instances,
+            &curr_batch.instances,
+            alpha,
+            &mut dst.instances,
+        );
+    }
+}
+
+/// Interpolate two already-validated [`SpriteBatches2d`] snapshots at `alpha` in `[0, 1]`
+/// directly into `out`, reusing `out`'s existing batch and instance `Vec` capacities.
+///
+/// Callers must pass validated snapshots (such as captured simulation frames). Uses zero-alloc
+/// direct and two-pointer fast paths whenever instance IDs are strictly ascending non-zero (or
+/// all zero with matching lengths), falling back to a hash lookup for arbitrary/unsorted IDs.
+pub fn interpolate_sprite_batches_validated_into(
+    previous: &SpriteBatches2d,
+    current: &SpriteBatches2d,
+    alpha: f32,
+    out: &mut SpriteBatches2d,
+) -> Result<(), String> {
+    if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+        return Err("Sprite batch interpolation alpha must be finite within 0..1".into());
+    }
+    interpolate_sprite_batches_core(previous, current, alpha, out);
+    Ok(())
 }
 
 /// Interpolate two validated [`SpriteBatches2d`] snapshots for presentation at `alpha` in `[0, 1]`.
@@ -889,78 +1100,11 @@ pub fn interpolate_sprite_batches(
         return Ok(current.clone());
     }
     previous.validate()?;
-    let mut seen_ranks = std::collections::HashMap::<(&str, &str, i32, SpriteBlend), usize>::new();
-    let mut out_batches = Vec::with_capacity(current.batches.len());
-    for (batch_idx, curr_batch) in current.batches.iter().enumerate() {
-        let key = batch_key(curr_batch);
-        let rank = {
-            let entry = seen_ranks.entry(key).or_insert(0);
-            let current_rank = *entry;
-            *entry += 1;
-            current_rank
-        };
-        let prev_batch = previous
-            .batches
-            .get(batch_idx)
-            .filter(|candidate| batch_key(candidate) == key)
-            .or_else(|| {
-                previous
-                    .batches
-                    .iter()
-                    .filter(|candidate| batch_key(candidate) == key)
-                    .nth(rank)
-            });
-        let Some(prev_batch) = prev_batch else {
-            out_batches.push(curr_batch.clone());
-            continue;
-        };
-        let any_prev_id = prev_batch.instances.iter().any(|i| i.id != 0);
-        let any_curr_id = curr_batch.instances.iter().any(|i| i.id != 0);
-        let prev_by_id = if any_prev_id && any_curr_id {
-            let mut map = std::collections::HashMap::<u32, Option<usize>>::with_capacity(
-                prev_batch.instances.len(),
-            );
-            for (idx, inst) in prev_batch.instances.iter().enumerate() {
-                if inst.id != 0 {
-                    map.entry(inst.id)
-                        .and_modify(|slot| *slot = None)
-                        .or_insert(Some(idx));
-                }
-            }
-            Some(map)
-        } else {
-            None
-        };
-        let positional_ok = prev_batch.instances.len() == curr_batch.instances.len();
-        let mut instances = Vec::with_capacity(curr_batch.instances.len());
-        for (idx, curr) in curr_batch.instances.iter().enumerate() {
-            let matched = if curr.id != 0 {
-                prev_by_id
-                    .as_ref()
-                    .and_then(|map| map.get(&curr.id).copied().flatten())
-                    .map(|prev_idx| &prev_batch.instances[prev_idx])
-            } else if positional_ok {
-                let candidate = &prev_batch.instances[idx];
-                (candidate.id == 0).then_some(candidate)
-            } else {
-                None
-            };
-            instances.push(match matched {
-                Some(prev) => interpolate_instance(prev, curr, alpha),
-                None => curr.clone(),
-            });
-        }
-        out_batches.push(SpriteBatch2d {
-            texture: curr_batch.texture.clone(),
-            filter: curr_batch.filter.clone(),
-            layer: curr_batch.layer,
-            blend: curr_batch.blend,
-            instances,
-        });
-    }
-    Ok(SpriteBatches2d {
-        batches: out_batches,
-    })
+    let mut out = SpriteBatches2d {
+        batches: Vec::with_capacity(current.batches.len()),
+    };
+    interpolate_sprite_batches_core(previous, current, alpha, &mut out);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1248,5 +1392,143 @@ mod wave2_tests {
         assert_eq!(batches.total_instances(), 0);
         assert_eq!(batches.batches[0].instances.capacity(), cap0);
         assert!(batches.validate().is_ok());
+    }
+
+    #[test]
+    fn interpolate_sprite_batches_fast_paths_match_fallback_and_reuse_capacity() {
+        let tex = "a".repeat(64);
+
+        // 1. Fast path A: strictly ascending 1:1 IDs + buffer reuse via validated_into.
+        let prev_a = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: (1..=64u32)
+                    .map(|id| SpriteInstance2d {
+                        id,
+                        position: [id as f32, 0.0, 0.0],
+                        rotation: 0.2,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        };
+        let curr_a = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: (1..=64u32)
+                    .map(|id| SpriteInstance2d {
+                        id,
+                        position: [id as f32 + 4.0, 2.0, 0.0],
+                        rotation: 0.6,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        };
+        let mut scratch = SpriteBatches2d::default();
+        interpolate_sprite_batches_validated_into(&prev_a, &curr_a, 0.5, &mut scratch).unwrap();
+        let expected_a = interpolate_sprite_batches(&prev_a, &curr_a, 0.5).unwrap();
+        assert_eq!(scratch, expected_a);
+        assert!((scratch.batches[0].instances[0].position[0] - 3.0).abs() < 1e-5);
+        assert!((scratch.batches[0].instances[0].rotation - 0.4).abs() < 1e-5);
+
+        let ptr_before = scratch.batches[0].instances.as_ptr();
+        let cap_before = scratch.batches[0].instances.capacity();
+        interpolate_sprite_batches_validated_into(&prev_a, &curr_a, 0.25, &mut scratch).unwrap();
+        assert_eq!(scratch.batches[0].instances.as_ptr(), ptr_before);
+        assert_eq!(scratch.batches[0].instances.capacity(), cap_before);
+        assert!((scratch.batches[0].instances[0].position[0] - 2.0).abs() < 1e-5);
+
+        // 2. Fast path B: two-pointer merge with despawned ID (2) and newly spawned ID (4).
+        let prev_b = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: vec![
+                    SpriteInstance2d {
+                        id: 1,
+                        position: [0.0, 0.0, 0.0],
+                        rotation: 3.0,
+                        ..Default::default()
+                    },
+                    SpriteInstance2d {
+                        id: 2,
+                        position: [10.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    SpriteInstance2d {
+                        id: 3,
+                        position: [20.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        };
+        let curr_b = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: vec![
+                    SpriteInstance2d {
+                        id: 1,
+                        position: [2.0, 0.0, 0.0],
+                        rotation: -3.0,
+                        ..Default::default()
+                    },
+                    SpriteInstance2d {
+                        id: 3,
+                        position: [24.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    SpriteInstance2d {
+                        id: 4,
+                        position: [99.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        };
+        interpolate_sprite_batches_validated_into(&prev_b, &curr_b, 0.5, &mut scratch).unwrap();
+        assert_eq!(scratch.batches[0].instances.len(), 3);
+        assert!((scratch.batches[0].instances[0].position[0] - 1.0).abs() < 1e-5);
+        assert!((scratch.batches[0].instances[0].rotation - std::f32::consts::PI).abs() < 1e-4);
+        assert!((scratch.batches[0].instances[1].position[0] - 22.0).abs() < 1e-5);
+        // Spawned id 4 snaps directly to current.
+        assert_eq!(scratch.batches[0].instances[2].position[0], 99.0);
+
+        // 3. Fallback path: duplicate IDs in prev snap cleanly rather than mis-interpolating.
+        let prev_dup = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: vec![
+                    SpriteInstance2d {
+                        id: 7,
+                        position: [0.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    SpriteInstance2d {
+                        id: 7,
+                        position: [5.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        };
+        let curr_dup = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex,
+                instances: vec![SpriteInstance2d {
+                    id: 7,
+                    position: [10.0, 0.0, 0.0],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let dup_out = interpolate_sprite_batches(&prev_dup, &curr_dup, 0.5).unwrap();
+        assert_eq!(dup_out.batches[0].instances[0].position[0], 10.0);
     }
 }
