@@ -94,7 +94,8 @@ mod validation_equivalence;
 pub use presentation2d::{
     Camera2d, MAX_2D_QUADS, MAX_SPRITE_BATCHES2D, MAX_SPRITE_TINT_RGB, SPRITE_BATCHES2D, Sprite,
     SpriteAlpha, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteDepth, SpriteInstance2d,
-    SpriteOrientation, Tilemap, interpolate_sprite_batches, validate_sprite_geometry,
+    SpriteOrientation, Tilemap, interpolate_sprite_batches, validate_camera2d_fields,
+    validate_sprite_geometry, validate_tilemap_fields,
 };
 pub use validation::{RuntimeValidationValues, ValidationContext};
 
@@ -445,11 +446,13 @@ impl Scene {
         );
         self.validate_hierarchy(&mut diagnostics);
         for validator in registry.scene_validators.values() {
-            if let Some(triggers) = validator
-                .runtime_reads
-                .as_ref()
-                .and_then(|reads| reads.active_when_present.as_ref())
+            if let Some(reads) = validator.runtime_reads.as_ref()
+                && let Some(triggers) = reads.active_when_present.as_ref()
                 && !triggers.iter().any(|name| context.has_component(name))
+                && !reads
+                    .active_when_pairs
+                    .iter()
+                    .any(|(a, b)| context.has_component(a) && context.has_component(b))
             {
                 continue;
             }
@@ -766,6 +769,23 @@ impl LiveComponentValidation {
         }
         (self.validate)(value, path)
     }
+
+    pub fn has_live_asset_refs(&self) -> bool {
+        self.live_asset_refs.is_some()
+    }
+
+    pub fn validate_asset_refs(
+        &self,
+        value: &dyn std::any::Any,
+        visits: &mut usize,
+        references: &mut usize,
+    ) -> Option<Result<(), Diagnostic>> {
+        let check = self.live_asset_refs.as_ref()?;
+        if self.type_id != value.type_id() {
+            return None;
+        }
+        Some(check(value, visits, references))
+    }
 }
 
 type LiveComponentValidator =
@@ -794,6 +814,7 @@ struct RuntimeSceneReads {
     blocked_present: BTreeSet<String>,
     conditional_reads: Vec<(Vec<String>, Vec<String>)>,
     active_when_present: Option<Vec<String>>,
+    active_when_pairs: Vec<(String, String)>,
 }
 
 /// Opaque identities captured before a trusted registration batch. Cloning a
@@ -1005,6 +1026,46 @@ impl ComponentRegistry {
         Ok(())
     }
 
+    /// Replace the live typed validator of an already-registered built-in component whose
+    /// runtime ECS type lives in `engine_core` (e.g., `engine.camera2d@1`, `engine.tilemap@1`).
+    #[doc(hidden)]
+    pub fn replace_live_component_validator<T: 'static>(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&T, &str) -> Option<Vec<Diagnostic>> + Send + Sync + 'static,
+        live_asset_refs: Option<
+            impl Fn(&T, &mut usize, &mut usize) -> Result<(), Diagnostic> + Send + Sync + 'static,
+        >,
+    ) -> Result<(), String> {
+        let spec = self
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Component {name} is not registered."))?;
+        if !spec.original_typed_semantics || spec.runtime_live {
+            return Err(format!(
+                "Component {name} cannot replace its live validator after override or activation."
+            ));
+        }
+        spec.live = Some(LiveComponentValidation {
+            type_id: std::any::TypeId::of::<T>(),
+            validate: std::sync::Arc::new(move |value, path| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                validate(component, path)
+            }),
+            live_asset_refs: live_asset_refs.map(|check| -> LiveAssetRefValidator {
+                std::sync::Arc::new(move |value, visits, references| {
+                    let component = value
+                        .downcast_ref::<T>()
+                        .expect("Live component type checked");
+                    check(component, visits, references)
+                })
+            }),
+        });
+        Ok(())
+    }
+
     /// Trusted experimental opt-in: the live adapter must prove that the
     /// borrowed value equals its JSON roundtrip and satisfies numeric transport.
     /// Its serde codecs must be deterministic and have no observable effects;
@@ -1078,6 +1139,7 @@ impl ComponentRegistry {
                 blocked_present: blocked_present.clone(),
                 conditional_reads: Vec::new(),
                 active_when_present: None,
+                active_when_pairs: Vec::new(),
             });
         }
         Ok(())
@@ -1139,7 +1201,26 @@ impl ComponentRegistry {
                 .collect(),
             active_when_present: active_when_present
                 .map(|triggers| triggers.iter().map(|s| (*s).to_owned()).collect()),
+            active_when_pairs: Vec::new(),
         });
+        Ok(())
+    }
+
+    fn add_builtin_scene_validator_active_pairs(
+        &mut self,
+        name: &str,
+        pairs: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let reads = self
+            .scene_validators
+            .get_mut(name)
+            .and_then(|validator| validator.runtime_reads.as_mut())
+            .ok_or_else(|| format!("Validator {name} needs a declared read contract."))?;
+        reads.active_when_pairs.extend(
+            pairs
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned())),
+        );
         Ok(())
     }
 
@@ -1247,14 +1328,17 @@ impl ComponentRegistry {
     #[doc(hidden)]
     pub fn has_active_scene_validators(&self, present: &BTreeSet<&str>) -> bool {
         self.scene_validators.values().any(|validator| {
-            let Some(triggers) = validator
-                .runtime_reads
-                .as_ref()
-                .and_then(|reads| reads.active_when_present.as_ref())
-            else {
+            let Some(reads) = validator.runtime_reads.as_ref() else {
+                return true;
+            };
+            let Some(triggers) = reads.active_when_present.as_ref() else {
                 return true;
             };
             triggers.iter().any(|name| present.contains(name.as_str()))
+                || reads
+                    .active_when_pairs
+                    .iter()
+                    .any(|(a, b)| present.contains(a.as_str()) && present.contains(b.as_str()))
         })
     }
 
@@ -1433,6 +1517,18 @@ impl ComponentRegistry {
     pub fn live_component_validator(&self, name: &str) -> Option<&LiveComponentValidation> {
         let spec = self.components.get(name)?;
         spec.live.as_ref().filter(|_| spec.runtime_live)
+    }
+    /// Whether `name` has an active live asset-reference validator that can run without
+    /// JSON materialization.
+    #[doc(hidden)]
+    pub fn component_has_live_asset_refs(&self, name: &str) -> bool {
+        self.components.get(name).is_some_and(|spec| {
+            spec.runtime_live
+                && spec
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.live_asset_refs.is_some())
+        })
     }
     /// Required sibling component names pre-extracted from the component descriptor.
     #[doc(hidden)]
@@ -1918,9 +2014,19 @@ pub fn builtin_registry() -> ComponentRegistry {
                 (&[LIGHT2D_RECEIVER], &["engine.sprite@1"]),
                 (&["engine.tilemap@1"], &["engine.tilemap@1"]),
             ],
-            Some(&["engine.camera2d@1", "engine.sprite@1", "engine.tilemap@1"]),
+            Some(&["engine.camera2d@1", "engine.tilemap@1"]),
         )
         .expect("presentation2d reads");
+    registry
+        .add_builtin_scene_validator_active_pairs(
+            "engine.presentation2d@1",
+            &[
+                ("engine.sprite@1", SHAPE),
+                ("engine.sprite@1", "engine.mesh@1"),
+                ("engine.sprite@1", LIGHT2D_RECEIVER),
+            ],
+        )
+        .expect("presentation2d active pairs");
     registry
         .declare_builtin_scene_validator_reads(
             "engine.lod.geometry@1",

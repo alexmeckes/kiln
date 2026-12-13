@@ -87,6 +87,12 @@ pub struct PresentationReceipt {
     pub rows: usize,
     /// Base rows the latest step recomputed (every row on a full row rebuild).
     pub dirty_rows_last_step: usize,
+    /// Dirty rows updated via the copy-only transform patch path on the latest step.
+    pub transform_patched_last_step: usize,
+    /// Rows rebuilt via `presentation_row` on the latest step.
+    pub full_rebuilt_last_step: usize,
+    /// Presentation modifiers invoked on the latest step.
+    pub modifiers_run_last_step: usize,
     /// Builds, candidates and steps that re-derived every published row.
     pub full_passes: u64,
     pub last_full_reason: Option<FullPresentationReason>,
@@ -97,8 +103,12 @@ pub struct PresentationReceipt {
 pub(crate) struct ScopedModifier {
     pub(crate) run: PresentationModifier,
     pub(crate) scope: PresentationModifierScope,
-    /// The `World { when_present }` component's Rust type, resolved at registration.
+    /// Optional component gate resolved at registration (`World { when_present }` or
+    /// `add_scoped_presentation_modifier_when_present`).
     pub(crate) gate: Option<TypeId>,
+    /// True for gated `RowLocal`/`Rows` modifiers: promises rows without `gate` are untouched,
+    /// allowing mixed-world dirty-row partitioning to keep unmatched rows on `TransformPatch`.
+    pub(crate) per_row_gate: bool,
 }
 
 impl EngineBuilder {
@@ -113,13 +123,43 @@ impl EngineBuilder {
         scope: PresentationModifierScope,
         modifier: PresentationModifier,
     ) -> Result<&mut Self, String> {
+        self.add_scoped_presentation_modifier_inner(name, scope, None, modifier)
+    }
+
+    /// Register a scoped presentation modifier gated on `when_present` being present on an
+    /// entity. When no entity in the world carries `when_present`, the modifier is skipped
+    /// completely. For `RowLocal` and `Rows` scopes, the modifier must leave rows whose entity
+    /// does not carry `when_present` unchanged so mixed worlds can keep unmatched moving rows
+    /// on the zero-clone transform patch fast path.
+    pub fn add_scoped_presentation_modifier_when_present(
+        &mut self,
+        name: &str,
+        scope: PresentationModifierScope,
+        when_present: impl Into<String>,
+        modifier: PresentationModifier,
+    ) -> Result<&mut Self, String> {
+        self.add_scoped_presentation_modifier_inner(
+            name,
+            scope,
+            Some(when_present.into()),
+            modifier,
+        )
+    }
+
+    fn add_scoped_presentation_modifier_inner(
+        &mut self,
+        name: &str,
+        scope: PresentationModifierScope,
+        explicit_gate: Option<String>,
+        modifier: PresentationModifier,
+    ) -> Result<&mut Self, String> {
         if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
             return Err("Presentation modifier names must contain 1..128 printable bytes".into());
         }
         if self.registry.presentation_modifiers.contains_key(name) {
             return Err(format!("Duplicate presentation modifier {name}"));
         }
-        let gate = match &scope {
+        let scope_gate = match &scope {
             PresentationModifierScope::RowLocal
             | PresentationModifierScope::World { when_present: None } => None,
             PresentationModifierScope::Rows { reads } => {
@@ -135,22 +175,39 @@ impl EngineBuilder {
             }
             PresentationModifierScope::World {
                 when_present: Some(component),
-            } => Some(
+            } => Some(component.clone()),
+        };
+        let gate_name = match (scope_gate, explicit_gate) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(format!(
+                    "Presentation modifier {name} has conflicting gates {a} and {b}"
+                ));
+            }
+            (Some(a), _) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let gate = match gate_name {
+            Some(component) => Some(
                 self.registry
                     .components
-                    .get(component)
+                    .get(&component)
                     .ok_or_else(|| {
                         format!("Presentation modifier {name} gate {component} is not registered")
                     })?
                     .ty,
             ),
+            None => None,
         };
+        let per_row_gate =
+            gate.is_some() && !matches!(scope, PresentationModifierScope::World { .. });
         self.registry.presentation_modifiers.insert(
             name.into(),
             ScopedModifier {
                 run: modifier,
                 scope,
                 gate,
+                per_row_gate,
             },
         );
         Ok(self)
@@ -159,18 +216,21 @@ impl EngineBuilder {
 
 impl EngineWorld {
     /// Run the selected modifiers over `rows` in name order with the legacy error format.
+    /// Returns the number of modifiers executed.
     pub(crate) fn run_presentation_modifiers(
         &self,
         rows: &mut [RenderEntity],
         select: impl Fn(&str, &ScopedModifier) -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
+        let mut count = 0usize;
         for (name, modifier) in &self.registry.presentation_modifiers {
             if select(name, modifier) {
                 (modifier.run)(self, rows)
                     .map_err(|error| format!("Presentation {name}: {error}"))?;
+                count += 1;
             }
         }
-        Ok(())
+        Ok(count)
     }
 
     /// Some entity has a component of this type. Archetype membership over-approximates
@@ -266,14 +326,14 @@ pub(crate) struct OnDemandPresentation {
     /// rebuilds every row.
     rows: Option<Rows>,
     dirty_rows_last_step: usize,
+    pub(crate) transform_patched_last_step: usize,
+    full_rebuilt_last_step: usize,
+    modifiers_run_last_step: usize,
     full_passes: u64,
     last_full_reason: Option<FullPresentationReason>,
     /// Test hook: drop this id from every dirty set (proves the debug divergence check).
     #[cfg(test)]
     pub(crate) suppress_dirty: Option<String>,
-    /// Test diagnostic: dirty rows that used the transform-only patch path on the latest step.
-    #[cfg(test)]
-    pub(crate) transform_patched_last_step: usize,
 }
 
 /// Copy-only transform patch for a row whose only change was its world transform.
@@ -296,9 +356,27 @@ impl TransformPatch {
 }
 
 /// Live ids dirty on this step, split by whether a full `presentation_row` rebuild is required.
+/// Both vectors are strictly sorted and deduplicated in entity id order.
 struct DirtySet<'w> {
-    all: BTreeSet<&'w str>,
-    full_row: BTreeSet<&'w str>,
+    all: Vec<&'w str>,
+    full_row: Vec<&'w str>,
+}
+
+impl DirtySet<'_> {
+    #[inline]
+    fn contains_all(&self, id: &str) -> bool {
+        self.all.binary_search(&id).is_ok()
+    }
+    #[inline]
+    fn contains_full(&self, id: &str) -> bool {
+        self.full_row.binary_search(&id).is_ok()
+    }
+}
+
+struct ComputeStats {
+    transform_patched: usize,
+    full_rebuilt: usize,
+    modifiers_run: usize,
 }
 
 /// What a successful dirty-row step commits.
@@ -337,6 +415,9 @@ impl OnDemandPresentation {
             mode: self.mode,
             rows: self.published.len(),
             dirty_rows_last_step: self.dirty_rows_last_step,
+            transform_patched_last_step: self.transform_patched_last_step,
+            full_rebuilt_last_step: self.full_rebuilt_last_step,
+            modifiers_run_last_step: self.modifiers_run_last_step,
             full_passes: self.full_passes,
             last_full_reason: self.last_full_reason.clone(),
         }
@@ -349,18 +430,7 @@ impl OnDemandPresentation {
         world: &EngineWorld,
         reason: FullPresentationReason,
     ) -> Result<Self, String> {
-        let mut next = Self {
-            mode: self.mode,
-            published: Vec::new(),
-            rows: None,
-            dirty_rows_last_step: 0,
-            full_passes: self.full_passes,
-            last_full_reason: self.last_full_reason.clone(),
-            #[cfg(test)]
-            suppress_dirty: self.suppress_dirty.clone(),
-            #[cfg(test)]
-            transform_patched_last_step: 0,
-        };
+        let mut next = self.clone_settings();
         next.rebuild(world, reason)?;
         Ok(next)
     }
@@ -370,28 +440,41 @@ impl OnDemandPresentation {
         world: &EngineWorld,
         reason: FullPresentationReason,
     ) -> Result<(), String> {
-        let reason = if self.mode == PresentationMode::PerTick {
-            self.published = world.presentation()?;
-            self.rows = None;
-            reason
-        } else {
-            let base = world.base_presentation_rows()?;
-            let world_modifiers = world.active_world_modifiers();
-            let mut published = base.clone();
-            world.run_presentation_modifiers(&mut published, |name, modifier| {
-                !matches!(modifier.scope, PresentationModifierScope::World { .. })
-                    || world_modifiers.iter().any(|active| active == name)
-            })?;
-            self.published = published;
-            self.rows = Some(Rows {
-                base,
-                index: DependencyIndex::build(world),
-                reset_epoch: world.presentation_reset_epoch(),
-                world_modifiers,
-            });
-            reason
-        };
+        let (reason, modifiers_run) =
+            if self.mode == PresentationMode::PerTick {
+                let mut entities = world.base_presentation_rows()?;
+                let ran = world.run_presentation_modifiers(&mut entities, |_, _| true)?;
+                self.published = entities;
+                self.rows = None;
+                (reason, ran)
+            } else {
+                let base = world.base_presentation_rows()?;
+                let world_modifiers = world.active_world_modifiers();
+                let mut published = base.clone();
+                let ran = world.run_presentation_modifiers(&mut published, |name, modifier| {
+                    match modifier.scope {
+                        PresentationModifierScope::World { .. } => {
+                            world_modifiers.iter().any(|active| active == name)
+                        }
+                        PresentationModifierScope::RowLocal
+                        | PresentationModifierScope::Rows { .. } => {
+                            modifier.gate.is_none_or(|ty| world.component_present(ty))
+                        }
+                    }
+                })?;
+                self.published = published;
+                self.rows = Some(Rows {
+                    base,
+                    index: DependencyIndex::build(world),
+                    reset_epoch: world.presentation_reset_epoch(),
+                    world_modifiers,
+                });
+                (reason, ran)
+            };
         self.dirty_rows_last_step = self.published.len();
+        self.transform_patched_last_step = 0;
+        self.full_rebuilt_last_step = self.published.len();
+        self.modifiers_run_last_step = modifiers_run;
         self.full_passes += 1;
         self.last_full_reason = Some(reason);
         Ok(())
@@ -429,7 +512,7 @@ impl OnDemandPresentation {
         let rows = self.rows.as_ref().expect("Dirty-row cache present");
         let changes = StepChanges::read(world, rows);
         let dirty = self.dirty_rows(world, rows, &changes);
-        let (commit, full, transform_patched) = match self.compute(world, rows, &changes, &dirty) {
+        let (commit, full, stats) = match self.compute(world, rows, &changes, &dirty) {
             Ok(computed) => computed,
             Err(error) => {
                 #[cfg(debug_assertions)]
@@ -437,8 +520,6 @@ impl OnDemandPresentation {
                 return Err(error);
             }
         };
-        #[cfg(not(test))]
-        let _ = transform_patched;
         #[cfg(debug_assertions)]
         {
             let would_be = |position: usize| -> Option<std::borrow::Cow<'_, RenderEntity>> {
@@ -491,10 +572,9 @@ impl OnDemandPresentation {
         }
         rows.world_modifiers = changes.world_modifiers;
         self.dirty_rows_last_step = dirty.all.len();
-        #[cfg(test)]
-        {
-            self.transform_patched_last_step = transform_patched;
-        }
+        self.transform_patched_last_step = stats.transform_patched;
+        self.full_rebuilt_last_step = stats.full_rebuilt;
+        self.modifiers_run_last_step = stats.modifiers_run;
         if let Some(reason) = full {
             self.full_passes += 1;
             self.last_full_reason = Some(reason);
@@ -509,12 +589,13 @@ impl OnDemandPresentation {
             published: Vec::new(),
             rows: None,
             dirty_rows_last_step: 0,
+            transform_patched_last_step: 0,
+            full_rebuilt_last_step: 0,
+            modifiers_run_last_step: 0,
             full_passes: self.full_passes,
             last_full_reason: self.last_full_reason.clone(),
             #[cfg(test)]
             suppress_dirty: self.suppress_dirty.clone(),
-            #[cfg(test)]
-            transform_patched_last_step: 0,
         }
     }
 
@@ -525,54 +606,92 @@ impl OnDemandPresentation {
         rows: &Rows,
         changes: &StepChanges<'w>,
     ) -> DirtySet<'w> {
-        let mut all = BTreeSet::new();
-        let mut full_row = BTreeSet::new();
+        let mut all: Vec<&'w str> = Vec::new();
+        let mut full_row: Vec<&'w str> = Vec::new();
+        let has_graph = !rows.index.children.is_empty()
+            || !rows.index.deformers.is_empty()
+            || changes
+                .index
+                .as_ref()
+                .is_some_and(|idx| !idx.children.is_empty() || !idx.deformers.is_empty());
         // Ids whose world matrix (and every descendant's) can have changed. Structural
         // ids may name entities that are gone: the previous commit's index still knows
         // their dependants, the current entities' index knows the new ones.
         let mut moved: Vec<&'w str> = Vec::new();
+        // `computed_dirty_components` yields live entities in sorted entity-id order.
         for (id, name) in world.computed_dirty_components() {
-            all.insert(id);
+            if all.last() != Some(&id) {
+                all.push(id);
+            }
             if Some(name) == changes.transform {
-                moved.push(id);
-            } else {
-                full_row.insert(id);
+                if has_graph {
+                    moved.push(id);
+                }
+            } else if full_row.last() != Some(&id) {
+                full_row.push(id);
             }
         }
-        for &id in &changes.structural {
-            all.insert(id);
-            full_row.insert(id);
-            moved.push(id);
-        }
-        let indexes = [Some(&rows.index), changes.index.as_ref()];
-        let mut seen = BTreeSet::new();
-        while let Some(id) = moved.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            all.insert(id);
-            for index in indexes.iter().flatten() {
-                if let Some(children) = index.children.get(id) {
-                    moved.extend(children.iter().filter_map(|child| world.live_id(child)));
+        let mut needs_sort_all = false;
+        let mut needs_sort_full = false;
+        if !changes.structural.is_empty() {
+            needs_sort_all = true;
+            needs_sort_full = true;
+            for &id in &changes.structural {
+                if world.contains(id) {
+                    all.push(id);
+                    full_row.push(id);
+                }
+                if has_graph {
+                    moved.push(id);
                 }
             }
         }
-        for id in &seen {
-            for index in indexes.iter().flatten() {
-                if let Some(owners) = index.deformers.get(*id) {
-                    for owner in owners.iter().filter_map(|owner| world.live_id(owner)) {
-                        all.insert(owner);
-                        full_row.insert(owner);
+        if has_graph && !moved.is_empty() {
+            let indexes = [Some(&rows.index), changes.index.as_ref()];
+            let mut seen = BTreeSet::new();
+            while let Some(id) = moved.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if world.contains(id) {
+                    all.push(id);
+                    needs_sort_all = true;
+                }
+                for index in indexes.iter().flatten() {
+                    if let Some(children) = index.children.get(id) {
+                        moved.extend(children.iter().filter_map(|child| world.live_id(child)));
+                    }
+                }
+            }
+            for id in &seen {
+                for index in indexes.iter().flatten() {
+                    if let Some(owners) = index.deformers.get(*id) {
+                        for owner in owners.iter().filter_map(|owner| world.live_id(owner)) {
+                            all.push(owner);
+                            full_row.push(owner);
+                            needs_sort_all = true;
+                            needs_sort_full = true;
+                        }
                     }
                 }
             }
         }
-        all.retain(|id| world.contains(id));
-        full_row.retain(|id| all.contains(id));
+        if needs_sort_all {
+            all.sort_unstable();
+            all.dedup();
+        }
+        if needs_sort_full {
+            full_row.sort_unstable();
+            full_row.dedup();
+        }
         #[cfg(test)]
         if let Some(suppressed) = &self.suppress_dirty {
-            all.remove(suppressed.as_str());
-            full_row.remove(suppressed.as_str());
+            if let Ok(idx) = all.binary_search(&suppressed.as_str()) {
+                all.remove(idx);
+            }
+            if let Ok(idx) = full_row.binary_search(&suppressed.as_str()) {
+                full_row.remove(idx);
+            }
         }
         DirtySet { all, full_row }
     }
@@ -584,7 +703,7 @@ impl OnDemandPresentation {
         rows: &Rows,
         changes: &StepChanges<'_>,
         dirty: &DirtySet<'_>,
-    ) -> Result<(Commit, Option<FullPresentationReason>, usize), String> {
+    ) -> Result<(Commit, Option<FullPresentationReason>, ComputeStats), String> {
         // Any non-`RowLocal` pass re-derives every row: a `World` modifier active now or at
         // the previous commit (whose output must disappear when its gate closes), or a
         // `Rows` modifier whose declared names changed.
@@ -599,43 +718,104 @@ impl OnDemandPresentation {
             PresentationModifierScope::World { .. } => {
                 changes.world_modifiers.iter().any(|active| active == name)
             }
-            _ => true,
+            PresentationModifierScope::RowLocal | PresentationModifierScope::Rows { .. } => {
+                modifier.gate.is_none_or(|ty| world.component_present(ty))
+            }
         };
-        let has_active_modifiers = world
-            .registry
-            .presentation_modifiers
-            .iter()
-            .any(|(name, modifier)| select(name, modifier));
-
-        // Zero-clone fast path: no structural changes, no full modifier pass, and no
-        // active modifiers to run over dirty rows. Patch transform-only rows in place.
-        if changes.structural.is_empty() && full.is_none() && !has_active_modifiers {
-            let mut transforms =
-                Vec::with_capacity(dirty.all.len().saturating_sub(dirty.full_row.len()));
-            let mut full_patches = Vec::with_capacity(dirty.full_row.len());
-            let mut base_cursor = 0usize;
-            for id in &dirty.all {
-                let position =
-                    advance_cursor(&rows.base, &mut base_cursor, id).expect("No structural change");
-                let cached = &rows.base[position];
-                if !dirty.full_row.contains(id)
-                    && cached.skin.is_none()
-                    && cached.sprite_skin.is_none()
+        let mut has_active_modifiers = false;
+        let mut all_active_per_row_gated = true;
+        let mut active_gate_ids: Vec<bevy_ecs::component::ComponentId> = Vec::new();
+        for (name, modifier) in &world.registry.presentation_modifiers {
+            if select(name, modifier) {
+                has_active_modifiers = true;
+                if modifier.per_row_gate
+                    && let Some(ty) = modifier.gate
+                    && let Some(comp_id) = world.ecs.components().get_id(ty)
                 {
-                    let (transform, world_matrix) =
-                        world.presentation_transform(id, &world.entities[*id])?;
-                    transforms.push(TransformPatch {
-                        position,
-                        translation: transform.translation,
-                        rotation: transform.rotation,
-                        scale: transform.scale,
-                        world_matrix,
-                    });
+                    if !active_gate_ids.contains(&comp_id) {
+                        active_gate_ids.push(comp_id);
+                    }
                 } else {
-                    let row = world.presentation_row(id, &world.entities[*id])?;
-                    full_patches.push((position, row.clone(), row));
+                    all_active_per_row_gated = false;
                 }
             }
+        }
+
+        // Zero-clone fast path (and mixed-world per-row partitioning):
+        // no structural changes, no full modifier pass, and either no active modifiers at all
+        // OR every active modifier is per-row gated on an entity component.
+        if changes.structural.is_empty()
+            && full.is_none()
+            && (!has_active_modifiers || all_active_per_row_gated)
+        {
+            let mut transforms =
+                Vec::with_capacity(dirty.all.len().saturating_sub(dirty.full_row.len()));
+            let mut full_patches: Vec<(usize, RenderEntity, RenderEntity)> =
+                Vec::with_capacity(dirty.full_row.len());
+            let mut gated_positions: Vec<usize> = Vec::new();
+            let mut gated_fresh: Vec<RenderEntity> = Vec::new();
+            let mut base_cursor = 0usize;
+            let mut full_rebuilt = 0usize;
+            for &id in &dirty.all {
+                let position =
+                    advance_cursor(&rows.base, &mut base_cursor, id).expect("No structural change");
+                let meta = &world.entities[id];
+                let cached = &rows.base[position];
+                let row_needs_modifier = has_active_modifiers && {
+                    let entity_ref = world.ecs.entity(meta.entity);
+                    let archetype = entity_ref.archetype();
+                    active_gate_ids
+                        .iter()
+                        .any(|&comp_id| archetype.contains(comp_id))
+                };
+                if !dirty.contains_full(id) && cached.skin.is_none() && cached.sprite_skin.is_none()
+                {
+                    let (transform, world_matrix) = world.presentation_transform(id, meta)?;
+                    if !row_needs_modifier {
+                        transforms.push(TransformPatch {
+                            position,
+                            translation: transform.translation,
+                            rotation: transform.rotation,
+                            scale: transform.scale,
+                            world_matrix,
+                        });
+                    } else {
+                        let mut row = cached.clone();
+                        row.translation = transform.translation;
+                        row.rotation = transform.rotation;
+                        row.scale = transform.scale;
+                        row.world_matrix = Some(world_matrix);
+                        gated_positions.push(position);
+                        gated_fresh.push(row);
+                    }
+                } else {
+                    full_rebuilt += 1;
+                    let row = world.presentation_row(id, meta)?;
+                    if row_needs_modifier {
+                        gated_positions.push(position);
+                        gated_fresh.push(row);
+                    } else {
+                        full_patches.push((position, row.clone(), row));
+                    }
+                }
+            }
+            let modifiers_run = if !gated_fresh.is_empty() {
+                let mut derived = gated_fresh.clone();
+                let ran = world.run_presentation_modifiers(&mut derived, select)?;
+                let had_unmatched_full = !full_patches.is_empty();
+                full_patches.reserve(gated_fresh.len());
+                for ((position, base), published) in
+                    gated_positions.into_iter().zip(gated_fresh).zip(derived)
+                {
+                    full_patches.push((position, base, published));
+                }
+                if had_unmatched_full {
+                    full_patches.sort_unstable_by_key(|(pos, _, _)| *pos);
+                }
+                ran
+            } else {
+                0
+            };
             let transform_patched = transforms.len();
             return Ok((
                 Commit::Patch {
@@ -643,7 +823,11 @@ impl OnDemandPresentation {
                     full: full_patches,
                 },
                 None,
-                transform_patched,
+                ComputeStats {
+                    transform_patched,
+                    full_rebuilt,
+                    modifiers_run,
+                },
             ));
         }
 
@@ -653,9 +837,10 @@ impl OnDemandPresentation {
         let mut fresh = Vec::with_capacity(dirty.all.len());
         let mut base_cursor = 0usize;
         let mut transform_patched = 0usize;
+        let mut full_rebuilt = 0usize;
         let structural_empty = changes.structural.is_empty();
-        for id in &dirty.all {
-            let cached_pos = if dirty.full_row.contains(id) {
+        for &id in &dirty.all {
+            let cached_pos = if dirty.contains_full(id) {
                 None
             } else if structural_empty {
                 advance_cursor(&rows.base, &mut base_cursor, id)
@@ -669,7 +854,7 @@ impl OnDemandPresentation {
                 && rows.base[position].sprite_skin.is_none()
             {
                 let (transform, world_matrix) =
-                    world.presentation_transform(id, &world.entities[*id])?;
+                    world.presentation_transform(id, &world.entities[id])?;
                 let mut row = rows.base[position].clone();
                 row.translation = transform.translation;
                 row.rotation = transform.rotation;
@@ -678,7 +863,8 @@ impl OnDemandPresentation {
                 transform_patched += 1;
                 fresh.push(row);
             } else {
-                fresh.push(world.presentation_row(id, &world.entities[*id])?);
+                full_rebuilt += 1;
+                fresh.push(world.presentation_row(id, &world.entities[id])?);
             }
         }
         if !changes.structural.is_empty() || full.is_some() {
@@ -697,24 +883,27 @@ impl OnDemandPresentation {
                     }
                 }
             }
-            let published = if full.is_some() {
+            let (published, modifiers_run) = if full.is_some() {
                 let mut published = base.clone();
-                world.run_presentation_modifiers(&mut published, select)?;
-                published
+                let ran = world.run_presentation_modifiers(&mut published, select)?;
+                (published, ran)
             } else {
                 // Structural change without a full pass: re-derive the dirty rows as one
                 // slice, reuse every other published row by id.
                 let mut derived: Vec<RenderEntity> = base
                     .iter()
-                    .filter(|row| dirty.all.contains(row.id.as_str()))
+                    .filter(|row| dirty.contains_all(row.id.as_str()))
                     .cloned()
                     .collect();
-                if !derived.is_empty() {
-                    world.run_presentation_modifiers(&mut derived, select)?;
-                }
+                let ran = if !derived.is_empty() {
+                    world.run_presentation_modifiers(&mut derived, select)?
+                } else {
+                    0
+                };
                 let mut derived = derived.into_iter().peekable();
                 let mut pub_cursor = 0usize;
-                base.iter()
+                let published = base
+                    .iter()
                     .map(|row| {
                         derived
                             .next_if(|next| next.id == row.id)
@@ -725,15 +914,26 @@ impl OnDemandPresentation {
                                 self.published[position].clone()
                             })
                     })
-                    .collect()
+                    .collect();
+                (published, ran)
             };
-            return Ok((Commit::Replace { base, published }, full, transform_patched));
+            return Ok((
+                Commit::Replace { base, published },
+                full,
+                ComputeStats {
+                    transform_patched,
+                    full_rebuilt,
+                    modifiers_run,
+                },
+            ));
         }
         // A step without dirty rows runs no modifier: every published row stands.
         let mut derived = fresh.clone();
-        if !derived.is_empty() {
-            world.run_presentation_modifiers(&mut derived, select)?;
-        }
+        let modifiers_run = if !derived.is_empty() {
+            world.run_presentation_modifiers(&mut derived, select)?
+        } else {
+            0
+        };
         let mut base_cursor = 0usize;
         let full_patches = fresh
             .into_iter()
@@ -750,7 +950,11 @@ impl OnDemandPresentation {
                 full: full_patches,
             },
             None,
-            transform_patched,
+            ComputeStats {
+                transform_patched,
+                full_rebuilt,
+                modifiers_run,
+            },
         ))
     }
 }
@@ -803,6 +1007,9 @@ impl<'w> StepChanges<'w> {
             let PresentationModifierScope::Rows { reads } = &modifier.scope else {
                 continue;
             };
+            if modifier.gate.is_some_and(|ty| !world.component_present(ty)) {
+                continue;
+            }
             if !self.structural.is_empty() {
                 return Some(name.clone());
             }

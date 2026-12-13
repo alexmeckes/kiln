@@ -261,27 +261,77 @@ pub fn validate_sprite_geometry(
     Ok(())
 }
 
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn validate_tilemap_fields(
+    texture: &str,
+    tint: &[f32; 4],
+    layer: i32,
+    filter: &str,
+    tile_size: &[f32; 2],
+    atlas_columns: u32,
+    atlas_rows: u32,
+    columns: u32,
+    tiles: &[Option<u32>],
+) -> Result<(), String> {
+    validate_common(texture, tint, layer, filter)?;
+    validate_size(tile_size)?;
+    if !(1..=256).contains(&atlas_columns)
+        || !(1..=256).contains(&atlas_rows)
+        || !(1..=256).contains(&columns)
+        || tiles.is_empty()
+        || tiles.len() > MAX_TILE_CELLS
+        || !tiles.len().is_multiple_of(columns as usize)
+    {
+        return Err(
+            "Tilemap needs a 1..256 atlas and column count, complete rows, and 1..16,384 cells"
+                .into(),
+        );
+    }
+    let frames = atlas_columns * atlas_rows;
+    if tiles.iter().flatten().any(|&tile| tile >= frames) {
+        return Err("Tile index exceeds the atlas; use null for an empty cell".into());
+    }
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn validate_camera2d_fields(
+    height: f32,
+    minimum_width: f32,
+    viewport_insets: &[f32; 4],
+    offset: &[f32; 2],
+) -> Result<(), String> {
+    if height.is_finite()
+        && (0.1..=4000.).contains(&height)
+        && minimum_width.is_finite()
+        && (0.0..=4000.).contains(&minimum_width)
+        && viewport_insets
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=4096.).contains(v))
+        && offset
+            .iter()
+            .all(|v| v.is_finite() && (-4000.0..=4000.0).contains(v))
+    {
+        Ok(())
+    } else {
+        Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], viewport_insets within [0,4096] CSS pixels, and offset within [-4000,4000]".into())
+    }
+}
+
 impl Tilemap {
     pub fn validate(&self) -> Result<(), String> {
-        validate_common(&self.texture, &self.tint, self.layer, &self.filter)?;
-        validate_size(&self.tile_size)?;
-        if !(1..=256).contains(&self.atlas_columns)
-            || !(1..=256).contains(&self.atlas_rows)
-            || !(1..=256).contains(&self.columns)
-            || self.tiles.is_empty()
-            || self.tiles.len() > MAX_TILE_CELLS
-            || !self.tiles.len().is_multiple_of(self.columns as usize)
-        {
-            return Err(
-                "Tilemap needs a 1..256 atlas and column count, complete rows, and 1..16,384 cells"
-                    .into(),
-            );
-        }
-        let frames = self.atlas_columns * self.atlas_rows;
-        if self.tiles.iter().flatten().any(|&tile| tile >= frames) {
-            return Err("Tile index exceeds the atlas; use null for an empty cell".into());
-        }
-        Ok(())
+        validate_tilemap_fields(
+            &self.texture,
+            &self.tint,
+            self.layer,
+            &self.filter,
+            &self.tile_size,
+            self.atlas_columns,
+            self.atlas_rows,
+            self.columns,
+            &self.tiles,
+        )
     }
 }
 
@@ -428,23 +478,12 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
                 r#"{"requires":["engine.transform3d@1"],"description":"Authored flat XY camera. Height and minimum_width fit inside the viewport after reserved top/right/bottom/left CSS pixels; world translation plus presentation offset appears at that area's center. At most one active camera; engine.presentation@1.active=false disables it.","fields":{"height":{"type":"number","minimum":0.1,"maximum":4000},"minimum_width":{"type":"number","minimum":0,"maximum":4000,"default":0},"viewport_insets":{"type":"number_array","length":4,"minimum":0,"maximum":4096,"default":[0,0,0,0]},"offset":{"type":"number_array","length":2,"minimum":-4000,"maximum":4000,"default":[0,0]}}}"#,
             ),
             |camera| {
-                if camera.height.is_finite()
-                    && (0.1..=4000.).contains(&camera.height)
-                    && camera.minimum_width.is_finite()
-                    && (0.0..=4000.).contains(&camera.minimum_width)
-                    && camera
-                        .viewport_insets
-                        .iter()
-                        .all(|v| v.is_finite() && (0.0..=4096.).contains(v))
-                    && camera
-                        .offset
-                        .iter()
-                        .all(|v| v.is_finite() && (-4000.0..=4000.0).contains(v))
-                {
-                    Ok(())
-                } else {
-                    Err("2D camera height must be within [0.1,4000], minimum_width within [0,4000], viewport_insets within [0,4096] CSS pixels, and offset within [-4000,4000]".into())
-                }
+                validate_camera2d_fields(
+                    camera.height,
+                    camera.minimum_width,
+                    &camera.viewport_insets,
+                    &camera.offset,
+                )
             },
         )
         .expect("unique 2D camera registration");
@@ -722,6 +761,61 @@ pub struct SpriteBatches2d {
 impl SpriteBatches2d {
     pub fn total_instances(&self) -> usize {
         self.batches.iter().map(|b| b.instances.len()).sum()
+    }
+
+    /// Return the existing batch matching `(texture, filter, layer, blend)`, or append a new
+    /// empty batch with those parameters and return a mutable reference to it.
+    pub fn batch_mut(
+        &mut self,
+        texture: &str,
+        filter: &str,
+        layer: i32,
+        blend: SpriteBlend,
+    ) -> &mut SpriteBatch2d {
+        if let Some(pos) = self.batches.iter().position(|b| {
+            b.texture == texture && b.filter == filter && b.layer == layer && b.blend == blend
+        }) {
+            return &mut self.batches[pos];
+        }
+        self.batches.push(SpriteBatch2d {
+            texture: texture.to_owned(),
+            filter: filter.to_owned(),
+            layer,
+            blend,
+            instances: Vec::new(),
+        });
+        self.batches.last_mut().expect("pushed sprite batch")
+    }
+
+    /// Push one instance into the batch matching `(texture, filter, layer, blend)`, creating
+    /// the batch if it does not already exist.
+    pub fn push_instance(
+        &mut self,
+        texture: &str,
+        filter: &str,
+        layer: i32,
+        blend: SpriteBlend,
+        instance: SpriteInstance2d,
+    ) {
+        self.batch_mut(texture, filter, layer, blend)
+            .instances
+            .push(instance);
+    }
+
+    /// Clear all instances across every batch while retaining batch entries and their
+    /// allocated `Vec` capacities for zero-reallocation per-tick rebuilds.
+    pub fn clear_instances(&mut self) {
+        for batch in &mut self.batches {
+            batch.instances.clear();
+        }
+    }
+
+    /// Retain only instances matching `keep` across every batch, preserving order and
+    /// allocated batch capacities.
+    pub fn retain_instances(&mut self, mut keep: impl FnMut(&SpriteInstance2d) -> bool) {
+        for batch in &mut self.batches {
+            batch.instances.retain(&mut keep);
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -1094,5 +1188,65 @@ mod wave2_tests {
             }],
         };
         assert!(too_many.validate().is_err());
+    }
+
+    #[test]
+    fn sprite_batches_builders_reuse_matching_batches_and_retain_capacity() {
+        let tex_a = "a".repeat(64);
+        let tex_b = "b".repeat(64);
+        let mut batches = SpriteBatches2d::default();
+        batches.push_instance(
+            &tex_a,
+            "nearest",
+            0,
+            SpriteBlend::Alpha,
+            SpriteInstance2d {
+                id: 1,
+                ..Default::default()
+            },
+        );
+        batches.push_instance(
+            &tex_a,
+            "nearest",
+            0,
+            SpriteBlend::Alpha,
+            SpriteInstance2d {
+                id: 2,
+                ..Default::default()
+            },
+        );
+        batches.push_instance(
+            &tex_b,
+            "linear",
+            2,
+            SpriteBlend::Additive,
+            SpriteInstance2d {
+                id: 3,
+                ..Default::default()
+            },
+        );
+        assert_eq!(batches.batches.len(), 2);
+        assert_eq!(batches.total_instances(), 3);
+        assert_eq!(
+            batches
+                .batch_mut(&tex_a, "nearest", 0, SpriteBlend::Alpha)
+                .instances
+                .len(),
+            2
+        );
+
+        batches.retain_instances(|inst| inst.id % 2 == 1);
+        assert_eq!(batches.total_instances(), 2);
+        assert_eq!(batches.batches[0].instances.len(), 1);
+        assert_eq!(batches.batches[0].instances[0].id, 1);
+        assert_eq!(batches.batches[1].instances.len(), 1);
+        assert_eq!(batches.batches[1].instances[0].id, 3);
+
+        let cap0 = batches.batches[0].instances.capacity();
+        batches.clear_instances();
+        assert_eq!(batches.batches.len(), 2);
+        assert_eq!(batches.total_instances(), 0);
+        assert_eq!(batches.batches[0].instances.capacity(), cap0);
+        assert!(batches.validate().is_ok());
     }
 }

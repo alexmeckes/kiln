@@ -124,9 +124,31 @@ impl Plugin for TimePlugin {
             TimeDefinitions(definitions),
         )?;
         builder.register_resource(TIME_DOMAINS, state, validate_state)?;
+        builder
+            .enable_runtime_resource_hash::<TimeState>(TIME_DOMAINS, time_state_hash_eligible)?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
+}
+
+fn time_state_hash_eligible(state: &TimeState) -> bool {
+    state.serial <= MAX_TICK
+        && state
+            .clocks
+            .values()
+            .all(|clock| clock.elapsed_subticks <= MAX_TICK)
+        && state.timers.iter().all(|(id, timer)| {
+            id.0 <= MAX_TICK
+                && timer.id.0 <= MAX_TICK
+                && timer.deadline_subticks <= MAX_TICK
+                && timer.period_subticks.is_none_or(|p| p <= MAX_TICK)
+                && timer.pending_firings <= MAX_TICK
+                && timer
+                    .owner
+                    .as_ref()
+                    .is_none_or(|owner| owner.generation <= MAX_TICK)
+                && timer.scope.is_none()
+        })
 }
 
 fn validate_state(state: &TimeState) -> Result<(), String> {

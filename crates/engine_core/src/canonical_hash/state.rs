@@ -1,15 +1,15 @@
-//! Exact snapshot digest without building a temporary scene. Scene fields and
-//! entity UUIDs have known counts and canonical order. Component maps still use
-//! the ordinary writer, so absence, dynamic fields and wire checks are preserved.
-use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer, MapEncoder};
+//! Exact snapshot digest without building a temporary scene. Scene fields,
+//! entity UUIDs, entity component maps, resources, and events have known counts
+//! and canonical order, streaming straight into SHA-256 without buffering maps.
+use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer};
 use crate::{Component, Engine, EngineWorld, Projection, SceneCodecs, scene_projection};
-use serde::ser::{Serialize, SerializeMap, SerializeTuple, Serializer};
+use serde::ser::{Serialize, SerializeTuple, Serializer};
 use serde_json::Value;
 use std::any::Any;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ComponentWriter(
-    fn(&mut MapEncoder<'_>, &str, &dyn Any) -> Result<(), CanonicalError>,
+    fn(&mut CanonicalEncoder, &str, &dyn Any) -> Result<(), CanonicalError>,
 );
 
 impl ComponentWriter {
@@ -20,11 +20,30 @@ impl ComponentWriter {
         if Value::from(0.1_f32).as_f64() != Some(f64::from(0.1_f32)) {
             return None;
         }
-        Some(Self(|map, name, borrowed| {
+        Some(Self(|encoder, name, borrowed| {
             let value = borrowed
                 .downcast_ref::<T>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
-            map.serialize_entry(name, value)
+            encoder.field(name, value)
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResourceWriter(
+    fn(&mut CanonicalEncoder, &str, &dyn Any) -> Result<(), CanonicalError>,
+);
+
+impl ResourceWriter {
+    pub(crate) fn for_type<T: Serialize + 'static>() -> Option<Self> {
+        if Value::from(0.1_f32).as_f64() != Some(f64::from(0.1_f32)) {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let value = borrowed
+                .downcast_ref::<T>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.field(name, value)
         }))
     }
 }
@@ -43,20 +62,38 @@ fn write_state(encoder: &mut CanonicalEncoder, engine: &Engine) -> Result<(), Ca
     tuple.serialize_element(&engine.tick())?;
     tuple.serialize_element(&engine.seed())?;
     write_scene(tuple.encoder, engine.world())?;
-    let resources = engine.world().checked_resources();
+    let resources = &engine.world().registry.resources;
     tuple.encoder.write_object_header(resources.len());
-    for resource in resources {
-        let (name, value) = resource.map_err(CanonicalError)?;
-        tuple.encoder.field(name, &value)?;
+    for (name, binding) in resources {
+        let resource = engine.world().resources[name].as_ref();
+        if let Some(fast) = &binding.hash
+            && (fast.eligible)(resource)
+        {
+            (fast.writer.0)(tuple.encoder, name, resource)?;
+        } else {
+            let value = binding
+                .encode_checked(name, resource)
+                .map_err(CanonicalError)?;
+            tuple.encoder.field(name, &value)?;
+        }
     }
-    tuple.serialize_element(engine.world().events())?;
+    // Stream the events slice directly with its exact known length, avoiding
+    // buffering up to 256 events through `SeqEncoder`.
+    let events = engine.world().events();
+    tuple.encoder.write_bytes(b"a");
+    tuple.encoder.write_len(events.len());
+    for event in events {
+        event.serialize(CanonicalSerializer {
+            encoder: tuple.encoder,
+        })?;
+    }
     tuple.end()
 }
 
 fn write_scene(encoder: &mut CanonicalEncoder, world: &EngineWorld) -> Result<(), CanonicalError> {
     // Match Scene and EntityDef in EngineWorld::scene_projection_inner.
-    // Write the fixed fields in lexical order and stream the sorted entity
-    // map so a single actor never requires buffering the rest of the scene.
+    // Write fixed fields in lexical order and stream sorted entity & component
+    // maps directly into the digest with zero map-reordering buffers.
     let mut codecs = SceneCodecs::new(world, Projection::Digest);
     encoder.write_object_header(4);
     encoder.write_key("entities");
@@ -65,21 +102,22 @@ fn write_scene(encoder: &mut CanonicalEncoder, world: &EngineWorld) -> Result<()
         encoder.write_key(id);
         encoder.write_object_header(3);
         encoder.write_key("components");
-        let mut components = MapEncoder::new(encoder);
-        for slot in codecs.for_entity(meta.entity) {
+        let slots = codecs.for_entity(meta.entity);
+        encoder.write_object_header(slots.len());
+        for slot in slots {
             let name = slot.name;
             if let Some((adapter, borrowed)) = slot.live {
                 let writer = adapter
                     .hash
                     .expect("Digest projection requires an exact writer");
-                (writer.0)(&mut components, name, borrowed)?;
-            } else if let Some(value) = (slot.binding.encode_checked)(&world.ecs, meta.entity, name)
-                .map_err(CanonicalError)?
-            {
-                components.serialize_entry(name, &value)?;
+                (writer.0)(encoder, name, borrowed)?;
+            } else {
+                let value = (slot.binding.encode_checked)(&world.ecs, meta.entity, name)
+                    .map_err(CanonicalError)?
+                    .expect("Archetype member component present");
+                encoder.field(name, &value)?;
             }
         }
-        components.finish_map()?;
         encoder.field("label", &meta.label)?;
         encoder.field("parent", &meta.parent)?;
     }

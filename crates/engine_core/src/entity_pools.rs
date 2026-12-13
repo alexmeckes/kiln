@@ -77,6 +77,7 @@ impl PreparedSlot {
                     entity,
                     label: definition.label,
                     parent: definition.parent,
+                    canonical_uuid: self.entities[id].canonical_uuid,
                 },
             );
         }

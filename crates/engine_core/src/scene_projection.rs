@@ -75,7 +75,7 @@ impl<'w> SceneCodecs<'w> {
         }
     }
 
-    pub fn for_entity(&mut self, entity: Entity) -> impl Iterator<Item = Slot<'w>> + '_ {
+    pub fn for_entity(&mut self, entity: Entity) -> impl ExactSizeIterator<Item = Slot<'w>> + '_ {
         let world = self.world;
         let entity_ref = world.ecs.entity(entity);
         let archetype = entity_ref.archetype();

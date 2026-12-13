@@ -522,6 +522,13 @@ pub trait Plugin {
 #[doc(hidden)]
 pub trait CheckedComponentEncoder: Component {
     fn encode_checked(&self, name: &str) -> Result<Value, String>;
+
+    /// Whether `encode_checked` produces the exact same canonical JSON as derived `Serialize`
+    /// on eligible values. Defaults to `false` (replacing the checked encoder revokes
+    /// `enable_runtime_component_hash`); override to `true` to preserve streaming hash opt-in.
+    fn matches_serde_hash() -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -557,7 +564,13 @@ pub enum ResourceScope {
 }
 
 #[derive(Clone)]
-struct ResourceBinding {
+pub(crate) struct RuntimeResourceHash {
+    pub(crate) eligible: RuntimeComponentEligibility,
+    pub(crate) writer: canonical_hash::state::ResourceWriter,
+}
+
+#[derive(Clone)]
+pub(crate) struct ResourceBinding {
     ty: TypeId,
     scope: ResourceScope,
     descriptor: Value,
@@ -566,10 +579,11 @@ struct ResourceBinding {
     decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     encode: fn(&dyn Any) -> Result<Value, String>,
     validate: ResourceValidator,
+    pub(crate) hash: Option<RuntimeResourceHash>,
 }
 
 impl ResourceBinding {
-    fn encode_checked(&self, name: &str, resource: &dyn Any) -> Result<Value, String> {
+    pub(crate) fn encode_checked(&self, name: &str, resource: &dyn Any) -> Result<Value, String> {
         let value = (self.encode)(resource)?;
         validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
         // Reject non-roundtrippable serde output, such as an unguarded NaN
@@ -679,6 +693,11 @@ impl EngineBuilder {
             entity_lifecycle::EntityLifecycle::validate,
         )
         .expect("builtin lifecycle state");
+        out.enable_runtime_resource_hash::<entity_lifecycle::EntityLifecycle>(
+            ENTITY_LIFECYCLE,
+            |v| v.validate().is_ok(),
+        )
+        .expect("builtin lifecycle digest");
         out.bind_component::<Transform>("engine.transform3d@1")
             .unwrap();
         out.bind_component::<Shape>("engine.shape@1").unwrap();
@@ -802,13 +821,47 @@ impl EngineBuilder {
         out.enable_runtime_component_hash::<Sprite>("engine.sprite@1")
             .expect("builtin sprite digest");
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Tilemap>(
+                "engine.tilemap@1",
+                validate_live_tilemap,
+                Some(validate_live_tilemap_assets),
+            )
+            .expect("builtin live tilemap validator");
+        out.enable_runtime_component_validation::<Tilemap>(
+            "engine.tilemap@1",
+            tilemap_runtime_eligible,
+        )
+        .expect("builtin runtime tilemap");
+        out.enable_runtime_component_hash::<Tilemap>("engine.tilemap@1")
+            .expect("builtin tilemap digest");
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
+        out.registry
+            .model
+            .replace_live_component_validator::<Camera2d>(
+                "engine.camera2d@1",
+                validate_live_camera2d,
+                None::<fn(&Camera2d, &mut usize, &mut usize) -> Result<(), engine_model::Diagnostic>>,
+            )
+            .expect("builtin live camera2d validator");
+        out.enable_runtime_component_validation::<Camera2d>(
+            "engine.camera2d@1",
+            camera2d_runtime_eligible,
+        )
+        .expect("builtin runtime camera2d");
+        out.enable_runtime_component_hash::<Camera2d>("engine.camera2d@1")
+            .expect("builtin camera2d digest");
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
         out.registry
             .components
             .get_mut("engine.presentation@1")
             .unwrap()
             .encode_checked = encode_presentation_checked;
+        out.enable_runtime_component_validation::<Presentation>("engine.presentation@1", |_| true)
+            .expect("builtin runtime presentation");
+        out.enable_runtime_component_hash::<Presentation>("engine.presentation@1")
+            .expect("builtin presentation digest");
         out.registry
             .model
             .declare_builtin_scene_validator_reads(
@@ -851,11 +904,7 @@ impl EngineBuilder {
                         &[sprite_skin2d::SPRITE_SKIN2D, engine_model::TRANSFORM],
                     ),
                 ],
-                Some(&[
-                    "engine.tilemap@1",
-                    sprite_skin2d::SPRITE_SKIN2D,
-                    "engine.sprite@1",
-                ]),
+                Some(&["engine.tilemap@1", sprite_skin2d::SPRITE_SKIN2D]),
             )
             .expect("sprite skin scene reads");
         out
@@ -1044,7 +1093,9 @@ impl EngineBuilder {
         if binding.ty != TypeId::of::<T>() {
             return Err(format!("Component {name} has a different Rust type"));
         }
-        if let Some(adapter) = &mut binding.runtime_eligible {
+        if !T::matches_serde_hash()
+            && let Some(adapter) = &mut binding.runtime_eligible
+        {
             adapter.hash = None;
         }
         binding.encode_checked = |world, entity, comp_name| {
@@ -1053,6 +1104,36 @@ impl EngineBuilder {
                 .map(|value| value.encode_checked(comp_name))
                 .transpose()
         };
+        Ok(self)
+    }
+
+    /// Let a pure registered resource stream directly into `Engine::state_hash()` without
+    /// allocating an intermediate JSON DOM or running a roundtrip decode.
+    /// `eligible` must be pure and prove that derived `Serialize` output equals the resource's
+    /// checked JSON roundtrip (all floats finite, all integers within JS safe range).
+    /// Ineligible values fall back to `ResourceBinding::encode_checked`.
+    #[doc(hidden)]
+    pub fn enable_runtime_resource_hash<T: Serialize + 'static>(
+        &mut self,
+        name: &str,
+        eligible: fn(&T) -> bool,
+    ) -> Result<&mut Self, String> {
+        let binding = self
+            .registry
+            .resources
+            .get_mut(name)
+            .ok_or_else(|| format!("Unknown resource {name}"))?;
+        if binding.ty != TypeId::of::<T>() {
+            return Err(format!("Resource {name} has a different Rust type"));
+        }
+        binding.hash = canonical_hash::state::ResourceWriter::for_type::<T>().map(|writer| {
+            RuntimeResourceHash {
+                eligible: Arc::new(move |value| {
+                    eligible(value.downcast_ref::<T>().expect("Registered resource type"))
+                }),
+                writer,
+            }
+        });
         Ok(self)
     }
     pub fn register_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
@@ -1141,6 +1222,7 @@ impl EngineBuilder {
                 validate: Arc::new(move |v| {
                     validator(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                 }),
+                hash: None,
             },
         );
         self.registry
@@ -1200,6 +1282,10 @@ impl EngineBuilder {
             PREVIOUS_ACTIONS,
             PreviousActions::default(),
             validate_previous_actions,
+        )?;
+        self.enable_runtime_resource_hash::<PreviousActions>(
+            PREVIOUS_ACTIONS,
+            previous_actions_hash_eligible,
         )
     }
     /// Opt into the game-owned 2D sprite batch resource (`engine.sprite_batches@1`),
@@ -1209,6 +1295,10 @@ impl EngineBuilder {
             SPRITE_BATCHES2D,
             SpriteBatches2d::default(),
             SpriteBatches2d::validate,
+        )?;
+        self.enable_runtime_resource_hash::<SpriteBatches2d>(
+            SPRITE_BATCHES2D,
+            sprite_batches_hash_eligible,
         )
     }
     pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<&mut Self, String> {
@@ -1667,6 +1757,7 @@ struct EntityMeta {
     label: String,
     parent: Option<String>,
     entity: Entity,
+    canonical_uuid: bool,
 }
 
 /// Borrowed single-lookup view of a live entity for zero-lookup multi-component reads.
@@ -1835,6 +1926,7 @@ impl EngineWorld {
                 label: definition.label,
                 parent: definition.parent,
                 entity,
+                canonical_uuid: engine_model::is_canonical_uuid(id),
             },
         );
         Ok(())
@@ -1892,6 +1984,7 @@ impl EngineWorld {
                     label: meta.label.clone(),
                     parent: meta.parent.clone(),
                     entity: dst_entity,
+                    canonical_uuid: meta.canonical_uuid,
                 },
             );
         }
@@ -2208,6 +2301,44 @@ impl EngineWorld {
             .get(id)
             .ok_or_else(|| format!("Unknown entity {id}"))?;
         (binding.encode_checked)(&self.ecs, meta.entity, name)
+    }
+
+    /// Read a batch of `(entity_id, component_name)` pairs using the exact same wire-checked
+    /// encoder as `component_json`, returning `Ok(None)` for absent components on live entities.
+    pub fn checked_components_batch(
+        &self,
+        requests: &[(&str, &str)],
+    ) -> Result<Vec<Option<Value>>, String> {
+        let mut results = Vec::with_capacity(requests.len());
+        let mut last_entity: Option<(&str, Entity)> = None;
+        let mut last_binding: Option<(&str, &ComponentBinding)> = None;
+        for &(id, name) in requests {
+            let binding = match last_binding {
+                Some((cached_name, cached_binding)) if cached_name == name => cached_binding,
+                _ => {
+                    let found = self
+                        .registry
+                        .components
+                        .get(name)
+                        .ok_or_else(|| format!("Unknown component {name}"))?;
+                    last_binding = Some((name, found));
+                    found
+                }
+            };
+            let entity = match last_entity {
+                Some((cached_id, cached_entity)) if cached_id == id => cached_entity,
+                _ => {
+                    let meta = self
+                        .entities
+                        .get(id)
+                        .ok_or_else(|| format!("Unknown entity {id}"))?;
+                    last_entity = Some((id, meta.entity));
+                    meta.entity
+                }
+            };
+            results.push((binding.encode_checked)(&self.ecs, entity, name)?);
+        }
+        Ok(results)
     }
 
     fn resource_binding(&self, name: &str) -> Result<(&ResourceBinding, &dyn Any), String> {
@@ -2702,7 +2833,7 @@ impl EngineWorld {
         )],
     ) -> Result<Option<()>, String> {
         let archetype_count = self.ecs.archetypes().len();
-        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; archetype_count];
+        let mut arch_ranges: Vec<Option<(usize, usize, bool)>> = vec![None; archetype_count];
         let mut arch_codecs = Vec::with_capacity(codecs.len().saturating_mul(2));
         let mut missing_requirements = Vec::new();
         // Resolve paths and validators once per component type. Eligibility and
@@ -2737,10 +2868,14 @@ impl EngineWorld {
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let arch_idx = archetype.id().index();
-            let (start, end) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+            let (start, end, _) = *arch_ranges[arch_idx].get_or_insert_with(|| {
                 let s = arch_codecs.len();
+                let mut has_live_assets = false;
                 for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
                     if archetype.contains(comp_id) {
+                        if validators[codec_idx].1.has_live_asset_refs() {
+                            has_live_assets = true;
+                        }
                         // Record missing siblings per member so their diagnostics
                         // follow that member's own validation errors.
                         let first = missing_requirements.len();
@@ -2752,7 +2887,7 @@ impl EngineWorld {
                         arch_codecs.push((codec_idx, first..missing_requirements.len()));
                     }
                 }
-                (s, arch_codecs.len())
+                (s, arch_codecs.len(), has_live_assets)
             });
             for &(codec_idx, _) in &arch_codecs[start..end] {
                 let (_, _, binding, adapter) = codecs[codec_idx];
@@ -2783,46 +2918,67 @@ impl EngineWorld {
             ));
             return Err(serde_json::to_string(&diagnostics).unwrap());
         }
-        let mut path = String::with_capacity(64);
-        path.push_str("/entities/");
-        let mut component_path = String::with_capacity(96);
+        // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
+        // per-entity and per-component string formatting on valid frames.
+        let mut path = String::new();
+        let ensure_entity_path = |path: &mut String, id: &str, canonical_uuid: bool| {
+            if path.is_empty() {
+                path.push_str("/entities/");
+                if canonical_uuid {
+                    path.push_str(id);
+                } else {
+                    path.push_str(&engine_model::pointer_segment_escaped(id));
+                }
+            }
+        };
         for (id, meta) in &self.entities {
-            path.truncate("/entities/".len());
-            // Canonical UUIDs never contain JSON Pointer escape characters.
-            if engine_model::is_canonical_uuid(id) {
-                path.push_str(id);
-            } else {
-                path.push_str(&engine_model::pointer_segment_escaped(id));
+            path.clear();
+            if !meta.canonical_uuid {
+                ensure_entity_path(&mut path, id, false);
                 engine_model::validate_id(id, &path, &mut diagnostics);
             }
-            let entity_path_len = path.len();
             if id == &self.scene_id {
+                ensure_entity_path(&mut path, id, meta.canonical_uuid);
                 diagnostics.push(engine_model::Diagnostic::new(
                     "duplicate_id",
                     &path,
                     "The scene and an entity cannot share an ID.",
                 ));
             }
-            path.push_str("/label");
-            engine_model::validate_label(&meta.label, &path, &mut diagnostics);
-            path.truncate(entity_path_len);
-            if let Some(parent) = &meta.parent {
-                path.push_str("/parent");
-                engine_model::validate_id(parent, &path, &mut diagnostics);
-                if !self.entities.contains_key(parent) {
-                    diagnostics.push(engine_model::Diagnostic::new(
-                        "missing_parent",
-                        &path,
-                        format!("Parent entity {parent} does not exist."),
-                    ));
+            let before_label = diagnostics.len();
+            engine_model::validate_label(&meta.label, "", &mut diagnostics);
+            if diagnostics.len() > before_label {
+                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                for diag in &mut diagnostics[before_label..] {
+                    diag.path = format!("{path}/label");
                 }
-                path.truncate(entity_path_len);
+            }
+            if let Some(parent) = &meta.parent {
+                let before_parent = diagnostics.len();
+                engine_model::validate_id(parent, "", &mut diagnostics);
+                let missing_parent = !self.entities.contains_key(parent);
+                if diagnostics.len() > before_parent || missing_parent {
+                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                    let parent_path = format!("{path}/parent");
+                    for diag in &mut diagnostics[before_parent..] {
+                        diag.path = parent_path.clone();
+                    }
+                    if missing_parent {
+                        diagnostics.push(engine_model::Diagnostic::new(
+                            "missing_parent",
+                            parent_path,
+                            format!("Parent entity {parent} does not exist."),
+                        ));
+                    }
+                }
             }
             let entity = self.ecs.entity(meta.entity);
             let arch_idx = entity.archetype().id().index();
-            let (start, end) = arch_ranges[arch_idx].expect("Visited archetype in pass 1");
+            let (start, end, has_live_assets) =
+                arch_ranges[arch_idx].expect("Visited archetype in pass 1");
             let members = &arch_codecs[start..end];
             if members.len() > engine_model::MAX_COMPONENTS_PER_ENTITY {
+                ensure_entity_path(&mut path, id, meta.canonical_uuid);
                 diagnostics.push(engine_model::Diagnostic::new(
                     "component_limit",
                     format!("{path}/components"),
@@ -2836,22 +2992,52 @@ impl EngineWorld {
             for &(codec_idx, ref missing) in members {
                 let (_, _, binding, _) = codecs[codec_idx];
                 let (segment, validator) = &validators[codec_idx];
-                component_path.clear();
-                component_path.push_str(&path);
-                component_path.push_str("/components/");
-                component_path.push_str(segment);
                 let value =
                     (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
-                let Some(live_diags) = validator.validate_at(value, &component_path) else {
+                let Some(live_diags) = validator.validate_at(value, "") else {
                     return Ok(None);
                 };
-                diagnostics.extend(live_diags);
-                for req_name in &missing_requirements[missing.clone()] {
-                    diagnostics.push(engine_model::Diagnostic::new(
-                        "missing_component",
-                        format!("{path}/components"),
-                        format!("This entity requires component {req_name}."),
-                    ));
+                if !live_diags.is_empty() {
+                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                    for mut diag in live_diags {
+                        diag.path = format!("{path}/components/{segment}{}", diag.path);
+                        diagnostics.push(diag);
+                    }
+                }
+                if !missing.is_empty() {
+                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                    for req_name in &missing_requirements[missing.clone()] {
+                        diagnostics.push(engine_model::Diagnostic::new(
+                            "missing_component",
+                            format!("{path}/components"),
+                            format!("This entity requires component {req_name}."),
+                        ));
+                    }
+                }
+            }
+            // Shared per-entity asset-reference budget matching `Scene::validate_registry_values`.
+            if has_live_assets {
+                let mut visits = 0usize;
+                let mut references = 0usize;
+                for &(codec_idx, _) in members {
+                    let (segment, validator) = &validators[codec_idx];
+                    if !validator.has_live_asset_refs() {
+                        continue;
+                    }
+                    let (_, _, binding, _) = codecs[codec_idx];
+                    let value =
+                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                    let Some(asset_result) =
+                        validator.validate_asset_refs(value, &mut visits, &mut references)
+                    else {
+                        return Ok(None);
+                    };
+                    if let Err(mut error) = asset_result {
+                        ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                        error.path = format!("{path}/components/{segment}{}", error.path);
+                        diagnostics.push(error);
+                        break;
+                    }
                 }
             }
         }
@@ -2924,7 +3110,8 @@ impl EngineWorld {
             let mut all_live = true;
             for &(id, name, binding) in &present_codecs {
                 if let Some(adapter) = &binding.runtime_eligible
-                    && !self.registry.model.component_has_asset_references(name)
+                    && (!self.registry.model.component_has_asset_references(name)
+                        || self.registry.model.component_has_live_asset_refs(name))
                     && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
                     && self
                         .registry
@@ -3047,7 +3234,7 @@ impl EngineWorld {
     /// publish the same bytes incrementally (`Engine::presentation_ref`, CONT-5).
     pub fn presentation(&self) -> Result<Vec<RenderEntity>, String> {
         let mut entities = self.base_presentation_rows()?;
-        self.run_presentation_modifiers(&mut entities, |_, _| true)?;
+        let _ = self.run_presentation_modifiers(&mut entities, |_, _| true)?;
         Ok(entities)
     }
     /// Every row before any modifier, in id order.
@@ -4078,6 +4265,106 @@ fn validate_live_sprite_assets(
     references: &mut usize,
 ) -> Result<(), engine_model::Diagnostic> {
     engine_model::validate_sprite_texture_asset_ref(&s.texture, visits, references)
+}
+
+fn tilemap_runtime_eligible(t: &Tilemap) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    t.tint
+        .iter()
+        .chain(t.tile_size.iter())
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn validate_live_tilemap(t: &Tilemap, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !tilemap_runtime_eligible(t) {
+        return None;
+    }
+    Some(
+        engine_model::validate_tilemap_fields(
+            &t.texture,
+            &t.tint,
+            t.layer,
+            &t.filter,
+            &t.tile_size,
+            t.atlas_columns,
+            t.atlas_rows,
+            t.columns,
+            &t.tiles,
+        )
+        .err()
+        .map(|error| {
+            vec![engine_model::Diagnostic::new(
+                "invalid_component",
+                path,
+                error,
+            )]
+        })
+        .unwrap_or_default(),
+    )
+}
+
+fn validate_live_tilemap_assets(
+    t: &Tilemap,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_sprite_texture_asset_ref(&t.texture, visits, references)
+}
+
+fn camera2d_runtime_eligible(c: &Camera2d) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    std::iter::once(&c.height)
+        .chain(std::iter::once(&c.minimum_width))
+        .chain(c.viewport_insets.iter())
+        .chain(c.offset.iter())
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn validate_live_camera2d(c: &Camera2d, path: &str) -> Option<Vec<engine_model::Diagnostic>> {
+    if !camera2d_runtime_eligible(c) {
+        return None;
+    }
+    Some(
+        engine_model::validate_camera2d_fields(
+            c.height,
+            c.minimum_width,
+            &c.viewport_insets,
+            &c.offset,
+        )
+        .err()
+        .map(|error| {
+            vec![engine_model::Diagnostic::new(
+                "invalid_component",
+                path,
+                error,
+            )]
+        })
+        .unwrap_or_default(),
+    )
+}
+
+fn previous_actions_hash_eligible(value: &PreviousActions) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    value
+        .actions
+        .values()
+        .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+}
+
+fn sprite_batches_hash_eligible(value: &SpriteBatches2d) -> bool {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    value.batches.iter().all(|batch| {
+        batch.instances.iter().all(|inst| {
+            inst.position
+                .iter()
+                .chain(std::iter::once(&inst.rotation))
+                .chain(inst.size.iter())
+                .chain(inst.anchor.iter())
+                .chain(inst.uv_rect.iter())
+                .chain(inst.tint.iter())
+                .all(|v| v.is_finite() && f64::from(*v).abs() <= SAFE)
+        })
+    })
 }
 
 #[doc(hidden)]
