@@ -264,9 +264,9 @@ impl ProjectService {
             ("GET", "/api/reload") => Ok(Reply::Json(self.reload.poll(self.project.root())?)),
             ("POST", "/api/build") => {
                 let body: crate::toolchain::BuildRequest = read_json(request)?;
-                Ok(Reply::Json(crate::toolchain::build_with_profile(
+                Ok(Reply::Json(crate::toolchain::build_request(
                     self.project.root(),
-                    body.profile,
+                    body,
                 )?))
             }
             ("POST", "/api/test") => Ok(Reply::Json(crate::toolchain::test_project_request(

@@ -318,6 +318,8 @@ fn native_simulation_is_repeatable_and_bounded() {
                 seed: 41,
                 inputs: None,
                 output: None,
+                paths: vec![],
+                no_checkpoint: false,
             },
         })
         .unwrap()
@@ -330,6 +332,8 @@ fn native_simulation_is_repeatable_and_bounded() {
             seed: 41,
             inputs: None,
             output: None,
+            paths: vec![],
+            no_checkpoint: false,
         },
     })
     .unwrap_err();
@@ -353,6 +357,8 @@ fn simulation_wire_numbers_match_direct_typed_runtime_serialization() {
             seed: 41,
             inputs: None,
             output: None,
+            paths: vec![],
+            no_checkpoint: false,
         },
     })
     .unwrap();
@@ -448,6 +454,8 @@ fn simulation_output_cannot_overwrite_existing_artifacts_or_its_source() {
                 seed: 1,
                 inputs: None,
                 output: Some(path),
+                paths: vec![],
+                no_checkpoint: false,
             },
         })
     };

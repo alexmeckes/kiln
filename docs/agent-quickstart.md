@@ -39,11 +39,14 @@ commands above inspect the project without compiling the game or running startup
 | `test-suite` → `cases[].path` | Pick a declared scenario that exercises the edit. Scenario request paths passed to the CLI resolve from the shell's working directory. |
 | `inspect` → `document_revision`, `validation_catalog`, `registry_validation.status` | Observe authored values and stable entity UUIDs. A stale or missing build returns a source revision with a null catalog. Build and inspect again before preparing a guarded edit; reconsider any source changes. |
 
-For native feedback you can go straight to the scenario. For registry discovery,
-queries, or publishing a validated edit, get a current paired build with
-`"$ENGINE" build --project "$PROJECT" --profile dev`. Ordinary `inspect`, `project`,
-`scenario` and `test` may build implicitly. For repeated status checks use
-`build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
+For native feedback you can go straight to the scenario. For fast native-only
+iteration (skipping Wasm compilation and `wasm-bindgen`), run
+`"$ENGINE" build --project "$PROJECT" --profile dev --native-only` (also MCP
+`engine_build {"profile":"dev","native_only":true}` and HTTP `POST /api/build`).
+For registry discovery, queries, browser preview, or publishing a paired build,
+run `"$ENGINE" build --project "$PROJECT" --profile dev` (without `--native-only`).
+Ordinary `inspect`, `project`, `scenario` and `test` may build implicitly. For
+repeated status checks use `build-status`. [Application selection and build effects](agent-workflows.md#find-the-right-application)
 
 Keep editable scenes as project files. Rust tests and scenario recorders can load
 them from disk with the game's component registry. An `include_str!` or
@@ -121,11 +124,12 @@ exact replay.
 | Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) (with `"compact_passing":true`) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
 | Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Pass `entity_ids` (up to 256) or `diagnostics_only:true` on `ui-layout` / `ui_layout_batch` to scope resolved boxes while preserving revisions and diagnostics. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
 | What does the state look like? | Add [`--capture-ui DIR`](native-feedback-capture.md) to `feedback` for screenshots of the scenario's UI observations. Use [scene capture](scene-capture.md) for an engine-only fixture. |
-| Has a character landed or the mission finished? | [Read one component](game-verification.md#reading-one-live-component) by entity UUID and registered name, or [one resource](game-verification.md#reading-one-live-resource) by name. Keep full snapshots for parity checks. |
+| Has a character landed or the mission finished? | [Read one component](game-verification.md#reading-one-live-component) by entity UUID and registered name, or [one resource](game-verification.md#reading-one-live-resource) by name. From CLI/MCP, pass `--paths` and `--no-checkpoint` on `simulate` (`engine_simulate`) or use `operation:"read"` on `engine_debug` to read selected pointers plus `state_hash` without full snapshots. Keep full snapshots for parity checks. |
 | Do native and Wasm agree? | Run `verify --mode iteration` for the declared suite, authored UI, exact state and saves. |
 | Do the already-built release runtimes agree? | From the SDK run [`node scripts/verify-simulation.mjs --current-release --project "$PROJECT" --output NEW_DIR --gzip-snapshots`](game-verification.md#replay-the-selected-release). It checks the selected release without compiling. |
-| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite). Native-only runs and `feedback --batch` can skip `wasm-bindgen`. Full `verify` and Wasm targets require it. |
-| Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native window on macOS. Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
+| Did all native regression cases pass? | Run `test --project "$PROJECT" --compact` for Rust tests, assertion details and save continuation verdicts across the [declared suite](game-verification.md#complete-declared-suite), or `test --project "$PROJECT" --rust-target NAME` (MCP `engine_test`) to run one Cargo integration test target. Native-only builds (`--native-only`) and `feedback --batch` (up to 500 cases / 1,000,000 ticks locally) skip `wasm-bindgen`. Full `verify` and Wasm targets require it. |
+| Can someone play the build? | `play --project "$PROJECT" --profile dev` opens a native desktop window (verified on macOS Metal and Windows DX12). Use `--target web --no-open` for a standalone browser URL. Scene-only projects also require `--scene`. [Standalone play](../README.md#play-without-the-editor) |
+| Which 2D batching, rich UI, and host storage primitives exist? | Discover `engine.sprite_batches@1` (instanced 2D sprite batches), `UiWorldAnchor.position`, per-span `UiTextSpan.binding`, layered `UiImage.overlays`, and `host.save`/`host.write_document` where registered by the game crate. |
 | Is a package ready? | Run full `verify` on the intended target and inspect `coverage` and `full_acceptance`. [Target checks](game-verification.md#target-selection) |
 
 For iteration, choose a fresh output path on each run:

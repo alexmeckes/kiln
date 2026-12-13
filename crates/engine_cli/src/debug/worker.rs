@@ -224,6 +224,79 @@ impl Runtime {
             }
         }
     }
+    fn state_hash(&self) -> Result<String, CliError> {
+        match self {
+            Self::Scene(simulation) => simulation
+                .engine()
+                .state_hash()
+                .map_err(crate::runtime_error),
+            Self::Session(world) => world.state_hash().map_err(crate::runtime_error),
+        }
+    }
+    fn read_pointer(
+        &self,
+        session_hash: &mut Option<String>,
+        active_hash: &mut Option<String>,
+        path: &str,
+    ) -> Result<Option<Option<Value>>, String> {
+        match self {
+            Self::Scene(simulation) => {
+                crate::scenario::read_engine_pointer(simulation.engine(), active_hash, path)
+            }
+            Self::Session(world) => {
+                crate::scenario::read_session_pointer(world, session_hash, active_hash, path)
+            }
+        }
+    }
+    fn select_targeted_paths(
+        &self,
+        state_hash: &str,
+        paths: &[String],
+    ) -> Result<Option<Vec<Value>>, CliError> {
+        if paths.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut session_hash = match self {
+            Self::Scene(_) => None,
+            Self::Session(_) => Some(state_hash.to_owned()),
+        };
+        let mut active_hash = match self {
+            Self::Scene(_) => Some(state_hash.to_owned()),
+            Self::Session(_) => None,
+        };
+        let mut rows = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(val) = self
+                .read_pointer(&mut session_hash, &mut active_hash, path)
+                .map_err(crate::runtime_error)?
+            else {
+                return Ok(None);
+            };
+            rows.push(json!({"path": path, "exists": val.is_some(), "value": val}));
+        }
+        Ok(Some(rows))
+    }
+    fn evaluate_targeted_assertions(
+        &self,
+        state_hash: &str,
+        assertions: &[crate::scenario::Assertion],
+    ) -> Result<Option<Vec<Value>>, CliError> {
+        if assertions.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut session_hash = match self {
+            Self::Scene(_) => None,
+            Self::Session(_) => Some(state_hash.to_owned()),
+        };
+        let mut active_hash = match self {
+            Self::Scene(_) => Some(state_hash.to_owned()),
+            Self::Session(_) => None,
+        };
+        crate::scenario::evaluate_live_assertions(assertions, false, |path| {
+            self.read_pointer(&mut session_hash, &mut active_hash, path)
+        })
+        .map_err(crate::runtime_error)
+    }
     fn observed(&self) -> Option<Value> {
         match self {
             Self::Scene(simulation) => simulation
@@ -240,11 +313,7 @@ fn fit_system_watch_tick(observation: &mut Value) -> Result<(), CliError> {
     // The public tick envelope shares its 64 KiB budget with legacy
     // events, assertions and tick watches. Omit complete trailing system
     // observations explicitly instead of discarding a valid simulation tick.
-    while serde_json::to_vec(&observation)
-        .map_err(crate::serialization_error)?
-        .len()
-        > MAX_REPLY_BYTES
-    {
+    while crate::scenario::response::encoded_bytes(observation)? > MAX_REPLY_BYTES {
         let systems = observation["systems"]
             .as_array_mut()
             .expect("system trace array");
@@ -328,7 +397,20 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         };
         valid.map_err(|message| super::error("invalid_system_watch", message))?;
     }
-    let (mut checkpoint, mut session_save, mut snapshot) = runtime.capture()?;
+    let is_session = matches!(runtime, Runtime::Session(_));
+    let use_fast_path = request.ticks > 0
+        && request
+            .watch
+            .iter()
+            .all(|path| crate::scenario::is_targeted_pointer(is_session, path))
+        && request.assertions.iter().all(|assertion| {
+            crate::scenario::is_targeted_pointer(is_session, &assertion.path)
+                && assertion
+                    .other
+                    .as_deref()
+                    .is_none_or(|other| crate::scenario::is_targeted_pointer(is_session, other))
+        });
+
     let mut trace = Vec::new();
     let mut hashes = Vec::new();
     let mut failure = None;
@@ -337,6 +419,155 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         .as_ref()
         .map(|_| json!({"matched":true,"compared_ticks":0,"first_divergence":null}));
     let mut advanced = 0;
+
+    if use_fast_path {
+        let initial_hash = runtime.state_hash()?;
+        if let Some(expected) = &request.baseline_hash
+            && initial_hash != *expected
+        {
+            let (checkpoint, session_save, snapshot) = runtime.capture()?;
+            replay = Some(
+                json!({"matched":false,"compared_ticks":0,"first_divergence":{
+                "tick":runtime.position()["tick"],"expected":expected,"actual":snapshot["state_hash"],"phase":"initial_state"}}),
+            );
+            return Ok(WorkerResult {
+                pinned_world,
+                system_watch_catalog: Some(runtime.system_watch_catalog()),
+                application_identity: runtime.application_identity(),
+                checkpoint,
+                session_save,
+                snapshot,
+                trace,
+                hashes,
+                advanced,
+                failure,
+                replay,
+            });
+        }
+        let mut prev_watch = runtime
+            .select_targeted_paths(&initial_hash, &request.watch)?
+            .expect("validated targeted watch paths");
+        let mut last_good_tick = runtime.position()["tick"].clone();
+        let mut runtime_faulted = false;
+        for index in 0..request.ticks as usize {
+            let world = match &runtime {
+                Runtime::Scene(simulation) => simulation.engine().world(),
+                Runtime::Session(session) => session.active().engine().world(),
+            };
+            let input = crate::scenario::device::input_at(
+                world,
+                request.device_inputs.as_deref(),
+                &request.actions,
+                index,
+            )?;
+            let before_position = runtime.position();
+            let tick = before_position["tick"].as_u64().expect("runtime tick");
+            let (result, systems, transition) =
+                runtime.step(input.clone(), request.system_watch.as_ref());
+            if let Err(message) = result {
+                let observation = runtime.observed();
+                failure = Some(json!({
+                    "kind":"runtime_fault", "attempted_tick":tick, "message":message,
+                    "last_good_tick":last_good_tick,
+                    "before":before_position, "attempted_after":runtime.position(),
+                    "transition":transition, "systems":systems,
+                    "observed_fields":observation.as_ref().map(|v|super::query::select_paths(v,&request.watch))
+                }));
+                runtime_faulted = true;
+                break;
+            }
+            let position = runtime.position();
+            let committed_tick = position["tick"].as_u64().expect("runtime tick");
+            last_good_tick = position["tick"].clone();
+            let hash = runtime.state_hash()?;
+            hashes.push(hash.clone());
+            advanced += 1;
+            let assertions = runtime
+                .evaluate_targeted_assertions(&hash, &request.assertions)?
+                .expect("validated targeted assertion paths");
+            let after = runtime
+                .select_targeted_paths(&hash, &request.watch)?
+                .expect("validated targeted watch paths");
+            let changed: Vec<_> = prev_watch
+                .iter()
+                .zip(after.iter())
+                .filter(|(a, b)| !crate::scenario::semantic_equal(a, b))
+                .map(|(a, b)| json!({"before":a,"after":b}))
+                .collect();
+            let mut observation = json!({"tick":committed_tick,"input":input,"state_hash":hash,
+                "before":before_position,"after":position,"transition":transition,"systems":systems,"changes":changed,"assertions":assertions});
+            if let Some(config) = &request.system_watch {
+                observation["system_watch"] = json!({"config":config,"systems_dropped":0,"observations_dropped":0,"truncated":false});
+                fit_system_watch_tick(&mut observation)?;
+            }
+            if crate::scenario::response::encoded_bytes(&observation)? > MAX_REPLY_BYTES {
+                return Err(super::error(
+                    "debug_trace_limit",
+                    "One tick exceeds the 64 KiB trace budget; reduce instrumented events or watched fields",
+                ));
+            }
+            trace.push(observation);
+            if trace.len() > MAX_TRACE_TICKS {
+                trace.remove(0);
+            }
+            if let Some(expected) = &request.replay_hashes {
+                let matched = expected.get(index) == Some(&hash);
+                if !matched {
+                    let divergence = json!({"tick":committed_tick,"expected":expected.get(index),"actual":hash,"fields":after});
+                    replay = Some(
+                        json!({"matched":false,"compared_ticks":advanced,"first_divergence":divergence}),
+                    );
+                    break;
+                }
+                replay =
+                    Some(json!({"matched":true,"compared_ticks":advanced,"first_divergence":null}));
+            }
+            prev_watch = after;
+            if assertions.iter().any(|a| a["passed"] != true) {
+                failure = Some(
+                    json!({"kind":"assertion_failed","first_failing_tick":committed_tick,"assertions":assertions}),
+                );
+                break;
+            }
+        }
+        let (checkpoint, session_save, snapshot) = if runtime_faulted {
+            // Deterministically reconstruct the exact last-good state prior to the faulting tick.
+            let mut last_good = Runtime::open(&request)?;
+            for replay_idx in 0..advanced {
+                let world = match &last_good {
+                    Runtime::Scene(simulation) => simulation.engine().world(),
+                    Runtime::Session(session) => session.active().engine().world(),
+                };
+                let input = crate::scenario::device::input_at(
+                    world,
+                    request.device_inputs.as_deref(),
+                    &request.actions,
+                    replay_idx,
+                )?;
+                let (step_res, _, _) = last_good.step(input, None);
+                step_res.map_err(crate::runtime_error)?;
+            }
+            last_good.capture()?
+        } else {
+            runtime.capture()?
+        };
+        failure = failure.map(bounded_failure);
+        return Ok(WorkerResult {
+            pinned_world,
+            system_watch_catalog: Some(runtime.system_watch_catalog()),
+            application_identity: runtime.application_identity(),
+            checkpoint,
+            session_save,
+            snapshot,
+            trace,
+            hashes,
+            advanced,
+            failure,
+            replay,
+        });
+    }
+
+    let (mut checkpoint, mut session_save, mut snapshot) = runtime.capture()?;
     if let Some(expected) = &request.baseline_hash
         && snapshot["state_hash"].as_str() != Some(expected.as_str())
     {
@@ -405,11 +636,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
             observation["system_watch"] = json!({"config":config,"systems_dropped":0,"observations_dropped":0,"truncated":false});
             fit_system_watch_tick(&mut observation)?;
         }
-        if serde_json::to_vec(&observation)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REPLY_BYTES
-        {
+        if crate::scenario::response::encoded_bytes(&observation)? > MAX_REPLY_BYTES {
             return Err(super::error(
                 "debug_trace_limit",
                 "One tick exceeds the 64 KiB trace budget; reduce instrumented events or watched fields",
@@ -657,5 +884,83 @@ mod watch_budget_tests {
         assert_eq!(tick["system_watch"]["observations_dropped"], 9);
         assert_eq!(tick["system_watch"]["truncated"], true);
         assert!(serde_json::to_vec(&tick).unwrap().len() <= MAX_REPLY_BYTES);
+    }
+
+    #[test]
+    fn fast_path_step_matches_single_capture_and_evaluates_watches_and_assertions() {
+        let entity_id = uuid::Uuid::new_v4().to_string();
+        let scene = json!({
+            "schema_version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "label": "Debug Fast Path",
+            "entities": {
+                &entity_id: {
+                    "label": "Marker",
+                    "parent": null,
+                    "components": {}
+                }
+            }
+        });
+        let request = WorkerRequest {
+            pin_world: None,
+            mode: DebugMode::Scene,
+            world: None,
+            session_save: None,
+            scene: scene.clone(),
+            seed: 5,
+            checkpoint: None,
+            actions: vec![],
+            device_inputs: None,
+            ticks: 6,
+            assertions: serde_json::from_value(json!([
+                {"path": "/tick", "op": "gte", "value": 1}
+            ]))
+            .unwrap(),
+            watch: vec![
+                "/tick".to_string(),
+                format!("/scene/entities/{entity_id}/label"),
+            ],
+            system_watch: None,
+            replay_hashes: None,
+            baseline_hash: None,
+        };
+        let result = run(request).unwrap();
+        assert_eq!(result.advanced, 6);
+        assert_eq!(result.hashes.len(), 6);
+        assert_eq!(result.trace.len(), 6);
+        assert!(result.failure.is_none());
+        assert_eq!(result.snapshot["tick"], 6);
+        assert_eq!(
+            result.snapshot["state_hash"].as_str(),
+            result.hashes.last().map(String::as_str)
+        );
+        // Every tick changed /tick but not the static label.
+        for record in &result.trace {
+            let changes = record["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0]["after"]["path"], "/tick");
+        }
+        // Replay with recorded hashes succeeds via the same fast path.
+        let replay_req = WorkerRequest {
+            pin_world: None,
+            mode: DebugMode::Scene,
+            world: None,
+            session_save: None,
+            scene,
+            seed: 5,
+            checkpoint: None,
+            actions: vec![],
+            device_inputs: None,
+            ticks: 6,
+            assertions: vec![],
+            watch: vec![],
+            system_watch: None,
+            replay_hashes: Some(result.hashes.clone()),
+            baseline_hash: None,
+        };
+        let replay = run(replay_req).unwrap();
+        assert_eq!(replay.replay.as_ref().unwrap()["matched"], true);
+        assert_eq!(replay.replay.as_ref().unwrap()["compared_ticks"], 6);
+        assert_eq!(replay.snapshot, result.snapshot);
     }
 }

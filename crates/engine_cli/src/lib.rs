@@ -106,6 +106,9 @@ pub enum Command {
     TestSuite {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Also include the read-only build-status report under `build` in the same reply.
+        #[arg(long)]
+        with_build: bool,
     },
     /// Prepare, evaluate and publish a guarded scene change against fixed scenarios.
     Change {
@@ -471,6 +474,12 @@ pub enum Command {
         inputs: Option<PathBuf>,
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Read only these JSON pointers plus state_hash instead of returning a full snapshot (repeatable or comma-separated, max 32).
+        #[arg(long = "paths", value_delimiter = ',')]
+        paths: Vec<String>,
+        /// Omit the serialized checkpoint payload from the reply.
+        #[arg(long)]
+        no_checkpoint: bool,
     },
     /// Run named actions and evaluate assertions against generic engine state.
     Scenario {
@@ -602,7 +611,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         } => verify_package::verify(&package, expect_channel),
         Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
-        Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
+        Command::TestSuite {
+            project,
+            with_build,
+        } => {
+            let project = project::Project::open(&project)?;
+            let mut suite = project.verification_suite()?;
+            if with_build {
+                suite["build"] = toolchain::status(project.root())?;
+            }
+            Ok(suite)
+        }
         Command::Change { project, request } => {
             project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
                 &read_request_bytes(&request, changes::MAX_REQUEST_BYTES as u64)?,
@@ -1222,6 +1241,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             seed,
             inputs,
             output,
+            paths,
+            no_checkpoint,
         } => {
             if ticks > 100_000 {
                 return Err(CliError::new(
@@ -1229,6 +1250,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     "A run may advance at most 100000 ticks",
                     json!({ "requested": ticks, "maximum": 100_000 }),
                 ));
+            }
+            if !paths.is_empty() {
+                scenario::ScenarioResponse::Compact {
+                    paths: paths.clone(),
+                }
+                .validate()?;
             }
             let (original_scene_path, loaded) = {
                 let store = SceneStore::open(&scene)?;
@@ -1263,20 +1290,15 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     .step(frames.next().unwrap_or_default())
                     .map_err(runtime_error)?;
             }
-            // Preserve the typed serializer's shortest round-trip f32 numbers.
-            // Direct conversion into Value widens them to f64 before formatting,
-            // producing a different wire representation from the Wasm bridge.
-            let snapshot = wire_value(&simulation.try_snapshot().map_err(crate::runtime_error)?)?;
-            let checkpoint =
-                wire_value(&simulation.try_checkpoint().map_err(crate::runtime_error)?)?;
-            let result = json!({
-                "document_revision": document_revision,
-                "scene_revision": scene_revision,
-                "ticks": ticks,
-                "seed": seed,
-                "snapshot": snapshot,
-                "checkpoint": checkpoint,
-            });
+            let result = project::build_simulate_output(
+                &simulation,
+                document_revision,
+                scene_revision,
+                ticks,
+                seed,
+                &paths,
+                no_checkpoint,
+            )?;
             if let Some(path) = output {
                 if fs::canonicalize(&path).ok().as_ref() == Some(&original_scene_path) {
                     return Err(CliError::new(

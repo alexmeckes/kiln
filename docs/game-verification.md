@@ -35,7 +35,7 @@ For the development loop, use an explicit iteration run:
 | Final authored-source and selected-build freshness | Required | Required |
 | Release export | Skipped | Required |
 | Web: device UI, rendering and project browser hook | Skipped | Required |
-| macOS: native integrity, GPU frames and save/relaunch/resume | Skipped | Required |
+| macOS / Windows native: integrity, GPU frames (Metal / DX12) and save/relaunch/resume | Skipped | Required |
 
 Iteration requires Python, Node and the Rust/Wasm/bindgen tools, but does not launch
 a browser or require Chromium. It validates the same authored configuration and
@@ -46,7 +46,7 @@ Both the compact command result and `report.json` include `mode`, `coverage`,
 `browser_backend` and `full_acceptance`. Coverage entries are `passed`, `failed`, `skipped`
 or `not_completed`; logs explain an incomplete stage. `passed:true` means the
 requested mode passed. **`full_acceptance:true` requires a successful full run
-with `--backend both`, or full native macOS verification**. Iteration and explicitly narrowed browser runs always
+with `--backend both`, or full native desktop verification (macOS Metal / Windows DX12)**. Iteration and explicitly narrowed browser runs always
 report `full_acceptance:false`. This remains bounded acceptance of the declared
 checks, not proof of game completeness.
 
@@ -223,7 +223,8 @@ batch evidence, including assertions and save-continuation witnesses. This keeps
 large saves from hiding the failed scenario in the command's compact diagnostics.
 
 The gate pins the discovered scenario bytes, preserves assertions, input and
-checkpoint boundaries, and retains full output for reuse. Batches hold at most 50 cases and 72,000 ticks,
+checkpoint boundaries, and retains full output for reuse. The verifier gate chunks suites into batches of at most 50 cases and 72,000 ticks
+(while direct local `engine feedback --batch` accepts up to 500 cases and 1,000,000 ticks),
 and each declared scenario at most 100,000 ticks. Each batch's worker deadline is 25 ms per tick, at least
 120 seconds, and at most the smaller of `--timeout` and the worker's 30-minute ceiling. The whole native gate
 still runs within one `--timeout`, so a suite whose batches need longer than the default 1,800 seconds needs
@@ -770,9 +771,9 @@ node scripts/verify-simulation.mjs --current-release --project "$PROJECT" \
   --output test-results/release-replay --gzip-snapshots
 ```
 
-The command reads `build-status` and `test-suite` itself. It needs a current,
+The command reads `test-suite --with-build` in one observation (returning both the declared suite and current build status). It needs a current,
 selected release with both native and Wasm payloads. If the last build used
-`--native-only`, select a paired release with
+`--native-only` (CLI, MCP `engine_build`, or HTTP `POST /api/build`), select a paired release with
 `target/debug/engine build --project "$PROJECT" --profile release` first.
 The replay never builds, exports or reuses earlier native verdicts.
 It runs every declared case against the native worker at its verified

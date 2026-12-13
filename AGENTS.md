@@ -64,7 +64,8 @@ changes require `cargo clippy -p engine_desktop --features shell --all-targets
 --locked -- -D warnings` and real native `scripts/check-desktop-export.py`
 acceptance on the affected OS; layout tests alone are not native execution evidence.
 
-`docs/native-player.md` defines `--backend native` and its explicit device bounds.
+`docs/native-player.md` defines `--backend native` and its explicit device bounds
+(verified on macOS Metal and Windows DX12).
 Keep the selected game's factory, dependency features, locked versions and build
 profile intact. CPU content verification must not open devices. Admit complete
 candidate UI/audio/GPU state before publishing a load or world transition;
@@ -84,7 +85,7 @@ check owns and removes its temporary DerivedData; never erase a user's Simulator
 
 ## Author through public operations
 
-Bootstrap zero-build with `engine --compact project --project ROOT --summary` (MCP `engine_project {"summary":true}`, HTTP `GET /api/project?summary=true`) or inspect slices via `engine test-suite` (MCP `engine_test_suite`, HTTP `GET /api/test-suite`), `engine schema`, and `engine inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR --compact-schemas` to keep the full `engine_discover` schema while shrinking other tool schemas on `tools/list`.
+Bootstrap zero-build with `engine --compact project --project ROOT --summary` (MCP `engine_project {"summary":true}`, HTTP `GET /api/project?summary=true`) or inspect slices via `engine test-suite` (add `--with-build` to include `build-status` in one call; MCP `engine_test_suite`, HTTP `GET /api/test-suite`), `engine schema`, and `engine inspect SCENE` (add `--summary` or `--entity-id UUID` for compact output). During native iteration, `engine build --profile dev --native-only` (MCP `engine_build {"profile":"dev","native_only":true}`, HTTP `POST /api/build`) skips Wasm compilation, and `engine test --rust-target NAME` runs one Rust integration target. For targeted state reads without full snapshots, pass `--paths` / `--no-checkpoint` on `engine simulate` (MCP `engine_simulate`) or use `operation:"read"` on `engine_debug`. Use `--compact` / `--compact-json` for single-line JSON output, and pass `--request -` (stdin) or `--request-json '{...}'` on request-taking commands to avoid scratch files. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR --compact-schemas` to keep the full `engine_discover` schema while shrinking other tool schemas on `tools/list`.
 
 Prefer `engine discover --project ROOT --request-json '{...}'` for a compact
 catalog search, single `get`, or batched `get_many` (1–16 items) over exact
@@ -148,7 +149,7 @@ never repin changed live recipe sources on restart.
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. Legacy system access metadata is advisory; opt-in checked callbacks use the restricted typed view described in `docs/system-access.md`. Plugins remain trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
 
-Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples.
+Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples. For high-volume 2D rendering, UI, and host storage contracts, use `engine.sprite_batches@1`, `UiWorldAnchor.position`, `UiTextSpan.binding`, `UiImage.overlays`, and `host.save`/`host.write_document` where registered. To replay an already-built paired release directly without recompiling, run `node scripts/verify-simulation.mjs --current-release --project PROJECT --output NEW_DIR --gzip-snapshots`.
 
 Choose checks from [the task-based code map](docs/code-map.md#where-to-make-a-change).
 Run the affected crate/test target first, then the relevant public workflow or

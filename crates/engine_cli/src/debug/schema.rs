@@ -117,6 +117,21 @@ pub fn request_schema() -> Value {
         &["session_id", "generation", "tick"],
     );
     add(
+        "read",
+        json!({
+            "session_id": id,
+            "generation": uint,
+            "tick": uint,
+            "paths": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {"type": "string", "maxLength": 1024}
+            }
+        }),
+        &["session_id", "generation", "tick", "paths"],
+    );
+    add(
         "trace",
         json!({
             "session_id": id,

@@ -29,9 +29,7 @@ pub fn select_paths(snapshot: &Value, paths: &[String]) -> Vec<Value> {
     paths.iter().map(|path| json!({"path":path,"exists":snapshot.pointer(path).is_some(),"value":snapshot.pointer(path)})).collect()
 }
 pub fn bounded(value: Value) -> Result<Value, CliError> {
-    let bytes = serde_json::to_vec(&value)
-        .map_err(crate::serialization_error)?
-        .len();
+    let bytes = crate::scenario::response::encoded_bytes(&value)?;
     if bytes > MAX_REPLY_BYTES {
         return Err(CliError::new(
             "projection_too_large",
@@ -82,11 +80,7 @@ fn trace_records(
         let retained = page["records"].as_array().unwrap().len();
         page["has_more"] = json!(retained < eligible.len());
         // Reserve the longer false spelling of the byte-limit marker too.
-        if serde_json::to_vec(&page)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REPLY_BYTES
-        {
+        if crate::scenario::response::encoded_bytes(&page)? > MAX_REPLY_BYTES {
             page["records"].as_array_mut().unwrap().pop();
             page["next_after_tick"] = previous_cursor;
             page["has_more"] = json!(true);
@@ -177,6 +171,35 @@ pub fn query(
     }))
 }
 
+/// Targeted pointer read returning `state_hash` and only the requested paths,
+/// avoiding entity-listing overhead.
+pub fn read(
+    session: &Session,
+    generation: u64,
+    tick: u64,
+    paths: &[String],
+) -> Result<Value, CliError> {
+    if generation != session.generation || tick != session.tick() {
+        return Err(CliError::new(
+            "stale_observation",
+            "Read is pinned to a different generation or tick",
+            session.identity(),
+        ));
+    }
+    if paths.is_empty() {
+        return Err(error(
+            "invalid_projection",
+            "Read requires between 1 and 32 valid JSON pointers",
+        ));
+    }
+    validate_paths(paths)?;
+    bounded(json!({
+        "identity": session.identity(),
+        "state_hash": session.snapshot["state_hash"],
+        "fields": select_paths(&session.snapshot, paths),
+    }))
+}
+
 #[cfg(test)]
 mod trace_page_tests {
     use super::*;
@@ -214,5 +237,84 @@ mod trace_page_tests {
         assert_eq!(error.code, "projection_too_large");
         assert_eq!(error.details["record_tick"], 1);
         assert_eq!(error.details["remedy"], "bundle");
+    }
+
+    #[test]
+    fn targeted_read_omits_entities_and_enforces_guards() {
+        let entity_id = uuid::Uuid::new_v4().to_string();
+        let scene_json = json!({
+            "schema_version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "label": "Debug Read",
+            "entities": {
+                &entity_id: {"label": "Hero", "parent": null, "components": {}}
+            }
+        });
+        let scene = engine_model::Scene::from_json(&scene_json.to_string()).unwrap();
+        let sim = engine_runtime::Simulation::new(scene, 1).unwrap();
+        let checkpoint = sim.try_checkpoint().unwrap();
+        let snapshot = crate::wire_value(&sim.engine().snapshot().unwrap()).unwrap();
+        let session = Session {
+            id: uuid::Uuid::new_v4().to_string(),
+            mode: DebugMode::Scene,
+            world: None,
+            session_save: None,
+            scene_revisions: Value::Null,
+            start_digest: "d".repeat(64),
+            token: uuid::Uuid::new_v4().to_string(),
+            generation: 2,
+            status: "paused".into(),
+            path: "main.scene.json".into(),
+            seed: 1,
+            document_revision: "a".repeat(64),
+            scene: scene_json,
+            executable: std::path::PathBuf::from("engine"),
+            executable_hash: "b".repeat(64),
+            build_id: "c".repeat(64),
+            application_identity: None,
+            web_root: None,
+            checkpoint,
+            snapshot: snapshot.clone(),
+            actions: vec![],
+            hashes: vec![],
+            trace: vec![],
+            trace_dropped: 0,
+            system_watch_catalog: None,
+            points: std::collections::BTreeMap::new(),
+            receipts: std::collections::BTreeMap::new(),
+            last_failure: None,
+            last_attempt: None,
+            start_result: Value::Null,
+        };
+        let reply = read(
+            &session,
+            2,
+            0,
+            &[
+                "/tick".into(),
+                format!("/scene/entities/{entity_id}/label"),
+                "/missing".into(),
+            ],
+        )
+        .unwrap();
+        assert!(reply.get("entities").is_none());
+        assert_eq!(reply["state_hash"], snapshot["state_hash"]);
+        assert_eq!(reply["fields"][0]["value"], 0);
+        assert_eq!(reply["fields"][1]["value"], "Hero");
+        assert_eq!(reply["fields"][2]["exists"], false);
+
+        // Rejects empty paths and stale tick/generation.
+        assert_eq!(
+            read(&session, 2, 0, &[]).unwrap_err().code,
+            "invalid_projection"
+        );
+        assert_eq!(
+            read(&session, 2, 1, &["/tick".into()]).unwrap_err().code,
+            "stale_observation"
+        );
+        assert_eq!(
+            read(&session, 1, 0, &["/tick".into()]).unwrap_err().code,
+            "stale_observation"
+        );
     }
 }

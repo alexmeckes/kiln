@@ -239,12 +239,11 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         );
         // Direct execution consumes the prepared source, never Project.scenario
         // (which could redispatch and rebuild a different selected application).
-        let result = scenario.execute_selected().and_then(|mut value| {
-            if options.compact {
-                compact_case(&mut value)?;
-            }
-            Ok(value)
-        });
+        let result = if options.compact {
+            scenario.execute_compact_default()
+        } else {
+            scenario.execute_selected()
+        };
         let seconds = started.elapsed().as_secs_f64();
         let outcome = match &result {
             Ok(value) if value["passed"] == true => "passed",

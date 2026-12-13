@@ -90,6 +90,12 @@ pub enum DebugRequest {
         #[serde(default)]
         paths: Vec<String>,
     },
+    Read {
+        session_id: String,
+        generation: u64,
+        tick: u64,
+        paths: Vec<String>,
+    },
     Trace {
         session_id: String,
         generation: u64,
@@ -125,6 +131,7 @@ impl DebugRequest {
             Self::List => None,
             Self::Status { session_id }
             | Self::Query { session_id, .. }
+            | Self::Read { session_id, .. }
             | Self::Trace { session_id, .. }
             | Self::Replay { session_id, .. }
             | Self::Bundle { session_id } => Some(session_id),
