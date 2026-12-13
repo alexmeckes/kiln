@@ -41,7 +41,7 @@ impl ScenarioResponse {
 }
 
 // Count without allocating a second serialization of an oversized selected subtree.
-pub(super) fn encoded_bytes(value: &Value) -> Result<usize, CliError> {
+pub(crate) fn encoded_bytes(value: &Value) -> Result<usize, CliError> {
     struct Counter(usize);
     impl Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -214,6 +214,14 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
 }
 
 pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, CliError> {
+    compact_result_with_fields(full, None, paths)
+}
+
+pub(crate) fn compact_result_with_fields(
+    full: &Value,
+    preselected_fields: Option<&[(String, Option<Value>)]>,
+    paths: &[String],
+) -> Result<Value, CliError> {
     let assertions = full["assertions"]
         .as_array()
         .ok_or_else(|| invalid_evidence("assertions"))?;
@@ -282,12 +290,22 @@ pub(crate) fn compact_result(full: &Value, paths: &[String]) -> Result<Value, Cl
     };
     for pass in [false, true] {
         if pass {
-            for path in paths {
-                let value = full["snapshot"].pointer(path);
-                let mut row = json!({"path":path,"exists":value.is_some()});
-                copy_detail(&mut row, "value", value.unwrap_or(&Value::Null))?;
-                if !budget.admit(&mut result, "/fields", row)? {
-                    budget.increment(&mut result["response"]["omitted_fields"]);
+            if let Some(fields) = preselected_fields {
+                for (path, value) in fields {
+                    let mut row = json!({"path":path,"exists":value.is_some()});
+                    copy_detail(&mut row, "value", value.as_ref().unwrap_or(&Value::Null))?;
+                    if !budget.admit(&mut result, "/fields", row)? {
+                        budget.increment(&mut result["response"]["omitted_fields"]);
+                    }
+                }
+            } else {
+                for path in paths {
+                    let value = full["snapshot"].pointer(path);
+                    let mut row = json!({"path":path,"exists":value.is_some()});
+                    copy_detail(&mut row, "value", value.unwrap_or(&Value::Null))?;
+                    if !budget.admit(&mut result, "/fields", row)? {
+                        budget.increment(&mut result["response"]["omitted_fields"]);
+                    }
                 }
             }
         }

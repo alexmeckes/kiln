@@ -215,6 +215,12 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             components,
             paths,
         )?,
+        DebugRequest::Read {
+            generation,
+            tick,
+            paths,
+            ..
+        } => query::read(&session, *generation, *tick, paths)?,
         DebugRequest::Trace {
             generation,
             after_tick,

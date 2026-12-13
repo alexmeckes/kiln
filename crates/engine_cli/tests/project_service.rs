@@ -665,6 +665,8 @@ fn file_simulation_releases_source_locks_before_game_startup() {
                 seed: 1,
                 inputs: None,
                 output: None,
+                paths: vec![],
+                no_checkpoint: false,
             },
         })
         .unwrap()

@@ -590,17 +590,19 @@ fn evidence(result: &Value) -> Result<Value, CliError> {
     } else {
         result["fault"].clone()
     };
+    let snapshot_digest = match result.get("snapshot_digest").and_then(Value::as_str) {
+        Some(existing) => existing.to_owned(),
+        None => hash(&result["snapshot"])?,
+    };
     Ok(
-        json!({"passed":result["passed"],"tick":result["tick"],"state_hash":result["state_hash"],"snapshot_digest":hash(&result["snapshot"])?,"fault":fault,"assertions":assertions}),
+        json!({"passed":result["passed"],"tick":result["tick"],"state_hash":result["state_hash"],"snapshot_digest":snapshot_digest,"fault":fault,"assertions":assertions}),
     )
 }
 
 /// Small assertion values remain directly actionable; larger values retain exact
 /// digests and byte counts without multiplying snapshot size by assertion count.
 fn bounded_value(value: &Value) -> Result<Value, CliError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(crate::serialization_error)?
-        .len();
+    let bytes = crate::scenario::response::encoded_bytes(value)?;
     if bytes <= 256 {
         Ok(json!({"value":value,"digest":hash(value)?,"bytes":bytes,"omitted":false}))
     } else {
@@ -716,14 +718,18 @@ fn measure_session_step(
 
 /// Run one fresh measured execution. ScenarioRun remains responsible for fault
 /// admission and final assertions, so profiling cannot change scenario semantics.
+#[allow(clippy::too_many_arguments)]
 fn measure_run(
     prepared: &PreparedScenario,
     run_index: u32,
     request: &ProfileRequest,
+    reference: &Value,
+    reference_snapshot_digest: Option<&str>,
+    reference_presentation_hash: Option<&str>,
     measurements: &mut Measurements,
     validation: &mut ValidationStats,
     presentation: &mut PresentationStats,
-) -> Result<Value, CliError> {
+) -> Result<(Value, bool), CliError> {
     let initialization = Instant::now();
     let mut run = prepared.start()?;
     let options = ProfileOptions {
@@ -793,16 +799,17 @@ fn measure_run(
         }
     }
     let observation = Instant::now();
-    let result = run.finish(&prepared.request)?;
+    let result = run.finish_for_profile(
+        &prepared.request,
+        reference,
+        reference_snapshot_digest,
+        reference_presentation_hash,
+    )?;
     measurements.add(
         "outside_tick.observation_and_assertions".into(),
         elapsed(observation),
     )?;
     Ok(result)
-}
-
-fn matches_reference(result: &Value, reference: &Value) -> bool {
-    result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"]
 }
 
 pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
@@ -826,10 +833,17 @@ fn run_pinned(
     )?;
     let setup_ms = elapsed(setup);
     let reference_start = Instant::now();
-    let reference = prepared.execute()?;
+    let mut reference_presentation_hash: Option<String> = None;
+    let reference = prepared.execute_observed(&mut |boundary, runtime| {
+        if boundary == prepared.request.ticks {
+            reference_presentation_hash = Some(runtime.presentation_hash()?);
+        }
+        Ok(())
+    })?;
     let reference_ms = elapsed(reference_start);
     let reference_observation = Instant::now();
     let reference_evidence = evidence(&reference)?;
+    let reference_snapshot_digest = reference_evidence["snapshot_digest"].as_str();
     let reference_evidence_ms = elapsed(reference_observation);
     let mut equivalent = true;
     let mut scenario_passed = reference["passed"] == true;
@@ -838,8 +852,8 @@ fn run_pinned(
     warmup_prepared.set_validation(request.validation);
     let warmup_start = Instant::now();
     for _ in 0..request.warmup_runs {
-        let result = warmup_prepared.execute()?;
-        let matches = matches_reference(&result, &reference);
+        let (result, matches) = warmup_prepared
+            .execute_against_reference(&reference, reference_presentation_hash.as_deref())?;
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
         warmups.push(json!({"matches_reference":matches,"state_hash":result["state_hash"]}));
@@ -856,10 +870,13 @@ fn run_pinned(
     for run_index in 0..request.runs {
         let run_wall_start = Instant::now();
         let cpu_before = process_cpu_time();
-        let result = measure_run(
+        let (result, matches) = measure_run(
             &prepared,
             run_index,
             &request,
+            &reference,
+            reference_snapshot_digest,
+            reference_presentation_hash.as_deref(),
             &mut measurements,
             &mut validation,
             &mut presentation,
@@ -868,7 +885,6 @@ fn run_pinned(
         let cpu_after = process_cpu_time();
         total_run_wall_ms += wall_ms;
         let replay_start = Instant::now();
-        let matches = matches_reference(&result, &reference);
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
         let mut run_row = json!({

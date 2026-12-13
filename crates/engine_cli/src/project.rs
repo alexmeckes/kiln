@@ -288,6 +288,7 @@ impl Project {
                         })
                         .collect();
                     json!({
+                        "suite_id": suite["suite_id"],
                         "case_count": suite["case_count"],
                         "cases": cases,
                     })
@@ -448,11 +449,32 @@ impl Project {
         seed: u64,
         inputs: Vec<InputFrame>,
     ) -> Result<Value, CliError> {
-        if let Some(result) = crate::toolchain::dispatch(
-            &self.root,
-            "simulate",
-            json!({"path":relative,"ticks":ticks,"seed":seed,"inputs":inputs}),
-        ) {
+        self.simulate_with_options(relative, ticks, seed, inputs, &[], false)
+    }
+
+    pub fn simulate_with_options(
+        &self,
+        relative: &str,
+        ticks: u32,
+        seed: u64,
+        inputs: Vec<InputFrame>,
+        paths: &[String],
+        no_checkpoint: bool,
+    ) -> Result<Value, CliError> {
+        if !paths.is_empty() {
+            crate::scenario::ScenarioResponse::Compact {
+                paths: paths.to_vec(),
+            }
+            .validate()?;
+        }
+        let mut dispatch_args = json!({"path":relative,"ticks":ticks,"seed":seed,"inputs":inputs});
+        if !paths.is_empty() {
+            dispatch_args["paths"] = json!(paths);
+        }
+        if no_checkpoint {
+            dispatch_args["no_checkpoint"] = json!(true);
+        }
+        if let Some(result) = crate::toolchain::dispatch(&self.root, "simulate", dispatch_args) {
             return result;
         }
         if ticks > 100_000 || inputs.len() > ticks as usize {
@@ -475,10 +497,18 @@ impl Project {
                 .step(inputs.next().unwrap_or_default())
                 .map_err(crate::runtime_error)?;
         }
-        Ok(
-            json!({"path":relative,"document_revision":loaded.document_revision,"scene_revision":scene_revision,"ticks":ticks,"seed":seed,
-            "snapshot":wire_value(&simulation.try_snapshot().map_err(crate::runtime_error)?)?,"checkpoint":wire_value(&simulation.try_checkpoint().map_err(crate::runtime_error)?)?,"runtime_catalog":simulation.catalog()}),
-        )
+        let mut result = build_simulate_output(
+            &simulation,
+            loaded.document_revision,
+            scene_revision,
+            ticks,
+            seed,
+            paths,
+            no_checkpoint,
+        )?;
+        result["path"] = json!(relative);
+        result["runtime_catalog"] = simulation.catalog();
+        Ok(result)
     }
 
     /// Import the same confined, project-local source used by CLI and MCP.
@@ -1031,6 +1061,83 @@ fn account_export_bytes(total: &mut usize, bytes: usize) -> Result<(), CliError>
         ));
     }
     Ok(())
+}
+
+/// Shared output builder for CLI (`engine simulate`), project, and MCP simulation.
+/// When `paths` is non-empty, reads targeted pointers + streaming `state_hash()` instead
+/// of materializing the full snapshot DOM; when `no_checkpoint` is true, omits `checkpoint`.
+pub(crate) fn build_simulate_output(
+    simulation: &Simulation,
+    document_revision: String,
+    scene_revision: String,
+    ticks: u32,
+    seed: u64,
+    paths: &[String],
+    no_checkpoint: bool,
+) -> Result<Value, CliError> {
+    let mut result = json!({
+        "document_revision": document_revision,
+        "scene_revision": scene_revision,
+        "ticks": ticks,
+        "seed": seed,
+    });
+    if paths.is_empty() {
+        // Preserve the typed serializer's shortest round-trip f32 numbers.
+        // Direct conversion into Value widens them to f64 before formatting,
+        // producing a different wire representation from the Wasm bridge.
+        result["snapshot"] = wire_value(&simulation.try_snapshot().map_err(crate::runtime_error)?)?;
+    } else {
+        let state_hash = simulation
+            .engine()
+            .state_hash()
+            .map_err(crate::runtime_error)?;
+        let mut cached_hash = Some(state_hash.clone());
+        let mut targeted_fields = Vec::with_capacity(paths.len());
+        let mut all_targeted = true;
+        for path in paths {
+            match crate::scenario::read_engine_pointer(simulation.engine(), &mut cached_hash, path)
+                .map_err(crate::runtime_error)?
+            {
+                Some(val) => targeted_fields.push(json!({
+                    "path": path,
+                    "exists": val.is_some(),
+                    "value": val,
+                })),
+                None => {
+                    all_targeted = false;
+                    break;
+                }
+            }
+        }
+        let fields = if all_targeted {
+            targeted_fields
+        } else {
+            let snapshot = wire_value(
+                &simulation
+                    .engine()
+                    .snapshot()
+                    .map_err(crate::runtime_error)?,
+            )?;
+            paths
+                .iter()
+                .map(|path| {
+                    let val = snapshot.pointer(path);
+                    json!({
+                        "path": path,
+                        "exists": val.is_some(),
+                        "value": val,
+                    })
+                })
+                .collect()
+        };
+        result["state_hash"] = Value::String(state_hash);
+        result["fields"] = Value::Array(fields);
+    }
+    if !no_checkpoint {
+        result["checkpoint"] =
+            wire_value(&simulation.try_checkpoint().map_err(crate::runtime_error)?)?;
+    }
+    Ok(result)
 }
 
 pub fn is_asset_id(id: &str) -> bool {
@@ -1798,5 +1905,105 @@ mod collect_files_tests {
         write_many(&root.path().join("kstages"), MAX_PROJECT_FILES);
         let error = collect_files(root.path(), root.path(), &mut Vec::new(), true).unwrap_err();
         assert_eq!(error.code, "file_limit");
+    }
+
+    #[test]
+    fn simulate_with_paths_and_no_checkpoint_uses_targeted_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let entity_id = uuid::Uuid::new_v4().to_string();
+        let scene = json!({
+            "schema_version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "label": "Simulate Targeted",
+            "entities": {
+                &entity_id: {
+                    "label": "Box",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [2.0, 3.0, 4.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        }
+                    }
+                }
+            }
+        });
+        fs::write(
+            dir.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let full = project.simulate("main.scene.json", 3, 9, vec![]).unwrap();
+        let paths = vec![
+            "/tick".to_string(),
+            format!("/scene/entities/{entity_id}/components/engine.transform3d@1/translation/1"),
+            "/resources/missing@1".to_string(),
+        ];
+        let targeted = project
+            .simulate_with_options("main.scene.json", 3, 9, vec![], &paths, true)
+            .unwrap();
+        assert!(targeted.get("snapshot").is_none());
+        assert!(targeted.get("checkpoint").is_none());
+        assert_eq!(targeted["state_hash"], full["snapshot"]["state_hash"]);
+        assert_eq!(targeted["fields"][0]["value"], 3);
+        assert_eq!(targeted["fields"][1]["value"], 3.0);
+        assert_eq!(targeted["fields"][2]["exists"], false);
+
+        // Broad pointer falls back transparently to snapshot extraction.
+        let broad = project
+            .simulate_with_options(
+                "main.scene.json",
+                3,
+                9,
+                vec![],
+                &["/scene/label".to_string(), "/missing/path".to_string()],
+                false,
+            )
+            .unwrap();
+        assert!(broad.get("snapshot").is_none());
+        assert!(broad.get("checkpoint").is_some());
+        assert_eq!(broad["fields"][0]["value"], "Simulate Targeted");
+        assert_eq!(broad["fields"][1]["exists"], false);
+    }
+
+    #[test]
+    fn cli_parses_simulate_paths_and_test_suite_with_build() {
+        use clap::Parser;
+        let sim_cli = Cli::try_parse_from([
+            "engine",
+            "simulate",
+            "main.scene.json",
+            "--ticks",
+            "5",
+            "--paths",
+            "/tick,/seed",
+            "--no-checkpoint",
+        ])
+        .unwrap();
+        match sim_cli.command {
+            Command::Simulate {
+                ticks,
+                paths,
+                no_checkpoint,
+                ..
+            } => {
+                assert_eq!(ticks, 5);
+                assert_eq!(paths, vec!["/tick", "/seed"]);
+                assert!(no_checkpoint);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let suite_cli =
+            Cli::try_parse_from(["engine", "test-suite", "--project", ".", "--with-build"])
+                .unwrap();
+        assert!(matches!(
+            suite_cli.command,
+            Command::TestSuite {
+                with_build: true,
+                ..
+            }
+        ));
     }
 }

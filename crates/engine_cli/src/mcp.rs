@@ -377,7 +377,7 @@ impl McpAdapter {
             "engine_build" => {
                 let request: crate::toolchain::BuildRequest =
                     serde_json::from_value(args).map_err(crate::serialization_error)?;
-                crate::toolchain::build_with_profile(self.project.root(), request.profile)
+                crate::toolchain::build_request(self.project.root(), request)
             }
             "engine_build_status" => crate::toolchain::status(self.project.root()),
             "engine_test" => crate::toolchain::test_project_request(self.project.root(), &args),
@@ -479,7 +479,28 @@ impl McpAdapter {
                     args.get("inputs").cloned().unwrap_or_else(|| json!([])),
                 )
                 .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?;
-                self.project.simulate(&text("path")?, ticks, seed, inputs)
+                let paths: Vec<String> = args
+                    .get("paths")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?
+                    .unwrap_or_default();
+                let no_checkpoint = args
+                    .get("no_checkpoint")
+                    .cloned()
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?
+                    .unwrap_or(false);
+                self.project.simulate_with_options(
+                    &text("path")?,
+                    ticks,
+                    seed,
+                    inputs,
+                    &paths,
+                    no_checkpoint,
+                )
             }
             "engine_export" => {
                 let output = confined_path(self.project.root(), &text("output")?, true)?;
@@ -663,8 +684,11 @@ fn build_tool_definitions() -> Vec<Value> {
     let definitions = [
         (
             "engine_build",
-            "Compile matching native and Wasm profiles; dev favors iteration, release is required for export. Retain last good build on failure",
-            json!({"profile":{"type":"string","enum":["dev","release"],"default":"release"}}),
+            "Compile matching native and Wasm profiles (or native_only:true to skip Wasm during iteration); dev favors iteration, release is required for export. Retain last good build on failure",
+            json!({
+                "profile":{"type":"string","enum":["dev","release"],"default":"release"},
+                "native_only":{"type":"boolean","default":false,"description":"Compile only the native runtime, skipping Wasm and wasm-bindgen"}
+            }),
             vec![],
             false,
         ),
@@ -957,7 +981,7 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_simulate",
-            "Run a bounded native simulation and return structured state and a checkpoint",
+            "Run a bounded native simulation and return structured state (or selected paths + state_hash) and optional checkpoint",
             json!({
                 "path": path,
                 "ticks": {
@@ -969,6 +993,17 @@ fn build_tool_definitions() -> Vec<Value> {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": u32::MAX
+                },
+                "paths": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {"type": "string", "maxLength": 1024},
+                    "description": "Optional JSON pointers to read instead of returning the full snapshot"
+                },
+                "no_checkpoint": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Omit the serialized checkpoint payload from the reply"
                 },
                 "inputs": {
                     "type": "array",

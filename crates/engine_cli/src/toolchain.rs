@@ -99,6 +99,8 @@ impl BuildProfile {
 pub struct BuildRequest {
     #[serde(default)]
     pub profile: BuildProfile,
+    #[serde(default)]
+    pub native_only: bool,
 }
 
 fn selected_profile(value: &Value) -> BuildProfile {
@@ -189,6 +191,8 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
                 seed,
                 inputs,
                 output,
+                paths,
+                no_checkpoint,
                 ..
             } => {
                 let inputs = match inputs {
@@ -196,7 +200,14 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
                         .map_err(crate::serialization_error)?,
                     None => Vec::new(),
                 };
-                let value = project.simulate(&relative, *ticks, *seed, inputs)?;
+                let value = project.simulate_with_options(
+                    &relative,
+                    *ticks,
+                    *seed,
+                    inputs,
+                    paths,
+                    *no_checkpoint,
+                )?;
                 if let Some(output) = output {
                     if fs::canonicalize(output).ok().as_ref() == Some(&path) {
                         return Err(CliError::new(
@@ -733,6 +744,14 @@ pub fn build_native_only(path: &Path, profile: BuildProfile) -> Result<Value, Cl
     let result = build_profile_inner(path, profile, true, true);
     operation_session::invalidate_active(path);
     result
+}
+
+pub fn build_request(path: &Path, request: BuildRequest) -> Result<Value, CliError> {
+    if request.native_only {
+        build_native_only(path, request.profile)
+    } else {
+        build_with_profile(path, request.profile)
+    }
 }
 
 /// Production packaging must not change a development server's selected build.
@@ -1983,12 +2002,28 @@ pub(super) fn execute_bridge_bytes(
             text("request_id")?.into(),
         ),
         "create" => project.create_scene(text("path")?, text("template")?),
-        "simulate" => project.simulate(
-            text("path")?,
-            args["ticks"].as_u64().unwrap_or(0) as u32,
-            args["seed"].as_u64().unwrap_or(1),
-            serde_json::from_value(args["inputs"].clone()).map_err(crate::serialization_error)?,
-        ),
+        "simulate" => {
+            let paths: Vec<String> = args
+                .get("paths")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(crate::serialization_error)?
+                .unwrap_or_default();
+            let no_checkpoint = args
+                .get("no_checkpoint")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            project.simulate_with_options(
+                text("path")?,
+                args["ticks"].as_u64().unwrap_or(0) as u32,
+                args["seed"].as_u64().unwrap_or(1),
+                serde_json::from_value(args["inputs"].clone())
+                    .map_err(crate::serialization_error)?,
+                &paths,
+                no_checkpoint,
+            )
+        }
         "test_scenarios" => test_suite::execute(&project, &args),
         "scenario" => {
             project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
@@ -3063,18 +3098,14 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(
-            serde_json::from_value::<BuildRequest>(json!({}))
-                .unwrap()
-                .profile,
-            BuildProfile::Release
-        );
-        assert_eq!(
-            serde_json::from_value::<BuildRequest>(json!({"profile":"dev"}))
-                .unwrap()
-                .profile,
-            BuildProfile::Dev
-        );
+        let default_req = serde_json::from_value::<BuildRequest>(json!({})).unwrap();
+        assert_eq!(default_req.profile, BuildProfile::Release);
+        assert!(!default_req.native_only);
+        let dev_native =
+            serde_json::from_value::<BuildRequest>(json!({"profile":"dev","native_only":true}))
+                .unwrap();
+        assert_eq!(dev_native.profile, BuildProfile::Dev);
+        assert!(dev_native.native_only);
         assert!(serde_json::from_value::<BuildRequest>(json!({"profile":"fast"})).is_err());
         assert!(serde_json::from_value::<BuildRequest>(json!({"unknown":true})).is_err());
     }

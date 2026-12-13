@@ -16,21 +16,31 @@ const cli = fileURLToPath(
   new URL('../target/debug/engine' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url),
 );
 
-function observe(project, operation) {
-  // Neither operation builds or selects a publication. Accept no user-supplied
-  // status or suite in this mode, even if an older report says it was current.
-  const result = spawnSync(cli, ['--compact', operation, '--project', project], {
+function observePair(project) {
+  // Single read-only observation returning both declared regression suite and
+  // build status without compiling or selecting a publication.
+  const result = spawnSync(cli, ['--compact', 'test-suite', '--with-build', '--project', project], {
     encoding: 'utf8',
     timeout: 120000,
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${operation} failed. ${(result.stderr || result.stdout).slice(0, 1024)}`);
+    throw new Error(
+      `test-suite --with-build failed. ${(result.stderr || result.stdout).slice(0, 1024)}`,
+    );
   }
   const reply = JSON.parse(result.stdout);
-  assert.equal(reply.ok, true, `Unable to read ${operation}`);
-  return reply.result;
+  assert.equal(reply.ok, true, 'Unable to read test-suite --with-build');
+  const { build, ...suite } = reply.result;
+  return { build, suite };
+}
+
+function readPair(project, read) {
+  if (read) {
+    return { build: read(project, 'build-status'), suite: read(project, 'test-suite') };
+  }
+  return observePair(project);
 }
 
 export function requireSelectedRelease(build) {
@@ -55,9 +65,9 @@ export function checkReleaseOutput(project, output) {
   );
 }
 
-export async function openReleaseReplay(project, output, read = observe) {
+export async function openReleaseReplay(project, output, read) {
   checkReleaseOutput(project, output);
-  const build = read(project, 'build-status');
+  const { build, suite } = readPair(project, read);
   requireSelectedRelease(build);
   const publication = await verifySelectedBuild(project, build);
   assert.equal(
@@ -65,7 +75,6 @@ export async function openReleaseReplay(project, output, read = observe) {
     sha256(JSON.stringify('release')),
     'Publication input index does not describe a release',
   );
-  const suite = read(project, 'test-suite');
   const bindings = await initVerifiedBindings(publication);
   assert.equal(typeof bindings.WasmSimulation, 'function', 'Missing WasmSimulation binding');
   // Passing the authored project to "scenario" can dispatch to a different
@@ -86,14 +95,14 @@ export async function openReleaseReplay(project, output, read = observe) {
     sources: sources.stats,
     dispose: sources.dispose,
     async verify() {
-      const current = read(project, 'build-status');
+      const { build: current, suite: currentSuite } = readPair(project, read);
       requireSelectedRelease(current);
       assert.equal(current.build_id, build.build_id, 'Selected release changed during replay');
       assert.equal(current.native, build.native, 'Selected native path changed during replay');
       assert.equal(current.web, build.web, 'Selected web path changed during replay');
       const after = await verifySelectedBuild(project, current);
       assert.equal(after.provenanceHash, publication.provenanceHash, 'Release provenance changed');
-      assert.deepEqual(read(project, 'test-suite'), suite, 'Declared suite changed during replay');
+      assert.deepEqual(currentSuite, suite, 'Declared suite changed during replay');
       sources.verify();
     },
   };
