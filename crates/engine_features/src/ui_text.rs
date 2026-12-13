@@ -444,5 +444,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "fields":{"bitmap":"optional {font:font entity UUID,scale:integer 1..8}; color-only spans; excludes shaping","shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,binding?:{resource,pointer,format},color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; per-span binding resolves live resource values while keeping authored text as offline fallback; explicit spans cannot coexist with top-level UiElement.binding","wrap":"none | word | character; default word","align":"start | center | end","vertical_align":"start | center | end; default start; inside layout padding","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
     }),validate_ui_text)?;
     builder.enable_runtime_component_validation::<UiText>(UI_TEXT, text_wire_eligible)?;
+    builder.enable_runtime_component_hash::<UiText>(UI_TEXT)?;
     Ok(())
 }

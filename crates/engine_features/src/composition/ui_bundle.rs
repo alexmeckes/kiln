@@ -72,8 +72,10 @@ pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> 
         UI,
         <UiElement as crate::ui_source::UiComponent>::numbers_are_finite,
     )?;
+    builder.enable_runtime_component_hash::<UiElement>(UI)?;
     builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
     builder.enable_runtime_component_validation::<UiState>(UI_STATE, |_| true)?;
+    builder.enable_runtime_component_hash::<UiState>(UI_STATE)?;
     ui_visual::register(builder)?;
     ui_motion::register(builder)?;
     ui_mask::register(builder)?;

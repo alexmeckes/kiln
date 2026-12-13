@@ -388,6 +388,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         PARTICLE_STATE,
         validation::particle_state_wire_eligible,
     )?;
+    builder.enable_runtime_component_hash::<ParticleState>(PARTICLE_STATE)?;
     let registry = builder.model_registry_mut();
     registry.cache_component_decode::<ParticleEmitter>(PARTICLE_EMITTER)?;
     registry

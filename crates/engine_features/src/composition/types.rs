@@ -29,12 +29,14 @@ impl Plugin for FeaturesTypesPlugin {
             runtime_validation::sprite_animation_state_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<SpriteAnimationState>(SPRITE_ANIMATION_STATE)?;
+        builder.enable_runtime_component_hash::<SpriteAnimationState>(SPRITE_ANIMATION_STATE)?;
         behavior_animation::register(builder)?;
         builder.enable_runtime_component_validation::<AnimationObservations>(
             ANIMATION_OBSERVATIONS,
             runtime_validation::animation_observations_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<AnimationObservations>(ANIMATION_OBSERVATIONS)?;
+        builder.enable_runtime_component_hash::<AnimationObservations>(ANIMATION_OBSERVATIONS)?;
         tiles::register(builder)?;
         chunked_tiles::register(builder)?;
         terrain::stream::register(builder)?;

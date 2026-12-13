@@ -1,12 +1,18 @@
 //! Read-only collider outlines. Physics remains the sole transform authority;
 //! no sampled polygon is inserted into the authored scene or checkpoint.
-use crate::{COLLIDER2D, Collider2d, ColliderShape2d, RIGID_BODY2D};
+use crate::{COLLIDER2D, Collider2d, ColliderShape2d, RIGID_BODY2D, RigidBody2d};
 use engine_core::{
-    Component, EngineBuilder, EngineWorld, PresentationModifierScope, RenderEntity, Transform,
+    Component, EngineBuilder, EngineWorld, Light2d, Light2dEnvironment,
+    Light2dOccluder as CoreLight2dOccluder, Light2dReceiver, Presentation,
+    PresentationModifierScope, RenderEntity, Sprite, Tilemap, Transform,
 };
-use engine_model::{Diagnostic, LIGHT2D_OCCLUDER, Light2dOccluder, Scene};
+use engine_model::{
+    Diagnostic, LIGHT2D_OCCLUDER, Light2dOccluder, MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D,
+    MAX_OCCLUDERS2D, Scene, lighting2d_occluder_vertices, validate_lighting2d_matrix,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const COLLIDER_OCCLUDER2D: &str = "engine.collider_occluder2d@1";
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -113,27 +119,125 @@ fn validate(scene: &Scene) -> Vec<Diagnostic> {
         Err(message) => vec![Diagnostic::new("collider_shadow2d", "/entities", message)],
     }
 }
-fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
-    if !world
-        .ids()
-        .iter()
-        .any(|id| world.get::<ColliderOccluder2d>(id).is_some())
+fn validate_live_lighting2d(
+    world: &EngineWorld,
+    outlines: &BTreeMap<&str, Light2dOccluder>,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut transform_ids: BTreeSet<&str> = BTreeSet::new();
+    for (id, _) in world.iter::<Light2dReceiver>() {
+        if world.get::<Sprite>(id).is_none() && world.get::<Tilemap>(id).is_none() {
+            diagnostics.push(Diagnostic::new(
+                "lighting2d_receiver_geometry",
+                format!("/entities/{id}/components"),
+                "A 2D lighting receiver requires a sprite or tilemap on the same entity",
+            ));
+        }
+        transform_ids.insert(id);
+    }
+    for (id, _) in world.iter::<Light2d>() {
+        transform_ids.insert(id);
+    }
+    for (id, _) in world.iter::<CoreLight2dOccluder>() {
+        transform_ids.insert(id);
+    }
+    for &id in outlines.keys() {
+        transform_ids.insert(id);
+    }
+    for id in transform_ids {
+        let result = world.world_matrix(id).and_then(|m| {
+            let cols = m.to_cols_array_2d();
+            validate_lighting2d_matrix(cols)?;
+            if let Some(occluder) = outlines
+                .get(id)
+                .or_else(|| world.get::<CoreLight2dOccluder>(id).map(|v| &v.0))
+            {
+                lighting2d_occluder_vertices(occluder, cols)?;
+            }
+            Ok(())
+        });
+        if let Err(message) = result {
+            diagnostics.push(Diagnostic::new(
+                "lighting2d_transform",
+                format!("/entities/{id}/components"),
+                message,
+            ));
+        }
+    }
+    let is_active = |id: &str| {
+        world
+            .get::<Presentation>(id)
+            .is_none_or(|presentation| presentation.active)
+    };
+    let environments = world
+        .iter::<Light2dEnvironment>()
+        .filter(|(id, _)| is_active(id))
+        .count();
+    let lights = world
+        .iter::<Light2d>()
+        .filter(|(id, light)| is_active(id) && light.0.enabled)
+        .count();
+    let mut occluders = 0_usize;
+    let mut edges = 0_usize;
+    for (id, occluder) in world.iter::<CoreLight2dOccluder>() {
+        if is_active(id) && occluder.0.enabled {
+            occluders += 1;
+            edges += occluder.0.vertices.len();
+        }
+    }
+    for (&id, occluder) in outlines {
+        if is_active(id) && occluder.enabled {
+            occluders += 1;
+            edges += occluder.vertices.len();
+        }
+    }
+    if lights > MAX_LIGHTS2D
+        || occluders > MAX_OCCLUDERS2D
+        || edges > MAX_OCCLUDER_EDGES2D
+        || environments > 1
     {
+        diagnostics.push(Diagnostic::new(
+            "lighting2d_budget",
+            "/entities",
+            format!(
+                "2D lighting allows {MAX_LIGHTS2D} active lights, {MAX_OCCLUDERS2D} active occluders, {MAX_OCCLUDER_EDGES2D} total active polygon edges and one active environment"
+            ),
+        ));
+    }
+    diagnostics
+}
+
+fn project(world: &EngineWorld, entities: &mut [RenderEntity]) -> Result<(), String> {
+    if !world.has_component_type::<ColliderOccluder2d>() {
         return Ok(());
     }
-    let candidate = expanded(&world.scene()?)?;
-    let diagnostics = engine_model::validate_lighting2d_scene(&candidate);
+    let mut outlines: BTreeMap<&str, Light2dOccluder> = BTreeMap::new();
+    for (id, config) in world.iter::<ColliderOccluder2d>() {
+        if world.get::<CoreLight2dOccluder>(id).is_some() {
+            return Err("Collider shadow and explicit polygon cannot own the same entity".into());
+        }
+        let collider = world
+            .get::<Collider2d>(id)
+            .ok_or("Collider shadow needs collider")?;
+        if world.get::<RigidBody2d>(id).is_none() {
+            return Err("Collider shadow needs a2D rigid body".into());
+        }
+        let transform = world
+            .get::<Transform>(id)
+            .ok_or("Collider shadow needs transform")?;
+        let outline = collider_occluder2d(collider, transform.scale, config)?;
+        outlines.insert(id, outline);
+    }
+    if outlines.is_empty() {
+        return Ok(());
+    }
+    let diagnostics = validate_live_lighting2d(world, &outlines);
     if !diagnostics.is_empty() {
         return Err(serde_json::to_string(&diagnostics).map_err(|e| e.to_string())?);
     }
     for entity in entities {
-        if world.get::<ColliderOccluder2d>(&entity.id).is_some() {
-            entity.light2d_occluder = Some(
-                serde_json::from_value(
-                    candidate.entities[&entity.id].components[LIGHT2D_OCCLUDER].clone(),
-                )
-                .map_err(|e| e.to_string())?,
-            );
+        if let Some(outline) = outlines.get(entity.id.as_str()) {
+            entity.light2d_occluder = Some(outline.clone());
         }
     }
     Ok(())

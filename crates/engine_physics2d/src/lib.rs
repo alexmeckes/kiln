@@ -203,11 +203,13 @@ impl Plugin for Physics2dTypesPlugin {
             rigid_body2d_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<RigidBody2d>(RIGID_BODY2D)?;
+        builder.enable_runtime_component_hash::<RigidBody2d>(RIGID_BODY2D)?;
         builder.enable_runtime_component_validation::<Collider2d>(
             COLLIDER2D,
             collider2d_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<Collider2d>(COLLIDER2D)?;
+        builder.enable_runtime_component_hash::<Collider2d>(COLLIDER2D)?;
         motion_settings::register(builder)?;
         mass_properties::register(builder)?;
         material::register(builder)?;
@@ -219,18 +221,23 @@ impl Plugin for Physics2dTypesPlugin {
             top_down_controller2d_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<TopDownController2d>(TOP_DOWN_CONTROLLER2D)?;
+        builder.enable_runtime_component_hash::<TopDownController2d>(TOP_DOWN_CONTROLLER2D)?;
         builder.enable_runtime_component_validation::<TopDownMotor2d>(
             TOP_DOWN_MOTOR2D,
             top_down_motor2d_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<TopDownMotor2d>(TOP_DOWN_MOTOR2D)?;
+        builder.enable_runtime_component_hash::<TopDownMotor2d>(TOP_DOWN_MOTOR2D)?;
         navigation2d::register(builder)?;
         builder.enable_runtime_component_validation::<NavigationAgent2d>(
             NAVIGATION_AGENT2D,
             navigation_agent2d_runtime_eligible,
         )?;
         builder.set_component_encode_checked::<NavigationAgent2d>(NAVIGATION_AGENT2D)?;
+        builder.enable_runtime_component_hash::<NavigationAgent2d>(NAVIGATION_AGENT2D)?;
         builder.set_component_encode_checked::<NavigationAgentState2d>(NAVIGATION_AGENT_STATE2D)?;
+        builder
+            .enable_runtime_component_hash::<NavigationAgentState2d>(NAVIGATION_AGENT_STATE2D)?;
         platformer_navigation::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
@@ -1610,5 +1617,9 @@ mod checked_encoder_tests {
             .err()
             .expect("speed > max_speed must fail navigation2d_motor");
         assert!(err.contains("navigation2d_motor"), "{err}");
+        assert_eq!(
+            engine.state_hash().unwrap(),
+            engine.snapshot().unwrap().state_hash
+        );
     }
 }

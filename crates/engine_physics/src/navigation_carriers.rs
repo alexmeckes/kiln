@@ -303,7 +303,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             let scene = context.scene();
             let mut errors = Vec::new();
             for (id, e) in &scene.entities {
-                let Some(value) = e.components.get(NAVIGATION_CARRIERS) else {
+                if !e.components.contains_key(NAVIGATION_CARRIERS) {
                     if !e.components.contains_key(NAVIGATION_MESH) {
                         continue;
                     }
@@ -330,18 +330,23 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                         ));
                     }
                     continue;
-                };
+                }
                 let result: Result<(), String> = (|| {
-                    let v: NavigationCarriers =
-                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    let v = context
+                        .decode::<NavigationCarriers>(id, NAVIGATION_CARRIERS)?
+                        .ok_or("Carrier bindings missing")?;
                     validate(&v)?;
-                    let mesh: NavigationMesh = serde_json::from_value(
-                        e.components
-                            .get(NAVIGATION_MESH)
-                            .ok_or("Carrier mesh missing")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let decoded_mesh;
+                    let mesh: &NavigationMesh =
+                        match context.runtime_component::<NavigationMesh>(id, NAVIGATION_MESH) {
+                            Some(mesh) => mesh,
+                            None => {
+                                decoded_mesh = context
+                                    .decode::<NavigationMesh>(id, NAVIGATION_MESH)?
+                                    .ok_or("Carrier mesh missing")?;
+                                &decoded_mesh
+                            }
+                        };
                     for (key, b) in &v.links {
                         if !mesh
                             .links

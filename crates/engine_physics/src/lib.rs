@@ -723,8 +723,10 @@ impl Plugin for PhysicsTypesPlugin {
             RIGID_BODY,
             rigid_body_runtime_eligible,
         )?;
+        builder.enable_runtime_component_hash::<RigidBody>(RIGID_BODY)?;
         builder
             .enable_runtime_component_validation::<Collider>(COLLIDER, collider_runtime_eligible)?;
+        builder.enable_runtime_component_hash::<Collider>(COLLIDER)?;
         geometry::register(builder)?;
         character::register(builder)?;
         character_frame::register(builder)?;
@@ -2441,5 +2443,19 @@ mod tests {
             .err()
             .expect("non-uniform parent scale must fail live physics_parent_transform check");
         assert!(err.contains("physics_parent_transform"), "{err}");
+    }
+
+    #[test]
+    fn streaming_physics_component_hash_matches_full_snapshot_hash() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let mut engine = builder.build(scene(), 7).unwrap();
+        for _ in 0..4 {
+            engine.step(InputState::default()).unwrap();
+            assert_eq!(
+                engine.state_hash().unwrap(),
+                engine.snapshot().unwrap().state_hash
+            );
+        }
     }
 }

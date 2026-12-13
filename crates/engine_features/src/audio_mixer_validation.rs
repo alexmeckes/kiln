@@ -408,18 +408,19 @@ pub(super) fn validate_admitted_pair(
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     environment::validate_world(world)?;
-    let ids = world.query::<AudioMixer>();
-    if ids.len() > 1 {
-        return Err("A scene supports one audio mixer".into());
-    }
-    for id in &ids {
+    let mut count = 0_usize;
+    for (id, _) in world.iter::<AudioMixer>() {
+        count += 1;
+        if count > 1 {
+            return Err("A scene supports one audio mixer".into());
+        }
         let state = world
             .get::<AudioMixerState>(id)
             .ok_or("Audio mixer state missing")?;
         runtime::validate_runtime_pair(world, id, state)?;
     }
-    for id in world.query::<AudioMixerState>() {
-        if world.get::<AudioMixer>(&id).is_none() {
+    for (id, _) in world.iter::<AudioMixerState>() {
+        if world.get::<AudioMixer>(id).is_none() {
             return Err("Orphan audio mixer state".into());
         }
     }

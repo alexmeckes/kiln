@@ -465,16 +465,18 @@ pub(crate) fn update(
     Ok(())
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    let ids = w.query::<BehaviorTree>();
-    let scene = (!ids.is_empty()).then(|| w.scene()).transpose()?;
+    if !w.has_component_type::<BehaviorTree>() && !w.has_component_type::<BehaviorTreeState>() {
+        return Ok(());
+    }
+    let count = w.iter::<BehaviorTree>().count();
+    let scene = (count > 0).then(|| w.scene()).transpose()?;
     let r = registry(w)?;
-    if ids.len() > 128 {
+    if count > 128 {
         return Err("Tree capacity exceeded".into());
     }
-    for id in ids {
-        let source = w.get::<BehaviorTree>(&id).unwrap();
-        let s = inspect_behavior_tree(w, &id)?;
-        validation::source(&r, scene.as_ref().unwrap(), &id, source, &s.parameters)?;
+    for (id, source) in w.iter::<BehaviorTree>() {
+        let s = inspect_behavior_tree(w, id)?;
+        validation::source(&r, scene.as_ref().unwrap(), id, source, &s.parameters)?;
         if s.executing
             || s.admitted_tick > w.tick()
             || s.sampled_tick > w.tick()
@@ -490,8 +492,8 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
             }
         }
     }
-    for id in w.query::<BehaviorTreeState>() {
-        if w.get::<BehaviorTree>(&id).is_none() {
+    for (id, _) in w.iter::<BehaviorTreeState>() {
+        if w.get::<BehaviorTree>(id).is_none() {
             return Err("Orphan tree state".into());
         }
     }
