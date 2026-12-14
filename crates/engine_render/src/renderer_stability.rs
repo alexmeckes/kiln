@@ -334,9 +334,9 @@ mod tests {
         .unwrap()
     }
     fn with_snap(mut e: RenderEntity, group: Option<&str>) -> RenderEntity {
-        e.pixel_snap = Some(engine_model::PixelSnap {
+        e.pixel_snap = Some(Box::new(engine_model::PixelSnap {
             group: group.map(|g| g.parse().unwrap()),
-        });
+        }));
         e
     }
     const A: &str = "af000000-0000-4000-8000-00000000000a";

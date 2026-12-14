@@ -43,13 +43,13 @@ fn builtin_2d_components_validate_present_and_restore_without_a_game_plugin() {
         )]),
     };
     let mut engine = EngineBuilder::new().build(scene, 17).unwrap();
-    assert_eq!(engine.presentation()[0].sprite.as_ref(), Some(&sprite));
+    assert_eq!(engine.presentation()[0].sprite.as_deref(), Some(&sprite));
     let checkpoint = engine.checkpoint().unwrap();
     engine.advance(3, InputState::default()).unwrap();
     engine
         .restore(serde_json::from_str(&serde_json::to_string(&checkpoint).unwrap()).unwrap())
         .unwrap();
-    assert_eq!(engine.presentation()[0].sprite.as_ref(), Some(&sprite));
+    assert_eq!(engine.presentation()[0].sprite.as_deref(), Some(&sprite));
 }
 
 #[test]

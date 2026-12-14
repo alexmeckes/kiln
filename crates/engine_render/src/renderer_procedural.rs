@@ -30,7 +30,7 @@ pub(super) fn sources(
         {
             return Err("Procedural scene geometry budget exceeded".into());
         }
-        sources.insert(source.content_hash()?, source);
+        sources.insert(source.content_hash()?, source.as_ref());
     }
     Ok(sources)
 }

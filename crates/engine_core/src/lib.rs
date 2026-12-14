@@ -240,35 +240,35 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub procedural_mesh: Option<ProceduralMesh>,
+    pub procedural_mesh: Option<Box<ProceduralMesh>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_set: Option<engine_model::instances::InstanceSet>,
+    pub instance_set: Option<Box<engine_model::instances::InstanceSet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_burst: Option<engine_model::instances::InstanceBurst>,
+    pub instance_burst: Option<Box<engine_model::instances::InstanceBurst>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu_particle_emitter: Option<engine_model::gpu_particles::GpuParticleEmitter>,
+    pub gpu_particle_emitter: Option<Box<engine_model::gpu_particles::GpuParticleEmitter>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu_particle_state: Option<engine_model::gpu_particles::GpuParticleState>,
+    pub gpu_particle_state: Option<Box<engine_model::gpu_particles::GpuParticleState>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terrain: Option<engine_model::TerrainDefinition>,
+    pub terrain: Option<Box<engine_model::TerrainDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment_lighting: Option<engine_model::EnvironmentLighting>,
+    pub environment_lighting: Option<Box<engine_model::EnvironmentLighting>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reflection_probe: Option<engine_model::ReflectionProbe>,
+    pub reflection_probe: Option<Box<engine_model::ReflectionProbe>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lightmap: Option<engine_model::Lightmap>,
+    pub lightmap: Option<Box<engine_model::Lightmap>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub debug_draw: Option<engine_model::DebugDraw>,
+    pub debug_draw: Option<Box<engine_model::DebugDraw>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decal: Option<engine_model::DecalDefinition>,
+    pub decal: Option<Box<engine_model::DecalDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_node: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skin: Option<RenderSkin>,
+    pub skin: Option<Box<RenderSkin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sprite_skin: Option<RenderSpriteSkin2d>,
+    pub sprite_skin: Option<Box<RenderSpriteSkin2d>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub morph_weights: Option<MorphWeights>,
+    pub morph_weights: Option<Box<MorphWeights>>,
     #[serde(default = "default_roughness")]
     pub roughness: f32,
     #[serde(default)]
@@ -278,40 +278,40 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub material_features: Option<RenderMaterialFeatures>,
+    pub material_features: Option<Box<RenderMaterialFeatures>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub surface: Option<engine_model::SurfaceDefinition>,
+    pub surface: Option<Box<engine_model::SurfaceDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub render_pipeline: Option<engine_model::RenderPipeline>,
+    pub render_pipeline: Option<Box<engine_model::RenderPipeline>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub view_texture: Option<engine_model::ViewTexture>,
+    pub view_texture: Option<Box<engine_model::ViewTexture>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light: Option<RenderLight>,
+    pub light: Option<Box<RenderLight>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light2d: Option<engine_model::Light2dDefinition>,
+    pub light2d: Option<Box<engine_model::Light2dDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light2d_environment: Option<engine_model::Light2dEnvironment>,
+    pub light2d_environment: Option<Box<engine_model::Light2dEnvironment>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light2d_receiver: Option<engine_model::Light2dReceiver>,
+    pub light2d_receiver: Option<Box<engine_model::Light2dReceiver>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light2d_occluder: Option<engine_model::Light2dOccluder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod: Option<engine_model::LodDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mesh_lod: Option<engine_model::MeshLodDefinition>,
+    pub mesh_lod: Option<Box<engine_model::MeshLodDefinition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pixel_snap: Option<engine_model::PixelSnap>,
+    pub pixel_snap: Option<Box<engine_model::PixelSnap>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dither_fade: Option<engine_model::DitherFade>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sprite: Option<Sprite>,
+    pub sprite: Option<Box<Sprite>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tilemap: Option<Tilemap>,
+    pub tilemap: Option<Box<Tilemap>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub camera2d: Option<Camera2d>,
+    pub camera2d: Option<Box<Camera2d>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -3333,46 +3333,64 @@ impl EngineWorld {
             role: presentation.role,
             active: presentation.active,
             mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
-            procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
-            instance_set: entity.get::<instances::InstanceSet>().map(|v| v.0.clone()),
+            procedural_mesh: entity.get::<ProceduralMesh>().map(|v| Box::new(v.clone())),
+            instance_set: entity
+                .get::<instances::InstanceSet>()
+                .map(|v| Box::new(v.0.clone())),
             instance_burst: entity
                 .get::<instances::InstanceBurst>()
-                .map(|v| v.0.clone()),
-            gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
-            gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
-            terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
-            decal: entity.get::<Decal>().map(|t| t.0.clone()),
-            environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
-            reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
-            lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
-            debug_draw: entity.get::<DebugDraw>().map(|t| t.0.clone()),
+                .map(|v| Box::new(v.0.clone())),
+            gpu_particle_emitter: entity
+                .get::<GpuParticleEmitter>()
+                .map(|v| Box::new(v.0.clone())),
+            gpu_particle_state: entity
+                .get::<GpuParticleState>()
+                .map(|v| Box::new(v.0.clone())),
+            terrain: entity.get::<Terrain>().map(|t| Box::new(t.0.clone())),
+            decal: entity.get::<Decal>().map(|t| Box::new(t.0.clone())),
+            environment_lighting: entity
+                .get::<EnvironmentLighting>()
+                .map(|t| Box::new(t.0.clone())),
+            reflection_probe: entity
+                .get::<ReflectionProbe>()
+                .map(|t| Box::new(t.0.clone())),
+            lightmap: entity.get::<Lightmap>().map(|t| Box::new(t.0.clone())),
+            debug_draw: entity.get::<DebugDraw>().map(|t| Box::new(t.0.clone())),
             mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
-            skin: skin::presentation(self, id)?,
-            sprite_skin: sprite_skin2d::presentation(self, id)?,
-            morph_weights: entity.get::<MorphWeights>().cloned(),
+            skin: skin::presentation(self, id)?.map(Box::new),
+            sprite_skin: sprite_skin2d::presentation(self, id)?.map(Box::new),
+            morph_weights: entity.get::<MorphWeights>().map(|v| Box::new(v.clone())),
             roughness: material.map_or(0.65, |m| m.roughness),
             metallic: material.map_or(0., |m| m.metallic),
             material_override: material.is_some(),
             color_texture: material.and_then(|m| m.color_texture.clone()),
-            material_features: material.and_then(Material::features),
-            surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
-            view_texture: entity.get::<ViewTexture>().map(|binding| binding.0.clone()),
+            material_features: material.and_then(Material::features).map(Box::new),
+            surface: entity
+                .get::<Surface>()
+                .map(|surface| Box::new(surface.0.clone())),
+            view_texture: entity
+                .get::<ViewTexture>()
+                .map(|binding| Box::new(binding.0.clone())),
             render_pipeline: entity
                 .get::<RenderPipeline>()
-                .map(|pipeline| pipeline.0.clone()),
-            light: entity.get::<Light>().map(|light| light.0.clone()),
-            light2d: entity.get::<Light2d>().map(|v| v.0.clone()),
-            light2d_environment: entity.get::<Light2dEnvironment>().map(|v| v.0.clone()),
-            light2d_receiver: entity.get::<Light2dReceiver>().map(|v| v.0.clone()),
+                .map(|pipeline| Box::new(pipeline.0.clone())),
+            light: entity.get::<Light>().map(|light| Box::new(light.0.clone())),
+            light2d: entity.get::<Light2d>().map(|v| Box::new(v.0.clone())),
+            light2d_environment: entity
+                .get::<Light2dEnvironment>()
+                .map(|v| Box::new(v.0.clone())),
+            light2d_receiver: entity
+                .get::<Light2dReceiver>()
+                .map(|v| Box::new(v.0.clone())),
             light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
             lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
-            mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
-            pixel_snap: entity.get::<PixelSnap>().map(|v| v.0.clone()),
+            mesh_lod: entity.get::<MeshLod>().map(|lod| Box::new(lod.0.clone())),
+            pixel_snap: entity.get::<PixelSnap>().map(|v| Box::new(v.0.clone())),
             dither_fade: entity.get::<DitherFade>().map(|v| v.0),
             world_matrix: Some(world_matrix),
-            sprite: entity.get::<Sprite>().cloned(),
-            tilemap: entity.get::<Tilemap>().cloned(),
-            camera2d: entity.get::<Camera2d>().cloned(),
+            sprite: entity.get::<Sprite>().map(|v| Box::new(v.clone())),
+            tilemap: entity.get::<Tilemap>().map(|v| Box::new(v.clone())),
+            camera2d: entity.get::<Camera2d>().map(|v| Box::new(v.clone())),
         })
     }
 }
@@ -5150,5 +5168,91 @@ mod sprite_live_validation_tests {
         assert!(engine.world().is_entity_active(&leaf));
         let pres = engine.world().presentation().unwrap();
         assert_eq!(pres.last().unwrap().translation[0], depth as f32);
+    }
+
+    #[test]
+    fn render_entity_size_budget_and_json_wire_parity() {
+        let size = std::mem::size_of::<RenderEntity>();
+        assert!(
+            size <= 640,
+            "RenderEntity grew past 640-byte budget (got {size} bytes; pre-boxing baseline was 2928 bytes)"
+        );
+        // Minimal RenderEntity omits every None optional field on the wire.
+        let minimal_json = json!({
+            "id": "f0000000-0000-4000-8000-000000000001",
+            "label": "Minimal",
+            "kind": "box",
+            "translation": [1.0, 2.0, 3.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [0.5, 0.25, 0.75],
+            "role": "object",
+            "active": true,
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "material_override": false
+        });
+        let minimal: RenderEntity = serde_json::from_value(minimal_json.clone()).unwrap();
+        let minimal_out = serde_json::to_value(&minimal).unwrap();
+        assert_eq!(minimal_out, minimal_json);
+        assert_eq!(
+            canonical_hash(&minimal).unwrap(),
+            canonical_hash(&minimal_out).unwrap()
+        );
+
+        // Populated boxed optional fields serialize identically to their unboxed wire payloads.
+        let hash64 = "a".repeat(64);
+        let mut populated = minimal.clone();
+        populated.sprite = Some(Box::new(Sprite {
+            texture: hash64.clone(),
+            ..Default::default()
+        }));
+        populated.tilemap = Some(Box::new(Tilemap {
+            texture: hash64.clone(),
+            columns: 2,
+            tiles: vec![Some(0), None],
+            ..Default::default()
+        }));
+        populated.camera2d = Some(Box::new(
+            serde_json::from_value(json!({"height": 10.0})).unwrap(),
+        ));
+        populated.surface = Some(Box::new(engine_model::SurfaceDefinition {
+            program: hash64.clone(),
+            parameters: BTreeMap::new(),
+        }));
+        populated.render_pipeline = Some(Box::new(engine_model::RenderPipeline::default()));
+        populated.material_features = Some(Box::new(RenderMaterialFeatures::default()));
+        populated.light2d = Some(Box::new(engine_model::Light2dDefinition::default()));
+        populated.light2d_environment = Some(Box::new(engine_model::Light2dEnvironment::default()));
+        populated.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver::default()));
+        populated.pixel_snap = Some(Box::new(engine_model::PixelSnap::default()));
+        populated.debug_draw = Some(Box::new(engine_model::DebugDraw::default()));
+        populated.morph_weights = Some(Box::new(MorphWeights {
+            weights: vec![0.25, 0.75],
+        }));
+
+        let populated_json = serde_json::to_value(&populated).unwrap();
+        assert_eq!(
+            populated_json["sprite"],
+            serde_json::to_value(populated.sprite.as_deref().unwrap()).unwrap()
+        );
+        assert_eq!(
+            populated_json["tilemap"],
+            serde_json::to_value(populated.tilemap.as_deref().unwrap()).unwrap()
+        );
+        assert_eq!(
+            populated_json["render_pipeline"],
+            serde_json::to_value(populated.render_pipeline.as_deref().unwrap()).unwrap()
+        );
+        assert_eq!(
+            populated_json["material_features"],
+            serde_json::to_value(populated.material_features.as_deref().unwrap()).unwrap()
+        );
+        let round_trip: RenderEntity = serde_json::from_value(populated_json.clone()).unwrap();
+        assert_eq!(round_trip, populated);
+        assert_eq!(
+            canonical_hash(&populated).unwrap(),
+            canonical_hash(&populated_json).unwrap()
+        );
     }
 }

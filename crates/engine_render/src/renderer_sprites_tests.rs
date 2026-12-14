@@ -72,14 +72,14 @@ fn tile_chunks_skip_work_without_changing_cell_identity_or_painter_order() {
     let mut map = sprite_entity("map", 0, 0.5);
     map.sprite = None;
     map.translation = [-64., 64., 0.5];
-    map.tilemap = Some(engine_core::Tilemap {
+    map.tilemap = Some(Box::new(engine_core::Tilemap {
         texture: "a".repeat(64),
         columns: 128,
         tiles: (0..16_384)
             .map(|i| (i != 63 * 128 + 63).then_some(0))
             .collect(),
         ..Default::default()
-    });
+    }));
     let entities = [map];
     let full = sprites::quads(&entities).unwrap();
     let visible = sprites::visible_quads(&entities, Mat4::IDENTITY).unwrap();
@@ -119,11 +119,11 @@ fn offscreen_admission_still_checks_complete_capacity_and_map_dimensions() {
     let mut map = sprite_entity("map", 0, 0.5);
     map.sprite = None;
     map.translation[0] = 1_000_000.;
-    map.tilemap = Some(engine_core::Tilemap {
+    map.tilemap = Some(Box::new(engine_core::Tilemap {
         columns: 128,
         tiles: vec![None; engine_model::MAX_2D_QUADS + 1],
         ..Default::default()
-    });
+    }));
     assert!(
         sprites::visible_quads(&[map.clone()], Mat4::IDENTITY)
             .err()

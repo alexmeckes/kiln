@@ -35,7 +35,7 @@ fn sources(opaque: bool) -> Vec<RenderEntity> {
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     let mut gpu = entity("gpu", "none", [0.7, 0.7, -0.3], [1.; 3]);
-    gpu.gpu_particle_emitter = Some(source);
+    gpu.gpu_particle_emitter = Some(Box::new(source));
     gpu.gpu_particle_state =
         Some(serde_json::from_value(json!({"source_hash":hash,"phase_tick":0})).unwrap());
     let mut result = vec![gpu];

@@ -114,7 +114,7 @@ fn every_optional_mesh_level_requires_reviewed_asset_permission() {
         .unwrap();
     render.mesh_id = Some(low.clone());
     render.mesh_node = Some(0);
-    render.mesh_lod = Some(engine_model::MeshLodDefinition {
+    render.mesh_lod = Some(Box::new(engine_model::MeshLodDefinition {
         levels: vec![
             engine_model::MeshLevel {
                 asset: high.clone(),
@@ -128,7 +128,7 @@ fn every_optional_mesh_level_requires_reviewed_asset_permission() {
             },
         ],
         transition: 0.25,
-    });
+    }));
     frame.assets.insert(low);
     frame.checksum = frame.digest().unwrap();
     assert!(frame.validate().is_err());

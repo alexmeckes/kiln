@@ -296,7 +296,7 @@ fn instance_inputs_restore_typed_state_and_keep_dormant_asset_dependencies() {
             .find(|e| e.id == burst_id)
             .unwrap()
             .instance_burst
-            .as_ref()
+            .as_deref()
             .unwrap(),
         &engine.world().get::<InstanceBurst>(burst_id).unwrap().0
     );

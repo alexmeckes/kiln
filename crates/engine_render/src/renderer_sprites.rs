@@ -112,7 +112,7 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
     Quad {
         entity: &entity.id,
         texture: Some(&sprite.texture),
-        surface: entity.surface.as_ref(),
+        surface: entity.surface.as_deref(),
         normal_texture: entity
             .light2d_receiver
             .as_ref()
@@ -164,7 +164,7 @@ impl<'a> TilemapBasis<'a> {
         Self {
             entity,
             map,
-            surface: entity.surface.as_ref(),
+            surface: entity.surface.as_deref(),
             normal_texture: entity
                 .light2d_receiver
                 .as_ref()
