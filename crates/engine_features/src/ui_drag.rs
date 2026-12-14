@@ -726,7 +726,23 @@ fn payload_matches(world: &EngineWorld, event: &UiDragEvent, source: &UiDragSour
     event.item.is_none() && source.payload == event.payload
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    initialize(world)?;
+    if world.has_component_type::<UiDragSource>()
+        || world.has_component_type::<UiDragSourceState>()
+        || world.has_component_type::<UiDropTarget>()
+    {
+        initialize(world)?;
+    }
+    let has_drag_message = context
+        .input
+        .messages
+        .iter()
+        .any(|message| message.channel == UI_DRAG_CHANNEL);
+    if !has_drag_message {
+        let events = world.resource_mut::<UiDragEvents>().unwrap();
+        events.tick = context.tick;
+        events.events.clear();
+        return Ok(());
+    }
     let mut events = UiDragEvents {
         tick: context.tick,
         events: vec![],

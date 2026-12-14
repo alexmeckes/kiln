@@ -300,31 +300,83 @@ pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32;
     [x, y, w, h]
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<UiElement>() {
+        return Ok(());
+    }
+    let has_locale = world.has_component_type::<crate::UiLocalized>();
+    let mut unbound_updates: Vec<(String, bool, UiState)> = Vec::new();
+    let mut bound_groups = BTreeMap::<String, Vec<String>>::new();
+    for (view, element) in world.iter_views_with::<UiElement>() {
+        let id = view.id();
+        if let Some(binding) = &element.binding {
+            bound_groups
+                .entry(binding.resource.clone())
+                .or_default()
+                .push(id.into());
+            continue;
+        }
+        let visible = element.visible;
+        let localized = if has_locale && view.get::<crate::UiLocalized>().is_some() {
+            crate::ui_locale::world_localization(world, id)?
+        } else {
+            None
+        };
+        let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
+            std::borrow::Cow::Owned(report.text)
+        } else {
+            std::borrow::Cow::Borrowed(element.text.as_str())
+        };
+        if text.len() > 8192 {
+            return Err("Resolved UI text exceeds8192 bytes".into());
+        }
+        if let Some(existing) = view.get::<UiState>() {
+            if existing.visible == visible && existing.text == text.as_ref() {
+                continue;
+            }
+            unbound_updates.push((
+                id.into(),
+                true,
+                UiState {
+                    text: text.into_owned(),
+                    visible,
+                },
+            ));
+        } else {
+            unbound_updates.push((
+                id.into(),
+                false,
+                UiState {
+                    text: text.into_owned(),
+                    visible,
+                },
+            ));
+        }
+    }
+    for (id, exists, state) in unbound_updates {
+        if exists {
+            validate_ui_state(&state)?;
+            *world.get_mut::<UiState>(&id).unwrap() = state;
+        } else {
+            world.insert(&id, state)?;
+        }
+    }
     // Project each shared resource once, retaining only one projected resource
     // at a time. UI writes do not mutate the resources or locale catalogs read here.
-    let mut groups = BTreeMap::<Option<String>, Vec<String>>::new();
-    for (id, element) in world.iter::<UiElement>() {
-        groups
-            .entry(element.binding.as_ref().map(|b| b.resource.clone()))
-            .or_default()
-            .push(id.into());
-    }
-    for (resource_name, ids) in groups {
-        let resource = resource_name
-            .as_ref()
-            .map(|name| world.resource_json(name))
-            .transpose()?;
+    for (resource_name, ids) in bound_groups {
+        let resource = world.resource_json(&resource_name)?;
         for id in ids {
             let next = {
                 let element = world.get::<UiElement>(&id).unwrap();
                 let visible = element.visible;
-                let localized = crate::ui_locale::world_localization(world, &id)?;
+                let localized = if has_locale {
+                    crate::ui_locale::world_localization(world, &id)?
+                } else {
+                    None
+                };
                 let text: std::borrow::Cow<'_, str> = if let Some(report) = localized {
                     std::borrow::Cow::Owned(report.text)
-                } else if element.binding.is_some() {
-                    std::borrow::Cow::Owned(resolve_ui_text(element, resource.as_ref())?)
                 } else {
-                    std::borrow::Cow::Borrowed(element.text.as_str())
+                    std::borrow::Cow::Owned(resolve_ui_text(element, Some(&resource))?)
                 };
                 if text.len() > 8192 {
                     return Err("Resolved UI text exceeds8192 bytes".into());

@@ -117,6 +117,9 @@ fn advance_clock(value: u64) -> Result<u64, String> {
         .ok_or_else(|| "Trail clock exhausted".into())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
+        return Ok(());
+    }
     // Check all completed histories before any emitter enters the current update.
     // A per-emitter whole-world check after insertion would see a clock one ahead.
     validate_world(world)?;

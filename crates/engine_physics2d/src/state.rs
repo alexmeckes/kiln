@@ -138,6 +138,12 @@ pub(crate) struct PhysicsState {
     pub joints: BTreeMap<String, crate::joints_backend::JointLink>,
     pub contacts: BTreeSet<Pair>,
     pub sensors: BTreeSet<Pair>,
+    #[serde(skip)]
+    collider_to_entity: Vec<Option<(u32, String)>>,
+    #[serde(skip)]
+    collider_index_valid: bool,
+    #[serde(skip)]
+    pub all_links_enabled: bool,
 }
 impl Default for PhysicsState {
     fn default() -> Self {
@@ -149,12 +155,16 @@ impl Default for PhysicsState {
             joints: BTreeMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
+            collider_to_entity: Vec::new(),
+            collider_index_valid: true,
+            all_links_enabled: true,
         }
     }
 }
 impl Clone for PhysicsState {
     fn clone(&self) -> Self {
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier2d state");
+        let empty = self.links.is_empty();
         Self {
             collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
@@ -163,8 +173,74 @@ impl Clone for PhysicsState {
             joints: self.joints.clone(),
             contacts: self.contacts.clone(),
             sensors: self.sensors.clone(),
+            collider_to_entity: Vec::new(),
+            collider_index_valid: empty,
+            all_links_enabled: empty,
         }
     }
+}
+impl PhysicsState {
+    pub(crate) fn ensure_collider_index(&mut self) {
+        if self.collider_index_valid {
+            return;
+        }
+        self.collider_to_entity.clear();
+        for (id, link) in &self.links {
+            let (idx, generation) = link.collider.into_raw_parts();
+            let idx = idx as usize;
+            if self.collider_to_entity.len() <= idx {
+                self.collider_to_entity.resize(idx + 1, None);
+            }
+            self.collider_to_entity[idx] = Some((generation, id.clone()));
+        }
+        self.collider_index_valid = true;
+    }
+
+    pub(crate) fn index_collider(&mut self, handle: ColliderHandle, id: &str) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        let idx = idx as usize;
+        if self.collider_to_entity.len() <= idx {
+            self.collider_to_entity.resize(idx + 1, None);
+        }
+        self.collider_to_entity[idx] = Some((generation, id.to_owned()));
+    }
+
+    pub(crate) fn unindex_collider(&mut self, handle: ColliderHandle) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        if let Some(slot) = self.collider_to_entity.get_mut(idx as usize)
+            && slot.as_ref().is_some_and(|(g, _)| *g == generation)
+        {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn collider_entity(&self, handle: ColliderHandle) -> Option<&str> {
+        if self.collider_index_valid {
+            collider_entity_from_index(&self.collider_to_entity, handle)
+        } else {
+            self.links
+                .iter()
+                .find(|(_, link)| link.collider == handle)
+                .map(|(id, _)| id.as_str())
+        }
+    }
+}
+#[inline]
+fn collider_entity_from_index(
+    index: &[Option<(u32, String)>],
+    handle: ColliderHandle,
+) -> Option<&str> {
+    let (idx, generation) = handle.into_raw_parts();
+    index
+        .get(idx as usize)
+        .and_then(|slot| slot.as_ref())
+        .and_then(|(g, id)| (*g == generation).then_some(id.as_str()))
 }
 mod world_bytes {
     use super::*;
@@ -771,45 +847,98 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn pairs(state: &PhysicsState) -> (BTreeSet<Pair>, BTreeSet<Pair>) {
-    let mut reverse: Option<std::collections::HashMap<(u32, u32), &str>> = None;
-    let mut pair = |a: ColliderHandle, b: ColliderHandle| {
-        let map = reverse.get_or_insert_with(|| {
-            let mut m = std::collections::HashMap::with_capacity(state.links.len());
-            for (id, l) in &state.links {
-                m.insert(l.collider.into_raw_parts(), id.as_str());
+fn diff_pair_set(
+    existing: &mut BTreeSet<Pair>,
+    current: &mut Vec<(&str, &str)>,
+    started_kind: &'static str,
+    ended_kind: &'static str,
+    events: &mut Vec<(&'static str, Pair)>,
+) {
+    if current.is_empty() && existing.is_empty() {
+        return;
+    }
+    current.sort_unstable();
+    current.dedup();
+    let mut to_add: Vec<Pair> = Vec::new();
+    let mut to_remove: Vec<Pair> = Vec::new();
+    {
+        let mut old_iter = existing.iter().peekable();
+        let mut new_iter = current.iter().peekable();
+        while let (Some(&old), Some(&&new)) = (old_iter.peek(), new_iter.peek()) {
+            match (old.0.as_str(), old.1.as_str()).cmp(&new) {
+                std::cmp::Ordering::Equal => {
+                    old_iter.next();
+                    new_iter.next();
+                }
+                std::cmp::Ordering::Less => {
+                    to_remove.push(old.clone());
+                    old_iter.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    to_add.push((new.0.to_owned(), new.1.to_owned()));
+                    new_iter.next();
+                }
             }
-            m
-        });
-        let a = *map.get(&a.into_raw_parts())?;
-        let b = *map.get(&b.into_raw_parts())?;
-        Some(if a < b {
-            (a.to_owned(), b.to_owned())
-        } else {
-            (b.to_owned(), a.to_owned())
-        })
-    };
-    let mut contacts = BTreeSet::new();
+        }
+        for old in old_iter {
+            to_remove.push(old.clone());
+        }
+        for &new in new_iter {
+            to_add.push((new.0.to_owned(), new.1.to_owned()));
+        }
+    }
+    for pair in to_add {
+        events.push((started_kind, pair.clone()));
+        existing.insert(pair);
+    }
+    for pair in to_remove {
+        existing.remove(&pair);
+        events.push((ended_kind, pair));
+    }
+}
+pub(crate) fn diff_pairs(state: &mut PhysicsState, events: &mut Vec<(&'static str, Pair)>) {
+    state.ensure_collider_index();
+    let collider_index = &state.collider_to_entity;
+    let mut current: Vec<(&str, &str)> = Vec::new();
     for p in state
         .world
         .contact_pairs()
         .filter(|p| p.has_any_active_contact())
     {
-        if let Some(p) = pair(p.collider1, p.collider2) {
-            contacts.insert(p);
+        if let (Some(a), Some(b)) = (
+            collider_entity_from_index(collider_index, p.collider1),
+            collider_entity_from_index(collider_index, p.collider2),
+        ) {
+            current.push(if a < b { (a, b) } else { (b, a) });
         }
     }
-    let mut sensors = BTreeSet::new();
+    diff_pair_set(
+        &mut state.contacts,
+        &mut current,
+        "physics2d.collision.started",
+        "physics2d.collision.ended",
+        events,
+    );
+    current.clear();
     for (a, _, b, _, _) in state
         .world
         .intersection_pairs()
         .filter(|(_, _, _, _, hit)| *hit)
     {
-        if let Some(p) = pair(a, b) {
-            sensors.insert(p);
+        if let (Some(a), Some(b)) = (
+            collider_entity_from_index(collider_index, a),
+            collider_entity_from_index(collider_index, b),
+        ) {
+            current.push(if a < b { (a, b) } else { (b, a) });
         }
     }
-    (contacts, sensors)
+    diff_pair_set(
+        &mut state.sensors,
+        &mut current,
+        "physics2d.sensor.entered",
+        "physics2d.sensor.exited",
+        events,
+    );
 }
 
 #[cfg(test)]

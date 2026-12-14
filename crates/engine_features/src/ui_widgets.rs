@@ -453,7 +453,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 }
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    initialize(world)?;
+    if world.has_component_type::<UiWidget>() || world.has_component_type::<UiWidgetState>() {
+        initialize(world)?;
+    }
     crate::ui_collection_events::begin_frame(world, context);
     for message in &context.input.messages {
         if message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL {

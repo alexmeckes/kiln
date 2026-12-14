@@ -7,7 +7,7 @@ use super::{
 };
 use engine_core::{EngineWorld, MAX_TICK, TickContext};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -21,6 +21,11 @@ pub(super) struct AudioSourceCache {
 struct AdmittedMixer {
     source: AudioMixer,
     hash: String,
+    /// When `source.buses.len() <= 64`, maps each cue name to the bitmask of
+    /// its bus and all ancestor buses so duck sidechains run in O(V + D).
+    cue_bus_masks: Option<HashMap<String, u64>>,
+    /// For each duck rule, the single bit of `rule.source_bus` (parallel to `source.ducks`).
+    duck_source_bits: Vec<u64>,
 }
 impl Deref for AdmittedMixer {
     type Target = AudioMixer;
@@ -29,11 +34,65 @@ impl Deref for AdmittedMixer {
     }
 }
 impl AdmittedMixer {
+    fn new(source: AudioMixer, hash: String) -> Self {
+        let (cue_bus_masks, duck_source_bits) = if source.buses.len() <= 64 {
+            let bus_index: HashMap<&str, usize> = source
+                .buses
+                .keys()
+                .enumerate()
+                .map(|(i, k)| (k.as_str(), i))
+                .collect();
+            let mut bus_ancestors: HashMap<&str, u64> = HashMap::with_capacity(source.buses.len());
+            for (name, &idx) in &bus_index {
+                let mut mask = 1u64 << idx;
+                let mut current = source.buses[*name].parent.as_deref();
+                while let Some(parent) = current {
+                    if let Some(&p_idx) = bus_index.get(parent) {
+                        mask |= 1u64 << p_idx;
+                    }
+                    current = source.buses.get(parent).and_then(|b| b.parent.as_deref());
+                }
+                bus_ancestors.insert(*name, mask);
+            }
+            let cue_masks: HashMap<String, u64> = source
+                .cues
+                .iter()
+                .map(|(cue_name, cue)| {
+                    (
+                        cue_name.clone(),
+                        bus_ancestors.get(cue.bus.as_str()).copied().unwrap_or(0),
+                    )
+                })
+                .collect();
+            let duck_bits: Vec<u64> = source
+                .ducks
+                .iter()
+                .map(|rule| {
+                    bus_index
+                        .get(rule.source_bus.as_str())
+                        .map_or(0, |&idx| 1u64 << idx)
+                })
+                .collect();
+            (Some(cue_masks), duck_bits)
+        } else {
+            (None, Vec::new())
+        };
+        Self {
+            source,
+            hash,
+            cue_bus_masks,
+            duck_source_bits,
+        }
+    }
+
     fn validate(&self, state: &AudioMixerState) -> Result<(), String> {
         validation::validate_admitted_pair(&self.source, &self.hash, state)
     }
 }
-fn admitted_source(world: &EngineWorld, id: &str) -> Result<Arc<AdmittedMixer>, String> {
+fn admitted_source_with_hit(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<(Arc<AdmittedMixer>, bool), String> {
     let source = world
         .get::<AudioMixer>(id)
         .ok_or("Entity has no audio mixer")?;
@@ -42,13 +101,14 @@ fn admitted_source(world: &EngineWorld, id: &str) -> Result<Arc<AdmittedMixer>, 
         .and_then(|c| c.source.as_ref())
         && cached.source == *source
     {
-        return Ok(Arc::clone(cached));
+        return Ok((Arc::clone(cached), true));
     }
     validate_audio_mixer(source)?;
-    Ok(Arc::new(AdmittedMixer {
-        hash: audio_mixer_source_hash(source)?,
-        source: source.clone(),
-    }))
+    let hash = audio_mixer_source_hash(source)?;
+    Ok((Arc::new(AdmittedMixer::new(source.clone(), hash)), false))
+}
+fn admitted_source(world: &EngineWorld, id: &str) -> Result<Arc<AdmittedMixer>, String> {
+    admitted_source_with_hit(world, id).map(|(source, _)| source)
 }
 pub(super) fn validate_runtime_pair(
     world: &EngineWorld,
@@ -192,17 +252,34 @@ fn load_validated_mixer(
 ) -> Result<(Arc<AdmittedMixer>, AudioMixerState), String> {
     // Commands mutate this detached candidate. Validation and publication happen
     // together below, so an error cannot leak a partially updated mixer state.
-    let source = admitted_source(world, id)?;
+    let (source, hit) = admitted_source_with_hit(world, id)?;
     let state = match world.get::<AudioMixerState>(id) {
         Some(s) => s.clone(),
         None => initial_state(&source)?,
     };
     source.validate(&state)?;
-    world
-        .resource_mut::<AudioSourceCache>()
-        .ok_or("Missing audio source admission cache")?
-        .source = Some(Arc::clone(&source));
+    if !hit {
+        world
+            .resource_mut::<AudioSourceCache>()
+            .ok_or("Missing audio source admission cache")?
+            .source = Some(Arc::clone(&source));
+    }
     Ok((source, state))
+}
+fn empty_audio_mixer_state() -> AudioMixerState {
+    AudioMixerState {
+        source_hash: String::new(),
+        clock: 0,
+        paused: false,
+        next_voice_id: 1,
+        request_counter: 0,
+        buses: BTreeMap::new(),
+        ducks: Vec::new(),
+        voices: Vec::new(),
+        cooldowns: BTreeMap::new(),
+        decisions: Vec::new(),
+        music: None,
+    }
 }
 fn publish_validated_state(
     world: &mut EngineWorld,
@@ -459,13 +536,13 @@ pub fn set_music_state(
     }
     publish_validated_state(world, id, &source, state)
 }
-fn update_state(source: &AudioMixer, state: &mut AudioMixerState) -> Result<Vec<u64>, String> {
+fn update_state(source: &AdmittedMixer, state: &mut AudioMixerState) -> Result<Vec<u64>, String> {
     if state.paused {
         return Ok(vec![]);
     }
     state.clock = next_safe_counter(state.clock)?;
-    advance_fades_and_music_transition(source, state);
-    let finished = advance_voice_transport(source, state);
+    advance_fades_and_music_transition(&source.source, state);
+    let finished = advance_voice_transport(&source.source, state);
     // Retire finished voices before checking duck activity. Newly selected music
     // gains already reflect this clock's transition boundary and zero sample.
     advance_duck_envelopes(source, state);
@@ -491,29 +568,67 @@ fn advance_fades_and_music_transition(source: &AudioMixer, state: &mut AudioMixe
 }
 
 fn advance_voice_transport(source: &AudioMixer, state: &mut AudioMixerState) -> Vec<u64> {
-    let mut finished = vec![];
-    for voice in &mut state.voices {
+    let mut finished = Vec::new();
+    let clock = state.clock;
+    state.voices.retain_mut(|voice| {
         let cue = &source.cues[&voice.cue];
         let duration = cue.variants[voice.variant as usize].duration_ticks;
-        let age = state.clock - voice.started_clock;
+        let age = clock - voice.started_clock;
         if voice.music_layer.is_some() {
-            voice.position_ticks = (state.clock % duration as u64) as u32;
+            voice.position_ticks = (clock % duration as u64) as u32;
+            true
         } else {
             let (ticks, fraction, finished_now) =
                 phase(age, transport_rate(cue, voice.pitch_q8), duration);
             if !cue.looped && finished_now {
                 finished.push(voice.id);
+                false
             } else {
                 voice.position_ticks = ticks;
                 voice.position_fraction = fraction;
+                true
             }
         }
-    }
-    state.voices.retain(|v| !finished.contains(&v.id));
+    });
     finished
 }
 
-fn advance_duck_envelopes(source: &AudioMixer, state: &mut AudioMixerState) {
+fn advance_duck_envelopes(admitted: &AdmittedMixer, state: &mut AudioMixerState) {
+    let source = &admitted.source;
+    if source.ducks.is_empty() {
+        return;
+    }
+    if let Some(cue_bus_masks) = &admitted.cue_bus_masks {
+        let mut active_bus_mask = 0u64;
+        for v in &state.voices {
+            let cue = &source.cues[&v.cue];
+            if v.play_gain
+                * v.random_gain
+                * cue.variants[v.variant as usize].gain
+                * state.voice_layer_gain(v)
+                > 0.
+            {
+                active_bus_mask |= cue_bus_masks.get(&v.cue).copied().unwrap_or(0);
+            }
+        }
+        for (index, rule) in source.ducks.iter().enumerate() {
+            let active = (active_bus_mask & admitted.duck_source_bits[index]) != 0;
+            let target = if active { rule.gain } else { 1. };
+            let ramp = &mut state.ducks[index];
+            if ramp.target != target {
+                ramp.retarget(
+                    target,
+                    if active {
+                        rule.attack_ticks
+                    } else {
+                        rule.release_ticks
+                    },
+                );
+            }
+            ramp.step();
+        }
+        return;
+    }
     for (index, rule) in source.ducks.iter().enumerate() {
         // Sidechains inspect logical voice activity before mute/solo/duck gains.
         // This deliberately avoids feedback loops and device-dependent RMS state.
@@ -542,6 +657,9 @@ fn advance_duck_envelopes(source: &AudioMixer, state: &mut AudioMixerState) {
     }
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AudioMixer>() {
+        return validate_world(world);
+    }
     for id in world.query::<AudioMixer>() {
         let (source, state) = load_validated_mixer(world, &id)?;
         publish_validated_state(world, &id, &source, state)?;
@@ -549,10 +667,36 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AudioMixer>() {
+        return Ok(());
+    }
     for id in world.query_active::<AudioMixer>() {
-        let (source, mut state) = load_validated_mixer(world, &id)?;
-        let finished = update_state(&source, &mut state)?;
-        publish_validated_state(world, &id, &source, state)?;
+        let (source, hit) = admitted_source_with_hit(world, &id)?;
+        if !hit {
+            world
+                .resource_mut::<AudioSourceCache>()
+                .ok_or("Missing audio source admission cache")?
+                .source = Some(Arc::clone(&source));
+        }
+        let finished = if let Some(current) = world.get::<AudioMixerState>(&id) {
+            source.validate(current)?;
+            if current.paused {
+                continue;
+            }
+            let mut state = std::mem::replace(
+                world.get_mut::<AudioMixerState>(&id).unwrap(),
+                empty_audio_mixer_state(),
+            );
+            let result = update_state(&source, &mut state);
+            *world.get_mut::<AudioMixerState>(&id).unwrap() = state;
+            result?
+        } else {
+            let mut state = initial_state(&source)?;
+            source.validate(&state)?;
+            let finished = update_state(&source, &mut state)?;
+            publish_validated_state(world, &id, &source, state)?;
+            finished
+        };
         for voice in finished {
             world.emit(
                 "audio.voice_finished",

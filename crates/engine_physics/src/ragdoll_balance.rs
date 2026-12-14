@@ -219,11 +219,10 @@ pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
                     } else {
                         pair.collider1
                     };
-                    let Some((ground, _)) = p.links.iter().find(|(_, link)| link.collider == other)
-                    else {
+                    let Some(ground) = p.collider_entity(other) else {
                         continue;
                     };
-                    if owned.contains(ground.as_str()) {
+                    if owned.contains(ground) {
                         continue;
                     }
                     for manifold in pair.manifolds() {
@@ -251,7 +250,7 @@ pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
                                 .transform_point(local);
                             supports.push(RagdollSupport {
                                 body: foot.clone(),
-                                ground: ground.clone(),
+                                ground: ground.to_owned(),
                                 point: point.to_array(),
                                 normal: normal.to_array(),
                             });

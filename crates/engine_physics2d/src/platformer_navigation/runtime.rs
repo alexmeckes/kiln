@@ -13,17 +13,38 @@ fn transform(world: &EngineWorld, id: &str) -> Result<Transform, String> {
         crate::geometry::parent(world, id)?,
     )
 }
-fn frame(world: &EngineWorld, id: &str) -> Result<PlatformerFrame2d, String> {
+type CachedGraph = (PlatformerGraph2d, BTreeMap<String, PlatformerSurface2d>);
+
+fn resolve_cached_graph<'a>(
+    world: &EngineWorld,
+    graph_id: &str,
+    cache: &'a mut std::collections::HashMap<String, CachedGraph>,
+) -> Result<&'a CachedGraph, String> {
+    if !cache.contains_key(graph_id) {
+        let graph = world
+            .get::<PlatformerGraph2d>(graph_id)
+            .ok_or("Platformer graph missing")?
+            .clone();
+        graph::validate(&graph)?;
+        let surfaces = surfaces::resolve_live(world, &graph)?;
+        for surface in surfaces.values() {
+            surfaces::validate(surface)?;
+        }
+        cache.insert(graph_id.to_owned(), (graph, surfaces));
+    }
+    Ok(&cache[graph_id])
+}
+fn frame_with_cache(
+    world: &EngineWorld,
+    id: &str,
+    cache: &mut std::collections::HashMap<String, CachedGraph>,
+) -> Result<PlatformerFrame2d, String> {
     let agent = world
         .get::<PlatformerAgent2d>(id)
         .ok_or("Platformer agent missing")?
         .clone();
     validate_agent(&agent)?;
-    let graph = world
-        .get::<PlatformerGraph2d>(&agent.graph)
-        .ok_or("Platformer graph missing")?
-        .clone();
-    graph::validate(&graph)?;
+    let (graph, surfaces) = resolve_cached_graph(world, &agent.graph, cache)?;
     let controller = world
         .get::<CharacterController2d>(id)
         .ok_or("Platformer controller missing")?
@@ -36,11 +57,10 @@ fn frame(world: &EngineWorld, id: &str) -> Result<PlatformerFrame2d, String> {
     if agent.speed > controller.max_speed || world.get::<crate::TopDownController2d>(id).is_some() {
         return Err("Platformer speed exceeds motor or conflicts with top-down authority".into());
     }
-    let surfaces = surfaces::resolve_live(world, &graph)?;
     let value = PlatformerFrame2d {
-        graph,
+        graph: graph.clone(),
         agent,
-        surfaces,
+        surfaces: surfaces.clone(),
         foot: [
             pose.translation[0],
             pose.translation[1] - pose.scale[1] * 0.5,
@@ -50,8 +70,28 @@ fn frame(world: &EngineWorld, id: &str) -> Result<PlatformerFrame2d, String> {
         controller,
         motor,
     };
-    validate_frame(&value)?;
+    validate_frame_cached(&value)?;
     Ok(value)
+}
+fn frame(world: &EngineWorld, id: &str) -> Result<PlatformerFrame2d, String> {
+    let mut cache = std::collections::HashMap::new();
+    frame_with_cache(world, id, &mut cache)
+}
+fn validate_frame_cached(f: &PlatformerFrame2d) -> Result<(), String> {
+    crate::character::validate_config(&f.controller)?;
+    crate::character::validate_motor(&f.motor)?;
+    if !bounded(f.radius, 0.001, 100.)
+        || !bounded(f.height, 2. * f.radius, 1000.)
+        || f.agent.speed > f.controller.max_speed
+        || f.foot.iter().any(|v| !bounded(*v, -100000., 100000.))
+        || f.agent
+            .goal
+            .as_ref()
+            .is_some_and(|g| !f.graph.nodes.contains_key(g))
+    {
+        return Err("Invalid platformer sampled profile, goal or pose".into());
+    }
+    Ok(())
 }
 fn point(f: &PlatformerFrame2d, node: &str) -> [f32; 2] {
     let n = &f.graph.nodes[node];
@@ -480,8 +520,24 @@ pub fn move_platformer2d_to(
     stop(world, id)?;
     Ok(revision)
 }
-pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let owners: BTreeSet<_> = world.query::<PlatformerAgent2d>().into_iter().collect();
+fn reconcile_with_frames(
+    world: &mut EngineWorld,
+) -> Result<Vec<(String, PlatformerFrame2d)>, String> {
+    let has_agents = world.has_component_type::<PlatformerAgent2d>();
+    if !has_agents
+        && world
+            .resource::<Ownership>()
+            .ok_or("Platformer ownership missing")?
+            .owners
+            .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let owners: BTreeSet<_> = if has_agents {
+        world.query::<PlatformerAgent2d>().into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
     if owners.len() > MAX_PLATFORMER_AGENTS2D {
         return Err("At most 16 platformer followers".into());
     }
@@ -496,8 +552,10 @@ pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), 
             world.remove_component::<PlatformerState2d>(id)?;
         }
     }
+    let mut graph_cache = std::collections::HashMap::new();
+    let mut frames = Vec::with_capacity(owners.len());
     for id in &owners {
-        frame(world, id)?;
+        let mut f = frame_with_cache(world, id, &mut graph_cache)?;
         if world.get::<PlatformerState2d>(id).is_none() {
             if previous.contains(id) {
                 return Err("Platformer state removed without releasing ownership".into());
@@ -510,15 +568,23 @@ pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), 
                 },
             )?;
             stop(world, id)?;
+            f.motor = world
+                .get::<CharacterMotor2d>(id)
+                .ok_or("Platformer motor missing")?
+                .clone();
         }
+        frames.push((id.clone(), f));
     }
     world.resource_mut::<Ownership>().unwrap().owners = owners;
+    Ok(frames)
+}
+pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    reconcile_with_frames(world)?;
     Ok(())
 }
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    reconcile(world, context)?;
-    for id in world.query::<PlatformerAgent2d>() {
-        let f = frame(world, &id)?;
+    let frames = reconcile_with_frames(world)?;
+    for (id, f) in frames {
         let mut s = world.get::<PlatformerState2d>(&id).unwrap().clone();
         validate_state(&s)?;
         if s.sample
@@ -562,6 +628,9 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<PlatformerAgent2d>() {
+        return Ok(());
+    }
     for id in world.query::<PlatformerAgent2d>() {
         let outcome = world
             .get::<CharacterMotor2d>(&id)

@@ -1,6 +1,16 @@
 //! Freeze binding lookup before follow; release/acknowledge only after physics.
 use super::*;
 pub(super) fn refresh(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<NavigationPassageRoute>() {
+        let state = world.resource::<Routes>().unwrap();
+        if state.cache.is_empty() && state.portals.is_empty() {
+            return Ok(());
+        }
+        let state = world.resource_mut::<Routes>().unwrap();
+        state.cache.clear();
+        state.portals.clear();
+        return Ok(());
+    }
     let mut cache = BTreeMap::new();
     let mut portals: BTreeMap<String, BTreeMap<String, (String, usize)>> = BTreeMap::new();
     for id in world.query::<NavigationPassageRoute>() {
@@ -43,6 +53,9 @@ pub(super) fn refresh(world: &mut EngineWorld, _: &TickContext) -> Result<(), St
 }
 pub(super) fn prepare(world: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
     refresh(world, c)?;
+    if world.resource::<Routes>().unwrap().trips.is_empty() {
+        return Ok(());
+    }
     let trips = world.resource::<Routes>().unwrap().trips.clone();
     for (id, mut t) in trips {
         if !live(world, &t.actor) {
@@ -120,6 +133,9 @@ pub(super) fn prepare(world: &mut EngineWorld, c: &TickContext) -> Result<(), St
     Ok(())
 }
 pub(super) fn complete(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if world.resource::<Routes>().unwrap().trips.is_empty() {
+        return Ok(());
+    }
     let trips = world.resource::<Routes>().unwrap().trips.clone();
     for (id, mut t) in trips {
         if let Some(a) = t.active.clone() {

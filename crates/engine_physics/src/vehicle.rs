@@ -310,7 +310,17 @@ pub(crate) fn initialize(w: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    if !w.has_component_type::<Vehicle>() {
+        if w.has_component_type::<VehicleControl>() || w.has_component_type::<VehicleState>() {
+            validate_world(w)?;
+        }
+        return Ok(());
+    }
     initialize(w)?;
+    let active_vehicles = w.query_active::<Vehicle>();
+    if active_vehicles.is_empty() {
+        return Ok(());
+    }
     // Reconciliation may teleport a chassis or ground body. Query the admitted
     // poses, not the previous broadphase; the bounded query scans collider shapes.
     {
@@ -319,7 +329,7 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut p.world.colliders);
     }
-    for id in w.query_active::<Vehicle>() {
+    for id in active_vehicles {
         let v = w.get::<Vehicle>(&id).unwrap().clone();
         let c = w.get::<VehicleControl>(&id).cloned().unwrap_or_default();
         let old = w.get::<VehicleState>(&id).unwrap().clone();
@@ -521,6 +531,9 @@ fn wrap_angle(a: f32) -> f32 {
     (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 pub(crate) fn complete(w: &mut EngineWorld) -> Result<(), String> {
+    if !w.has_component_type::<Vehicle>() {
+        return Ok(());
+    }
     for id in w.query::<Vehicle>() {
         let velocity = w.get::<RigidBody>(&id).unwrap().velocity;
         w.get_mut::<VehicleState>(&id)
