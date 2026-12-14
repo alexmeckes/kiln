@@ -288,11 +288,25 @@ impl Scene {
         let mut asset_path = String::new();
         let mut live_asset_ref_checks: Vec<(&str, &dyn std::any::Any, &LiveAssetRefValidator)> =
             Vec::new();
+        // Per-pass component spec + escaped pointer segment cache: typical scenes have
+        // 2-12 distinct component types, avoiding repeated BTreeMap lookups and scans.
+        let mut spec_cache: Vec<(&str, Option<&ComponentSpec>, std::borrow::Cow<'_, str>)> =
+            Vec::new();
+        let mut any_parent = false;
         for (id, entity) in &self.entities {
             path.truncate("/entities/".len());
-            path.push_str(&pointer_segment(id));
+            let id_valid = is_canonical_uuid(id);
+            if id_valid {
+                path.push_str(id);
+            } else {
+                path.push_str(&pointer_segment(id));
+                diagnostics.push(Diagnostic::new(
+                    "invalid_id",
+                    &path,
+                    "IDs must be lowercase, hyphenated UUID strings.",
+                ));
+            }
             let entity_path_len = path.len();
-            validate_id(id, &path, &mut diagnostics);
             if id == &self.id {
                 diagnostics.push(Diagnostic::new(
                     "duplicate_id",
@@ -300,10 +314,13 @@ impl Scene {
                     "The scene and an entity cannot share an ID.",
                 ));
             }
-            path.push_str("/label");
-            validate_label(&entity.label, &path, &mut diagnostics);
-            path.truncate(entity_path_len);
+            if !label_is_valid(&entity.label) {
+                path.push_str("/label");
+                validate_label(&entity.label, &path, &mut diagnostics);
+                path.truncate(entity_path_len);
+            }
             if let Some(parent) = &entity.parent {
+                any_parent = true;
                 path.push_str("/parent");
                 validate_id(parent, &path, &mut diagnostics);
                 if !self.entities.contains_key(parent) {
@@ -332,14 +349,30 @@ impl Scene {
             let mut has_json_asset_refs = false;
             live_asset_ref_checks.clear();
             for (kind, value) in &entity.components {
-                if let Err(pos) = present_components.binary_search(&kind.as_str()) {
-                    present_components.insert(pos, kind.as_str());
-                }
+                let kind_str = kind.as_str();
+                let (spec_opt, escaped_kind): (Option<&ComponentSpec>, &str) = if let Some((
+                    _,
+                    spec,
+                    seg,
+                )) =
+                    spec_cache.iter().find(|(k, _, _)| *k == kind_str)
+                {
+                    (*spec, seg.as_ref())
+                } else {
+                    if let Err(pos) = present_components.binary_search(&kind_str) {
+                        present_components.insert(pos, kind_str);
+                    }
+                    let spec = registry.components.get(kind_str);
+                    let seg = pointer_segment(kind_str);
+                    spec_cache.push((kind_str, spec, seg));
+                    let last = spec_cache.last().unwrap();
+                    (last.1, last.2.as_ref())
+                };
                 component_path.clear();
                 component_path.push_str(&path);
                 component_path.push_str("/components/");
-                component_path.push_str(&pointer_segment(kind));
-                match registry.components.get(kind) {
+                component_path.push_str(escaped_kind);
+                match spec_opt {
                     Some(spec) => {
                         let declares_asset_refs = spec
                             .asset_references
@@ -445,7 +478,9 @@ impl Scene {
             present_components,
             diagnostics.is_empty().then_some(registry),
         );
-        self.validate_hierarchy(&mut diagnostics);
+        if any_parent {
+            self.validate_hierarchy(&mut diagnostics);
+        }
         for validator in registry.scene_validators.values() {
             if let Some(reads) = validator.runtime_reads.as_ref()
                 && let Some(triggers) = reads.active_when_present.as_ref()
@@ -470,11 +505,51 @@ impl Scene {
     /// signed zero becomes zero. Other finite floating-point bits are preserved.
     /// It identifies source content, not a proof that the scene is valid.
     pub fn revision(&self) -> String {
+        struct BufferedSha256 {
+            digest: Sha256,
+            buf: [u8; 4096],
+            len: usize,
+        }
+        impl BufferedSha256 {
+            fn flush_buf(&mut self) {
+                if self.len > 0 {
+                    self.digest.update(&self.buf[..self.len]);
+                    self.len = 0;
+                }
+            }
+        }
+        impl std::io::Write for BufferedSha256 {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                if data.len() <= self.buf.len() - self.len {
+                    self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+                    self.len += data.len();
+                } else {
+                    self.flush_buf();
+                    if data.len() >= self.buf.len() {
+                        self.digest.update(data);
+                    } else {
+                        self.buf[..data.len()].copy_from_slice(data);
+                        self.len = data.len();
+                    }
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.flush_buf();
+                Ok(())
+            }
+        }
         let mut canonical =
             serde_json::to_value(self).expect("Scene contains only JSON-compatible values");
         canonicalize_value(&mut canonical);
-        let bytes = serde_json::to_vec(&canonical).expect("Canonical scene is JSON-compatible");
-        format!("{:x}", Sha256::digest(bytes))
+        let mut writer = BufferedSha256 {
+            digest: Sha256::new(),
+            buf: [0u8; 4096],
+            len: 0,
+        };
+        serde_json::to_writer(&mut writer, &canonical).expect("Canonical scene is JSON-compatible");
+        writer.flush_buf();
+        format!("{:x}", writer.digest.finalize())
     }
 
     pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
@@ -522,6 +597,36 @@ impl Scene {
     }
 }
 
+const NOT_LOWER_HEX: [u8; 256] = {
+    let mut table = [1u8; 256];
+    let mut b = b'0';
+    while b <= b'9' {
+        table[b as usize] = 0;
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'f' {
+        table[b as usize] = 0;
+        b += 1;
+    }
+    table
+};
+
+/// Returns true iff `value` is a 64-character lowercase hexadecimal SHA-256 content ID.
+#[doc(hidden)]
+#[inline]
+pub fn is_lowercase_sha256(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 {
+        return false;
+    }
+    let mut bad = 0u8;
+    for &b in bytes {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    bad == 0
+}
+
 /// Returns true iff `value` is a canonical lowercase hyphenated UUID string
 /// (`8-4-4-4-12` lowercase hex), matching `Uuid::parse_str(v)` + `encode_lower`.
 #[inline]
@@ -530,16 +635,26 @@ pub fn is_canonical_uuid(value: &str) -> bool {
     if bytes.len() != 36 {
         return false;
     }
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(i, 8 | 13 | 18 | 23) {
-            if b != b'-' {
-                return false;
-            }
-        } else if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
-            return false;
-        }
+    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
+        return false;
     }
-    true
+    let mut bad = 0u8;
+    for &b in &bytes[0..8] {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    for &b in &bytes[9..13] {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    for &b in &bytes[14..18] {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    for &b in &bytes[19..23] {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    for &b in &bytes[24..36] {
+        bad |= NOT_LOWER_HEX[b as usize];
+    }
+    bad == 0
 }
 
 #[doc(hidden)]
@@ -1624,6 +1739,20 @@ pub fn validate_transform_fields(
     path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let [tx, ty, tz] = translation;
+    let [sx, sy, sz] = scale;
+    let [rx, ry, rz, rw] = rotation;
+    let norm_sq = ((rx * rx + ry * ry) + rz * rz) + rw * rw;
+    if (-100_000.0..=100_000.0).contains(&tx)
+        && (-100_000.0..=100_000.0).contains(&ty)
+        && (-100_000.0..=100_000.0).contains(&tz)
+        && (0.001..=1000.0).contains(&sx)
+        && (0.001..=1000.0).contains(&sy)
+        && (0.001..=1000.0).contains(&sz)
+        && (norm_sq - 1.0).abs() <= 0.001
+    {
+        return;
+    }
     for (index, v) in translation.iter().enumerate() {
         check_number(
             *v,
@@ -1664,11 +1793,7 @@ pub fn validate_sprite_fields(
     anchor: &[f32; 2],
     uv_rect: &[f32; 4],
 ) -> Result<(), String> {
-    if texture.len() != 64
-        || !texture
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_lowercase_sha256(texture) {
         return Err("Texture must be a lowercase SHA256 content ID".into());
     }
     presentation2d::validate_sprite_tint(tint)?;
@@ -1703,11 +1828,7 @@ pub fn validate_sprite_texture_asset_ref(
             "Asset resolution exceeds 65536 visited values per entity.",
         ));
     }
-    if texture.len() != 64
-        || !texture
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_lowercase_sha256(texture) {
         return Err(Diagnostic::new(
             "invalid_asset_id",
             "/texture",
@@ -2425,5 +2546,45 @@ mod tests {
                 .runtime_validation_components(&BTreeSet::from(["test.number@1"]))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn hex_lut_helpers_and_streaming_scene_revision_match_oracles() {
+        let valid_sha = "0123456789abcdef".repeat(4);
+        assert!(is_lowercase_sha256(&valid_sha));
+        assert!(!is_lowercase_sha256(&valid_sha.to_uppercase()));
+        assert!(!is_lowercase_sha256(&valid_sha[..63]));
+        assert!(!is_lowercase_sha256(&format!("{}g", &valid_sha[..63])));
+        assert!(is_canonical_uuid("a0000000-0000-4000-8000-000000000001"));
+        assert!(!is_canonical_uuid("A0000000-0000-4000-8000-000000000001"));
+        assert!(!is_canonical_uuid("a0000000_0000-4000-8000-000000000001"));
+
+        let mut entities = BTreeMap::new();
+        for i in 1..=64u32 {
+            entities.insert(
+                format!("a0000000-0000-4000-8000-{i:012x}"),
+                EntityDef {
+                    label: format!("Entity {i}"),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        TRANSFORM.into(),
+                        json!({"translation": [i as f64, -0.0, 1.5], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}),
+                    )]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "a0000000-0000-4000-8000-000000000000".into(),
+            label: "Revision parity".into(),
+            entities,
+        };
+        let mut canonical = serde_json::to_value(&scene).unwrap();
+        canonicalize_value(&mut canonical);
+        let oracle = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&canonical).unwrap())
+        );
+        assert_eq!(scene.revision(), oracle);
     }
 }

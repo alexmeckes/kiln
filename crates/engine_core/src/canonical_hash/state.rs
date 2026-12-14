@@ -2,7 +2,11 @@
 //! entity UUIDs, entity component maps, resources, and events have known counts
 //! and canonical order, streaming straight into SHA-256 without buffering maps.
 use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer};
-use crate::{Component, Engine, EngineWorld, Projection, SceneCodecs, scene_projection};
+use crate::{
+    Body, Component, Engine, EngineWorld, Presentation, Projection, SceneCodecs, Shape, Sprite,
+    Transform, scene_projection,
+};
+use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
 use serde::ser::{Serialize, SerializeTuple, Serializer};
 use serde_json::Value;
 use std::any::Any;
@@ -13,11 +17,15 @@ pub(crate) struct ComponentWriter(
 );
 
 impl ComponentWriter {
-    pub(crate) fn for_type<T: Component + Serialize>() -> Option<Self> {
+    fn f32_exact_json() -> bool {
         // A downstream crate can unify serde_json's arbitrary_precision feature,
         // which transports f32 values through decimal text instead of exact f64.
         // Fall back to hashing the wire value in that configuration.
-        if Value::from(0.1_f32).as_f64() != Some(f64::from(0.1_f32)) {
+        Value::from(0.1_f32).as_f64() == Some(f64::from(0.1_f32))
+    }
+
+    pub(crate) fn for_type<T: Component + Serialize>() -> Option<Self> {
+        if !Self::f32_exact_json() {
             return None;
         }
         Some(Self(|encoder, name, borrowed| {
@@ -25,6 +33,145 @@ impl ComponentWriter {
                 .downcast_ref::<T>()
                 .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
             encoder.field(name, value)
+        }))
+    }
+
+    /// Direct zero-`MapEncoder` lexical writer for built-in `Transform`:
+    /// streams `rotation`, `scale`, `translation` directly into the buffered digest.
+    pub(crate) fn for_transform() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let value = borrowed
+                .downcast_ref::<Transform>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(3);
+            encoder.write_f32_array_field("rotation", &value.rotation);
+            encoder.write_f32_array_field("scale", &value.scale);
+            encoder.write_f32_array_field("translation", &value.translation);
+            Ok(())
+        }))
+    }
+
+    /// Direct zero-`MapEncoder` lexical writer for built-in `Sprite`, honoring
+    /// every `#[serde(skip_serializing_if = ...)]` attribute identically to serde.
+    pub(crate) fn for_sprite() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let s = borrowed
+                .downcast_ref::<Sprite>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            let has_alpha = !s.alpha.is_default();
+            let has_blend = !s.blend.is_default();
+            let has_depth = !s.depth.is_default();
+            let has_orientation = !s.orientation.is_default();
+            let has_outline_ids = !s.outline_ids;
+            let has_pixel_scale = s.pixel_scale;
+            let field_count = 9
+                + usize::from(has_alpha)
+                + usize::from(has_blend)
+                + usize::from(has_depth)
+                + usize::from(has_orientation)
+                + usize::from(has_outline_ids)
+                + usize::from(has_pixel_scale);
+            encoder.write_key(name);
+            encoder.write_object_header(field_count);
+            if has_alpha {
+                let alpha = match s.alpha {
+                    SpriteAlpha::Blend => "blend",
+                    SpriteAlpha::Cutout => "cutout",
+                };
+                encoder.write_str_field("alpha", alpha);
+            }
+            encoder.write_f32_array_field("anchor", &s.anchor);
+            if has_blend {
+                let blend = match s.blend {
+                    SpriteBlend::Alpha => "alpha",
+                    SpriteBlend::Additive => "additive",
+                };
+                encoder.write_str_field("blend", blend);
+            }
+            if has_depth {
+                let depth = match s.depth {
+                    SpriteDepth::Quad => "quad",
+                    SpriteDepth::Pivot => "pivot",
+                };
+                encoder.write_str_field("depth", depth);
+            }
+            encoder.write_str_field("filter", &s.filter);
+            encoder.write_bool_field("flip_x", s.flip_x);
+            encoder.write_bool_field("flip_y", s.flip_y);
+            encoder.write_i32_field("layer", s.layer);
+            if has_orientation {
+                let orientation = match s.orientation {
+                    SpriteOrientation::Xy => "xy",
+                    SpriteOrientation::CameraPlane => "camera_plane",
+                };
+                encoder.write_str_field("orientation", orientation);
+            }
+            if has_outline_ids {
+                encoder.write_bool_field("outline_ids", s.outline_ids);
+            }
+            if has_pixel_scale {
+                encoder.write_bool_field("pixel_scale", s.pixel_scale);
+            }
+            encoder.write_f32_array_field("size", &s.size);
+            encoder.write_str_field("texture", &s.texture);
+            encoder.write_f32_array_field("tint", &s.tint);
+            encoder.write_f32_array_field("uv_rect", &s.uv_rect);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_presentation() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let p = borrowed
+                .downcast_ref::<Presentation>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(2);
+            encoder.write_bool_field("active", p.active);
+            encoder.write_str_field("role", &p.role);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_shape() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let s = borrowed
+                .downcast_ref::<Shape>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(2);
+            encoder.write_f32_array_field("color", &s.color);
+            encoder.write_str_field("kind", &s.kind);
+            Ok(())
+        }))
+    }
+
+    pub(crate) fn for_body() -> Option<Self> {
+        if !Self::f32_exact_json() {
+            return None;
+        }
+        Some(Self(|encoder, name, borrowed| {
+            let b = borrowed
+                .downcast_ref::<Body>()
+                .ok_or_else(|| CanonicalError(format!("Digest type mismatch for {name}")))?;
+            encoder.write_key(name);
+            encoder.write_object_header(2);
+            encoder.write_str_field("kind", &b.kind);
+            encoder.write_bool_field("solid", b.solid);
+            Ok(())
         }))
     }
 }
@@ -118,12 +265,13 @@ fn write_scene(encoder: &mut CanonicalEncoder, world: &EngineWorld) -> Result<()
                 encoder.field(name, &value)?;
             }
         }
-        encoder.field("label", &meta.label)?;
-        encoder.field("parent", &meta.parent)?;
+        encoder.write_str_field("label", &meta.label);
+        encoder.write_optional_str_field("parent", meta.parent.as_deref());
     }
-    encoder.field("id", &world.scene_id)?;
-    encoder.field("label", &world.scene_label)?;
-    encoder.field("schema_version", &scene_projection::SCHEMA_VERSION)
+    encoder.write_str_field("id", &world.scene_id);
+    encoder.write_str_field("label", &world.scene_label);
+    encoder.write_u32_field("schema_version", scene_projection::SCHEMA_VERSION);
+    Ok(())
 }
 
 impl CanonicalEncoder {

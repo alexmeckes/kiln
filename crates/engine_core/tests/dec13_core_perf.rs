@@ -585,3 +585,165 @@ fn single_pass_direct_live_preserves_projection_first_fallback_and_diagnostic_or
         "expected invalid_component SHA256 error from validate_changed, got: {periodic_err}"
     );
 }
+
+#[test]
+fn direct_component_hash_writers_match_snapshot_oracle_across_all_sprite_flags_and_builtins() {
+    let mut entities = BTreeMap::new();
+    // Entity 1: default Sprite + Transform + Presentation
+    entities.insert(uuid(1), sprite_entity(1.5, None));
+    // Entity 2: Sprite with EVERY optional skip_serializing_if field non-default!
+    entities.insert(
+        uuid(2),
+        EntityDef {
+            label: "Full flags sprite".into(),
+            parent: Some(uuid(1)),
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.to_owned(),
+                    json!({
+                        "translation": [-0.0, 2.5, -3.25],
+                        "rotation": [0.0, 0.0, 0.70710677, 0.70710677],
+                        "scale": [2.0, 0.5, 1.25]
+                    }),
+                ),
+                (
+                    "engine.sprite@1".to_owned(),
+                    json!({
+                        "texture": "d".repeat(64),
+                        "size": [2.5, 3.5],
+                        "anchor": [0.25, 0.75],
+                        "uv_rect": [0.125, 0.25, 0.875, 0.75],
+                        "flip_x": true,
+                        "flip_y": true,
+                        "tint": [4.0, 2.0, 0.5, 0.75],
+                        "layer": -42,
+                        "filter": "nearest",
+                        "orientation": "camera_plane",
+                        "pixel_scale": true,
+                        "depth": "pivot",
+                        "alpha": "cutout",
+                        "outline_ids": false,
+                        "blend": "additive"
+                    }),
+                ),
+                (
+                    "engine.presentation@1".to_owned(),
+                    json!({"active": false, "role": "hero"}),
+                ),
+            ]),
+        },
+    );
+    // Entity 3: 3D Shape + Body + Transform (tests direct Shape/Body writers)
+    entities.insert(
+        uuid(3),
+        EntityDef {
+            label: "Prop".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.to_owned(),
+                    json!({
+                        "translation": [10.0, -5.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }),
+                ),
+                (
+                    engine_model::SHAPE.to_owned(),
+                    json!({"kind": "capsule", "color": [0.25, 0.5, 0.75]}),
+                ),
+                (
+                    engine_model::BODY.to_owned(),
+                    json!({"kind": "dynamic", "solid": true}),
+                ),
+            ]),
+        },
+    );
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(222_222),
+        label: "Direct hash writers".into(),
+        entities,
+    };
+    let mut engine = EngineBuilder::new().build(scene, 77).unwrap();
+    // Test before stepping and after stepping + mutating -0.0 into Transform.
+    assert_eq!(
+        engine.state_hash().unwrap(),
+        engine.snapshot().unwrap().state_hash
+    );
+    engine.step(InputState::default()).unwrap();
+    assert_eq!(
+        engine.state_hash().unwrap(),
+        engine.snapshot().unwrap().state_hash
+    );
+    let cp = engine.checkpoint().unwrap();
+    engine.restore(cp).unwrap();
+    assert_eq!(
+        engine.state_hash().unwrap(),
+        engine.snapshot().unwrap().state_hash
+    );
+}
+
+#[test]
+fn fast_builtin_validators_catch_all_edge_faults_and_two_pointer_lifecycle_passes() {
+    // 1. Dynamically spawn 32 entities so EntityLifecycle exercises the two-pointer subset check.
+    fn spawn_batch_step(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        if ctx.tick == 0 {
+            let mut batch = BTreeMap::new();
+            for i in 10..42u32 {
+                batch.insert(uuid(i), sprite_entity(i as f32, None));
+            }
+            world.spawn_batch(batch)?;
+        }
+        Ok(())
+    }
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("spawn_many"), spawn_batch_step)
+        .unwrap();
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(111_111),
+        label: "Two pointer lifecycle".into(),
+        entities: BTreeMap::from([(uuid(1), sprite_entity(0.0, None))]),
+    };
+    let mut engine = builder.build(scene, 3).unwrap();
+    engine.step(InputState::default()).unwrap();
+    engine.step(InputState::default()).unwrap();
+    assert_eq!(engine.world().ids().len(), 33);
+    assert!(engine.world().validate().is_ok());
+
+    // 2. pixel_scale + linear filter on Sprite must still fault identically in Full and Periodic.
+    fn corrupt_pixel_filter(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        if ctx.tick == 1 {
+            let s = world.get_mut::<Sprite>(&uuid(2)).unwrap();
+            s.pixel_scale = true;
+            s.filter = "linear".into();
+        }
+        Ok(())
+    }
+    let mut b2 = EngineBuilder::new();
+    b2.add_system(SystemDescriptor::new("bad_filter"), corrupt_pixel_filter)
+        .unwrap();
+    let s2 = Scene {
+        schema_version: 1,
+        id: uuid(111_112),
+        label: "Filter fault".into(),
+        entities: BTreeMap::from([
+            (uuid(1), sprite_entity(0.0, None)),
+            (uuid(2), sprite_entity(1.0, None)),
+        ]),
+    };
+    let mut full = b2.clone().build(s2.clone(), 1).unwrap();
+    full.step(InputState::default()).unwrap();
+    let err_full = full.step(InputState::default()).unwrap_err();
+    assert!(err_full.contains("pixel sprites need nearest filtering"));
+
+    let mut periodic = b2.build(s2, 1).unwrap();
+    periodic
+        .set_validation_policy(engine_core::ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    periodic.step(InputState::default()).unwrap();
+    let err_periodic = periodic.step(InputState::default()).unwrap_err();
+    assert!(err_periodic.contains("pixel sprites need nearest filtering"));
+}

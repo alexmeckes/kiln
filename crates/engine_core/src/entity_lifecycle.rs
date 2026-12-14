@@ -166,13 +166,34 @@ impl EngineWorld {
         }
     }
     pub(crate) fn validate_lifecycle(&self) -> Result<(), String> {
-        if self
-            .resource::<EntityLifecycle>()
-            .unwrap()
-            .generations
-            .keys()
-            .any(|id| !self.contains(id))
-        {
+        let generations = &self.resource::<EntityLifecycle>().unwrap().generations;
+        if generations.is_empty() {
+            return Ok(());
+        }
+        if generations.len() > self.entities.len() {
+            return Err("Entity lifecycle contains a non-live entity".into());
+        }
+        if generations.len() > 16 && generations.len() * 4 >= self.entities.len() {
+            let mut live_iter = self.entities.keys();
+            for gen_id in generations.keys() {
+                let mut found = false;
+                for live_id in live_iter.by_ref() {
+                    match live_id.cmp(gen_id) {
+                        std::cmp::Ordering::Less => continue,
+                        std::cmp::Ordering::Equal => {
+                            found = true;
+                            break;
+                        }
+                        std::cmp::Ordering::Greater => break,
+                    }
+                }
+                if !found {
+                    return Err("Entity lifecycle contains a non-live entity".into());
+                }
+            }
+            return Ok(());
+        }
+        if generations.keys().any(|id| !self.contains(id)) {
             return Err("Entity lifecycle contains a non-live entity".into());
         }
         Ok(())

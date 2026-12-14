@@ -407,12 +407,7 @@ fn walk(
     let Some((segment, rest)) = segments.split_first() else {
         let asset_id = value
             .as_str()
-            .filter(|id| {
-                id.len() == 64
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
+            .filter(|id| crate::is_lowercase_sha256(id))
             .ok_or_else(|| {
                 Diagnostic::new(
                     "invalid_asset_id",
