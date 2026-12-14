@@ -133,8 +133,10 @@ impl Channel {
             ));
         }
         let mut values = Vec::with_capacity(count);
+        let mut cursor = 1usize;
         for tick in 0..=duration {
-            let value = self.sample((tick as f64 / SAMPLE_RATE as f64) as f32);
+            let value =
+                self.sample_monotonic((tick as f64 / SAMPLE_RATE as f64) as f32, &mut cursor);
             validate_weights(&value, &self.path)?;
             values.push(value);
         }
@@ -143,7 +145,7 @@ impl Channel {
             samples: values,
         })
     }
-    fn sample(&self, time: f32) -> Vec<f32> {
+    fn sample_monotonic(&self, time: f32, cursor: &mut usize) -> Vec<f32> {
         let cubic = self.interpolation == Interpolation::CubicSpline;
         let key = |index: usize, axis: usize| {
             self.values[(if cubic { index * 3 + 1 } else { index }) * self.width + axis]
@@ -155,7 +157,10 @@ impl Channel {
         if time >= self.times[last] {
             return (0..self.width).map(|axis| key(last, axis)).collect();
         }
-        let right = self.times.partition_point(|t| *t <= time);
+        while *cursor < last && self.times[*cursor] <= time {
+            *cursor += 1;
+        }
+        let right = *cursor;
         let left = right - 1;
         let dt = self.times[right] - self.times[left];
         let t = (time - self.times[left]) / dt;

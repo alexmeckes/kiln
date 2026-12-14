@@ -216,25 +216,31 @@ pub(crate) fn read(
                     "Every sampled material map requires its selected TEXCOORD_0 or TEXCOORD_1",
                 ));
             }
-            let uvs: Vec<_> = if has_uv {
-                reader
-                    .read_tex_coords(0)
-                    .ok_or_else(|| Diagnostic::new("uv_data", &path, "Cannot read UV coordinates"))?
-                    .into_f32()
-                    .collect()
+            let uvs: Option<Vec<[f32; 2]>> = if has_uv {
+                Some(
+                    reader
+                        .read_tex_coords(0)
+                        .ok_or_else(|| {
+                            Diagnostic::new("uv_data", &path, "Cannot read UV coordinates")
+                        })?
+                        .into_f32()
+                        .collect(),
+                )
             } else {
-                vec![[0.; 2]; count]
+                None
             };
-            let uvs1: Vec<_> = if has_uv1 {
-                reader
-                    .read_tex_coords(1)
-                    .ok_or_else(|| {
-                        Diagnostic::new("uv_data", &path, "Cannot read UV1 coordinates")
-                    })?
-                    .into_f32()
-                    .collect()
+            let uvs1: Option<Vec<[f32; 2]>> = if has_uv1 {
+                Some(
+                    reader
+                        .read_tex_coords(1)
+                        .ok_or_else(|| {
+                            Diagnostic::new("uv_data", &path, "Cannot read UV1 coordinates")
+                        })?
+                        .into_f32()
+                        .collect(),
+                )
             } else {
-                vec![[0.; 2]; count]
+                None
             };
             let normals: Vec<Vec3> = if primitive.get(&gltf::Semantic::Normals).is_some() {
                 reader
@@ -261,13 +267,17 @@ pub(crate) fn read(
             };
             let skin = node.skin().map(|s| s.index());
             let has_tangents = primitive.get(&gltf::Semantic::Tangents).is_some();
-            let tangents: Vec<_> = if has_tangents {
-                reader
-                    .read_tangents()
-                    .ok_or_else(|| Diagnostic::new("tangent_data", &path, "Cannot read tangents"))?
-                    .collect()
+            let tangents: Option<Vec<[f32; 4]>> = if has_tangents {
+                Some(
+                    reader
+                        .read_tangents()
+                        .ok_or_else(|| {
+                            Diagnostic::new("tangent_data", &path, "Cannot read tangents")
+                        })?
+                        .collect(),
+                )
             } else {
-                vec![[0., 0., 0., 1.]; count]
+                None
             };
             let has_joints = primitive.get(&gltf::Semantic::Joints(0)).is_some();
             let has_weights = primitive.get(&gltf::Semantic::Weights(0)).is_some();
@@ -278,38 +288,38 @@ pub(crate) fn read(
                     "Skinned primitives require both JOINTS_0 and WEIGHTS_0; unskinned nodes must not carry joint attributes",
                 ));
             }
-            let joints: Vec<_> = if skin.is_some() {
-                reader
-                    .read_joints(0)
-                    .ok_or_else(|| {
-                        Diagnostic::new("joint_data", &path, "Cannot read joint indices")
-                    })?
-                    .into_u16()
-                    .collect()
+            let joints: Option<Vec<[u16; 4]>> = if skin.is_some() {
+                Some(
+                    reader
+                        .read_joints(0)
+                        .ok_or_else(|| {
+                            Diagnostic::new("joint_data", &path, "Cannot read joint indices")
+                        })?
+                        .into_u16()
+                        .collect(),
+                )
             } else {
-                vec![[0; 4]; count]
+                None
             };
-            let weights: Vec<_> = if skin.is_some() {
-                reader
-                    .read_weights(0)
-                    .ok_or_else(|| {
-                        Diagnostic::new("weight_data", &path, "Cannot read skin weights")
-                    })?
-                    .into_f32()
-                    .collect()
+            let weights: Option<Vec<[f32; 4]>> = if skin.is_some() {
+                Some(
+                    reader
+                        .read_weights(0)
+                        .ok_or_else(|| {
+                            Diagnostic::new("weight_data", &path, "Cannot read skin weights")
+                        })?
+                        .into_f32()
+                        .collect(),
+                )
             } else {
-                vec![[1., 0., 0., 0.]; count]
+                None
             };
-            if [
-                uvs.len(),
-                uvs1.len(),
-                normals.len(),
-                tangents.len(),
-                joints.len(),
-                weights.len(),
-            ]
-            .iter()
-            .any(|&n| n != count)
+            if uvs.as_ref().is_some_and(|v| v.len() != count)
+                || uvs1.as_ref().is_some_and(|v| v.len() != count)
+                || normals.len() != count
+                || tangents.as_ref().is_some_and(|v| v.len() != count)
+                || joints.as_ref().is_some_and(|v| v.len() != count)
+                || weights.as_ref().is_some_and(|v| v.len() != count)
             {
                 return Err(Diagnostic::new(
                     "attribute_data",
@@ -318,57 +328,90 @@ pub(crate) fn read(
                 ));
             }
             let world = Mat4::from_cols_array_2d(&asset.nodes[node.index()].world_matrix);
+            let skin_joint_count = skin.map(|idx| asset.skins[idx].joints.len());
             let mut vertices = Vec::with_capacity(count);
             let mut normalized_weights = false;
             for i in 0..count {
                 let position = Vec3::from_array(positions[i]);
                 let normal = normals[i];
-                let tangent = tangents[i];
-                if has_tangents
-                    && (tangent.iter().any(|v| !v.is_finite())
+                let tangent = if let Some(tangents) = &tangents {
+                    let tangent = tangents[i];
+                    if tangent.iter().any(|v| !v.is_finite())
                         || (Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() - 1.)
                             .abs()
                             > 0.0001
-                        || !matches!(tangent[3], -1. | 1.))
+                        || !matches!(tangent[3], -1. | 1.)
+                    {
+                        return Err(Diagnostic::new(
+                            "tangent_values",
+                            format!("{path}/vertices/{i}/tangent"),
+                            "Tangent requires finite unit XYZ and handedness -1 or 1",
+                        ));
+                    }
+                    tangent
+                } else {
+                    [0., 0., 0., 1.]
+                };
+                let uv = uvs.as_ref().map_or([0.; 2], |v| v[i]);
+                let uv1 = uvs1.as_ref().map_or([0.; 2], |v| v[i]);
+                let normal_len_sq = normal.length_squared();
+                let (vertex_joints, vertex_weights) = if let (
+                    Some(joints),
+                    Some(weights),
+                    Some(joint_count),
+                ) = (&joints, &weights, skin_joint_count)
                 {
-                    return Err(Diagnostic::new(
-                        "tangent_values",
-                        format!("{path}/vertices/{i}/tangent"),
-                        "Tangent requires finite unit XYZ and handedness -1 or 1",
-                    ));
-                }
-                let sum: f32 = weights[i].iter().sum();
-                if !position.is_finite()
-                    || position.abs().max_element() > 100_000.
-                    || !world.transform_point3(position).is_finite()
-                    || !normal.is_finite()
-                    || !normal.length_squared().is_finite()
-                    || uvs[i].iter().chain(&uvs1[i]).any(|v| !v.is_finite())
-                    || weights[i]
-                        .iter()
-                        .any(|v| !v.is_finite() || *v < 0. || *v > 1.)
-                    || !sum.is_finite()
-                    || sum <= 0.
-                {
-                    return Err(Diagnostic::new(
-                        "vertex_values",
-                        format!("{path}/vertices/{i}"),
-                        "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
-                    ));
-                }
-                if let Some(skin) = skin
-                    && joints[i]
-                        .iter()
-                        .any(|&joint| joint as usize >= asset.skins[skin].joints.len())
-                {
-                    return Err(Diagnostic::new(
-                        "joint_index",
-                        format!("{path}/vertices/{i}/joints"),
-                        "Vertex joint index exceeds the associated skin palette",
-                    ));
-                }
-                normalized_weights |= (sum - 1.).abs() > 0.0001;
-                let normal = if normal.length_squared() > 1e-20 {
+                    let w = weights[i];
+                    let sum: f32 = w[0] + w[1] + w[2] + w[3];
+                    if !position.is_finite()
+                        || position.abs().max_element() > 100_000.
+                        || !world.transform_point3(position).is_finite()
+                        || !normal.is_finite()
+                        || !normal_len_sq.is_finite()
+                        || !uv[0].is_finite()
+                        || !uv[1].is_finite()
+                        || !uv1[0].is_finite()
+                        || !uv1[1].is_finite()
+                        || w.iter().any(|v| !v.is_finite() || *v < 0. || *v > 1.)
+                        || !sum.is_finite()
+                        || sum <= 0.
+                    {
+                        return Err(Diagnostic::new(
+                            "vertex_values",
+                            format!("{path}/vertices/{i}"),
+                            "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
+                        ));
+                    }
+                    let j = joints[i];
+                    if j.iter().any(|&joint| joint as usize >= joint_count) {
+                        return Err(Diagnostic::new(
+                            "joint_index",
+                            format!("{path}/vertices/{i}/joints"),
+                            "Vertex joint index exceeds the associated skin palette",
+                        ));
+                    }
+                    normalized_weights |= (sum - 1.).abs() > 0.0001;
+                    (j, w.map(|v| v / sum))
+                } else {
+                    if !position.is_finite()
+                        || position.abs().max_element() > 100_000.
+                        || !world.transform_point3(position).is_finite()
+                        || !normal.is_finite()
+                        || !normal_len_sq.is_finite()
+                        || !uv[0].is_finite()
+                        || !uv[1].is_finite()
+                        || !uv1[0].is_finite()
+                        || !uv1[1].is_finite()
+                    {
+                        return Err(Diagnostic::new(
+                            "vertex_values",
+                            format!("{path}/vertices/{i}"),
+                            "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
+                        ));
+                    }
+                    ([0; 4], [1., 0., 0., 0.])
+                };
+                let normal = if normal_len_sq > 1e-20 {
                     normal.normalize()
                 } else {
                     Vec3::Y
@@ -377,10 +420,10 @@ pub(crate) fn read(
                     position: positions[i],
                     normal: normal.to_array(),
                     tangent,
-                    uv: uvs[i],
-                    uv1: uvs1[i],
-                    joints: joints[i],
-                    weights: weights[i].map(|w| w / sum),
+                    uv,
+                    uv1,
+                    joints: vertex_joints,
+                    weights: vertex_weights,
                 });
             }
             if normalized_weights {

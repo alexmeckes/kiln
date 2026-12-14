@@ -1,12 +1,37 @@
 //! One CRC-checked Ogg Opus logical stream, mapping family0, mono/stereo.
 //! Packet/page/sample caps are checked before decoder construction or output growth.
 use super::*;
+use std::borrow::Cow;
+
+const OGG_CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut r = (i as u32) << 24;
+        let mut bit = 0;
+        while bit < 8 {
+            r = (r << 1) ^ if r & 0x8000_0000 != 0 { 0x04c1_1db7 } else { 0 };
+            bit += 1;
+        }
+        table[i] = r;
+        i += 1;
+    }
+    table
+};
+
 fn crc(bytes: &[u8]) -> u32 {
     let mut crc = 0u32;
-    for (index, b) in bytes.iter().enumerate() {
-        crc ^= u32::from(if (22..26).contains(&index) { 0 } else { *b }) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1) ^ if crc & 0x80000000 != 0 { 0x04c11db7 } else { 0 };
+    let first = bytes.len().min(22);
+    for &b in &bytes[..first] {
+        crc = (crc << 8) ^ OGG_CRC_TABLE[((crc >> 24) as u8 ^ b) as usize];
+    }
+    if bytes.len() > 22 {
+        let zero_end = bytes.len().min(26);
+        for _ in 22..zero_end {
+            crc = (crc << 8) ^ OGG_CRC_TABLE[(crc >> 24) as usize];
+        }
+        for &b in &bytes[zero_end..] {
+            crc = (crc << 8) ^ OGG_CRC_TABLE[((crc >> 24) as u8 ^ b) as usize];
         }
     }
     crc
@@ -42,12 +67,12 @@ fn validate_tags(tags: &[u8]) -> Result<(), Diagnostic> {
     // RFC7845 allows padding/binary suffix after complete length-delimited comments.
     Ok(())
 }
-pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioInfo, Diagnostic> {
+pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
     let mut offset = 0;
     let mut serial = None;
     let mut sequence = 0;
     let mut pending = Vec::new();
-    let mut packets = Vec::new();
+    let mut packets: Vec<Cow<'_, [u8]>> = Vec::new();
     let mut eos = false;
     let mut final_granule = 0;
     let mut last_granule = 0;
@@ -89,16 +114,25 @@ pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioIn
         }
         let mut cursor = 27 + count;
         for &length in lengths {
-            if pending.len() + length as usize > 65536 {
+            let seg_len = length as usize;
+            let seg = &rest[cursor..cursor + seg_len];
+            cursor += seg_len;
+            if pending.is_empty() && length < 255 {
+                if packets.len() >= 20000 {
+                    return Err(invalid("Too many Opus packets"));
+                }
+                packets.push(Cow::Borrowed(seg));
+                continue;
+            }
+            if pending.len() + seg_len > 65536 {
                 return Err(invalid("Opus packet exceeds64KiB"));
             }
-            pending.extend_from_slice(&rest[cursor..cursor + length as usize]);
-            cursor += length as usize;
+            pending.extend_from_slice(seg);
             if length < 255 {
                 if packets.len() >= 20000 {
                     return Err(invalid("Too many Opus packets"));
                 }
-                packets.push(std::mem::take(&mut pending));
+                packets.push(Cow::Owned(std::mem::take(&mut pending)));
             }
         }
         if granule != u64::MAX {
@@ -141,6 +175,9 @@ pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioIn
         .checked_sub(skip)
         .ok_or_else(|| invalid("Opus granule precedes preskip"))?;
     let metadata = info("opus", 48000, channels, frames)?;
+    if let Some(dst) = out.as_deref_mut() {
+        dst.reserve((frames * u64::from(channels)) as usize);
+    }
     let multiplier = libm::powf(10., f32::from(gain) / (20. * 256.));
     let mut decoder = opus_rs::OpusDecoder::new(48000, channels as usize).map_err(invalid)?;
     let mut buffer = vec![0.; 5760 * channels as usize];
@@ -170,7 +207,9 @@ pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioIn
                 if !v.is_finite() {
                     return Err(invalid("Nonfinite Opus PCM"));
                 }
-                sample(v);
+                if let Some(dst) = out.as_deref_mut() {
+                    dst.push(v);
+                }
             }
         }
         decoded_frames = end;
@@ -196,5 +235,28 @@ mod tests {
         tags[12..16].copy_from_slice(&1u32.to_le_bytes());
         tags.extend(100u32.to_le_bytes());
         assert!(validate_tags(&tags).is_err());
+    }
+
+    #[test]
+    fn crc_table_matches_bitwise_reference() {
+        fn bitwise_crc(page: &[u8]) -> u32 {
+            let mut r = 0u32;
+            for (index, &byte) in page.iter().enumerate() {
+                let value = if (22..26).contains(&index) { 0 } else { byte };
+                r ^= u32::from(value) << 24;
+                for _ in 0..8 {
+                    r = if r & 0x8000_0000 != 0 {
+                        (r << 1) ^ 0x04c1_1db7
+                    } else {
+                        r << 1
+                    };
+                }
+            }
+            r
+        }
+        for len in [0usize, 1, 22, 26, 27, 64, 255] {
+            let page: Vec<u8> = (0..len).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+            assert_eq!(crc(&page), bitwise_crc(&page), "len={len}");
+        }
     }
 }

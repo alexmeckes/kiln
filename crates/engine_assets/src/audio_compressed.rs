@@ -1,6 +1,6 @@
 //! Strict, bounded MP3/AAC-LC ADTS framing before shared Rust decoding.
 //! File framing supplies allocation limits before decoder-owned buffers exist.
-use super::{AudioInfo, MAX_AUDIO_BYTES, info, invalid};
+use super::{AudioInfo, MAX_AUDIO_BYTES, check_audio_bounds, info, invalid};
 use crate::Diagnostic;
 use std::io::Cursor;
 use symphonia::core::{
@@ -20,14 +20,17 @@ pub(super) fn matches(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"OggS")
         || (bytes.len() > 1 && bytes[0] == 255 && bytes[1] & 0xe0 == 0xe0)
 }
-pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioInfo, Diagnostic> {
+pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds32MiB"));
     }
     if bytes.starts_with(b"OggS") {
-        return opus::visit(bytes, sample);
+        return opus::visit(bytes, out);
     }
     let expected = framing(bytes)?;
+    if let Some(dst) = out.as_deref_mut() {
+        dst.reserve((expected.frames * u64::from(expected.channels)) as usize);
+    }
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let metadata = MetadataOptions {
         limit_metadata_bytes: Limit::Maximum(1024 * 1024),
@@ -66,6 +69,7 @@ pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioIn
         .make(parameters, &DecoderOptions { verify: true })
         .map_err(|e| invalid(e.to_string()))?;
     let mut frames = 0;
+    let mut sample_buf: Option<(usize, SampleBuffer<f32>)> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -90,13 +94,24 @@ pub(super) fn visit(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioIn
         if frames > expected.frames {
             return Err(invalid("Decoded audio exceeds bounded frame count"));
         }
-        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-        buffer.copy_interleaved_ref(decoded);
-        for value in buffer.samples() {
-            if !value.is_finite() {
-                return Err(invalid("Nonfinite decoded audio sample"));
+        let needed_cap = decoded.capacity();
+        let buffer = match &mut sample_buf {
+            Some((cap, buf)) if *cap >= needed_cap => buf,
+            slot => {
+                *slot = Some((
+                    needed_cap,
+                    SampleBuffer::<f32>::new(needed_cap as u64, *decoded.spec()),
+                ));
+                &mut slot.as_mut().unwrap().1
             }
-            sample(*value);
+        };
+        buffer.copy_interleaved_ref(decoded);
+        let decoded_samples = buffer.samples();
+        if decoded_samples.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("Nonfinite decoded audio sample"));
+        }
+        if let Some(dst) = out.as_deref_mut() {
+            dst.extend_from_slice(decoded_samples);
         }
     }
     if decoder.finalize().verify_ok == Some(false) {
@@ -218,7 +233,7 @@ fn framing(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
         }
         result = Some((codec, rate, channels));
         frames += samples;
-        info(codec, rate, channels, frames)?; // Check allocation budget on every frame before decoding.
+        check_audio_bounds(rate, channels, frames)?; // Check allocation budget on every frame without allocating AudioInfo.
         offset += length;
     }
     let (codec, rate, channels) = result.ok_or_else(|| invalid("No audio frames"))?;
