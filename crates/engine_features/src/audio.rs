@@ -123,22 +123,30 @@ pub fn seek_audio(world: &mut EngineWorld, id: &str, tick: u64) -> Result<(), St
     change(world, id, None, Some(tick), true)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AudioSource>() {
+        return Ok(());
+    }
     for id in world.query::<AudioSource>() {
         ensure_state(world, &id)?;
     }
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AudioSource>() {
+        return Ok(());
+    }
     for id in world.query::<AudioSource>() {
         ensure_state(world, &id)?;
-        let source = world.get::<AudioSource>(&id).unwrap().clone();
-        let mut state = world
-            .get::<AudioState>(&id)
-            .ok_or("Missing audio transport")?
-            .clone();
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
+        {
+            let state = world
+                .get::<AudioState>(&id)
+                .ok_or("Missing audio transport")?;
+            if !state.playing || !world.is_entity_active(&id) {
+                continue;
+            }
         }
+        let source = world.get::<AudioSource>(&id).unwrap().clone();
+        let mut state = world.get::<AudioState>(&id).unwrap().clone();
         state.position_ticks = state
             .position_ticks
             .checked_add(1)
@@ -161,9 +169,11 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<AudioSource>() {
-        let source = world.get::<AudioSource>(&id).unwrap();
-        if let Some(state) = world.get::<AudioState>(&id)
+    if !world.has_component_type::<AudioSource>() {
+        return Ok(());
+    }
+    for (view, source) in world.iter_views_with::<AudioSource>() {
+        if let Some(state) = view.get::<AudioState>()
             && source
                 .duration_ticks
                 .is_some_and(|d| state.position_ticks > d as u64)

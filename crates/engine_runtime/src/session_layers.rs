@@ -190,13 +190,48 @@ pub(super) fn persistent_ids(scene: &Scene) -> Result<BTreeSet<String>, String> 
     }
     Ok(keep)
 }
+fn persistent_ids_live(world: &engine_core::EngineWorld) -> Result<BTreeSet<String>, String> {
+    if !world.has_component_type::<engine_features::PersistentEntity>() {
+        return Ok(BTreeSet::new());
+    }
+    let mut keep: BTreeSet<String> = world
+        .iter::<engine_features::PersistentEntity>()
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    if keep.is_empty() {
+        return Ok(keep);
+    }
+    if keep.len() > MAX_PERSISTENT_ENTITIES {
+        return Err("Persistent entity groups exceed 256 entities".into());
+    }
+    let all_ids = world.ids();
+    loop {
+        let before = keep.len();
+        for id in &all_ids {
+            if world.parent(id).is_some_and(|parent| keep.contains(parent)) {
+                keep.insert(id.clone());
+            }
+        }
+        if keep.len() > MAX_PERSISTENT_ENTITIES {
+            return Err("Persistent entity groups exceed 256 entities".into());
+        }
+        if before == keep.len() {
+            break;
+        }
+    }
+    Ok(keep)
+}
 pub(super) fn persistent_entities(
     world: &engine_core::EngineWorld,
     registry: &ComponentRegistry,
 ) -> Result<BTreeMap<String, EntityDef>, String> {
+    if !world.has_component_type::<engine_features::PersistentEntity>() {
+        return Ok(BTreeMap::new());
+    }
     if world
-        .query::<engine_features::PersistentEntity>()
-        .is_empty()
+        .iter::<engine_features::PersistentEntity>()
+        .next()
+        .is_none()
     {
         return Ok(BTreeMap::new());
     }
@@ -342,30 +377,34 @@ pub(super) fn validate_live(
             return Err("Loaded layer is unavailable in this base scene".into());
         }
     }
-    let persistent = if world
-        .query::<engine_features::PersistentEntity>()
-        .is_empty()
-    {
-        BTreeSet::new()
+    let has_persistent = world.has_component_type::<engine_features::PersistentEntity>();
+    let persistent = if has_persistent {
+        persistent_ids_live(world)?
     } else {
-        persistent_ids(&world.scene()?)?
+        BTreeSet::new()
     };
-    for id in world.ids() {
-        let expected = catalog.origins.get(&id);
-        let origin = world.get::<SceneOrigin>(&id);
-        if origin != expected
-            || origin.is_some_and(|origin| {
-                !state.loaded.contains(&origin.scene) && !persistent.contains(&id)
-            })
-        {
-            return Err(format!("Invalid or unowned additive origin on {id}"));
+    if !catalog.origins.is_empty() || world.has_component_type::<SceneOrigin>() {
+        for id in world.ids() {
+            let expected = catalog.origins.get(&id);
+            let origin = world.get::<SceneOrigin>(&id);
+            if origin != expected
+                || origin.is_some_and(|origin| {
+                    !state.loaded.contains(&origin.scene) && !persistent.contains(&id)
+                })
+            {
+                return Err(format!("Invalid or unowned additive origin on {id}"));
+            }
         }
     }
     let authored = bundle.scenes[&bundle.root_scene]
         .entities
         .iter()
         .find(|(_, entity)| entity.components.contains_key(SCENE_LAYERS));
-    let live = world.query::<SceneLayers>();
+    let live = if world.has_component_type::<SceneLayers>() {
+        world.query::<SceneLayers>()
+    } else {
+        Vec::new()
+    };
     let valid_source = if base == bundle.root_scene {
         match authored {
             Some((id, _)) => {
@@ -478,32 +517,37 @@ impl WorldSession {
                 .active
                 .engine()
                 .edited_candidate(|world| {
-                    let scene = world.scene()?;
-                    let keep = persistent_ids(&scene)?;
-                    let mut removing: BTreeSet<String> = world
-                        .query::<SceneOrigin>()
-                        .into_iter()
-                        .filter(|id| {
-                            unloading.contains(&world.get::<SceneOrigin>(id).unwrap().scene)
-                                && !keep.contains(id)
-                        })
-                        .collect();
+                    let keep = persistent_ids_live(world)?;
+                    let mut removing: BTreeSet<String> =
+                        if world.has_component_type::<SceneOrigin>() {
+                            world
+                                .iter::<SceneOrigin>()
+                                .filter(|(id, origin)| {
+                                    unloading.contains(&origin.scene) && !keep.contains(*id)
+                                })
+                                .map(|(id, _)| id.to_owned())
+                                .collect()
+                        } else {
+                            BTreeSet::new()
+                        };
                     // Runtime-spawned descendants share their parent's lifetime.
                     // Explicit persistent roots have no parent and cannot be swept
                     // into this transitive removal by accident.
-                    loop {
-                        let count = removing.len();
-                        for (id, entity) in &scene.entities {
-                            if entity
-                                .parent
-                                .as_ref()
-                                .is_some_and(|parent| removing.contains(parent))
-                            {
-                                removing.insert(id.clone());
+                    if !removing.is_empty() {
+                        let all_ids = world.ids();
+                        loop {
+                            let count = removing.len();
+                            for id in &all_ids {
+                                if world
+                                    .parent(id)
+                                    .is_some_and(|parent| removing.contains(parent))
+                                {
+                                    removing.insert(id.clone());
+                                }
                             }
-                        }
-                        if count == removing.len() {
-                            break;
+                            if count == removing.len() {
+                                break;
+                            }
                         }
                     }
                     for id in &removing {
@@ -573,19 +617,18 @@ impl WorldSession {
         }
     }
     pub(super) fn prepare_requested_layers(&mut self) -> Result<(), SessionError> {
-        let request = self
+        let pending_request = self
             .active
             .engine()
             .world()
             .resource::<SceneLayerRequest>()
-            .cloned()
-            .unwrap_or_default();
-        if request != SceneLayerRequest::default() {
+            .filter(|r| !r.load.is_empty() || !r.unload.is_empty())
+            .cloned();
+        if let Some(request) = pending_request {
             self.prepare_layers(request, self.epoch)?;
             return Ok(());
         }
-        let source =
-            source(&self.bundle).map_err(|e| SessionError::new("layer_source", e, json!({})))?;
+        let source = &self.layers.source;
         if !source
             .layers
             .values()
@@ -609,7 +652,7 @@ impl WorldSession {
             .translation;
         let loaded = self.loaded_layers();
         let desired =
-            engine_features::select_streaming_layers(&source, &self.active_scene, &loaded, focus)
+            engine_features::select_streaming_layers(source, &self.active_scene, &loaded, focus)
                 .map_err(|e| SessionError::new("streaming_budget", e, json!({})))?;
         if desired != loaded {
             self.prepare_layers(

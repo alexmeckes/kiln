@@ -168,6 +168,12 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 /// Build once per changed source; transient tables are rebuilt after restore.
 fn refresh_cache(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<SpatialPath>() {
+        if !world.resource::<PathCache>().unwrap().paths.is_empty() {
+            world.resource_mut::<PathCache>().unwrap().paths.clear();
+        }
+        return Ok(());
+    }
     let ids = world.query::<SpatialPath>();
     if ids.len() > MAX_PATHS {
         return Err("Path capacity exceeded".into());
@@ -311,6 +317,9 @@ pub fn seek_path_follower(world: &mut EngineWorld, id: &str, distance: f64) -> R
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     refresh_cache(world)?;
+    if !world.has_component_type::<PathFollower>() {
+        return Ok(());
+    }
     let ids = world.query::<PathFollower>();
     if ids.len() > MAX_PATH_FOLLOWERS {
         return Err("Follower capacity exceeded".into());
@@ -330,7 +339,16 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     if context.dt <= 0. {
         return Ok(());
     }
+    if !world.has_component_type::<SpatialPath>()
+        && !world.has_component_type::<PathFollower>()
+        && world.resource::<PathCache>().unwrap().paths.is_empty()
+    {
+        return Ok(());
+    }
     initialize(world)?;
+    if !world.has_component_type::<PathFollower>() {
+        return Ok(());
+    }
     for id in world.query_active::<PathFollower>() {
         let follower = world.get::<PathFollower>(&id).unwrap().clone();
         let mut state = world.get::<PathFollowerState>(&id).unwrap().clone();
@@ -358,28 +376,38 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<PathFollower>().len() > MAX_PATH_FOLLOWERS {
-        return Err("Follower capacity exceeded".into());
+    if !world.has_component_type::<PathFollower>()
+        && !world.has_component_type::<PathFollowerState>()
+    {
+        return Ok(());
     }
-    for id in world.query::<PathFollower>() {
-        if world.get::<PathFollowerState>(&id).is_none() {
-            return Err(
-                "Path follower lacks saved state; restore must not restart progress".into(),
-            );
+    if world.has_component_type::<PathFollower>() {
+        let mut count = 0usize;
+        for (view, _) in world.iter_views_with::<PathFollower>() {
+            count += 1;
+            if count > MAX_PATH_FOLLOWERS {
+                return Err("Follower capacity exceeded".into());
+            }
+            if view.get::<PathFollowerState>().is_none() {
+                return Err(
+                    "Path follower lacks saved state; restore must not restart progress".into(),
+                );
+            }
         }
     }
-    for id in world.query::<PathFollowerState>() {
-        let s = world.get::<PathFollowerState>(&id).unwrap();
-        validate_state(s)?;
-        if world.get::<PathFollower>(&id).is_none()
-            || world.entity_lifetime(&id).as_ref() != Some(&s.owner)
-        {
-            return Err(
-                "Path follower state belongs to another owner or lacks its follower".into(),
-            );
+    if world.has_component_type::<PathFollowerState>() {
+        for (view, s) in world.iter_views_with::<PathFollowerState>() {
+            validate_state(s)?;
+            if view.get::<PathFollower>().is_none()
+                || world.entity_lifetime(view.id()).as_ref() != Some(&s.owner)
+            {
+                return Err(
+                    "Path follower state belongs to another owner or lacks its follower".into(),
+                );
+            }
+            // Stale path observations are valid saved history, including between an
+            // accepted source edit and the next gameplay callback. Never resample here.
         }
-        // Stale path observations are valid saved history, including between an
-        // accepted source edit and the next gameplay callback. Never resample here.
     }
     Ok(())
 }

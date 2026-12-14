@@ -118,9 +118,7 @@ impl FrameUpdate {
             result: frame_revision(frame)?,
             edits,
         };
-        if serde_json::to_vec(&delta).map_err(|e| e.to_string())?.len()
-            < serde_json::to_vec(&full).map_err(|e| e.to_string())?.len()
-        {
+        if crate::encoded_json_len(&delta)? < crate::encoded_json_len(&full)? {
             Ok(delta)
         } else {
             Ok(full)
@@ -128,7 +126,7 @@ impl FrameUpdate {
     }
 
     pub fn reconstruct(&self, base_frame: Option<&ServerFrame>) -> Result<ServerFrame, String> {
-        if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > MAX_STATE_BYTES + 256 {
+        if crate::encoded_json_len(self)? > MAX_STATE_BYTES + 256 {
             return Err("Replication update exceeds its byte bound".into());
         }
         match self {
@@ -157,7 +155,7 @@ impl FrameUpdate {
                     {
                         return Err("Invalid or duplicate delta path".into());
                     }
-                    additions = additions.saturating_add(edit.value.to_string().len());
+                    additions = additions.saturating_add(crate::encoded_json_len(&edit.value)?);
                     if additions > MAX_STATE_BYTES {
                         return Err("Delta allocation bound exceeded".into());
                     }

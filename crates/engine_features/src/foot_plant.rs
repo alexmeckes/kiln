@@ -293,27 +293,29 @@ pub(crate) fn validate_sample(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<FootPlantSurface>() {
-        let ik = world
-            .get::<TwoBoneIk>(&id)
-            .ok_or("Foot surface requires TwoBoneIk")?;
-        if world.get::<FootPlant>(&id).is_none() {
-            return Err("Foot surface requires FootPlant".into());
-        }
-        surface_matrix(
-            world,
-            &world.get::<FootPlantSurface>(&id).unwrap().surface,
-            &ik.rig,
-        )?;
-    }
-    for id in world.query::<FootPlant>() {
-        if world.get::<TwoBoneIk>(&id).is_none() {
-            return Err("Foot planting requires TwoBoneIk on the same modifier entity".into());
+    if world.has_component_type::<FootPlantSurface>() {
+        for (view, surface) in world.iter_views_with::<FootPlantSurface>() {
+            let ik = view
+                .get::<TwoBoneIk>()
+                .ok_or("Foot surface requires TwoBoneIk")?;
+            if view.get::<FootPlant>().is_none() {
+                return Err("Foot surface requires FootPlant".into());
+            }
+            surface_matrix(world, &surface.surface, &ik.rig)?;
         }
     }
-    for id in world.query::<FootPlantState>() {
-        if world.get::<FootPlant>(&id).is_none() || world.get::<TwoBoneIkState>(&id).is_none() {
-            return Err("Orphan foot plant state".into());
+    if world.has_component_type::<FootPlant>() {
+        for (view, _) in world.iter_views_with::<FootPlant>() {
+            if view.get::<TwoBoneIk>().is_none() {
+                return Err("Foot planting requires TwoBoneIk on the same modifier entity".into());
+            }
+        }
+    }
+    if world.has_component_type::<FootPlantState>() {
+        for (view, _) in world.iter_views_with::<FootPlantState>() {
+            if view.get::<FootPlant>().is_none() || view.get::<TwoBoneIkState>().is_none() {
+                return Err("Orphan foot plant state".into());
+            }
         }
     }
     Ok(())

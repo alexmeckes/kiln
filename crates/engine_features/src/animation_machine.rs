@@ -265,12 +265,18 @@ fn ensure_initialized(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<AnimationMachine>() {
+        return Ok(());
+    }
     for id in world.query::<AnimationMachine>() {
         ensure_initialized(world, &id)?;
     }
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AnimationMachine>() {
+        return Ok(());
+    }
     for id in world.query_active::<AnimationMachine>() {
         ensure_initialized(world, &id)?;
         let machine = world.get::<AnimationMachine>(&id).unwrap();
@@ -325,6 +331,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<AnimationMachine>() {
+        return Ok(());
+    }
     for id in world.query::<AnimationMachine>() {
         let machine = world.get::<AnimationMachine>(&id).unwrap();
         let parameters = world

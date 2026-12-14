@@ -27,6 +27,25 @@ pub mod recipes;
 pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Exact compact JSON byte length matching `serde_json::to_vec(value)?.len()` with zero heap allocation.
+pub(crate) fn encoded_json_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, String> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|error| error.to_string())?;
+    Ok(counter.0)
+}
+
 /// Each application links one factory into both its native and Wasm runtimes.
 pub type ApplicationFactory = fn() -> Result<EngineBuilder, String>;
 thread_local! { static APPLICATION: Cell<Option<ApplicationFactory>> = const { Cell::new(None) }; }

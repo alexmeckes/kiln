@@ -331,6 +331,9 @@ fn initial_state(world: &EngineWorld, camera: &FollowCamera) -> Result<FollowCam
     })
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
     for id in world.query::<FollowCamera>() {
         if world.get::<FollowCameraState>(&id).is_none() {
             let camera = world.get::<FollowCamera>(&id).unwrap();
@@ -340,6 +343,9 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
     for id in world.query::<FollowCamera>() {
         let camera = world.get::<FollowCamera>(&id).unwrap().clone();
         if world.get::<FollowCameraState>(&id).is_none() {
@@ -416,6 +422,9 @@ pub fn follow_camera_view_for_entity(
     }))
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<FollowCamera>() {
+        return Ok(());
+    }
     for id in world.query::<FollowCamera>() {
         let camera = world.get::<FollowCamera>(&id).unwrap();
         if camera.obstruction.is_some()

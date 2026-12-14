@@ -59,9 +59,8 @@ impl WorldSession {
                 json!({}),
             ));
         }
-        let bytes = serde_json::to_vec(archives)
-            .map_err(|e| SessionError::new("archive_size", e.to_string(), json!({})))?
-            .len();
+        let bytes = crate::encoded_json_len(archives)
+            .map_err(|e| SessionError::new("archive_size", e, json!({})))?;
         if bytes > policy.max_bytes as usize {
             return Err(SessionError::new(
                 "archive_size",
