@@ -2,7 +2,9 @@
 use super::{camera::Camera, sprites};
 use engine_features::{ParticleBlend, TrailDimension, TrailRenderPoint, TrailRenderStrip};
 use glam::{DVec3, Mat4, Vec3};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
 pub(super) const MAX_EMITTERS: usize = 32;
 pub(super) const MAX_POINTS_PER_EMITTER: usize = 128;
@@ -88,11 +90,36 @@ pub(super) struct Statistics {
     pub split_joins: usize,
 }
 
+#[cfg(test)]
 pub(super) struct Frame<'a> {
     pub vertices: Vec<Vertex>,
     pub chunks: Vec<Chunk<'a>>,
     pub statistics: Statistics,
     pub needs_soft_depth: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    segments: Vec<Option<Segment>>,
+    joins: Vec<Option<DVec3>>,
+    pub vertices: Vec<Vertex>,
+}
+
+impl Scratch {
+    pub fn recycle(&mut self, max_vertex_bytes: usize) {
+        self.segments.clear();
+        self.joins.clear();
+        self.vertices.clear();
+        if self.segments.capacity() > MAX_POINTS_PER_EMITTER * 2 {
+            self.segments = Vec::new();
+        }
+        if self.joins.capacity() > MAX_POINTS_PER_EMITTER * 2 {
+            self.joins = Vec::new();
+        }
+        if self.vertices.capacity() * std::mem::size_of::<Vertex>() > max_vertex_bytes {
+            self.vertices = Vec::new();
+        }
+    }
 }
 
 fn canonical_uuid(value: &str) -> bool {
@@ -118,10 +145,10 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
     if strips.len() > MAX_POINTS {
         return Err("Trail presentation exceeds 4096 strip records".into());
     }
-    let mut owners: BTreeMap<(&str, Option<u32>), HistoryBudget> = BTreeMap::new();
-    let mut standalone = BTreeSet::new();
-    let mut particle_owners: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
-    let mut keys = BTreeSet::new();
+    let mut owners: HashMap<(&str, Option<u32>), HistoryBudget> = HashMap::new();
+    let mut standalone: HashSet<&str> = HashSet::new();
+    let mut particle_owners: HashMap<&str, HashSet<u32>> = HashMap::new();
+    let mut keys: HashSet<(&str, Option<u32>, u32)> = HashSet::new();
     let mut total = 0usize;
     for strip in strips {
         if !strip.soft_distance.is_finite()
@@ -280,11 +307,15 @@ fn vertex(point: &TrailRenderPoint, offset: DVec3, side: f32, soft_distance: f32
     }
 }
 
-fn visible(vertices: &[Vertex], matrix: Mat4) -> bool {
-    let points: Vec<_> = vertices
-        .iter()
-        .map(|v| matrix * Vec3::from_array(v.position).extend(1.))
-        .collect();
+fn visible(vertices: &[Vertex; 6], matrix: Mat4) -> bool {
+    let points = [
+        matrix * Vec3::from_array(vertices[0].position).extend(1.),
+        matrix * Vec3::from_array(vertices[1].position).extend(1.),
+        matrix * Vec3::from_array(vertices[2].position).extend(1.),
+        matrix * Vec3::from_array(vertices[3].position).extend(1.),
+        matrix * Vec3::from_array(vertices[4].position).extend(1.),
+        matrix * Vec3::from_array(vertices[5].position).extend(1.),
+    ];
     !points.iter().all(|p| p.x < -p.w)
         && !points.iter().all(|p| p.x > p.w)
         && !points.iter().all(|p| p.y < -p.w)
@@ -334,6 +365,7 @@ pub(super) fn frame<'a>(
     frame_sorted(strips, camera, aspect, &hidden, &surface_list)
 }
 
+#[cfg(test)]
 pub(super) fn frame_sorted<'a>(
     strips: &'a [TrailRenderStrip],
     camera: &Camera,
@@ -341,26 +373,52 @@ pub(super) fn frame_sorted<'a>(
     hidden_emitters: &[&str],
     surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
 ) -> Result<Frame<'a>, String> {
+    let mut scratch = Scratch::default();
+    let mut chunks = Vec::new();
+    let (statistics, needs_soft_depth) = fill_frame_sorted(
+        strips,
+        camera,
+        aspect,
+        hidden_emitters,
+        surfaces,
+        &mut scratch,
+        &mut chunks,
+    )?;
+    Ok(Frame {
+        vertices: scratch.vertices,
+        chunks,
+        statistics,
+        needs_soft_depth,
+    })
+}
+
+pub(super) fn fill_frame_sorted<'a>(
+    strips: &'a [TrailRenderStrip],
+    camera: &Camera,
+    aspect: f32,
+    hidden_emitters: &[&str],
+    surfaces: &[(&str, &'a engine_model::SurfaceDefinition)],
+    scratch: &mut Scratch,
+    chunks: &mut Vec<Chunk<'a>>,
+) -> Result<(Statistics, bool), String> {
     validate(strips)?;
     let eye = camera.eye();
     let forward = (camera.target - eye).normalize();
     let view_projection = camera.matrix(aspect);
-    let mut result = Frame {
-        vertices: Vec::new(),
-        needs_soft_depth: false,
-        chunks: Vec::new(),
-        statistics: Statistics {
-            strips: strips.len(),
-            points: strips.iter().map(|strip| strip.points.len()).sum(),
-            ..Default::default()
-        },
+    scratch.vertices.clear();
+    chunks.clear();
+    let mut needs_soft_depth = false;
+    let mut statistics = Statistics {
+        strips: strips.len(),
+        points: strips.iter().map(|strip| strip.points.len()).sum(),
+        ..Default::default()
     };
     for strip in strips {
         if hidden_emitters
             .binary_search(&strip.emitter.as_str())
             .is_ok()
         {
-            result.statistics.hidden_strips += 1;
+            statistics.hidden_strips += 1;
             continue;
         }
         let strip_surface = surfaces
@@ -371,58 +429,59 @@ pub(super) fn frame_sorted<'a>(
             TrailDimension::Xy => DVec3::Z,
             TrailDimension::Billboard => -forward.as_dvec3(),
         };
-        let segments: Vec<_> = strip
-            .points
-            .windows(2)
-            .map(|pair| {
-                segment(
-                    DVec3::from_array(pair[0].position.map(f64::from)),
-                    DVec3::from_array(pair[1].position.map(f64::from)),
-                    normal,
-                )
-            })
-            .collect();
-        let mut joins = vec![None; strip.points.len()];
+        scratch.segments.clear();
+        scratch.segments.extend(strip.points.windows(2).map(|pair| {
+            segment(
+                DVec3::from_array(pair[0].position.map(f64::from)),
+                DVec3::from_array(pair[1].position.map(f64::from)),
+                normal,
+            )
+        }));
+        scratch.joins.clear();
+        scratch.joins.resize(strip.points.len(), None);
         for index in 1..strip.points.len().saturating_sub(1) {
-            if let (Some(before), Some(after)) = (segments[index - 1], segments[index]) {
-                joins[index] = joined_offset(before, after, strip.points[index].width);
-                if joins[index].is_none() {
-                    result.statistics.split_joins += 1;
+            if let (Some(before), Some(after)) =
+                (scratch.segments[index - 1], scratch.segments[index])
+            {
+                scratch.joins[index] = joined_offset(before, after, strip.points[index].width);
+                if scratch.joins[index].is_none() {
+                    statistics.split_joins += 1;
                 }
             }
         }
-        let prior_count = result.chunks.len();
-        for (index, segment) in segments.iter().enumerate() {
+        let prior_count = chunks.len();
+        for (index, segment) in scratch.segments.iter().enumerate() {
             let Some(segment) = segment else {
-                result.statistics.degenerate_segments += 1;
+                statistics.degenerate_segments += 1;
                 continue;
             };
             let a = &strip.points[index];
             let b = &strip.points[index + 1];
-            let offset_a = joins[index].unwrap_or(segment.side * f64::from(a.width) * 0.5);
-            let offset_b = joins[index + 1].unwrap_or(segment.side * f64::from(b.width) * 0.5);
+            let offset_a = scratch.joins[index].unwrap_or(segment.side * f64::from(a.width) * 0.5);
+            let offset_b =
+                scratch.joins[index + 1].unwrap_or(segment.side * f64::from(b.width) * 0.5);
             let left_a = vertex(a, offset_a, 0., strip.soft_distance);
             let right_a = vertex(a, -offset_a, 1., strip.soft_distance);
             let left_b = vertex(b, offset_b, 0., strip.soft_distance);
             let right_b = vertex(b, -offset_b, 1., strip.soft_distance);
             let Some(vertices) = triangulate([left_a, right_a, right_b, left_b], normal) else {
-                result.statistics.degenerate_segments += 1;
+                statistics.degenerate_segments += 1;
                 continue;
             };
             if (a.color[3] == 0. && b.color[3] == 0. && strip_surface.is_none())
                 || !visible(&vertices, view_projection)
             {
-                result.statistics.culled_segments += 1;
+                statistics.culled_segments += 1;
                 continue;
             }
-            let start = result.vertices.len();
+            let start = scratch.vertices.len();
             if start.checked_add(6).is_none_or(|end| end > MAX_VERTICES) {
                 return Err("Trail geometry exceeds bounded vertex capacity".into());
             }
-            result.needs_soft_depth |= strip.soft_distance > 0.;
-            result.vertices.extend(vertices);
+            needs_soft_depth |= strip.soft_distance > 0.;
+            scratch.vertices.extend(vertices);
             let center = (Vec3::from_array(a.position) + Vec3::from_array(b.position)) * 0.5;
-            result.chunks.push(Chunk {
+            chunks.push(Chunk {
                 surface: strip_surface,
                 entity: &strip.emitter,
                 texture: strip.texture.as_deref(),
@@ -433,14 +492,14 @@ pub(super) fn frame_sorted<'a>(
                 serial: a.serial as usize,
                 dimension: strip.dimension,
                 start: start as u32,
-                end: result.vertices.len() as u32,
+                end: scratch.vertices.len() as u32,
             });
         }
-        if result.chunks.len() > prior_count {
-            result.statistics.visible_strips += 1;
+        if chunks.len() > prior_count {
+            statistics.visible_strips += 1;
         }
     }
-    Ok(result)
+    Ok((statistics, needs_soft_depth))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,21 +510,53 @@ pub(super) enum XyDraw<'a> {
 
 /// Merge by painter identity before batching. A trail between compatible sprites
 /// breaks their batch; neither material nor texture can move it across that draw.
+#[cfg(test)]
 pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) -> Vec<XyDraw<'a>> {
+    let mut result = Vec::new();
+    fill_xy_draws_merged(quads, chunks, &mut result);
+    result
+}
+
+pub(super) fn fill_xy_draws_merged<'a>(
+    quads: &[sprites::Quad<'a>],
+    chunks: &[Chunk<'a>],
+    result: &mut Vec<XyDraw<'a>>,
+) {
     if !chunks
         .iter()
         .any(|chunk| chunk.dimension == TrailDimension::Xy)
     {
-        return sprites::batches(quads)
-            .into_iter()
-            .map(XyDraw::Quads)
-            .collect();
+        for (index, quad) in quads.iter().enumerate() {
+            if let Some(XyDraw::Quads(last)) = result.last_mut()
+                && last.end == index as u32
+                && last.texture == quad.texture
+                && last.linear == quad.linear
+                && last.additive == quad.additive
+                && last.surface == quad.surface
+                && last.normal_texture == quad.normal_texture
+            {
+                last.end += 1;
+                continue;
+            }
+            result.push(XyDraw::Quads(sprites::QuadBatch {
+                texture: quad.texture,
+                surface: quad.surface,
+                normal_texture: quad.normal_texture,
+                linear: quad.linear,
+                additive: quad.additive,
+                start: index as u32,
+                end: index as u32 + 1,
+            }));
+        }
+        return;
     }
-    let mut order: Vec<_> = quads
-        .iter()
-        .enumerate()
-        .map(|(index, quad)| (quad.layer, quad.depth, quad.entity, 0u8, quad.index, index))
-        .collect();
+    let mut order: Vec<_> = Vec::with_capacity(quads.len() + chunks.len());
+    order.extend(
+        quads
+            .iter()
+            .enumerate()
+            .map(|(index, quad)| (quad.layer, quad.depth, quad.entity, 0u8, quad.index, index)),
+    );
     order.extend(
         chunks
             .iter()
@@ -489,7 +580,6 @@ pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) ->
             .then_with(|| a.3.cmp(&b.3))
             .then_with(|| a.4.cmp(&b.4))
     });
-    let mut result = Vec::new();
     for (_, _, _, kind, _, index) in order {
         if kind == 1 {
             let chunk = &chunks[index];
@@ -523,5 +613,4 @@ pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) ->
             end: index as u32 + 1,
         }));
     }
-    result
 }

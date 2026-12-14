@@ -82,7 +82,11 @@ impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a>
         }
     }
 }
-fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::InstanceSet) -> [u8; 32] {
+fn instance_buffer_key(
+    e: &RenderEntity,
+    set: &engine_model::instances::InstanceSet,
+    entity_mat: Mat4,
+) -> [u8; 32] {
     // Toon and outline settings live in material bindings, not these immutable transforms.
     // In particular palette row animation must not upload the static table again.
     // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
@@ -95,7 +99,7 @@ fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::Instance
         set.table.as_str(),
         set.mesh.as_str(),
         set.mesh_node,
-        entity_matrix(e).to_cols_array(),
+        entity_mat.to_cols_array(),
         e.color,
         e.roughness,
         e.metallic,
@@ -225,6 +229,7 @@ impl SceneRenderer {
         }
         let mut total = 0usize;
         let mut sets = 0;
+        let clip = self.effective_camera().matrix(self.aspect());
         self.instance_set_receipts.clear();
         for e in entities {
             let Some(set) = &e.instance_set else {
@@ -266,19 +271,18 @@ impl SceneRenderer {
                     "Instance sets require static unskinned geometry without morph targets",
                 ));
             }
-            let parts: Vec<_> = asset
+            let part_count = asset
                 .parts
                 .iter()
-                .enumerate()
-                .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
-                .collect();
-            if parts.is_empty() {
+                .filter(|p| p.node == Some(set.mesh_node as usize))
+                .count();
+            if part_count == 0 {
                 return Err(error("Instance set mesh_node has no geometry"));
             }
-            let key = instance_buffer_key(e, set);
+            let entity_mat = entity_matrix(e);
+            let key = instance_buffer_key(e, set, entity_mat);
             if self.instance_sets.get(&e.id).is_none_or(|c| c.key != key) {
-                let bytes = parts
-                    .len()
+                let bytes = part_count
                     .checked_mul(table.records.len())
                     .and_then(|n| n.checked_mul(std::mem::size_of::<Instance>()))
                     .ok_or_else(|| error("Instance buffer size overflow"))?;
@@ -291,15 +295,20 @@ impl SceneRenderer {
                 if retained + bytes > 64 * 1024 * 1024 {
                     return Err(error("Explicit instance buffers exceed 64 MiB"));
                 }
-                let entity_mat = entity_matrix(e);
-                let mut cached = Vec::with_capacity(parts.len());
+                let mut cached = Vec::with_capacity(part_count);
                 let radius = self.instance_vertex_radius(e);
                 let radius_vec = Vec3::splat(radius);
                 let mut local_lo = Vec3::splat(f32::INFINITY);
                 let mut local_hi = Vec3::splat(f32::NEG_INFINITY);
                 let mut lo = Vec3::splat(f32::INFINITY);
                 let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                for (index, part) in parts {
+                let mut data = Vec::with_capacity(table.records.len());
+                for (index, part) in asset
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
+                {
                     let (features, _material, color, roughness, metallic) =
                         self.instance_part_material(e, mesh_id, part)?;
                     if features.blended() {
@@ -311,7 +320,7 @@ impl SceneRenderer {
                         part.local_bounds.0 - radius_vec,
                         part.local_bounds.1 + radius_vec,
                     );
-                    let mut data = Vec::with_capacity(table.records.len());
+                    data.clear();
                     for record in &table.records {
                         let local = Mat4::from_scale_rotation_translation(
                             Vec3::splat(record.scale),
@@ -368,7 +377,6 @@ impl SceneRenderer {
                 );
             }
             let cached = &self.instance_sets[&e.id];
-            let clip = self.effective_camera().matrix(self.aspect());
             let points = corners(cached.bounds.0, cached.bounds.1).map(|p| clip * p.extend(1.));
             let culled = (0..6).any(|plane| {
                 points.iter().all(|p| match plane {
@@ -386,6 +394,7 @@ impl SceneRenderer {
                 && set.visible[1] > 0
                 && (!culled || set.shadows == InstanceShadows::Cast)
             {
+                let selected_env = environment.select(entity_mat.transform_point3(Vec3::ZERO));
                 for part in &cached.parts {
                     let Geometry::Asset(_, index) = &part.geometry else {
                         unreachable!()
@@ -396,11 +405,7 @@ impl SceneRenderer {
                     self.count_toon_row_clamp(e, asset.parts[*index].material_name.as_deref());
                     batches.push(Batch {
                         skin: None,
-                        material: self.attach_environment(
-                            material,
-                            e,
-                            environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
-                        )?,
+                        material: self.attach_environment(material, e, selected_env)?,
                         material_slot: 0,
                         blended: false,
                         geometry: part.geometry,
@@ -428,12 +433,10 @@ impl SceneRenderer {
         origin: Vec3,
         direction: Vec3,
     ) -> Option<f32> {
+        let entity_mat = entity_matrix(e);
         let mut best = f32::INFINITY;
-        let mut test = |mesh_id: &str, node: u32, local: Mat4| {
-            let Some(asset) = self.assets.get(mesh_id) else {
-                return;
-            };
-            let model = entity_matrix(e) * local;
+        let mut test = |asset: &Asset, node: u32, local: Mat4| {
+            let model = entity_mat * local;
             let inverse = model.inverse();
             let o = inverse.transform_point3(origin);
             let d = inverse.transform_vector3(direction);
@@ -456,24 +459,28 @@ impl SceneRenderer {
         };
         if let Some(set) = &e.instance_set {
             let table = self.instance_tables.get(&set.table)?;
-            for record in table
-                .records
-                .iter()
-                .skip(set.visible[0] as usize)
-                .take(set.visible[1] as usize)
-            {
-                test(
-                    &set.mesh,
-                    set.mesh_node,
-                    Mat4::from_scale_rotation_translation(
-                        Vec3::splat(record.scale),
-                        glam::Quat::from_array(record.rotation),
-                        Vec3::from_array(record.position),
-                    ),
-                );
+            if let Some(asset) = self.assets.get(&set.mesh) {
+                for record in table
+                    .records
+                    .iter()
+                    .skip(set.visible[0] as usize)
+                    .take(set.visible[1] as usize)
+                {
+                    test(
+                        asset,
+                        set.mesh_node,
+                        Mat4::from_scale_rotation_translation(
+                            Vec3::splat(record.scale),
+                            glam::Quat::from_array(record.rotation),
+                            Vec3::from_array(record.position),
+                        ),
+                    );
+                }
             }
         }
-        if let Some(source) = &e.instance_burst {
+        if let Some(source) = &e.instance_burst
+            && let Some(asset) = self.assets.get(&source.mesh)
+        {
             let mut live = 0;
             for burst in &source.bursts {
                 let Some(age) = self.presentation_tick.checked_sub(burst.start_tick) else {
@@ -493,7 +500,7 @@ impl SceneRenderer {
                         live += 1;
                         if t.scale > 0. {
                             test(
-                                &source.mesh,
+                                asset,
                                 source.mesh_node,
                                 Mat4::from_scale_rotation_translation(
                                     Vec3::splat(t.scale),
@@ -574,7 +581,8 @@ mod tests {
             "material_features": {"shading":"toon", "toon":{"thresholds":[0.,0.5],"palette":"a".repeat(64)}}
         })).unwrap();
         let set: engine_model::instances::InstanceSet = serde_json::from_value(serde_json::json!({"mesh":"b".repeat(64),"mesh_node":0,"table":"c".repeat(64),"visible":[0,10]})).unwrap();
-        let original = instance_buffer_key(&entity, &set);
+        let mat = entity_matrix(&entity);
+        let original = instance_buffer_key(&entity, &set, mat);
         let toon = entity
             .material_features
             .as_mut()
@@ -585,7 +593,7 @@ mod tests {
         toon.row = 3;
         toon.row_offset = 7;
         toon.palette = Some("d".repeat(64));
-        assert_eq!(original, instance_buffer_key(&entity, &set));
+        assert_eq!(original, instance_buffer_key(&entity, &set, mat));
         entity.material_features.as_mut().unwrap().outline = Some(engine_model::MaterialOutline {
             color: [1., 0., 1.],
             width: 4,
@@ -593,13 +601,13 @@ mod tests {
         });
         assert_eq!(
             original,
-            instance_buffer_key(&entity, &set),
+            instance_buffer_key(&entity, &set, mat),
             "outline style changes do not upload the static table"
         );
         entity.material_features.as_mut().unwrap().opacity = 0.5;
         assert_ne!(
             original,
-            instance_buffer_key(&entity, &set),
+            instance_buffer_key(&entity, &set, mat),
             "instance alpha lives in the static vertex buffer"
         );
     }

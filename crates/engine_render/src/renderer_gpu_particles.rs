@@ -97,17 +97,17 @@ pub(super) struct State {
     pending_admissions: usize,
     allocated_owner_buffers: u64,
 }
-fn population(entities: &[RenderEntity]) -> BTreeMap<String, u32> {
+fn population(entities: &[RenderEntity]) -> BTreeMap<&str, u32> {
     entities
         .iter()
         .filter_map(|e| {
             e.gpu_particle_emitter
                 .as_ref()
-                .map(|source| (e.id.clone(), source.count))
+                .map(|source| (e.id.as_str(), source.count))
         })
         .collect()
 }
-fn population_key(sources: &BTreeMap<String, u32>) -> String {
+fn population_key(sources: &BTreeMap<&str, u32>) -> String {
     serde_json::to_string(sources).expect("bounded GPU populations serialize")
 }
 const MAX_INPUT_OUTPUT_BYTES: u64 = MAX_GPU_PARTICLES as u64 * 48
@@ -341,7 +341,7 @@ impl Cache {
 pub(super) fn validate(entities: &[RenderEntity], supported: bool) -> Result<(), String> {
     let mut owners = 0;
     let mut particles = 0u64;
-    let mut ids = BTreeSet::new();
+    let mut ids: interner::FastSet<&str> = interner::FastSet::default();
     for e in entities {
         let Some(source) = &e.gpu_particle_emitter else {
             if e.gpu_particle_state.is_some() {
@@ -495,13 +495,15 @@ impl SceneRenderer {
                     .filter(|(id, count)| {
                         cache
                             .owners
-                            .get(*id)
+                            .get(**id)
                             .is_none_or(|owner| owner.capacity != **count)
                     })
-                    .map(|(id, count)| (id.clone(), cache.owner(&self.device, *count)))
+                    .map(|(id, count)| ((*id).to_owned(), cache.owner(&self.device, *count)))
                     .collect();
                 allocated_owner_buffers = pending.len() as u64 * 2;
-                cache.owners.retain(|id, _| sources.contains_key(id));
+                cache
+                    .owners
+                    .retain(|id, _| sources.contains_key(id.as_str()));
                 cache.owners.extend(pending);
             }
             Prepared { cache, bytes }
@@ -606,7 +608,9 @@ impl SceneRenderer {
         .inverse();
         let right = camera_frame.x_axis.truncate();
         let up = camera_frame.y_axis.truncate();
-        let mut draws = Vec::new();
+        let mut draws: [Option<(&Owner, u32)>; MAX_GPU_PARTICLE_EMITTERS] =
+            [None; MAX_GPU_PARTICLE_EMITTERS];
+        let mut draw_count = 0usize;
         for e in entities.iter().filter(|e| e.active) {
             let Some(source) = &e.gpu_particle_emitter else {
                 continue;
@@ -717,9 +721,10 @@ impl SceneRenderer {
             };
             self.queue
                 .write_buffer(&owner.input, 0, bytemuck::bytes_of(&input));
-            draws.push((e, source, owner, live_count));
+            draws[draw_count] = Some((owner, live_count));
+            draw_count += 1;
         }
-        if draws.is_empty() {
+        if draw_count == 0 {
             return Ok(());
         }
         {
@@ -728,7 +733,7 @@ impl SceneRenderer {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&cache.compute);
-            for (_, _, owner, live_count) in &draws {
+            for (owner, live_count) in draws[..draw_count].iter().flatten() {
                 pass.set_bind_group(0, &owner.compute_group, &[]);
                 if *live_count > 0 {
                     pass.dispatch_workgroups(live_count.div_ceil(64), 1, 1);

@@ -217,9 +217,6 @@ struct Instance {
     material: [f32; 4],
 }
 impl Instance {
-    fn new(entity: &RenderEntity, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
-        Self::with_model(entity_matrix(entity), color, roughness, metallic)
-    }
     fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
         let (normal, negative_det) = if model.x_axis.w == 0.
             && model.y_axis.w == 0.
@@ -531,34 +528,7 @@ fn fill_xy_draws<'a>(
     chunks: &[trails::Chunk<'a>],
     out: &mut Vec<trails::XyDraw<'a>>,
 ) {
-    if !chunks
-        .iter()
-        .any(|chunk| chunk.dimension == engine_features::TrailDimension::Xy)
-    {
-        for (index, quad) in quads.iter().enumerate() {
-            if let Some(trails::XyDraw::Quads(last)) = out.last_mut()
-                && last.texture == quad.texture
-                && last.linear == quad.linear
-                && last.additive == quad.additive
-                && last.surface == quad.surface
-                && last.normal_texture == quad.normal_texture
-            {
-                last.end = index as u32 + 1;
-                continue;
-            }
-            out.push(trails::XyDraw::Quads(sprites::QuadBatch {
-                texture: quad.texture,
-                surface: quad.surface,
-                normal_texture: quad.normal_texture,
-                linear: quad.linear,
-                additive: quad.additive,
-                start: index as u32,
-                end: index as u32 + 1,
-            }));
-        }
-        return;
-    }
-    out.extend(trails::xy_draws(quads, chunks));
+    trails::fill_xy_draws_merged(quads, chunks, out);
 }
 
 #[derive(serde::Serialize)]
@@ -688,6 +658,8 @@ struct ViewContainers {
     transparent_draws: Vec<TransparentDraw<'static>>,
     decal_source: Vec<[Vec3; 3]>,
     lighting2d_scratch: Option<Box<lighting2d::Uniforms>>,
+    trail_scratch: trails::Scratch,
+    trail_chunks: Vec<trails::Chunk<'static>>,
 }
 
 impl ViewContainers {
@@ -794,6 +766,12 @@ impl ViewContainers {
             > staging::PER_BUFFER_LIMIT
         {
             self.transparent = Vec::new();
+        }
+        self.trail_scratch.recycle(staging::PER_BUFFER_LIMIT);
+        if self.trail_chunks.capacity() * std::mem::size_of::<trails::Chunk<'static>>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.trail_chunks = Vec::new();
         }
     }
 }
@@ -3638,32 +3616,42 @@ impl SceneRenderer {
         direction: Vec3,
         camera: Camera,
     ) -> String {
-        if let Ok(quads) = sprites::quads(entities)
+        if entities
+            .iter()
+            .any(|e| e.active && (e.sprite.is_some() || e.tilemap.is_some()))
+            && let Ok(quads) = sprites::quads(entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
         {
             return id.to_owned();
         }
-        let mut best = (f32::INFINITY, String::new());
+        let eye = camera.eye();
+        let mut best: (f32, &str) = (f32::INFINITY, "");
         for authored in entities {
-            let selected = self.mesh_level_selection_at(authored, camera);
-            let entity = &selected[if selected.len() == 2 && selected[0].1 >= 0.5 {
-                1
+            let selected_owned;
+            let entity = if authored.mesh_lod.is_some() {
+                let mut selected = self.mesh_level_selection_at(authored, camera);
+                let idx = if selected.len() == 2 && selected[0].1 >= 0.5 {
+                    1
+                } else {
+                    0
+                };
+                selected_owned = selected.swap_remove(idx).0;
+                &selected_owned
             } else {
-                0
-            }]
-            .0;
-            if !entity.active
-                || !entity.lod.as_ref().is_none_or(|lod| {
-                    lod.visible_at(
-                        camera
-                            .eye()
-                            .distance(entity_matrix(entity).transform_point3(Vec3::ZERO)),
-                    )
-                })
+                authored
+            };
+            if !entity.active {
+                continue;
+            }
+            let world = entity_matrix(entity);
+            if !entity
+                .lod
+                .as_ref()
+                .is_none_or(|lod| lod.visible_at(eye.distance(world.transform_point3(Vec3::ZERO))))
             {
                 continue;
             }
-            let inverse = entity_matrix(entity).inverse();
+            let inverse = world.inverse();
             let o = inverse.transform_point3(origin);
             let d = inverse.transform_vector3(direction);
             let distance = if entity.instance_set.is_some() || entity.instance_burst.is_some() {
@@ -3681,18 +3669,44 @@ impl SceneRenderer {
                         })
                         .filter_map(|part| {
                             let model = self.part_model(entity, part);
-                            let points = skin::positions(
-                                &morph::vertices(
-                                    &part.cpu_vertices,
-                                    &part.morph_targets,
-                                    &part.morph_weights,
-                                    entity.morph_weights.as_deref(),
-                                )
-                                .ok()?,
-                                palette.as_ref(),
-                                model,
+                            let sampled = morph::vertices(
+                                &part.cpu_vertices,
+                                &part.morph_targets,
+                                &part.morph_weights,
+                                entity.morph_weights.as_deref(),
                             )
                             .ok()?;
+                            if palette.is_none() && matches!(sampled, std::borrow::Cow::Borrowed(_))
+                            {
+                                let inv_part = model.inverse();
+                                if inv_part.is_finite() {
+                                    let lo = inv_part.transform_point3(origin);
+                                    let ld = inv_part.transform_vector3(direction);
+                                    ray_bounds(lo, ld, part.local_bounds.0, part.local_bounds.1)?;
+                                    return part
+                                        .triangles
+                                        .as_chunks::<3>()
+                                        .0
+                                        .iter()
+                                        .filter_map(|t| {
+                                            skin::ray_triangle(
+                                                lo,
+                                                ld,
+                                                Vec3::from_array(
+                                                    part.cpu_vertices[t[0] as usize].position,
+                                                ),
+                                                Vec3::from_array(
+                                                    part.cpu_vertices[t[1] as usize].position,
+                                                ),
+                                                Vec3::from_array(
+                                                    part.cpu_vertices[t[2] as usize].position,
+                                                ),
+                                            )
+                                        })
+                                        .min_by(f32::total_cmp);
+                                }
+                            }
+                            let points = skin::positions(&sampled, palette.as_ref(), model).ok()?;
                             let (min, max) = skin::bounds(points.iter().copied())?;
                             ray_bounds(origin, direction, min, max)?;
                             part.triangles
@@ -3733,9 +3747,7 @@ impl SceneRenderer {
             } else if let Some(source) = &entity.terrain {
                 // Picking can precede first draw: generate the same selected tier
                 // on CPU rather than falling back to a box or stale cached mesh.
-                let distance = camera
-                    .eye()
-                    .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
+                let distance = eye.distance(world.transform_point3(Vec3::ZERO));
                 source.sampled_mesh(distance).ok().and_then(|mesh| {
                     mesh.indices
                         .as_chunks::<3>()
@@ -3777,12 +3789,12 @@ impl SceneRenderer {
                 None
             };
             if let Some(distance) = distance
-                && (distance < best.0 || (distance == best.0 && entity.id < best.1))
+                && (distance < best.0 || (distance == best.0 && authored.id.as_str() < best.1))
             {
-                best = (distance, entity.id.clone());
+                best = (distance, authored.id.as_str());
             }
         }
-        best.1
+        best.1.to_owned()
     }
     pub fn gizmo_hit(&self, entities: &[RenderEntity], nx: f32, ny: f32) -> String {
         if !self.gizmos || !nx.is_finite() || !ny.is_finite() {
@@ -5449,19 +5461,19 @@ impl SceneRenderer {
                 })
             };
             if has_mesh_particles || has_vertex_program {
-                let effect_owners: BTreeSet<_> = particles
+                let effect_owners: FastSet<&str> = particles
                     .iter()
                     .map(|p| p.emitter.as_str())
                     .chain(trails.iter().map(|t| t.emitter.as_str()))
                     .collect();
-                let mesh_owners: BTreeSet<_> = if has_mesh_particles {
+                let mesh_owners: FastSet<&str> = if has_mesh_particles {
                     particles
                         .iter()
                         .filter(|p| p.mesh.is_some())
                         .map(|p| p.emitter.as_str())
                         .collect()
                 } else {
-                    BTreeSet::new()
+                    FastSet::default()
                 };
                 let programs = self.programs.borrow();
                 for entity in entities
@@ -5537,13 +5549,17 @@ impl SceneRenderer {
                 "Weighted transparency is not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use sorted transparency or hdr auto",
             ));
         }
-        let outline_frame = if presence.outline {
-            outline::Frame::new(entities).map_err(error)?
+        let scanned_outlines = if presence.outline {
+            Some(outline::ScannedSources::scan(entities).map_err(error)?)
         } else {
-            outline::Frame::default()
+            None
         };
-        let outlines =
-            outline_frame.requirements(config.pixel.as_ref().is_some_and(|p| p.outlines.enabled));
+        let pixel_outlines = config.pixel.as_ref().is_some_and(|p| p.outlines.enabled);
+        let outlines = scanned_outlines
+            .as_ref()
+            .map_or_else(outline::Requirements::default, |scanned| {
+                scanned.requirements(pixel_outlines)
+            });
         let surface_size = [self.config.width, self.config.height];
         let prepared = self
             .render_cache
@@ -5564,7 +5580,11 @@ impl SceneRenderer {
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
-        self.outline_frame = outline_frame;
+        if let Some(scanned) = &scanned_outlines {
+            self.outline_frame.apply_sources(scanned);
+        } else {
+            self.outline_frame.clear();
+        }
         self.outline_pass_count = 0;
         if presence.surface || presence.gpu_particles {
             self.validate_accumulation(entities, accumulation)?;
@@ -5621,12 +5641,13 @@ impl SceneRenderer {
                         || e.sprite.is_some()
                         || e.tilemap.is_some()
                         || e.sprite_skin.is_some()
-                        || entities.iter().any(|other| {
-                            other
-                                .decal
-                                .as_ref()
-                                .is_some_and(|decal| decal.receiver == e.id)
-                        }))
+                        || (presence.decal
+                            && entities.iter().any(|other| {
+                                other
+                                    .decal
+                                    .as_ref()
+                                    .is_some_and(|decal| decal.receiver == e.id)
+                            })))
             });
         let (source_entities, exclude_view_textures) = if !needs_filtered_clone {
             (std::borrow::Cow::Borrowed(entities), has_view_textures)
@@ -6856,41 +6877,42 @@ impl SceneRenderer {
             }
         }
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
-        let trail_frame = if trail_strips.is_empty() {
-            trails::Frame {
-                vertices: Vec::new(),
-                chunks: Vec::new(),
-                statistics: Default::default(),
-                needs_soft_depth: false,
-            }
+        let trail_scratch = &mut staging.containers.trail_scratch;
+        let mut trail_chunks: BorrowedVecLease<'_, trails::Chunk<'static>, trails::Chunk<'_>> =
+            BorrowedVecLease::new(&mut staging.containers.trail_chunks);
+        let (trail_statistics, trail_needs_soft_depth) = if trail_strips.is_empty() {
+            trail_scratch.vertices.clear();
+            (trails::Statistics::default(), false)
         } else {
-            trails::frame_sorted(
+            trails::fill_frame_sorted(
                 trail_strips,
                 &self.effective_camera(),
                 self.aspect(),
                 &hidden_emitters,
                 &effect_surfaces,
+                trail_scratch,
+                &mut trail_chunks,
             )
             .map_err(error)?
         };
-        for chunk in &trail_frame.chunks {
+        for chunk in trail_chunks.iter() {
             if let Some(texture) = chunk.texture
                 && !self.textures.contains_key(texture)
             {
                 return Err(error(format!("Trail texture {texture} is not loaded")));
             }
         }
-        self.trail_vertex_count = trail_frame.vertices.len();
-        self.trail_statistics = trail_frame.statistics;
-        if trail_frame.vertices.len() > self.trail_capacity {
-            self.trail_capacity = trail_frame.vertices.len().next_power_of_two();
+        self.trail_vertex_count = trail_scratch.vertices.len();
+        self.trail_statistics = trail_statistics;
+        if trail_scratch.vertices.len() > self.trail_capacity {
+            self.trail_capacity = trail_scratch.vertices.len().next_power_of_two();
             self.trail_buffer = trails_gpu::vertex_buffer(&self.device, self.trail_capacity);
         }
-        if !trail_frame.vertices.is_empty() {
+        if !trail_scratch.vertices.is_empty() {
             self.queue.write_buffer(
                 &self.trail_buffer,
                 0,
-                bytemuck::cast_slice(&trail_frame.vertices),
+                bytemuck::cast_slice(&trail_scratch.vertices),
             );
         }
         self.particle_count = particle_instances.len();
@@ -6914,11 +6936,7 @@ impl SceneRenderer {
         }
         let mut xy_draws: BorrowedVecLease<'_, trails::XyDraw<'static>, trails::XyDraw<'_>> =
             BorrowedVecLease::new(&mut staging.containers.xy_draws);
-        fill_xy_draws(
-            &sprite_quads[..blend_count],
-            &trail_frame.chunks,
-            &mut xy_draws,
-        );
+        fill_xy_draws(&sprite_quads[..blend_count], &trail_chunks, &mut xy_draws);
         let mut cutout_batches: BorrowedVecLease<
             '_,
             sprites::QuadBatch<'static>,
@@ -7002,8 +7020,9 @@ impl SceneRenderer {
         let group_lists = &mut staging.containers.group_lists;
         let mut last_group: Option<(GroupKey, usize)> = None;
         let mut admitted_instances = 0;
-        let view_direction =
-            (self.effective_camera().target - self.effective_camera().eye()).normalize();
+        let cam = self.effective_camera();
+        let cam_eye = cam.eye();
+        let view_direction = (cam.target - cam_eye).normalize();
         let mut skin_count = 0usize;
         self.skin_draws = 0;
         self.toon_row_clamped.set(0);
@@ -7068,8 +7087,9 @@ impl SceneRenderer {
                 self.lod_culled += 1;
                 continue;
             }
-            let selected_environment =
-                environment.select(entity_matrix(e).transform_point3(Vec3::ZERO));
+            let world = entity_matrix(e);
+            let world_origin = world.transform_point3(Vec3::ZERO);
+            let selected_environment = environment.select(world_origin);
             if e.mesh_id.is_some()
                 || e.procedural_mesh.is_some()
                 || e.terrain.is_some()
@@ -7260,7 +7280,7 @@ impl SceneRenderer {
                     };
                     if features.blended() {
                         transparent.push((
-                            (draw_center - self.effective_camera().eye()).dot(view_direction),
+                            (draw_center - cam_eye).dot(view_direction),
                             (
                                 geometry,
                                 material,
@@ -7295,6 +7315,7 @@ impl SceneRenderer {
                     }
                 }
             } else {
+                let mut terrain_blend = None;
                 let key = if let Some(source) = &e.procedural_mesh {
                     let hash = source.content_hash().map_err(error)?;
                     let id = self
@@ -7307,17 +7328,13 @@ impl SceneRenderer {
                     let Geometry::Terrain(source, tier) = key else {
                         unreachable!()
                     };
+                    let blend = terrain.lod_sample(cam_eye.distance(world_origin)).1;
+                    terrain_blend = Some(blend);
                     self.terrain_receipts.push(TerrainReceipt {
                         entity: e.id.clone(),
                         source: self.terrain_meshes.key_of(source).to_owned(),
                         tier,
-                        blend: terrain
-                            .lod_sample(
-                                self.effective_camera()
-                                    .eye()
-                                    .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
-                            )
-                            .1,
+                        blend,
                         triangles: self.geometry(&key).count / 3,
                     });
                     key
@@ -7346,21 +7363,16 @@ impl SceneRenderer {
                         "Generated primitive geometry has UV0 only; authored maps cannot select UV1",
                     ));
                 }
-                let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
+                let mut instance = Instance::with_model(world, e.color, e.roughness, e.metallic);
                 instance.normal[0][3] = fade;
-                if let Some(terrain) = &e.terrain {
-                    let distance = self
-                        .effective_camera()
-                        .eye()
-                        .distance(entity_matrix(e).transform_point3(Vec3::ZERO));
-                    instance.material[2] = -1. - terrain.lod_sample(distance).1;
+                if let Some(blend) = terrain_blend {
+                    instance.material[2] = -1. - blend;
                 }
                 instance.color[3] = features.opacity;
                 instance.material[3] += if features.double_sided { 1. } else { 0. };
                 if features.blended() {
-                    let center = entity_matrix(e).transform_point3(Vec3::ZERO);
                     transparent.push((
-                        (center - self.effective_camera().eye()).dot(view_direction),
+                        (world_origin - cam_eye).dot(view_direction),
                         (key, material, None, instance, e.id.as_str(), 0),
                     ));
                 } else {
@@ -7477,8 +7489,7 @@ impl SceneRenderer {
                 item: particles::TransparentItem::Particle(index),
             });
         }
-        for (index, chunk) in trail_frame
-            .chunks
+        for (index, chunk) in trail_chunks
             .iter()
             .enumerate()
             .filter(|(_, chunk)| chunk.dimension == engine_features::TrailDimension::Billboard)
@@ -7501,7 +7512,7 @@ impl SceneRenderer {
         for entry in transparent_order.drain(..) {
             match entry.item {
                 particles::TransparentItem::Trail(index) => {
-                    let chunk = &trail_frame.chunks[index];
+                    let chunk = &trail_chunks[index];
                     if let Some(TransparentDraw::Trail(last)) = transparent_draws.last_mut()
                         && last.append(chunk)
                     {
@@ -8027,7 +8038,7 @@ impl SceneRenderer {
             self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
-            || trail_frame.needs_soft_depth
+            || trail_needs_soft_depth
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
             || (!gpu_visible.is_empty()
                 && entities.iter().any(|e| {
@@ -8281,6 +8292,9 @@ impl SceneRenderer {
                     );
                 }
             }
+            let mut xy_quad_pipeline: Option<(Option<interner::ProgramId>, bool)> = None;
+            let mut xy_quad_material_slot: Option<usize> = None;
+            let mut xy_quad_shared_bound = false;
             for (draw, &material_index) in xy_draws.drain(..).zip(xy_materials.iter()) {
                 let material = &sprite_materials[material_index];
                 let material_slot = sprite_material_slots[material_index];
@@ -8294,33 +8308,47 @@ impl SceneRenderer {
                             soft_group,
                             None,
                         );
+                        xy_quad_pipeline = None;
+                        xy_quad_material_slot = None;
+                        xy_quad_shared_bound = false;
                     }
                     continue;
                 };
-                pass.set_pipeline(if batch.additive {
-                    &self.scene_pipelines().additive_sprites
-                } else {
-                    &self.scene_pipelines().sprites
-                });
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
-                pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
-                if let Some(id) = material.program {
-                    let programs = self.programs.borrow();
-                    let program = programs.programs.by_id(id).surface();
-                    let color = if self.active_hdr {
-                        program.hdr.as_ref().unwrap_or(&program.ldr)
+                let pipeline_key = (material.program, batch.additive);
+                if xy_quad_pipeline != Some(pipeline_key) {
+                    if let Some(id) = material.program {
+                        let programs = self.programs.borrow();
+                        let program = programs.programs.by_id(id).surface();
+                        let color = if self.active_hdr {
+                            program.hdr.as_ref().unwrap_or(&program.ldr)
+                        } else {
+                            &program.ldr
+                        };
+                        pass.set_pipeline(if batch.additive {
+                            &color.sprite_additive
+                        } else {
+                            &color.sprite
+                        });
                     } else {
-                        &program.ldr
-                    };
-                    pass.set_pipeline(if batch.additive {
-                        &color.sprite_additive
-                    } else {
-                        &color.sprite
-                    });
+                        pass.set_pipeline(if batch.additive {
+                            &self.scene_pipelines().additive_sprites
+                        } else {
+                            &self.scene_pipelines().sprites
+                        });
+                    }
+                    xy_quad_pipeline = Some(pipeline_key);
                 }
-                pass.set_bind_group(3, soft_group, &[]);
-                pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+                if !xy_quad_shared_bound {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    pass.set_bind_group(3, soft_group, &[]);
+                    pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+                    xy_quad_shared_bound = true;
+                }
+                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                if xy_quad_material_slot != Some(material_slot) {
+                    pass.set_bind_group(2, &self.materials.binding(material_slot).group, &[]);
+                    xy_quad_material_slot = Some(material_slot);
+                }
                 pass.draw(0..6, batch.start..batch.end);
             }
             self.draw_gpu_particles(

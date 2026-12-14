@@ -522,39 +522,43 @@ impl ArenaRenderer {
             return true;
         }
         let world = engine.world();
-        for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
-            if source.mesh.as_deref().is_some_and(|asset| {
-                !self
-                    .renderer
-                    .has_render_asset("mesh", asset)
-                    .unwrap_or(false)
-            }) || source.texture.as_ref().is_some_and(|t| {
-                !self
-                    .renderer
-                    .has_render_asset("texture", &t.asset)
-                    .unwrap_or(false)
-            }) || source
-                .trail
-                .as_ref()
-                .and_then(|t| t.texture.as_deref())
-                .is_some_and(|asset| {
+        if world.has_component_type::<engine_features::particles::ParticleEmitter>() {
+            for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
+                if source.mesh.as_deref().is_some_and(|asset| {
+                    !self
+                        .renderer
+                        .has_render_asset("mesh", asset)
+                        .unwrap_or(false)
+                }) || source.texture.as_ref().is_some_and(|t| {
+                    !self
+                        .renderer
+                        .has_render_asset("texture", &t.asset)
+                        .unwrap_or(false)
+                }) || source
+                    .trail
+                    .as_ref()
+                    .and_then(|t| t.texture.as_deref())
+                    .is_some_and(|asset| {
+                        !self
+                            .renderer
+                            .has_render_asset("texture", asset)
+                            .unwrap_or(false)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        if world.has_component_type::<engine_features::trails::TrailEmitter>() {
+            for (_, source) in world.iter::<engine_features::trails::TrailEmitter>() {
+                if source.texture.as_deref().is_some_and(|asset| {
                     !self
                         .renderer
                         .has_render_asset("texture", asset)
                         .unwrap_or(false)
-                })
-            {
-                return true;
-            }
-        }
-        for (_, source) in world.iter::<engine_features::trails::TrailEmitter>() {
-            if source.texture.as_deref().is_some_and(|asset| {
-                !self
-                    .renderer
-                    .has_render_asset("texture", asset)
-                    .unwrap_or(false)
-            }) {
-                return true;
+                }) {
+                    return true;
+                }
             }
         }
         if let Some(batches) = engine.sprite_batches()
@@ -806,49 +810,51 @@ impl ArenaRenderer {
         world: &engine_core::EngineWorld,
     ) -> Result<(), JsValue> {
         self.particle_mesh_scratch.clear();
-        let mut has_emitters = false;
+        let has_emitters =
+            world.has_component_type::<engine_features::particles::ParticleEmitter>();
         let mut has_trails = false;
-        for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
-            has_emitters = true;
-            if let Some(mesh) = &source.mesh {
-                self.particle_mesh_scratch.push(mesh.clone());
+        if has_emitters {
+            for (_, source) in world.iter::<engine_features::particles::ParticleEmitter>() {
+                if let Some(mesh) = &source.mesh
+                    && !self
+                        .particle_mesh_scratch
+                        .iter()
+                        .any(|existing| existing == mesh)
+                {
+                    self.particle_mesh_scratch.push(mesh.clone());
+                }
+                if source.trail.is_some() {
+                    has_trails = true;
+                }
             }
-            if source.trail.is_some() {
-                has_trails = true;
+            if !self.particle_mesh_scratch.is_empty() {
+                self.particle_mesh_scratch.sort();
+                self.renderer
+                    .validate_particle_mesh_assets(&self.particle_mesh_scratch)?;
             }
-        }
-        if !self.particle_mesh_scratch.is_empty() {
-            self.particle_mesh_scratch.sort();
-            self.particle_mesh_scratch.dedup();
-            self.renderer
-                .validate_particle_mesh_assets(&self.particle_mesh_scratch)?;
         }
         self.particle_scratch.clear();
+        let has_particle_state =
+            world.has_component_type::<engine_features::particles::ParticleState>();
         if has_emitters
+            && has_particle_state
             && world
                 .iter::<engine_features::particles::ParticleState>()
                 .any(|(_, state)| !state.particles.is_empty())
         {
-            self.particle_scratch
-                .extend(engine_features::extract_particles(world).map_err(error)?);
+            self.particle_scratch = engine_features::extract_particles(world).map_err(error)?;
         }
         if !has_trails {
-            has_trails = world
-                .iter::<engine_features::trails::TrailEmitter>()
-                .next()
-                .is_some()
-                || world
-                    .iter::<engine_features::trails::TrailState>()
-                    .next()
-                    .is_some()
-                || world
-                    .iter::<engine_features::particles::ParticleState>()
-                    .any(|(_, state)| state.trails.is_some());
+            has_trails = world.has_component_type::<engine_features::trails::TrailEmitter>()
+                || world.has_component_type::<engine_features::trails::TrailState>()
+                || (has_particle_state
+                    && world
+                        .iter::<engine_features::particles::ParticleState>()
+                        .any(|(_, state)| state.trails.is_some()));
         }
         self.trail_scratch.clear();
         if has_trails {
-            self.trail_scratch
-                .extend(engine_features::extract_trails(world).map_err(error)?);
+            self.trail_scratch = engine_features::extract_trails(world).map_err(error)?;
         }
         Ok(())
     }

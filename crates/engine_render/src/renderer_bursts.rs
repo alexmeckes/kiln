@@ -25,16 +25,14 @@ impl SceneRenderer {
                     "Analytic bursts require static unskinned geometry without morph targets",
                 ));
             }
-            let parts: Vec<_> = asset
+            if !asset
                 .parts
                 .iter()
-                .enumerate()
-                .filter(|(_, p)| p.node == Some(source.mesh_node as usize))
-                .collect();
-            if parts.is_empty() {
+                .any(|p| p.node == Some(source.mesh_node as usize))
+            {
                 return Err(error("Analytic burst mesh_node has no geometry"));
             }
-            let mut transforms = Vec::new();
+            let mut transforms = Vec::with_capacity((source.max_live as usize).min(1024));
             let mut skipped = 0usize;
             for b in &source.bursts {
                 let Some(age) = self.presentation_tick.checked_sub(b.start_tick) else {
@@ -61,7 +59,12 @@ impl SceneRenderer {
             if e.active && self.geometry_visible(e) {
                 let entity_mat = entity_matrix(e);
                 let selected_env = environment.select(entity_mat.transform_point3(Vec3::ZERO));
-                for (index, part) in parts {
+                for (index, part) in asset
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.node == Some(source.mesh_node as usize))
+                {
                     let (features, material, color, roughness, metallic) =
                         self.instance_part_material(e, mesh_id, part)?;
                     self.count_toon_row_clamp(e, part.material_name.as_deref());

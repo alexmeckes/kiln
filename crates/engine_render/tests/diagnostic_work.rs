@@ -72,9 +72,8 @@ fn warmed_capture_removes_json_construction_allocations() {
     });
     assert_eq!(serde_json::to_value(&new).unwrap(), json!(old));
     assert_eq!(
-        new_calls,
-        ids.len(),
-        "Only one owned ID allocation per receipt"
+        new_calls, 0,
+        "Warmed arena reuses string storage with zero allocations per receipt"
     );
     assert!(new_calls < old_calls && new_bytes < old_bytes);
     println!(

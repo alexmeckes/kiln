@@ -333,11 +333,10 @@ pub(super) fn resolved(
     config: &RenderPipeline,
     surface: [u32; 2],
 ) -> engine_model::ResolvedResolution {
-    config
-        .resolution
-        .clone()
-        .unwrap_or_default()
-        .resolve(surface)
+    match &config.resolution {
+        Some(resolution) => resolution.resolve(surface),
+        None => engine_model::RenderResolution::default().resolve(surface),
+    }
 }
 
 pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bool, String> {
