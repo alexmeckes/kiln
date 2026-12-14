@@ -3,7 +3,7 @@
 use crate::{UiOption, UiValue, UiWidget, UiWidgetKind, UiWidgetState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MAX_COLLECTION_ITEMS: usize = 4096;
 pub const MAX_COLLECTION_CELLS: usize = 128;
@@ -79,23 +79,26 @@ pub enum UiCollectionCommand {
     Select { id: String },
 }
 
+type CollectionImageDecls = BTreeMap<String, [u32; 2]>;
+type CollectionIndex<'a> = HashMap<&'a str, usize>;
+
 impl UiCollection {
-    pub fn validate(&self) -> Result<(), String> {
-        let mut ids = BTreeSet::new();
+    fn validate_with_index(&self) -> Result<(CollectionIndex<'_>, CollectionImageDecls), String> {
+        let mut ids = HashMap::with_capacity(self.items.len());
         let mut bytes = 0;
         if self.items.len() > MAX_COLLECTION_ITEMS
             || !(1..=8).contains(&self.columns)
             || !self.row_height.is_finite()
             || !(16.0..=1024.0).contains(&self.row_height)
             || self.max_selected > 64
-            || self.items.iter().any(|item| {
+            || self.items.iter().enumerate().any(|(idx, item)| {
                 bytes += item.id.len() + item.label.len();
                 item.id.is_empty()
                     || item.id.len() > 96
                     || item.id.chars().any(char::is_control)
                     || item.label.len() > 1024
                     || item.label.chars().any(char::is_control)
-                    || !ids.insert(&item.id)
+                    || ids.insert(item.id.as_str(), idx).is_some()
             })
             || bytes > 1024 * 1024
         {
@@ -106,8 +109,11 @@ impl UiCollection {
         {
             return Err("Collection exceeds 1 MiB including presentation".into());
         }
-        self.image_declarations()?;
-        Ok(())
+        let images = self.image_declarations()?;
+        Ok((ids, images))
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_index().map(|_| ())
     }
     pub fn source(&self) -> String {
         format!(
@@ -142,23 +148,36 @@ impl UiCollection {
     fn index(&self, id: &str) -> Option<usize> {
         self.items.iter().position(|item| item.id == id)
     }
-    pub fn validate_value(&self, value: &UiCollectionValue) -> Result<(), String> {
-        self.validate()?;
+    fn validate_value_with_index(
+        &self,
+        value: &UiCollectionValue,
+    ) -> Result<(CollectionIndex<'_>, CollectionImageDecls), String> {
+        let (ids, images) = self.validate_with_index()?;
+        let has_duplicate_selection = if value.selected.len() > 1 {
+            let mut seen = HashSet::with_capacity(value.selected.len());
+            value.selected.iter().any(|id| !seen.insert(id.as_str()))
+        } else {
+            false
+        };
         if value.owner_generation > engine_core::MAX_TICK
             || value.source != self.source()
             || !value.offset.is_finite()
             || !(0.0..self.row_height).contains(&value.offset)
             || value.selected.len() > self.max_selected
-            || value.selected.iter().collect::<BTreeSet<_>>().len() != value.selected.len()
-            || value.selected.iter().any(|id| self.index(id).is_none())
+            || has_duplicate_selection
             || value
-                .focused
-                .as_ref()
-                .is_some_and(|id| self.index(id).is_none_or(|i| self.items[i].disabled))
+                .selected
+                .iter()
+                .any(|id| !ids.contains_key(id.as_str()))
+            || value.focused.as_ref().is_some_and(|id| {
+                ids.get(id.as_str())
+                    .copied()
+                    .is_none_or(|i| self.items[i].disabled)
+            })
             || value
                 .anchor
                 .as_ref()
-                .is_some_and(|id| self.index(id).is_none())
+                .is_some_and(|id| !ids.contains_key(id.as_str()))
             || (value.anchor.is_none() != self.items.is_empty())
             || (self.items.is_empty() && value.offset != 0.)
         {
@@ -167,10 +186,17 @@ impl UiCollection {
                     .into(),
             );
         }
-        Ok(())
+        Ok((ids, images))
     }
-    fn geometry(&self, value: &UiCollectionValue, size: [f32; 2]) -> Result<(f32, f32), String> {
-        self.validate_value(value)?;
+    pub fn validate_value(&self, value: &UiCollectionValue) -> Result<(), String> {
+        self.validate_value_with_index(value).map(|_| ())
+    }
+    fn geometry_with_images(
+        &self,
+        value: &UiCollectionValue,
+        size: [f32; 2],
+    ) -> Result<(f32, f32, CollectionImageDecls), String> {
+        let (ids, images) = self.validate_value_with_index(value)?;
         if size
             .iter()
             .any(|v| !v.is_finite() || *v < 0. || *v > 32768.)
@@ -188,17 +214,21 @@ impl UiCollection {
         let row = value
             .anchor
             .as_ref()
-            .and_then(|id| self.index(id))
+            .and_then(|id| ids.get(id.as_str()).copied())
             .unwrap_or(0)
             / self.columns;
-        Ok(((row as f32 * self.row_height + value.offset).min(max), max))
+        Ok((
+            (row as f32 * self.row_height + value.offset).min(max),
+            max,
+            images,
+        ))
     }
     pub fn view(
         &self,
         value: &UiCollectionValue,
         size: [f32; 2],
     ) -> Result<UiCollectionView, String> {
-        let (scroll, max) = self.geometry(value, size)?;
+        let (scroll, max, images) = self.geometry_with_images(value, size)?;
         let first_row = (scroll / self.row_height).floor() as usize;
         let end_row = ((scroll + size[1]) / self.row_height).ceil() as usize;
         let start = (first_row * self.columns).min(self.items.len());
@@ -234,7 +264,7 @@ impl UiCollection {
                         id: item.id.clone(),
                         label: item.label.clone(),
                         disabled: item.disabled,
-                        selected: value.selected.contains(&item.id),
+                        selected: !value.selected.is_empty() && value.selected.contains(&item.id),
                         focused: value.focused.as_ref() == Some(&item.id),
                         rect: [
                             (index % self.columns) as f32 * width,
@@ -247,7 +277,7 @@ impl UiCollection {
                 .collect()
         };
         Ok(UiCollectionView {
-            images: self.image_declarations()?,
+            images,
             cells,
             total: self.items.len(),
             scroll,
@@ -267,14 +297,14 @@ impl UiCollection {
             0.
         };
     }
-    fn reveal(
+    fn reveal_index(
         &self,
         value: &mut UiCollectionValue,
-        id: &str,
+        index: usize,
         size: [f32; 2],
-    ) -> Result<(), String> {
-        let index = self.index(id).ok_or("Collection item is absent")?;
-        let (scroll, max) = self.geometry(value, size)?;
+        scroll: f32,
+        max: f32,
+    ) {
         let top = (index / self.columns) as f32 * self.row_height;
         let next = if top < scroll {
             top
@@ -284,7 +314,6 @@ impl UiCollection {
             scroll
         };
         self.set_scroll(value, next, max);
-        Ok(())
     }
     /// Device drafts and native scenarios use the same navigation and selection policy.
     /// The returned value still requires the observed widget revision at commit time.
@@ -294,7 +323,7 @@ impl UiCollection {
         size: [f32; 2],
         command: UiCollectionCommand,
     ) -> Result<UiCollectionValue, String> {
-        let (scroll, max) = self.geometry(value, size)?;
+        let (scroll, max, _) = self.geometry_with_images(value, size)?;
         let mut next = value.clone();
         match command {
             UiCollectionCommand::Scroll { delta } => {
@@ -303,7 +332,10 @@ impl UiCollection {
                 }
                 self.set_scroll(&mut next, scroll + delta, max);
             }
-            UiCollectionCommand::ScrollTo { id } => self.reveal(&mut next, &id, size)?,
+            UiCollectionCommand::ScrollTo { id } => {
+                let index = self.index(&id).ok_or("Collection item is absent")?;
+                self.reveal_index(&mut next, index, size, scroll, max);
+            }
             UiCollectionCommand::Select { id } => {
                 let index = self.index(&id).ok_or("Collection item is absent")?;
                 if self.items[index].disabled {
@@ -356,9 +388,8 @@ impl UiCollection {
                         .find(|i| self.items.get(*i).is_some_and(|item| !item.disabled))
                 };
                 if let Some(index) = found {
-                    let id = self.items[index].id.clone();
-                    self.reveal(&mut next, &id, size)?;
-                    next.focused = Some(id);
+                    self.reveal_index(&mut next, index, size, scroll, max);
+                    next.focused = Some(self.items[index].id.clone());
                 }
             }
         }
@@ -381,8 +412,8 @@ pub fn replace_ui_collection_items(
     let mut replacement = collection.clone();
     replacement.items = items;
     if let Some(p) = &mut replacement.presentation {
-        p.items
-            .retain(|id, _| replacement.items.iter().any(|i| &i.id == id));
+        let live: HashSet<&str> = replacement.items.iter().map(|i| i.id.as_str()).collect();
+        p.items.retain(|id, _| live.contains(id.as_str()));
     }
     replace_ui_collection(widget, state, replacement, tick)
 }
@@ -461,13 +492,19 @@ pub fn update_ui_collection_presentation(
         return Err("Not a collection widget".into());
     };
     let mut replacement = collection.clone();
-    for (id, label) in labels {
-        let item = replacement
+    if !labels.is_empty() {
+        let index: HashMap<String, usize> = replacement
             .items
-            .iter_mut()
-            .find(|i| &i.id == id)
-            .ok_or("Presentation label names an absent item")?;
-        item.label = label.clone();
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item.id.clone(), i))
+            .collect();
+        for (id, label) in labels {
+            let &i = index
+                .get(id)
+                .ok_or("Presentation label names an absent item")?;
+            replacement.items[i].label = label.clone();
+        }
     }
     replacement.presentation = presentation;
     replacement.validate()?;

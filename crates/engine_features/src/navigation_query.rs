@@ -43,6 +43,17 @@ fn validate_query(
     }
     Ok(())
 }
+fn is_eligible(
+    id: &str,
+    region: &NavigationBakedRegion,
+    profile: &NavigationQueryProfile,
+    excluded: &BTreeSet<String>,
+) -> bool {
+    !excluded.contains(id)
+        && profile.radius <= region.clearance.radius
+        && profile.height <= region.clearance.height
+        && region.slope_degrees <= profile.max_slope_degrees
+}
 fn eligible<'a>(
     bake: &'a NavigationBake,
     profile: &NavigationQueryProfile,
@@ -50,12 +61,7 @@ fn eligible<'a>(
 ) -> BTreeSet<&'a str> {
     bake.regions
         .iter()
-        .filter(|(id, r)| {
-            !excluded.contains(*id)
-                && profile.radius <= r.clearance.radius
-                && profile.height <= r.clearance.height
-                && r.slope_degrees <= profile.max_slope_degrees
-        })
+        .filter(|(id, r)| is_eligible(id, r, profile, excluded))
         .map(|(id, _)| id.as_str())
         .collect()
 }
@@ -70,28 +76,22 @@ fn closest(region: &NavigationBakedRegion, p: Vec3) -> Vec3 {
         .iter()
         .enumerate()
         .map(|(i, a)| {
-            closest_edge(
+            let pt = closest_edge(
                 p,
                 Vec3::from_array(*a),
                 Vec3::from_array(region.vertices[(i + 1) % region.vertices.len()]),
-            )
+            );
+            (pt, pt.distance_squared(p))
         })
-        .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
         .expect("Validated polygon has edges")
+        .0
 }
-fn project(
-    bake: &NavigationBake,
-    allowed: &BTreeSet<&str>,
-    p: Vec3,
+fn projection_report(
+    nearest: Option<(&str, [f32; 3], f32)>,
+    eligible_regions: u32,
     max_distance: f32,
 ) -> NavigationProjectionReport {
-    let nearest = allowed
-        .iter()
-        .map(|&id| {
-            let projected = closest(&bake.regions[id], p);
-            (id, projected.to_array(), projected.distance(p))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(b.0)));
     let distance = nearest.map(|(_, _, distance)| distance);
     let status = match distance {
         None => NavigationProjectionStatus::NoEligibleRegion,
@@ -112,8 +112,23 @@ fn project(
             None
         },
         closest_distance: distance,
-        eligible_regions: allowed.len() as u32,
+        eligible_regions,
     }
+}
+fn project(
+    bake: &NavigationBake,
+    allowed: &BTreeSet<&str>,
+    p: Vec3,
+    max_distance: f32,
+) -> NavigationProjectionReport {
+    let nearest = allowed
+        .iter()
+        .map(|&id| {
+            let projected = closest(&bake.regions[id], p);
+            (id, projected.to_array(), projected.distance(p))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(b.0)));
+    projection_report(nearest, allowed.len() as u32, max_distance)
 }
 
 pub fn project_navigation(
@@ -136,12 +151,26 @@ pub(super) fn project_prepared(
 ) -> Result<NavigationProjectionReport, NavigationError> {
     validate_query(bake, profile, max_distance, excluded)?;
     let p = point(position)?;
-    Ok(project(
-        bake,
-        &eligible(bake, profile, excluded),
-        p,
-        max_distance,
-    ))
+    let mut eligible_regions = 0u32;
+    let mut nearest: Option<(&str, [f32; 3], f32)> = None;
+    for (id, region) in &bake.regions {
+        if !is_eligible(id, region, profile, excluded) {
+            continue;
+        }
+        eligible_regions += 1;
+        let projected = closest(region, p);
+        let candidate = (id.as_str(), projected.to_array(), projected.distance(p));
+        if nearest.as_ref().is_none_or(|best| {
+            candidate
+                .2
+                .total_cmp(&best.2)
+                .then_with(|| candidate.0.cmp(best.0))
+                .is_lt()
+        }) {
+            nearest = Some(candidate);
+        }
+    }
+    Ok(projection_report(nearest, eligible_regions, max_distance))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

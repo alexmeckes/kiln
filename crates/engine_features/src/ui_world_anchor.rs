@@ -40,9 +40,7 @@ pub fn validate_ui_world_anchor(anchor: &UiWorldAnchor) -> Result<(), String> {
                 .into(),
         );
     }
-    if has_target
-        && !uuid::Uuid::parse_str(&anchor.target).is_ok_and(|id| id.to_string() == anchor.target)
-    {
+    if has_target && !engine_model::is_canonical_uuid(&anchor.target) {
         return Err(
             "World UI anchor requires a target UUID, finite offset within +/-100000 and pivot 0..1"
                 .into(),
@@ -114,9 +112,11 @@ pub fn ui_world_anchor_points(
     world: &EngineWorld,
     matrices: Option<&BTreeMap<String, Mat4>>,
 ) -> Result<BTreeMap<String, Option<[f32; 3]>>, String> {
+    if !world.has_component_type::<UiWorldAnchor>() {
+        return Ok(BTreeMap::new());
+    }
     let mut points = BTreeMap::new();
-    for id in world.query::<UiWorldAnchor>() {
-        let anchor = world.get::<UiWorldAnchor>(&id).unwrap();
+    for (id, anchor) in world.iter::<UiWorldAnchor>() {
         validate_ui_world_anchor(anchor)?;
         let point = if let Some(position) = anchor.position {
             let point = Vec3::from_array(position) + Vec3::from_array(anchor.offset);
@@ -140,7 +140,7 @@ pub fn ui_world_anchor_points(
         } else {
             None
         };
-        points.insert(id, point);
+        points.insert(id.to_owned(), point);
     }
     Ok(points)
 }

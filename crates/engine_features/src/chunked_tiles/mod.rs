@@ -74,7 +74,7 @@ fn is_ready(v: &bool) -> bool {
     *v
 }
 fn canonical_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+    engine_model::is_canonical_uuid(id)
 }
 fn valid_coord(c: [i32; 2]) -> bool {
     c.iter().all(|x| (-32768..=32767).contains(x))

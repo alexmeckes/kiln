@@ -88,7 +88,7 @@ impl PreparedNavigation {
         let entry_indices: BTreeMap<_, _> = entries
             .iter()
             .enumerate()
-            .map(|(i, e)| (e.0.clone(), i))
+            .map(|(i, e)| (e.0.as_str(), i))
             .collect();
         let start_point = base
             .start
@@ -102,7 +102,7 @@ impl PreparedNavigation {
             .map(|s| {
                 (
                     regions.binary_search(&s.region).unwrap(),
-                    s.entry.as_ref().map(|id| entry_indices[id]),
+                    s.entry.as_deref().map(|id| entry_indices[id]),
                     state_point(&self.bake, s, start_point).to_array(),
                 )
             })
@@ -181,9 +181,8 @@ impl NavigationRouteJobInput {
         let destination = Vec3::from_array(self.nodes[to].2);
         match self.entries[self.nodes[to].1.unwrap()].1 {
             Some((entry, extra)) => {
-                cost + origin.distance(Vec3::from_array(entry))
-                    + Vec3::from_array(entry).distance(destination)
-                    + extra
+                let entry = Vec3::from_array(entry);
+                cost + origin.distance(entry) + entry.distance(destination) + extra
             }
             None => cost + origin.distance(destination),
         }
@@ -343,9 +342,7 @@ impl RuntimeJob for NavigationRouteJob {
     type Progress = NavigationRouteJobProgress;
     type Output = NavigationRouteJobOutput;
     fn reserved_bytes(input: &Self::Input) -> Result<usize, String> {
-        Ok(serde_json::to_vec(input).map_err(|e| e.to_string())?.len()
-            + input.nodes.len() * 96
-            + 8192)
+        Ok(crate::json_byte_len(input)? + input.nodes.len() * 96 + 8192)
     }
     fn validate_input(input: &Self::Input) -> Result<(), String> {
         validate_input(input)

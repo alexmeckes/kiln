@@ -105,8 +105,10 @@ fn validate_region(value: &NavigationRegion, id: &str) -> Result<Vec3, Navigatio
         }
         let next = points[(i + 1) % points.len()];
         let after = points[(i + 2) % points.len()];
-        if (next - *p).length() <= NAVIGATION_GEOMETRY_EPSILON
-            || (next - *p).cross(after - next).dot(normal) <= NAVIGATION_GEOMETRY_EPSILON.powi(2)
+        let edge = next - *p;
+        let edge_len = edge.length();
+        if edge_len <= NAVIGATION_GEOMETRY_EPSILON
+            || edge.cross(after - next).dot(normal) <= NAVIGATION_GEOMETRY_EPSILON.powi(2)
         {
             return Err(error(
                 "nonconvex_region",
@@ -116,10 +118,11 @@ fn validate_region(value: &NavigationRegion, id: &str) -> Result<Vec3, Navigatio
         }
         // Every other vertex must lie on the interior side of every directed edge.
         // This also rejects self-intersecting polygons with locally positive turns.
-        if points.iter().any(|q| {
-            (next - *p).cross(*q - *p).dot(normal)
-                < -NAVIGATION_GEOMETRY_EPSILON * (next - *p).length()
-        }) {
+        let neg_eps_len = -NAVIGATION_GEOMETRY_EPSILON * edge_len;
+        if points
+            .iter()
+            .any(|q| edge.cross(*q - *p).dot(normal) < neg_eps_len)
+        {
             return Err(error(
                 "nonconvex_region",
                 format!("/regions/{id}"),
@@ -256,8 +259,9 @@ fn validate_link(
         }
     }
     let delta = point(link.exit)? - point(link.entry)?;
-    if delta.length() <= NAVIGATION_GEOMETRY_EPSILON
-        || delta.length() > 1000.
+    let delta_len = delta.length();
+    if delta_len <= NAVIGATION_GEOMETRY_EPSILON
+        || delta_len > 1000.
         || (link.kind == crate::NavigationLinkKind::Drop && delta.y >= 0.)
     {
         return Err(error(
