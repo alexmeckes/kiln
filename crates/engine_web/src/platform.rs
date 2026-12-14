@@ -667,8 +667,12 @@ impl Core {
     }
 
     fn drain(&mut self) -> String {
-        let out = std::mem::take(&mut self.shared.borrow_mut().out);
-        Value::Array(out).to_string()
+        let mut shared = self.shared.borrow_mut();
+        if shared.out.is_empty() {
+            return "[]".to_owned();
+        }
+        let out = std::mem::take(&mut shared.out);
+        serde_json::to_string(&out).expect("platform messages serialize")
     }
 
     pub(crate) fn step_failed(&mut self) {

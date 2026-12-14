@@ -37,9 +37,57 @@ pub(super) struct Requirements {
 #[derive(Default)]
 pub(super) struct Frame {
     owners: FastMap<String, u32>,
+    owner_order: Vec<String>,
     styles: Option<Box<[[f32; 4]; MAX_OWNERS]>>,
     strengths: usize,
     creases: usize,
+}
+
+pub(super) struct ScannedSources<'a> {
+    sources: [(&'a str, Option<&'a engine_model::MaterialOutline>); MAX_OWNERS],
+    count: usize,
+    creases: bool,
+}
+
+impl<'a> ScannedSources<'a> {
+    pub fn scan(entities: &'a [RenderEntity]) -> Result<Self, String> {
+        let mut sources: [(&'a str, Option<&'a engine_model::MaterialOutline>); MAX_OWNERS] =
+            [("", None); MAX_OWNERS];
+        let mut count = 0usize;
+        let mut creases = false;
+        for entity in entities {
+            let Some(style) = eligible_style(entity)? else {
+                continue;
+            };
+            if count == MAX_OWNERS {
+                return Err(format!(
+                    "Outlines exceed {MAX_OWNERS} active eligible owners"
+                ));
+            }
+            creases |= style.crease > 0.;
+            sources[count] = (entity.id.as_str(), Some(style));
+            count += 1;
+        }
+        sources[..count].sort_unstable_by_key(|(id, _)| *id);
+        if sources[..count]
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0)
+        {
+            return Err("Outlined sources require unique entity IDs".into());
+        }
+        Ok(Self {
+            sources,
+            count,
+            creases,
+        })
+    }
+
+    pub fn requirements(&self, pixel_outlines: bool) -> Requirements {
+        Requirements {
+            targets: self.count > 0,
+            normals: self.count > 0 && self.creases && pixel_outlines,
+        }
+    }
 }
 fn eligible_style(entity: &RenderEntity) -> Result<Option<&engine_model::MaterialOutline>, String> {
     let Some(features) = &entity.material_features else {
@@ -136,45 +184,74 @@ fn style_crease(style: [f32; 4]) -> f32 {
     (style[3] - style[3].floor()) * 2.
 }
 impl Frame {
+    #[cfg(test)]
     pub fn new(entities: &[RenderEntity]) -> Result<Self, String> {
-        let mut sources: Vec<(&str, &engine_model::MaterialOutline)> = Vec::new();
-        for entity in entities {
-            let Some(style) = eligible_style(entity)? else {
-                continue;
-            };
-            sources.push((entity.id.as_str(), style));
-            if sources.len() > MAX_OWNERS {
-                return Err(format!(
-                    "Outlines exceed {MAX_OWNERS} active eligible owners"
-                ));
+        let scanned = ScannedSources::scan(entities)?;
+        let mut result = Self::default();
+        result.apply_sources(&scanned);
+        Ok(result)
+    }
+
+    pub fn clear(&mut self) {
+        if self.owners.is_empty() {
+            return;
+        }
+        let prev_count = self.owners.len();
+        self.owners.clear();
+        self.owner_order.clear();
+        self.strengths = 0;
+        self.creases = 0;
+        if let Some(table) = self.styles.as_deref_mut() {
+            table[..prev_count].fill([0.; 4]);
+        }
+    }
+
+    /// Rebuilds the outline style table in place, reusing the 8 KiB `styles`
+    /// allocation and skipping `FastMap` / `String` rebuilds whenever the sorted
+    /// set of outlined entity IDs is unchanged.
+    pub fn apply_sources(&mut self, scanned: &ScannedSources<'_>) {
+        if scanned.count == 0 {
+            self.clear();
+            return;
+        }
+        let prev_count = self.owners.len();
+        let active = &scanned.sources[..scanned.count];
+        let same_owners = self.owner_order.len() == scanned.count
+            && self
+                .owner_order
+                .iter()
+                .zip(active)
+                .all(|(old, (new, _))| old == new);
+        let table = self
+            .styles
+            .get_or_insert_with(|| Box::new([[0.; 4]; MAX_OWNERS]));
+        if !same_owners {
+            self.owners.clear();
+            self.owners.reserve(scanned.count);
+            self.owner_order.clear();
+            self.owner_order.reserve(scanned.count);
+            if prev_count > scanned.count {
+                table[scanned.count..prev_count].fill([0.; 4]);
+            }
+            for (index, (id, _)) in active.iter().enumerate() {
+                self.owners.insert((*id).to_owned(), index as u32 + 1);
+                self.owner_order.push((*id).to_owned());
             }
         }
-        if sources.is_empty() {
-            return Ok(Self::default());
-        }
-        sources.sort_unstable_by_key(|(id, _)| *id);
-        if sources.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err("Outlined sources require unique entity IDs".into());
-        }
-        let mut result = Self {
-            owners: FastMap::with_capacity_and_hasher(sources.len(), Default::default()),
-            styles: Some(Box::new([[0.; 4]; MAX_OWNERS])),
-            strengths: 0,
-            creases: 0,
-        };
-        let table = result.styles.as_mut().unwrap();
-        for (index, (id, style)) in sources.into_iter().enumerate() {
-            result.owners.insert(id.to_owned(), index as u32 + 1);
+        self.strengths = 0;
+        self.creases = 0;
+        for (index, (_, style)) in active.iter().enumerate() {
+            let style = style.expect("scanned outline style");
             table[index] = pack_style(style);
-            result.strengths += usize::from(style.strength.is_some());
-            result.creases += usize::from(style.crease > 0.);
+            self.strengths += usize::from(style.strength.is_some());
+            self.creases += usize::from(style.crease > 0.);
         }
-        Ok(result)
     }
     /// The 1-based owner index of an outlined entity, as written to the id target.
     pub fn owner(&self, id: &str) -> Option<u32> {
         self.owners.get(id).copied()
     }
+    #[cfg(test)]
     pub fn enabled(&self) -> bool {
         !self.owners.is_empty()
     }
@@ -182,6 +259,7 @@ impl Frame {
         self.owners.len()
     }
     /// What the allocation must hold for this frame under the live pixel setting.
+    #[cfg(test)]
     pub fn requirements(&self, pixel_outlines: bool) -> Requirements {
         Requirements {
             targets: self.enabled(),
@@ -253,6 +331,9 @@ impl Frame {
     /// The owner style table, as uploaded.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn table(&self) -> Option<&[[f32; 4]]> {
+        if self.owners.is_empty() {
+            return None;
+        }
         self.styles
             .as_deref()
             .map(|table| &table[..self.owners.len()])

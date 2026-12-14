@@ -93,15 +93,22 @@ fn pixel_lane(sprite: &Sprite) -> [f32; 4] {
     ]
 }
 
-fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) -> Quad<'a> {
+fn sprite_model(sprite: &Sprite, world: Mat4) -> Mat4 {
     let min = Vec3::new(
         -sprite.anchor[0] * sprite.size[0],
         -sprite.anchor[1] * sprite.size[1],
         0.,
     );
-    let model = world
+    world
         * Mat4::from_translation(min)
-        * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.));
+        * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.))
+}
+
+fn sprite_quad_with_model<'a>(
+    entity: &'a RenderEntity,
+    sprite: &'a Sprite,
+    model: Mat4,
+) -> Quad<'a> {
     let mut uv_rect = sprite.uv_rect;
     if sprite.flip_x {
         uv_rect.swap(0, 2);
@@ -132,6 +139,10 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
             pixel: pixel_lane(sprite),
         },
     }
+}
+
+fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) -> Quad<'a> {
+    sprite_quad_with_model(entity, sprite, sprite_model(sprite, world))
 }
 /// With a view, a pivot sprite carries the clip depth of its pivot (the entity's world
 /// translation). The painter key stays world Z for every orientation, so drawing and
@@ -531,20 +542,22 @@ type DeformedSpriteSkin = (usize, Vec<[f32; 2]>);
 fn validate_and_deform(
     entities: &[RenderEntity],
     keep_active: bool,
-) -> Result<Vec<DeformedSpriteSkin>, String> {
+) -> Result<(Vec<DeformedSpriteSkin>, usize), String> {
     let mut count = 0;
     let mut vertices = 0;
     let mut primitives = 0;
+    let mut active_cells = 0usize;
     let mut deformed = Vec::new();
     for (entity_index, e) in entities.iter().enumerate() {
-        if let Some(s) = &e.sprite_skin {
+        let sprite_tris = if let Some(s) = &e.sprite_skin {
             if e.sprite.is_none() || e.tilemap.is_some() || e.mesh_id.is_some() || e.skin.is_some()
             {
                 return Err("Sprite skin needs exclusive sprite presentation".into());
             }
             count += 1;
             vertices += s.source.vertices.len();
-            primitives += s.source.triangles.len();
+            let tris = s.source.triangles.len();
+            primitives += tris;
             if count > 128 || vertices > 32768 {
                 return Err("Sprite skin presentation budget exceeded".into());
             }
@@ -557,15 +570,24 @@ fn validate_and_deform(
             {
                 deformed.push((entity_index, points));
             }
+            tris
         } else {
-            primitives += usize::from(e.sprite.is_some());
-        }
-        primitives += e.tilemap.as_ref().map_or(0, |m| m.tiles.len());
+            let n = usize::from(e.sprite.is_some());
+            primitives += n;
+            n
+        };
+        let tile_count = e.tilemap.as_ref().map_or(0, |m| m.tiles.len());
+        primitives += tile_count;
         if primitives > engine_model::MAX_2D_QUADS {
             return Err("2D source exceeds 65,536 primitives including skin triangles".into());
         }
+        if e.active {
+            active_cells = active_cells
+                .checked_add(sprite_tris + tile_count)
+                .ok_or("2D quad count overflow")?;
+        }
     }
-    Ok(deformed)
+    Ok((deformed, active_cells))
 }
 
 fn assemble_into<'a>(
@@ -573,23 +595,9 @@ fn assemble_into<'a>(
     view_projection: Option<Mat4>,
     result: &mut Vec<Quad<'a>>,
 ) -> Result<VisibilityStatistics, String> {
-    let mut deformed = validate_and_deform(entities, true)?.into_iter();
+    let (deformed_vec, count) = validate_and_deform(entities, true)?;
+    let mut deformed = deformed_vec.into_iter();
     // Admission always sees the full active source, even when every cell is offscreen.
-    let count = entities
-        .iter()
-        .filter(|e| e.active)
-        .try_fold(0usize, |count, e| {
-            count
-                .checked_add(
-                    e.sprite_skin
-                        .as_ref()
-                        .map_or(usize::from(e.sprite.is_some()), |s| {
-                            s.source.triangles.len()
-                        })
-                        + e.tilemap.as_ref().map_or(0, |m| m.tiles.len()),
-                )
-                .ok_or("2D quad count overflow")
-        })?;
     if count > engine_model::MAX_2D_QUADS {
         return Err("2D presentation exceeds 65,536 sprite/tile cells".into());
     }
@@ -663,14 +671,13 @@ fn assemble_into<'a>(
                     }
                     continue;
                 }
-                let mut quad = sprite_quad(entity, sprite, world);
-                if let Some(view) = view_projection {
-                    place_pixel_sprite(&mut quad, sprite, world, view);
-                }
+                let model = sprite_model(sprite, world);
                 statistics.tested_quads += 1;
-                if view_clip.is_none_or(|clip| {
-                    clip.quad_visible(Mat4::from_cols_array_2d(&quad.instance.model))
-                }) {
+                if view_clip.is_none_or(|clip| clip.quad_visible(model)) {
+                    let mut quad = sprite_quad_with_model(entity, sprite, model);
+                    if let Some(view) = view_projection {
+                        place_pixel_sprite(&mut quad, sprite, world, view);
+                    }
                     result.push(quad);
                 } else {
                     statistics.culled_sprites += 1;
@@ -848,6 +855,7 @@ pub(super) struct QuadBatch<'a> {
 }
 
 /// Only adjacent compatible quads are batched, preserving alpha composition.
+#[cfg(test)]
 pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
     let mut result: Vec<QuadBatch<'a>> = Vec::new();
     for (index, quad) in quads.iter().enumerate() {

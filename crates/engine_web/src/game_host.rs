@@ -91,15 +91,17 @@ fn observe_device(
     GameHostScene<'_>,
     Option<AudioMixFrame>,
     Option<String>,
-    bool,
+    usize,
 ) {
     let world = engine.world();
     let mut entities: BTreeMap<&str, GameHostEntity<'_>> = BTreeMap::new();
-    let mut has_audio_source = false;
+    let mut active_audio_sources = 0usize;
     macro_rules! collect {
         ($ty:ty, $field:ident) => {
-            for (id, value) in world.iter::<$ty>() {
-                entities.entry(id).or_default().components.$field = Some(value);
+            if world.has_component_type::<$ty>() {
+                for (id, value) in world.iter::<$ty>() {
+                    entities.entry(id).or_default().components.$field = Some(value);
+                }
             }
         };
     }
@@ -110,15 +112,19 @@ fn observe_device(
     collect!(UiLayout, ui_layout);
     collect!(UiControl, ui_control);
     collect!(UiWidget, ui_widget);
-    for (id, value) in world.iter::<AudioSource>() {
-        if world.is_entity_active(id) {
-            has_audio_source = true;
-            entities.entry(id).or_default().components.audio_source = Some(value);
+    if world.has_component_type::<AudioSource>() {
+        for (id, value) in world.iter::<AudioSource>() {
+            if world.is_entity_active(id) {
+                active_audio_sources += 1;
+                entities.entry(id).or_default().components.audio_source = Some(value);
+            }
         }
     }
-    for (id, value) in world.iter::<AudioState>() {
-        if world.is_entity_active(id) {
-            entities.entry(id).or_default().components.audio_state = Some(value);
+    if world.has_component_type::<AudioState>() {
+        for (id, value) in world.iter::<AudioState>() {
+            if world.is_entity_active(id) {
+                entities.entry(id).or_default().components.audio_state = Some(value);
+            }
         }
     }
     // Projection errors remain visible to the device observer. Trusted game code
@@ -131,7 +137,7 @@ fn observe_device(
         GameHostScene { entities },
         audio_mix,
         audio_mix_error,
-        has_audio_source,
+        active_audio_sources,
     )
 }
 
@@ -150,22 +156,25 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
 }
 
 pub(crate) fn observe_player(engine: &Engine) -> PlayerHostState<'_> {
-    let (scene, audio_mix, audio_mix_error, has_audio_source) = observe_device(engine);
-    let entities = if has_audio_source {
-        engine
-            .presentation_ref()
-            .iter()
-            .filter(|entity| {
-                scene
-                    .entities
-                    .get(entity.id.as_str())
-                    .is_some_and(|entry| entry.components.audio_source.is_some())
-            })
-            .map(|entity| AudioSourcePose {
-                id: entity.id.as_str(),
-                translation: entity.translation,
-            })
-            .collect()
+    let (scene, audio_mix, audio_mix_error, active_audio_sources) = observe_device(engine);
+    let entities = if active_audio_sources > 0 {
+        let mut poses = Vec::with_capacity(active_audio_sources);
+        for entity in engine.presentation_ref() {
+            if scene
+                .entities
+                .get(entity.id.as_str())
+                .is_some_and(|entry| entry.components.audio_source.is_some())
+            {
+                poses.push(AudioSourcePose {
+                    id: entity.id.as_str(),
+                    translation: entity.translation,
+                });
+                if poses.len() == active_audio_sources {
+                    break;
+                }
+            }
+        }
+        poses
     } else {
         Vec::new()
     };
