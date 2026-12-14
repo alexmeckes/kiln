@@ -67,7 +67,11 @@ fn swept_push(
     sweep: PlatformSweep<'_>,
     excluded: &std::collections::BTreeSet<(u32, u32)>,
     carrier: Option<ColliderHandle>,
+    has_moving_platforms: bool,
 ) -> Result<Option<(String, Vector)>, String> {
+    if !has_moving_platforms {
+        return Ok(None);
+    }
     let PlatformSweep {
         id,
         position,
@@ -79,7 +83,8 @@ fn swept_push(
     use rapier2d::parry::query::{NonlinearRigidMotion, cast_shapes_nonlinear};
     let character = NonlinearRigidMotion::new(*position, Vector::ZERO, velocity, 0.);
     let character_groups = physics.world.colliders[physics.links[id].collider].collision_groups();
-    let mut nearest: Option<(f32, String, Vector)> = None;
+    let max_slope_y = (glam::Quat::from_rotation_z(config.max_slope_angle) * glam::Vec3::Y).y;
+    let mut nearest: Option<(f32, &str, Vector)> = None;
     let mut character_bounds: Option<(Aabb, Aabb)> = None;
     for (platform_id, link) in &physics.links {
         let Some(policy) = &link.platform else {
@@ -124,9 +129,7 @@ fn swept_push(
         };
         let hit_pose = motion.position_at_time(hit.time_of_impact);
         let normal = hit_pose.rotation * hit.normal1;
-        if policy.one_way
-            && normal.y < (glam::Quat::from_rotation_z(config.max_slope_angle) * glam::Vec3::Y).y
-        {
+        if policy.one_way && normal.y < max_slope_y {
             continue;
         }
         let end = body.predict_position_using_velocity(dt);
@@ -142,10 +145,10 @@ fn swept_push(
             .as_ref()
             .is_none_or(|old| hit.time_of_impact < old.0)
         {
-            nearest = Some((hit.time_of_impact, platform_id.clone(), requested));
+            nearest = Some((hit.time_of_impact, platform_id.as_str(), requested));
         }
     }
-    Ok(nearest.map(|(_, id, push)| (id, push)))
+    Ok(nearest.map(|(_, id, push)| (id.to_owned(), push)))
 }
 
 struct Movement {
@@ -155,6 +158,7 @@ struct Movement {
     dropped: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn move_character(
     physics: &PhysicsState,
     before: &QueryScene,
@@ -163,6 +167,7 @@ fn move_character(
     config: &CharacterController2d,
     motor: &mut CharacterMotor2d,
     dt: f32,
+    has_moving_platforms: bool,
 ) -> Result<Movement, String> {
     let link = &physics.links[id];
     let shape = physics.world.colliders[link.collider].shape();
@@ -177,8 +182,11 @@ fn move_character(
         start,
         config.skin_width,
     );
+    let old_rising = motor.vertical_velocity > 0.;
     let mut initial_excluded = before.exclusions(shape, start, config, motor);
-    initial_excluded.extend(before.exception_handles(physics, id));
+    if !physics.collision_exceptions.is_empty() {
+        initial_excluded.extend(before.exception_handles(physics, id));
+    }
     let initial_filter =
         |handle: ColliderHandle, _: &Collider| !initial_excluded.contains(&handle.into_raw_parts());
     let initial_queries = before.queries(physics, id, &initial_filter);
@@ -213,10 +221,20 @@ fn move_character(
 
     // Gravity may cross the jump apex this tick. Use the resolved velocity for
     // the sweep, otherwise a descending capsule can pass through a thin top.
-    let mut excluded = before.exclusions(shape, start, config, motor);
-    excluded.extend(before.exception_handles(physics, id));
-    excluded.extend(after.exception_handles(physics, id));
-    excluded.extend(crate::collision_exceptions::excluded_colliders(physics, id));
+    let new_rising = motor.vertical_velocity > 0.;
+    let mut excluded = if !dropped && old_rising == new_rising {
+        initial_excluded
+    } else {
+        let mut rebuilt = before.exclusions(shape, start, config, motor);
+        if !physics.collision_exceptions.is_empty() {
+            rebuilt.extend(before.exception_handles(physics, id));
+        }
+        rebuilt
+    };
+    if !physics.collision_exceptions.is_empty() {
+        excluded.extend(after.exception_handles(physics, id));
+        excluded.extend(crate::collision_exceptions::excluded_colliders(physics, id));
+    }
 
     // Only explicit platform components participate in the carry contract.
     // Pre-step pose edits are teleports, never inferred platform displacement.
@@ -248,6 +266,7 @@ fn move_character(
         },
         &excluded,
         carrier.map(|link| link.collider),
+        has_moving_platforms,
     )?;
     motor.pushed_by = push.as_ref().map(|(id, _)| id.clone());
     let push_link = push.as_ref().map(|(id, _)| &physics.links[id]);
@@ -390,6 +409,9 @@ fn same_character_motor_bits(a: &CharacterMotor2d, b: &CharacterMotor2d) -> bool
 }
 
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<CharacterController2d>() {
+        return Ok(());
+    }
     let mut inputs = Vec::new();
     for (id, config) in world.iter::<CharacterController2d>() {
         if !world.is_entity_active(id) {
@@ -408,11 +430,24 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             .world
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
+        let has_moving_platforms = physics.links.values().any(|link| {
+            link.platform.is_some() && {
+                let body = &physics.world.bodies[link.body];
+                body.is_kinematic() && (body.linvel() != Vector::ZERO || body.angvel() != 0.)
+            }
+        });
         let mut before = QueryScene::new(physics, None)?;
         let mut after = QueryScene::new(physics, Some(context.dt))?;
         for (id, config, mut motor) in inputs {
             let movement = move_character(
-                physics, &before, &after, &id, &config, &mut motor, context.dt,
+                physics,
+                &before,
+                &after,
+                &id,
+                &config,
+                &mut motor,
+                context.dt,
+                has_moving_platforms,
             )?;
             let landed = !motor.grounded && movement.support.is_some();
             motor.jump = false;

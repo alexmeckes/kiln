@@ -16,13 +16,14 @@ fn registry(world: &EngineWorld) -> Result<SequenceTargetRegistry, String> {
 }
 
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if let Some(state) = world.get::<SequenceState>(id) {
+        let source = world.get::<Sequence>(id).ok_or("Entity has no sequence")?;
+        return validation::validate_source_state(source, state);
+    }
     let source = world
         .get::<Sequence>(id)
         .ok_or("Entity has no sequence")?
         .clone();
-    if let Some(state) = world.get::<SequenceState>(id) {
-        return validation::validate_source_state(&source, state);
-    }
     validate_sequence(&source)?;
     let targets = registry(world)?;
     let bases = source
@@ -94,6 +95,30 @@ fn sample_at(
         .collect::<Result<Vec<_>, String>>()?;
     for (track, value) in source.tracks.iter().zip(values) {
         targets.write(world, &track.target, &value)?;
+    }
+    Ok(())
+}
+
+fn sample_at_borrowed(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), String> {
+    let targets = registry(world)?;
+    let writes = {
+        let source = world.get::<Sequence>(id).ok_or("Entity has no sequence")?;
+        let state = world
+            .get::<SequenceState>(id)
+            .ok_or("Entity has no sequence state")?;
+        source
+            .tracks
+            .iter()
+            .zip(&state.bases)
+            .map(|(track, base)| {
+                let sampled = targets.clamp_eased(&track.target, sample_track(track, tick)?)?;
+                let value = base.interpolate(&sampled, track.weight * state.weight)?;
+                Ok((track.target.clone(), value))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    for (target, value) in writes {
+        targets.write(world, &target, &value)?;
     }
     Ok(())
 }
@@ -466,6 +491,9 @@ fn planned_cues<'a>(
     let (start, end) = state.map_or(Ok((0, source.duration_ticks)), |state| {
         validation::bounds(source, state)
     })?;
+    if source.cues.is_empty() {
+        return Ok(Vec::new());
+    }
     let old = state.map_or(0, |state| state.position_ticks);
     let next = (old + 1).min(end);
     let entry = source
@@ -484,23 +512,84 @@ fn planned_cues<'a>(
 }
 
 pub(crate) fn update_sequence(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    let source = world.get::<Sequence>(id).ok_or("Entity has no sequence")?;
-    let state = world.get::<SequenceState>(id);
-    preflight_cues(
-        world,
-        planned_cues(source, state)?.into_iter(),
-        state.map_or(0, |state| state.delivered_cues),
-    )?;
-    let (source, mut state) = load(world, id)?;
-    if !state.playing {
+    let (has_cues, delivered) = {
+        let source = world.get::<Sequence>(id).ok_or("Entity has no sequence")?;
+        let state = world.get::<SequenceState>(id);
+        let cues = planned_cues(source, state)?;
+        let delivered = state.map_or(0, |state| state.delivered_cues);
+        if !cues.is_empty() {
+            preflight_cues(world, cues.iter().copied(), delivered)?;
+        }
+        (!cues.is_empty(), delivered)
+    };
+    let _ = delivered;
+    update_sequence_validated(world, id, has_cues)
+}
+
+fn update_sequence_validated(
+    world: &mut EngineWorld,
+    id: &str,
+    has_cues: bool,
+) -> Result<(), String> {
+    if world.get::<SequenceState>(id).is_none() {
+        ensure_state(world, id)?;
+    }
+    let (playing, start, end, old, next, looped, cycles) = {
+        let source = world.get::<Sequence>(id).ok_or("Entity has no sequence")?;
+        let state = world.get::<SequenceState>(id).unwrap();
+        if !state.playing {
+            return Ok(());
+        }
+        let (start, end) = validation::bounds(source, state)?;
+        let old = state.position_ticks;
+        let next = (old + 1).min(end);
+        (
+            state.playing,
+            start,
+            end,
+            old,
+            next,
+            source.looped,
+            state.cycles,
+        )
+    };
+    if !playing {
         return Ok(());
     }
-    let (start, end) = validation::bounds(&source, &state)?;
-    let old = state.position_ticks;
-    let next = (old + 1).min(end);
-    if next == end && source.looped && state.cycles >= engine_core::MAX_TICK {
+    if next == end && looped && cycles >= engine_core::MAX_TICK {
         return Err("Sequence cycle counter exhausted".into());
     }
+    if !has_cues {
+        let (next_position, next_cycles, next_playing, event) = if next == end && looped {
+            (
+                start,
+                cycles + 1,
+                true,
+                Some(("sequence.looped", "Sequence range completed")),
+            )
+        } else if next == end {
+            (
+                next,
+                cycles,
+                false,
+                Some(("sequence.finished", "Sequence reached its final frame")),
+            )
+        } else {
+            (next, cycles, true, None)
+        };
+        if let Some((kind, message)) = event {
+            world.emit(kind, id, None, message);
+        }
+        sample_at_borrowed(world, id, next_position)?;
+        let state = world.get_mut::<SequenceState>(id).unwrap();
+        state.entry_pending = false;
+        state.cycles = next_cycles;
+        state.position_ticks = next_position;
+        state.playing = next_playing;
+        return Ok(());
+    }
+    let source = world.get::<Sequence>(id).unwrap().clone();
+    let mut state = world.get::<SequenceState>(id).unwrap().clone();
     if state.entry_pending {
         let position = state.position_ticks;
         deliver_matching(world, id, &source, &mut state, |tick| tick == position)?;
@@ -531,10 +620,16 @@ pub(crate) fn update_sequence(world: &mut EngineWorld, id: &str) -> Result<(), S
 /// Fresh startup and additive admission initialize missing state only. Existing
 /// clocks, captured bases, sampled output and pending entry cues remain intact.
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for id in world.query::<Sequence>() {
-        if world.get::<SequenceState>(&id).is_none() {
-            ensure_state(world, &id)?;
-        }
+    if !world.has_component_type::<Sequence>() {
+        return Ok(());
+    }
+    let uninitialized: Vec<String> = world
+        .iter::<Sequence>()
+        .filter(|(id, _)| world.get::<SequenceState>(id).is_none())
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    for id in uninitialized {
+        ensure_state(world, &id)?;
     }
     Ok(())
 }
@@ -550,17 +645,26 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     // Check the complete normal batch before any owner samples or dispatches;
     // controls earlier in this tick may already have consumed stream capacity.
     let mut pending = Vec::new();
+    let mut has_cues = Vec::with_capacity(ids.len());
     for id in &ids {
-        pending.extend(planned_cues(
-            world.get::<Sequence>(id).unwrap(),
-            world.get::<SequenceState>(id),
-        )?);
+        let source = world.get::<Sequence>(id).unwrap();
+        let state = world.get::<SequenceState>(id);
+        let cues = planned_cues(source, state)?;
+        let delivered = state.map_or(0, |s| s.delivered_cues);
+        if delivered
+            .checked_add(cues.len() as u64)
+            .is_none_or(|total| total > engine_core::MAX_TICK)
+        {
+            return Err("Sequence cue counter exhausted".into());
+        }
+        has_cues.push(!cues.is_empty());
+        pending.extend(cues);
     }
     if !pending.is_empty() {
         preflight_cues(world, pending.into_iter(), 0)?;
     }
-    for id in ids {
-        update_sequence(world, &id)?;
+    for (id, seq_has_cues) in ids.into_iter().zip(has_cues) {
+        update_sequence_validated(world, &id, seq_has_cues)?;
     }
     Ok(())
 }

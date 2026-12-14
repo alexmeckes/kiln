@@ -28,12 +28,13 @@ pub struct TrailInspection {
 }
 pub fn inspect_trails(world: &EngineWorld) -> Result<Vec<TrailInspection>, String> {
     validate_world(world)?;
+    if !world.has_component_type::<TrailState>() {
+        return Ok(Vec::new());
+    }
     Ok(world
-        .query::<TrailState>()
-        .into_iter()
-        .map(|id| {
-            let state = world.get::<TrailState>(&id).unwrap();
-            let source = world.get::<TrailEmitter>(&id).unwrap();
+        .iter::<TrailState>()
+        .map(|(id, state)| {
+            let source = world.get::<TrailEmitter>(id).unwrap();
             let live_strips = u32::from(!state.points.is_empty())
                 + state
                     .points
@@ -47,7 +48,7 @@ pub fn inspect_trails(world: &EngineWorld) -> Result<Vec<TrailInspection>, Strin
                 sample_target: source.sample_target.clone(),
                 texture: source.texture.clone(),
                 live_strips,
-                emitter: id,
+                emitter: id.to_owned(),
                 playing: state.playing,
                 emitting: state.emitting,
                 break_pending: state.break_pending,
@@ -65,21 +66,27 @@ pub fn inspect_trails(world: &EngineWorld) -> Result<Vec<TrailInspection>, Strin
 }
 /// Include dormant dependencies; visibility and current point count do not own assets.
 pub fn trail_texture_ids(world: &EngineWorld) -> Vec<String> {
-    let mut ids: BTreeSet<_> = world
-        .query::<TrailEmitter>()
-        .iter()
-        .filter_map(|id| world.get::<TrailEmitter>(id)?.texture.clone())
-        .collect();
-    for id in world.query::<crate::ParticleEmitter>() {
-        if let Some(texture) = world
-            .get::<crate::ParticleEmitter>(&id)
-            .and_then(|s| s.trail.as_ref())
-            .and_then(|s| s.texture.as_ref())
-        {
-            ids.insert(texture.clone());
+    if !world.has_component_type::<TrailEmitter>()
+        && !world.has_component_type::<crate::ParticleEmitter>()
+    {
+        return Vec::new();
+    }
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    if world.has_component_type::<TrailEmitter>() {
+        for (_, emitter) in world.iter::<TrailEmitter>() {
+            if let Some(texture) = &emitter.texture {
+                ids.insert(texture.as_str());
+            }
         }
     }
-    ids.into_iter().collect()
+    if world.has_component_type::<crate::ParticleEmitter>() {
+        for (_, emitter) in world.iter::<crate::ParticleEmitter>() {
+            if let Some(texture) = emitter.trail.as_ref().and_then(|s| s.texture.as_ref()) {
+                ids.insert(texture.as_str());
+            }
+        }
+    }
+    ids.into_iter().map(str::to_owned).collect()
 }
 pub(super) fn position(
     source: &TrailEmitter,
@@ -98,60 +105,71 @@ pub(super) fn position(
 }
 /// Immutable, camera-independent projection in stable emitter/strip/point order.
 pub fn extract_trails(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, String> {
+    if !world.has_component_type::<TrailEmitter>()
+        && !world.has_component_type::<TrailState>()
+        && !world.has_component_type::<crate::ParticleEmitter>()
+    {
+        return Ok(Vec::new());
+    }
     validate_world(world)?;
     let mut output = Vec::new();
-    for id in world.query::<TrailEmitter>() {
-        let source = world.get::<TrailEmitter>(&id).unwrap();
-        let Some(state) = world.get::<TrailState>(&id) else {
-            continue;
-        };
-        let owner = world.world_matrix(&id)?;
-        let mut cursor = 0;
-        while cursor < state.points.len() {
-            let strip_serial = state.points[cursor].strip_serial;
-            let mut points: Vec<TrailRenderPoint> = Vec::new();
-            let mut length = 0.;
-            while cursor < state.points.len() && state.points[cursor].strip_serial == strip_serial {
-                let point = &state.points[cursor];
-                cursor += 1;
-                let world_position = position(source, point, owner)?;
-                if let Some(last) = points.last() {
-                    let distance = world_position.distance(Vec3::from_array(last.position));
-                    if distance == 0. {
-                        continue;
+    if world.has_component_type::<TrailEmitter>() {
+        for (id, source) in world.iter::<TrailEmitter>() {
+            let Some(state) = world.get::<TrailState>(id) else {
+                continue;
+            };
+            let owner = world.world_matrix(id)?;
+            let mut cursor = 0;
+            while cursor < state.points.len() {
+                let strip_serial = state.points[cursor].strip_serial;
+                let mut points: Vec<TrailRenderPoint> = Vec::new();
+                let mut length = 0.;
+                while cursor < state.points.len()
+                    && state.points[cursor].strip_serial == strip_serial
+                {
+                    let point = &state.points[cursor];
+                    cursor += 1;
+                    let world_position = position(source, point, owner)?;
+                    if let Some(last) = points.last() {
+                        let distance = world_position.distance(Vec3::from_array(last.position));
+                        if distance == 0. {
+                            continue;
+                        }
+                        length += distance;
                     }
-                    length += distance;
+                    let phase = (state.elapsed_ticks - point.born_elapsed_tick) as f32
+                        / source.lifetime_ticks as f32;
+                    points.push(TrailRenderPoint {
+                        serial: point.serial,
+                        position: world_position.to_array(),
+                        width: width_at(&source.width, phase),
+                        color: color_at(&source.color, phase),
+                        u: length,
+                    });
                 }
-                let phase = (state.elapsed_ticks - point.born_elapsed_tick) as f32
-                    / source.lifetime_ticks as f32;
-                points.push(TrailRenderPoint {
-                    serial: point.serial,
-                    position: world_position.to_array(),
-                    width: width_at(&source.width, phase),
-                    color: color_at(&source.color, phase),
-                    u: length,
+                if points.len() < 2 {
+                    continue;
+                }
+                for point in &mut points {
+                    point.u /= length;
+                }
+                output.push(TrailRenderStrip {
+                    emitter: id.to_owned(),
+                    strip_serial,
+                    particle_serial: None,
+                    dimension: source.dimension,
+                    texture: source.texture.clone(),
+                    soft_distance: source.soft_distance,
+                    blend: source.blend,
+                    layer: source.layer,
+                    points,
                 });
             }
-            if points.len() < 2 {
-                continue;
-            }
-            for point in &mut points {
-                point.u /= length;
-            }
-            output.push(TrailRenderStrip {
-                emitter: id.clone(),
-                strip_serial,
-                particle_serial: None,
-                dimension: source.dimension,
-                texture: source.texture.clone(),
-                soft_distance: source.soft_distance,
-                blend: source.blend,
-                layer: source.layer,
-                points,
-            });
         }
     }
-    output.extend(crate::particles::attached_trails::extract(world)?);
+    if world.has_component_type::<crate::ParticleEmitter>() {
+        output.extend(crate::particles::attached_trails::extract(world)?);
+    }
     Ok(output)
 }
 pub(crate) fn width_at(keys: &[TrailWidthKey], phase: f32) -> f32 {

@@ -4,32 +4,44 @@ use glam::{Mat4, Vec3};
 use std::collections::BTreeSet;
 
 pub fn particle_mesh_ids(world: &EngineWorld) -> Vec<String> {
+    if !world.has_component_type::<ParticleEmitter>() {
+        return Vec::new();
+    }
     world
         .iter::<ParticleEmitter>()
-        .filter_map(|(_, source)| source.mesh.clone())
+        .filter_map(|(_, source)| source.mesh.as_deref())
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .map(str::to_owned)
         .collect()
 }
 pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
-    let mut ids = BTreeSet::new();
+    if !world.has_component_type::<ParticleEmitter>() {
+        return Vec::new();
+    }
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
     for (_, source) in world.iter::<ParticleEmitter>() {
         if let Some(texture) = &source.texture {
-            ids.insert(texture.asset.clone());
+            ids.insert(texture.asset.as_str());
         }
         if let Some(texture) = source
             .trail
             .as_ref()
-            .and_then(|trail| trail.texture.as_ref())
+            .and_then(|trail| trail.texture.as_deref())
         {
-            ids.insert(texture.clone());
+            ids.insert(texture);
         }
     }
-    ids.into_iter().collect()
+    ids.into_iter().map(str::to_owned).collect()
 }
 /// A read-only projection. It neither samples mutable RNG nor advances animation.
 /// Callers may sort the returned stable UUID/serial order for their render backend.
 pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstance>, String> {
+    if !world.has_component_type::<ParticleEmitter>()
+        || !world.has_component_type::<ParticleState>()
+    {
+        return Ok(Vec::new());
+    }
     let mut total = 0usize;
     let mut has_any = false;
     for (id, _) in world.iter::<ParticleEmitter>() {
@@ -38,7 +50,7 @@ pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstan
             total += state.particles.len();
         }
     }
-    if !has_any {
+    if !has_any || total == 0 {
         return Ok(Vec::new());
     }
     let mut output = Vec::with_capacity(total);

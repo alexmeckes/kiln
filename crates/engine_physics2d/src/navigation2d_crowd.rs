@@ -50,7 +50,9 @@ pub(super) fn capture_with_followers(
     w: &EngineWorld,
     followers: &[runtime::FollowerSnapshot],
 ) -> Result<Vec<CrowdFrameEntry>, String> {
-    if w.iter::<NavigationCrowd2d>().next().is_none() {
+    if !w.has_component_type::<NavigationCrowd2d>()
+        || w.iter::<NavigationCrowd2d>().next().is_none()
+    {
         return Ok(Vec::new());
     }
     let mut frame = Vec::with_capacity(followers.len());
@@ -198,13 +200,15 @@ pub(super) fn sample(
     };
     let agent = w.get::<NavigationAgent2d>(id).unwrap();
     let start_vec = Vec2::from_array(start);
+    let limit = policy.neighbor_distance;
     let neighbors = frame
         .iter()
         .filter(|entry| {
-            entry.neighbor.entity.as_str() != id
-                && entry.grid == agent.grid
-                && (Vec2::from_array(entry.neighbor.position) - start_vec).length()
-                    <= policy.neighbor_distance
+            if entry.neighbor.entity.as_str() == id || entry.grid != agent.grid {
+                return false;
+            }
+            let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
+            diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
         })
         .map(|entry| entry.neighbor.clone())
         .collect();

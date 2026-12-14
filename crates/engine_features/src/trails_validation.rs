@@ -195,11 +195,22 @@ pub(super) fn frames(
     Ok((owner, target))
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>()
+        && !world.has_component_type::<crate::ParticleEmitter>()
+    {
+        return Ok(());
+    }
     let mut count = 0usize;
-    let mut capacity = crate::particles::attached_trails::world_capacity(world);
-    for (_, emitter) in world.iter::<TrailEmitter>() {
-        count += 1;
-        capacity += u64::from(emitter.capacity);
+    let mut capacity = if world.has_component_type::<crate::ParticleEmitter>() {
+        crate::particles::attached_trails::world_capacity(world)
+    } else {
+        0
+    };
+    if world.has_component_type::<TrailEmitter>() {
+        for (_, emitter) in world.iter::<TrailEmitter>() {
+            count += 1;
+            capacity += u64::from(emitter.capacity);
+        }
     }
     if count > MAX_TRAIL_EMITTERS || capacity > u64::from(MAX_WORLD_TRAIL_POINTS) {
         return Err(
@@ -367,6 +378,9 @@ pub(super) fn validate_history(
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_population(world)?;
+    if !world.has_component_type::<TrailEmitter>() && !world.has_component_type::<TrailState>() {
+        return Ok(());
+    }
     for (id, state) in world.iter::<TrailState>() {
         let source = world
             .get::<TrailEmitter>(id)

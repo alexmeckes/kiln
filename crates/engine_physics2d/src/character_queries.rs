@@ -24,6 +24,7 @@ pub(super) struct QueryScene {
     colliders: ColliderSet,
     bvh: Bvh,
     surfaces: Vec<Surface>,
+    has_one_way: bool,
 }
 
 pub(super) struct Support {
@@ -108,11 +109,13 @@ impl QueryScene {
                 }),
             )
         };
+        let has_one_way = surfaces.iter().any(|surface| surface.one_way);
         Ok(Self {
             bodies,
             colliders,
             bvh,
             surfaces,
+            has_one_way,
         })
     }
 
@@ -241,6 +244,9 @@ impl QueryScene {
         config: &CharacterController2d,
         motor: &CharacterMotor2d,
     ) -> BTreeSet<(u32, u32)> {
+        if !self.has_one_way && motor.blocked_platform.is_none() {
+            return BTreeSet::new();
+        }
         let mut bottom: Option<f32> = None;
         self.surfaces
             .iter()

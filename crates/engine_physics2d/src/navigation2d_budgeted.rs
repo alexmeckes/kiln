@@ -159,24 +159,27 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
         return Ok(());
     };
     if !planning.requests.is_empty() {
-        let requests = planning.requests.clone();
-        for (id, captured) in requests {
-            if !matches(world, &id, &captured)? {
-                cancel(world, &id)?;
-                if let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
-                    && state.status == NavigationStatus2d::Pending
-                {
-                    state.status = NavigationStatus2d::Idle;
-                    state.reason = NavigationReason2d::SourceChanged;
-                    state.planned_tick = None;
-                    world.insert(&id, state)?;
-                }
+        let mut stale = Vec::new();
+        for (id, captured) in &planning.requests {
+            if !matches(world, id, captured)? {
+                stale.push(id.clone());
+            }
+        }
+        for id in stale {
+            cancel(world, &id)?;
+            if let Some(mut state) = world.get::<NavigationAgentState2d>(&id).cloned()
+                && state.status == NavigationStatus2d::Pending
+            {
+                state.status = NavigationStatus2d::Idle;
+                state.reason = NavigationReason2d::SourceChanged;
+                state.planned_tick = None;
+                world.insert(&id, state)?;
             }
         }
     }
     // Entity-only persistent travel does not carry scene-local jobs. A fresh
     // destination ledger restarts planning at its next real gameplay tick.
-    let orphaned: Vec<String> = {
+    let orphaned: Vec<String> = if world.has_component_type::<NavigationAgentState2d>() {
         let requests = &world.resource::<Planning>().unwrap().requests;
         world
             .iter::<NavigationAgentState2d>()
@@ -187,6 +190,8 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
             })
             .map(|(id, _)| id.to_owned())
             .collect()
+    } else {
+        Vec::new()
     };
     for id in orphaned {
         let mut state = world.get::<NavigationAgentState2d>(&id).unwrap().clone();
@@ -197,21 +202,31 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     }
     // Cache only a validated immutable core input identity. Restored or replaced
     // queues get fresh identities even when their saved handles are unchanged.
-    if !world.resource::<Planning>().unwrap().requests.is_empty() {
-        let requests = world.resource::<Planning>().unwrap().requests.clone();
-        for captured in requests.values() {
+    let planning = world.resource::<Planning>().unwrap();
+    if !planning.requests.is_empty() {
+        let mut to_cache = Vec::new();
+        for captured in planning.requests.values() {
             let identity = certify_input(world, captured)?;
-            world
-                .resource_mut::<cache::Navigation2dCache>()
-                .unwrap()
-                .planning_inputs
-                .insert(
-                    captured.handle.ticket(),
+            let ticket = captured.handle.ticket();
+            let already_cached = world
+                .resource::<cache::Navigation2dCache>()
+                .and_then(|c| c.planning_inputs.get(&ticket))
+                .is_some_and(|cert| cert.identity == identity && cert.captured == *captured);
+            if !already_cached {
+                to_cache.push((
+                    ticket,
                     PlanningInputCertificate {
                         identity,
                         captured: captured.clone(),
                     },
-                );
+                ));
+            }
+        }
+        if !to_cache.is_empty() {
+            let cache = world.resource_mut::<cache::Navigation2dCache>().unwrap();
+            for (ticket, cert) in to_cache {
+                cache.planning_inputs.insert(ticket, cert);
+            }
         }
     }
     Ok(())
