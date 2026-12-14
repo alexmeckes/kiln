@@ -101,11 +101,7 @@ impl WorldBundle {
         if self.scenes.is_empty() || self.scenes.len() > engine_features::MAX_WORLD_SCENES {
             return Err("World bundle requires 1..64 declared scenes".into());
         }
-        if serde_json::to_vec(self)
-            .map_err(|error| error.to_string())?
-            .len()
-            > MAX_WORLD_BYTES
-        {
+        if crate::encoded_json_len(self)? > MAX_WORLD_BYTES {
             return Err("World bundle exceeds 64 MiB".into());
         }
         let root = self
@@ -142,8 +138,7 @@ impl WorldBundle {
             {
                 return Err(format!("Scene {id} contains a nested world definition"));
             }
-            let bytes = serde_json::to_vec(scene).map_err(|error| error.to_string())?;
-            if bytes.len() > engine_model::MAX_JSON_BYTES {
+            if crate::encoded_json_len(scene)? > engine_model::MAX_JSON_BYTES {
                 return Err(format!("Scene {id} exceeds the 8 MiB scene limit"));
             }
             let diagnostics = scene.validate_with_registry(registry);
@@ -1474,13 +1469,13 @@ impl WorldSession {
     }
 
     fn check_save_size(save: &SessionSave) -> Result<(), SessionError> {
-        let bytes = serde_json::to_vec(save)
-            .map_err(|error| SessionError::new("session_save", error.to_string(), json!({})))?;
-        if bytes.len() > MAX_SESSION_SAVE_BYTES {
+        let bytes = crate::encoded_json_len(save)
+            .map_err(|error| SessionError::new("session_save", error, json!({})))?;
+        if bytes > MAX_SESSION_SAVE_BYTES {
             return Err(SessionError::new(
                 "save_size",
                 "Session save exceeds 8 MiB",
-                json!({"bytes":bytes.len()}),
+                json!({"bytes":bytes}),
             ));
         }
         Ok(())

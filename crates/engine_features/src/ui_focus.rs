@@ -55,8 +55,11 @@ pub fn validate_ui_focus_scope(scope: &UiFocusScope) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_actions(world: &engine_core::EngineWorld) -> Result<(), String> {
-    for id in world.query::<UiFocusScope>() {
-        if let Some(action) = &world.get::<UiFocusScope>(&id).unwrap().back_action
+    if !world.has_component_type::<UiFocusScope>() {
+        return Ok(());
+    }
+    for (id, scope) in world.iter::<UiFocusScope>() {
+        if let Some(action) = &scope.back_action
             && !world.has_action(action)
         {
             return Err(format!(
@@ -138,11 +141,16 @@ pub(crate) fn routing(source: UiSource<'_>) -> Result<UiFocusRouting, String> {
 }
 
 fn routing_for_ids(source: UiSource<'_>, ids: &[&str]) -> Result<UiFocusRouting, String> {
+    if ids.len() > crate::MAX_UI_ELEMENTS {
+        return Err("UI focus routing exceeds 1024 elements".into());
+    }
+    if let UiSource::World(world) = source
+        && !world.has_component_type::<UiFocusScope>()
+    {
+        return Ok(UiFocusRouting::default());
+    }
     let mut scopes = vec![];
-    for (index, id) in ids.iter().copied().enumerate() {
-        if index >= crate::MAX_UI_ELEMENTS {
-            return Err("UI focus routing exceeds 1024 elements".into());
-        }
+    for id in ids.iter().copied() {
         if let Some(scope) = source.component::<UiFocusScope>(id, UI_FOCUS_SCOPE)? {
             validate_ui_focus_scope(&scope)?;
             if let Some(target) = &scope.default_focus
@@ -218,7 +226,7 @@ pub(crate) fn apply(
     }
     report
         .focus_order
-        .retain(|id| route.eligible_controls.contains(id));
+        .retain(|id| route.eligible_controls.binary_search(id).is_ok());
     if let Some(scope) = route.active_scopes.last() {
         report
             .focus_order

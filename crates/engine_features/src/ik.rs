@@ -476,30 +476,50 @@ pub(crate) fn prepare_sample(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<PreparedModifiers, String> {
-    let definitions: Vec<_> = definitions(world)?
-        .into_iter()
-        .filter(|(_, d)| d.rig == rig)
-        .collect();
-    let nodes = if definitions.is_empty() {
-        Nodes::new()
-    } else {
-        world_nodes(world)
-    };
-    let mut inputs = Vec::new();
-    let mut feet = Vec::new();
-    for (id, definition) in definitions.into_iter().filter(|(_, d)| d.rig == rig) {
-        let mut input = sample_input(world, &definition)?;
-        if let Some(foot) = crate::foot_plant::prepare(world, &id, &mut input)? {
-            feet.push((id.clone(), foot));
-        }
-        inputs.push((id, input));
+    let has_two_bone = world.has_component_type::<TwoBoneIk>();
+    let has_full_body = world.has_component_type::<crate::FullBodyIk>();
+    let has_constraints = world.has_component_type::<crate::JointConstraint>();
+    if !has_two_bone && !has_full_body && !has_constraints {
+        return Ok(PreparedModifiers {
+            ik: Vec::new(),
+            feet: Vec::new(),
+            constraints: Vec::new(),
+            body: Vec::new(),
+        });
     }
-    let ik = inputs
-        .into_iter()
-        .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    let body = crate::full_body_ik::prepare(world, rig, poses)?;
-    let constraints = crate::pose_constraints::prepare(world, rig, poses)?;
+    let mut ik = Vec::new();
+    let mut feet = Vec::new();
+    if has_two_bone {
+        let definitions: Vec<_> = definitions(world)?
+            .into_iter()
+            .filter(|(_, d)| d.rig == rig)
+            .collect();
+        if !definitions.is_empty() {
+            let nodes = world_nodes(world);
+            let mut inputs = Vec::with_capacity(definitions.len());
+            for (id, definition) in definitions {
+                let mut input = sample_input(world, &definition)?;
+                if let Some(foot) = crate::foot_plant::prepare(world, &id, &mut input)? {
+                    feet.push((id.clone(), foot));
+                }
+                inputs.push((id, input));
+            }
+            ik = inputs
+                .into_iter()
+                .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+        }
+    }
+    let body = if has_full_body {
+        crate::full_body_ik::prepare(world, rig, poses)?
+    } else {
+        Vec::new()
+    };
+    let constraints = if has_constraints {
+        crate::pose_constraints::prepare(world, rig, poses)?
+    } else {
+        Vec::new()
+    };
     Ok(PreparedModifiers {
         ik,
         feet,
@@ -514,34 +534,45 @@ pub(crate) fn validate_sample(
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<(), String> {
-    let definitions: Vec<_> = definitions(world)?
-        .into_iter()
-        .filter(|(_, d)| d.rig == rig)
-        .collect();
-    let nodes = if definitions.is_empty() {
-        Nodes::new()
-    } else {
-        world_nodes(world)
-    };
-    for (id, d) in definitions {
-        let Some(state) = world.get::<TwoBoneIkState>(&id) else {
-            continue;
-        };
-        validate_state(state)?;
-        if !same_binding(&d, &state.sampled) || state.sampled_tick > world.tick() {
-            return Err("IK sampled binding/tick disagrees with authored modifier".into());
-        }
-        crate::foot_plant::validate_sample(world, &id, &d, state)?;
-        let expected = solve(&nodes, poses, state.clone())?;
-        if expected != *state {
-            return Err(
-                "IK observation disagrees with reconstructed animation pose and sampled inputs"
-                    .into(),
-            );
+    let has_two_bone = world.has_component_type::<TwoBoneIk>();
+    let has_full_body = world.has_component_type::<crate::FullBodyIk>();
+    let has_constraints = world.has_component_type::<crate::JointConstraint>();
+    if !has_two_bone && !has_full_body && !has_constraints {
+        return Ok(());
+    }
+    if has_two_bone {
+        let definitions: Vec<_> = definitions(world)?
+            .into_iter()
+            .filter(|(_, d)| d.rig == rig)
+            .collect();
+        if !definitions.is_empty() {
+            let nodes = world_nodes(world);
+            for (id, d) in definitions {
+                let Some(state) = world.get::<TwoBoneIkState>(&id) else {
+                    continue;
+                };
+                validate_state(state)?;
+                if !same_binding(&d, &state.sampled) || state.sampled_tick > world.tick() {
+                    return Err("IK sampled binding/tick disagrees with authored modifier".into());
+                }
+                crate::foot_plant::validate_sample(world, &id, &d, state)?;
+                let expected = solve(&nodes, poses, state.clone())?;
+                if expected != *state {
+                    return Err(
+                        "IK observation disagrees with reconstructed animation pose and sampled inputs"
+                            .into(),
+                    );
+                }
+            }
         }
     }
-    crate::full_body_ik::replay(world, rig, poses)?;
-    crate::pose_constraints::replay(world, rig, poses)
+    if has_full_body {
+        crate::full_body_ik::replay(world, rig, poses)?;
+    }
+    if has_constraints {
+        crate::pose_constraints::replay(world, rig, poses)?;
+    }
+    Ok(())
 }
 /// Resample base animation and IK from current targets/weights without advancing time.
 /// Normal paused animation preserves its prior sample until this helper is called.
@@ -561,27 +592,30 @@ pub fn sample_pose_modifiers(world: &mut EngineWorld, rig: &str) -> Result<(), S
 pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
     crate::full_body_ik::owns(world, rig)
         || crate::pose_constraints::owns(world, rig)
-        || world.query::<TwoBoneIk>().iter().any(|id| {
-            world
-                .get::<TwoBoneIk>(id)
-                .is_some_and(|definition| definition.rig == rig)
-        })
+        || (world.has_component_type::<TwoBoneIk>()
+            && world
+                .iter::<TwoBoneIk>()
+                .any(|(_, definition)| definition.rig == rig))
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    definitions(world)?;
+    if world.has_component_type::<TwoBoneIk>() {
+        definitions(world)?;
+    }
     crate::foot_plant::validate_world(world)?;
     crate::full_body_ik::validate_world(world)?;
     crate::pose_constraints::validate_world(world)?;
-    for id in world.query::<TwoBoneIkState>() {
-        let definition = world
-            .get::<TwoBoneIk>(&id)
-            .ok_or("IK output has no modifier definition")?;
-        if world.get::<crate::RigState>(&definition.rig).is_none()
-            && world
-                .get::<crate::AnimationBlendState>(&definition.rig)
-                .is_none()
-        {
-            return Err("IK output requires initialized base animation state".into());
+    if world.has_component_type::<TwoBoneIkState>() {
+        for (view, _) in world.iter_views_with::<TwoBoneIkState>() {
+            let definition = view
+                .get::<TwoBoneIk>()
+                .ok_or("IK output has no modifier definition")?;
+            if world.get::<crate::RigState>(&definition.rig).is_none()
+                && world
+                    .get::<crate::AnimationBlendState>(&definition.rig)
+                    .is_none()
+            {
+                return Err("IK output requires initialized base animation state".into());
+            }
         }
     }
     Ok(())

@@ -404,24 +404,27 @@ pub(crate) fn replay(
     Ok(())
 }
 pub(crate) fn owns(world: &EngineWorld, rig: &str) -> bool {
-    world.query::<JointConstraint>().iter().any(|id| {
-        world
-            .get::<JointConstraint>(id)
-            .is_some_and(|c| c.rig == rig)
-    })
+    world.has_component_type::<JointConstraint>()
+        && world.iter::<JointConstraint>().any(|(_, c)| c.rig == rig)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    definitions(world)?;
-    for id in world.query::<JointConstraintState>() {
-        let definition = world
-            .get::<JointConstraint>(&id)
-            .ok_or("Orphan joint constraint state")?;
-        if world.get::<crate::RigState>(&definition.rig).is_none()
-            && world
-                .get::<crate::AnimationBlendState>(&definition.rig)
-                .is_none()
-        {
-            return Err("Joint constraint output requires initialized base animation state".into());
+    if world.has_component_type::<JointConstraint>() {
+        definitions(world)?;
+    }
+    if world.has_component_type::<JointConstraintState>() {
+        for (view, _) in world.iter_views_with::<JointConstraintState>() {
+            let definition = view
+                .get::<JointConstraint>()
+                .ok_or("Orphan joint constraint state")?;
+            if world.get::<crate::RigState>(&definition.rig).is_none()
+                && world
+                    .get::<crate::AnimationBlendState>(&definition.rig)
+                    .is_none()
+            {
+                return Err(
+                    "Joint constraint output requires initialized base animation state".into(),
+                );
+            }
         }
     }
     Ok(())

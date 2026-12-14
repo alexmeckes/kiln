@@ -315,21 +315,21 @@ pub(crate) fn replay(
     Ok(())
 }
 pub(crate) fn owns(world: &EngineWorld, rig: &str) -> bool {
-    world
-        .query::<FullBodyIk>()
-        .iter()
-        .any(|id| world.get::<FullBodyIk>(id).unwrap().rig == rig)
+    world.has_component_type::<FullBodyIk>()
+        && world.iter::<FullBodyIk>().any(|(_, d)| d.rig == rig)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    selected(world)?;
-    for id in world.query::<FullBodyIkState>() {
-        let d = world
-            .get::<FullBodyIk>(&id)
-            .ok_or("Orphan full-body state")?;
-        if world.get::<crate::RigState>(&d.rig).is_none()
-            && world.get::<crate::AnimationBlendState>(&d.rig).is_none()
-        {
-            return Err("Full-body state requires sampled base animation".into());
+    if world.has_component_type::<FullBodyIk>() {
+        selected(world)?;
+    }
+    if world.has_component_type::<FullBodyIkState>() {
+        for (view, _) in world.iter_views_with::<FullBodyIkState>() {
+            let d = view.get::<FullBodyIk>().ok_or("Orphan full-body state")?;
+            if world.get::<crate::RigState>(&d.rig).is_none()
+                && world.get::<crate::AnimationBlendState>(&d.rig).is_none()
+            {
+                return Err("Full-body state requires sampled base animation".into());
+            }
         }
     }
     Ok(())

@@ -188,7 +188,7 @@ impl ReplicationViewPolicy {
         if self.components.len() > 64
             || self.resources.len() > 64
             || self.public_assets.len() > 4096
-            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 256 * 1024
+            || crate::encoded_json_len(self)? > 256 * 1024
         {
             return Err("Replication view policy capacity exceeded".into());
         }
@@ -265,7 +265,7 @@ impl ViewFrame {
             || self.resources.len() > 64
             || self.assets.len() > 4096
             || self.assets.iter().any(|v| !valid_hash(v))
-            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > MAX_VIEW_BYTES
+            || crate::encoded_json_len(self)? > MAX_VIEW_BYTES
             || self.digest()? != self.checksum
         {
             return Err("Invalid or oversized replication view".into());
@@ -329,7 +329,9 @@ impl NetworkServer {
             return Err("Configure replication views before any join".into());
         }
         policy.validate(&self.simulation)?;
+        let hash = engine_core::canonical_hash(&policy)?;
         self.view_policy = Some(policy);
+        self.view_policy_hash = Some(hash);
         Ok(())
     }
     pub fn view_policy(&self) -> Option<&ReplicationViewPolicy> {
@@ -340,11 +342,15 @@ impl NetworkServer {
             .view_policy
             .as_ref()
             .ok_or("Server has no replication view policy")?;
+        let policy_hash = match &self.view_policy_hash {
+            Some(hash) => hash.clone(),
+            None => engine_core::canonical_hash(policy)?,
+        };
         Ok(ViewIdentity {
             protocol: PROTOCOL,
             application: self.identity.application.clone(),
             catalog: self.identity.catalog.clone(),
-            policy: engine_core::canonical_hash(policy)?,
+            policy: policy_hash,
         })
     }
     pub fn set_peer_interest(&mut self, peer: &str, interest: PeerInterest) -> Result<(), String> {
@@ -432,40 +438,48 @@ impl NetworkServer {
             .ok_or("Server has no replication view policy")?;
         let p = self.peers.get(peer).ok_or("Unknown peer")?;
         let world = simulation.engine().world();
-        let scene = world.scene()?;
         let interest = self.interests.get(peer);
         let center = interest.and_then(|i| {
             (owner(world, &i.anchor) == Some(peer))
                 .then(|| world.world_transform(&i.anchor).ok().map(|t| t.translation))
                 .flatten()
         });
-        let rendered: BTreeMap<_, _> = simulation
-            .presentation()
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
+        let mut rendered: Option<std::collections::HashMap<String, RenderEntity>> = None;
         let mut entities = BTreeMap::new();
-        for (id, source) in &scene.entities {
-            let generated_owner = world
-                .get::<engine_features::terrain::stream::TerrainChunk>(id)
-                .map(|v| v.owner.as_str())
-                .or_else(|| {
-                    world
-                        .get::<engine_features::LevelChunk>(id)
-                        .map(|v| v.owner.as_str())
-                });
-            let inherited = world.get::<NetworkVisibility>(id).is_none();
-            let visibility_owner = if inherited {
-                generated_owner.unwrap_or(id)
-            } else {
-                id
-            };
-            let Some(visibility) = world.get::<NetworkVisibility>(visibility_owner) else {
-                continue;
-            };
-            if inherited && (!visibility.streamed_children || generated_owner.is_none()) {
-                continue;
+        let has_visibility = world.has_component_type::<NetworkVisibility>();
+        let mut candidates: Vec<(&str, &str, &NetworkVisibility, bool)> = Vec::new();
+        if has_visibility {
+            for (id, visibility) in world.iter::<NetworkVisibility>() {
+                candidates.push((id, id, visibility, false));
             }
+            if world.has_component_type::<engine_features::terrain::stream::TerrainChunk>() {
+                for (id, chunk) in world.iter::<engine_features::terrain::stream::TerrainChunk>() {
+                    if world.get::<NetworkVisibility>(id).is_none()
+                        && let Some(visibility) = world.get::<NetworkVisibility>(&chunk.owner)
+                        && visibility.streamed_children
+                    {
+                        candidates.push((id, chunk.owner.as_str(), visibility, true));
+                    }
+                }
+            }
+            if world.has_component_type::<engine_features::LevelChunk>() {
+                let has_terrain =
+                    world.has_component_type::<engine_features::terrain::stream::TerrainChunk>();
+                for (id, chunk) in world.iter::<engine_features::LevelChunk>() {
+                    if world.get::<NetworkVisibility>(id).is_none()
+                        && (!has_terrain
+                            || world
+                                .get::<engine_features::terrain::stream::TerrainChunk>(id)
+                                .is_none())
+                        && let Some(visibility) = world.get::<NetworkVisibility>(&chunk.owner)
+                        && visibility.streamed_children
+                    {
+                        candidates.push((id, chunk.owner.as_str(), visibility, true));
+                    }
+                }
+            }
+        }
+        for (id, visibility_owner, visibility, inherited) in candidates {
             let own = owner(world, visibility_owner) == Some(peer);
             if visibility.audience == ViewAudience::Server
                 || (visibility.audience == ViewAudience::Owner && !own)
@@ -495,19 +509,28 @@ impl NetworkServer {
                 continue;
             }
             let mut fields = BTreeMap::new();
-            for (component, rule) in policy.components.iter().filter(|_| !inherited) {
-                if let Some(value) = source.components.get(component) {
-                    let mut values = project(value, &rule.public);
-                    if own {
-                        values.extend(project(value, &rule.owner));
-                    }
-                    if !values.is_empty() {
-                        fields.insert(component.clone(), values);
+            if !inherited {
+                for (component, rule) in &policy.components {
+                    if let Some(value) = world.component_json(id, component)? {
+                        let mut values = project(&value, &rule.public);
+                        if own {
+                            values.extend(project(&value, &rule.owner));
+                        }
+                        if !values.is_empty() {
+                            fields.insert(component.clone(), values);
+                        }
                     }
                 }
             }
             let presentation = if visibility.presentation {
-                rendered.get(id).cloned().map(|mut r| {
+                let map = rendered.get_or_insert_with(|| {
+                    simulation
+                        .presentation()
+                        .into_iter()
+                        .map(|r| (r.id.clone(), r))
+                        .collect()
+                });
+                map.remove(id).map(|mut r| {
                     r.label.clear();
                     r.role = "object".into();
                     r
@@ -516,7 +539,7 @@ impl NetworkServer {
                 None
             };
             entities.insert(
-                id.clone(),
+                id.to_owned(),
                 ViewEntity {
                     fields,
                     presentation,

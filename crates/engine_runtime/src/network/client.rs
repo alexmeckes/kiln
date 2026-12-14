@@ -245,7 +245,7 @@ pub(super) fn frame_bounds(f: &ServerFrame) -> Result<(), String> {
         || f.connected.len() > MAX_PEERS
         || f.connected.iter().any(|p| !valid_peer(p))
         || !f.connected.contains(&f.peer)
-        || serde_json::to_vec(f).map_err(|e| e.to_string())?.len() > MAX_STATE_BYTES
+        || crate::encoded_json_len(f)? > MAX_STATE_BYTES
     {
         return Err("Invalid bounded server frame".into());
     }

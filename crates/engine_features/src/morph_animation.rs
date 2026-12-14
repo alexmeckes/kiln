@@ -272,18 +272,24 @@ pub fn seek_morph_animation(
     apply(world, id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<MorphAnimation>() {
+        return Ok(());
+    }
     for id in world.query::<MorphAnimation>() {
         ensure(world, &id)?;
     }
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<MorphAnimation>() {
+        return Ok(());
+    }
     initialize(world, context)?;
     for id in world.query::<MorphAnimation>() {
-        let mut state = world.get::<MorphAnimationState>(&id).unwrap().clone();
-        if !state.playing {
+        if !world.get::<MorphAnimationState>(&id).unwrap().playing {
             continue;
         }
+        let mut state = world.get::<MorphAnimationState>(&id).unwrap().clone();
         let animation = world.get::<MorphAnimation>(&id).unwrap();
         evaluate(animation, &state)?;
         let clip = &animation.clips[state.clip.as_ref().unwrap()];
@@ -311,14 +317,15 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<MorphAnimationState>() {
-        let state = world.get::<MorphAnimationState>(&id).unwrap();
-        let animation = world
-            .get::<MorphAnimation>(&id)
+    if !world.has_component_type::<MorphAnimationState>() {
+        return Ok(());
+    }
+    for (view, state) in world.iter_views_with::<MorphAnimationState>() {
+        let animation = view
+            .get::<MorphAnimation>()
             .ok_or("Morph state lacks animation")?;
         if state.sampled_tick > world.tick()
-            || world.get::<MorphWeights>(&id).map(|w| &w.weights)
-                != Some(&evaluate(animation, state)?)
+            || view.get::<MorphWeights>().map(|w| &w.weights) != Some(&evaluate(animation, state)?)
         {
             return Err("Morph weights disagree with checkpointed playback and frozen fade".into());
         }

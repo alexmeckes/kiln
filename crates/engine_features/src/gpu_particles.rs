@@ -334,8 +334,13 @@ fn advance_stream(
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<GpuParticleEmitter>()
+        && !world.has_component_type::<GpuParticleState>()
+    {
+        return Ok(());
+    }
     initialize(world, context)?;
-    if context.dt == 0. {
+    if context.dt == 0. || !world.has_component_type::<GpuParticleEmitter>() {
         return Ok(());
     }
     for id in world.query::<GpuParticleEmitter>() {

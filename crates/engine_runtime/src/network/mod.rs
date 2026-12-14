@@ -198,6 +198,7 @@ pub struct NetworkServer {
     peers: BTreeMap<String, Peer>,
     fault: Option<String>,
     view_policy: Option<ReplicationViewPolicy>,
+    view_policy_hash: Option<String>,
     interests: BTreeMap<String, PeerInterest>,
     lag_history: Option<lag::LagHistory>,
 }
@@ -238,15 +239,8 @@ impl NetworkServer {
         {
             return Err("Install NetworkPlugin in the shared native/Wasm factory".into());
         }
-        for id in simulation.engine().world().query::<NetworkOwner>() {
-            if !tickets.contains_key(
-                &simulation
-                    .engine()
-                    .world()
-                    .get::<NetworkOwner>(&id)
-                    .unwrap()
-                    .peer,
-            ) {
+        for (_, owner) in simulation.engine().world().iter::<NetworkOwner>() {
+            if !tickets.contains_key(&owner.peer) {
                 return Err("Authored owner has no admitted peer slot".into());
             }
         }
@@ -283,6 +277,7 @@ impl NetworkServer {
             peers,
             fault: None,
             view_policy: None,
+            view_policy_hash: None,
             interests: BTreeMap::new(),
             lag_history: None,
         })
@@ -445,10 +440,7 @@ impl NetworkServer {
         if packet.sequence == 0
             || packet.sequence > engine_core::MAX_TICK
             || packet.tick > engine_core::MAX_TICK
-            || serde_json::to_vec(&packet)
-                .map_err(|e| e.to_string())?
-                .len()
-                > MAX_PACKET_BYTES
+            || crate::encoded_json_len(&packet)? > MAX_PACKET_BYTES
         {
             return Err("Network packet bounds".into());
         }
@@ -579,7 +571,7 @@ impl NetworkServer {
                 .collect(),
             checkpoint: self.simulation.try_checkpoint()?,
         };
-        if serde_json::to_vec(&frame).map_err(|e| e.to_string())?.len() > MAX_STATE_BYTES {
+        if crate::encoded_json_len(&frame)? > MAX_STATE_BYTES {
             return Err("Network checkpoint exceeds8MiB frame bound".into());
         }
         Ok(frame)

@@ -816,56 +816,63 @@ pub(crate) fn clear_output(world: &mut EngineWorld, id: &str) -> Result<(), Stri
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<RootMotionState>() {
-        if world.get::<RootMotion>(&id).is_none() {
-            return Err("Root-motion output has no authored definition".into());
+    if !world.has_component_type::<RootMotionState>() && !world.has_component_type::<RootMotion>() {
+        return Ok(());
+    }
+    if world.has_component_type::<RootMotionState>() {
+        for (view, _) in world.iter_views_with::<RootMotionState>() {
+            if view.get::<RootMotion>().is_none() {
+                return Err("Root-motion output has no authored definition".into());
+            }
         }
     }
-    for id in world.query::<RootMotion>() {
-        let definition = world.get::<RootMotion>(&id).unwrap();
-        source(world, &id, definition)?;
-        let Some(state) = world.get::<AnimationBlendState>(&id) else {
-            if world.get::<RootMotionState>(&id).is_some() {
-                return Err("Root-motion output has no graph state".into());
+    if world.has_component_type::<RootMotion>() {
+        for (view, definition) in world.iter_views_with::<RootMotion>() {
+            let id = view.id();
+            source(world, id, definition)?;
+            let Some(state) = view.get::<AnimationBlendState>() else {
+                if view.get::<RootMotionState>().is_some() {
+                    return Err("Root-motion output has no graph state".into());
+                }
+                continue; // A late-spawned graph may await its first sample.
+            };
+            let output = view
+                .get::<RootMotionState>()
+                .ok_or("Initialized root-motion graph has no output")?;
+            validate_state(output)?;
+            if output.source_joint != definition.source_joint
+                || output.axes != definition.axes
+                || output.yaw != definition.yaw
+                || output.rotation != definition.rotation
+                || output.sampled_tick > world.tick()
+                || output.sampled_tick < state.sampled_tick
+                || (output.advanced && output.sampled_tick != state.sampled_tick)
+            {
+                return Err(
+                    "Root-motion output binding or sample tick disagrees with graph state".into(),
+                );
             }
-            continue; // A late-spawned graph may await its first sample.
-        };
-        let output = world
-            .get::<RootMotionState>(&id)
-            .ok_or("Initialized root-motion graph has no output")?;
-        validate_state(output)?;
-        if output.source_joint != definition.source_joint
-            || output.axes != definition.axes
-            || output.yaw != definition.yaw
-            || output.rotation != definition.rotation
-            || output.sampled_tick > world.tick()
-            || output.sampled_tick < state.sampled_tick
-            || (output.advanced && output.sampled_tick != state.sampled_tick)
-        {
-            return Err(
-                "Root-motion output binding or sample tick disagrees with graph state".into(),
-            );
-        }
-        if output.advanced
-            && let Some(controller) = world.get::<crate::AnimationControllerState>(&id)
-            && output.previous_clips != controller.previous_clips
-        {
-            return Err("Root-motion interval differs from controller clocks".into());
-        }
-        let expected = pose_displacement(
-            world,
-            &id,
-            crate::active_animation_graph(world, &id)?,
-            definition,
-            state,
-            &output.previous_clips,
-            output.advanced,
-        )?;
-        if (output.delta, output.delta_yaw, output.delta_rotation) != expected {
-            return Err(
-                "Root-motion delta disagrees with checkpointed clocks and sampled parameters"
-                    .into(),
-            );
+            if output.advanced
+                && let Some(controller) = view.get::<crate::AnimationControllerState>()
+                && output.previous_clips != controller.previous_clips
+            {
+                return Err("Root-motion interval differs from controller clocks".into());
+            }
+            let expected = pose_displacement(
+                world,
+                id,
+                crate::active_animation_graph(world, id)?,
+                definition,
+                state,
+                &output.previous_clips,
+                output.advanced,
+            )?;
+            if (output.delta, output.delta_yaw, output.delta_rotation) != expected {
+                return Err(
+                    "Root-motion delta disagrees with checkpointed clocks and sampled parameters"
+                        .into(),
+                );
+            }
         }
     }
     Ok(())
