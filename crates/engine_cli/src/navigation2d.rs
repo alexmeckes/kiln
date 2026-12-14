@@ -224,11 +224,7 @@ impl Project {
                         json!({"diagnostics":diagnostics}),
                     ));
                 }
-                if serde_json::to_vec(&candidate)
-                    .map_err(crate::serialization_error)?
-                    .len()
-                    > engine_model::MAX_JSON_BYTES
-                {
+                if crate::store::json_byte_len(&candidate)? > engine_model::MAX_JSON_BYTES {
                     return Err(navigation_error(
                         "Prepared scene exceeds persisted byte limit".into(),
                     ));

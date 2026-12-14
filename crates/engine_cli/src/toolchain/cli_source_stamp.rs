@@ -1,7 +1,7 @@
 //! Pin selected SDK path dependencies to their observed source bytes in each Cargo target.
 //! Cargo tracks option_env! even when the value is used only as a fingerprint.
 use super::{BuildProfile, CliError, identity::BuildInputs};
-use crate::store::digest;
+use crate::store::json_digest;
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
@@ -44,9 +44,7 @@ impl PackageStamp {
             .range(prefix.clone()..)
             .take_while(|(key, _)| key.starts_with(&prefix))
             .collect();
-        Some(digest(
-            &serde_json::to_vec(&rows).expect("file digests serialize"),
-        ))
+        Some(json_digest(&rows).expect("file digests serialize"))
     }
 
     pub(super) fn configure(

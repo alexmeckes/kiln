@@ -71,7 +71,9 @@ enum NetworkRequest {
 pub struct NetworkHttpService {
     http: Server,
     network: NetworkServer,
-    bootstrap: Value,
+    bootstrap_bytes: Vec<u8>,
+    allowed_hosts: [String; 2],
+    allowed_origins: [String; 2],
     web: PathBuf,
     project: Option<Project>,
     port: u16,
@@ -105,6 +107,11 @@ impl NetworkHttpService {
         } else {
             json!({"format":"engine-network-bootstrap","version":PROTOCOL,"session":network.session(),"identity":network.identity(),"source":source,"seed":network.simulation().engine().seed(),"peer_slots":network.peer_slots(),"limits":{"future_ticks":MAX_FUTURE_TICKS,"lease_ticks":LEASE_TICKS,"max_packet_bytes":MAX_PACKET_BYTES,"max_state_bytes":MAX_STATE_BYTES},"actions":network.simulation().catalog()["actions"]})
         };
+        let bootstrap_bytes = serde_json::to_vec(&OkEnvelope {
+            ok: true,
+            result: &bootstrap,
+        })
+        .map_err(crate::serialization_error)?;
         let http = Server::http((std::net::Ipv4Addr::LOCALHOST, port))
             .map_err(|e| failure(e.to_string()))?;
         let port = http
@@ -112,10 +119,17 @@ impl NetworkHttpService {
             .to_ip()
             .ok_or_else(|| failure("Missing loopback address"))?
             .port();
+        let allowed_hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let allowed_origins = [
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ];
         Ok(Self {
             http,
             network,
-            bootstrap,
+            bootstrap_bytes,
+            allowed_hosts,
+            allowed_origins,
             web,
             project,
             port,
@@ -154,7 +168,6 @@ impl NetworkHttpService {
                 && count < 8
                 && max_ticks.is_none_or(|n| self.network.simulation().engine().tick() - initial < n)
             {
-                admit_pages(&mut self.network, self.project.as_ref())?;
                 self.network.tick().map_err(failure)?;
                 admit_pages(&mut self.network, self.project.as_ref())?;
                 if let Err(error) = self.network.activate_ready_world() {
@@ -210,68 +223,64 @@ impl NetworkHttpService {
             proxy.check(request)?;
         } else {
             let host = crate::network_proxy::unique(request, "Host")?;
-            let allowed = [
-                format!("127.0.0.1:{}", self.port),
-                format!("localhost:{}", self.port),
-            ];
-            if !host.is_some_and(|h| allowed.iter().any(|v| v == h)) {
+            if !host.is_some_and(|h| self.allowed_hosts.iter().any(|v| v == h)) {
                 return Err(failure("Unexpected Host"));
             }
             if crate::network_proxy::unique(request, "Origin")?
-                .is_some_and(|o| !allowed.iter().any(|h| o == format!("http://{h}")))
+                .is_some_and(|o| !self.allowed_origins.iter().any(|allowed| o == allowed))
             {
                 return Err(failure("Unexpected Origin"));
             }
         }
         let path = request.url().split('?').next().unwrap_or("").to_owned();
         if request.method().as_str() == "GET" && (path == "/" || path == "/net/bootstrap") {
-            return encode(json!({"ok":true,"result":self.bootstrap}));
+            return Ok(("application/json", self.bootstrap_bytes.clone()));
         }
         if request.method().as_str() == "POST" && path == "/net" {
             let value: NetworkRequest =
                 crate::service::read_json_bounded(request, MAX_PACKET_BYTES as u64)?;
-            let result = match value {
+            return match value {
                 NetworkRequest::Join {
                     peer,
                     ticket,
                     identity,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .connect(&peer, &ticket, &identity)
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::JoinView {
                     peer,
                     ticket,
                     identity,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .connect_view(&peer, &ticket, &identity)
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::PollView {
                     peer,
                     ticket,
                     generation,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .poll_view(&peer, &ticket, generation)
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::PreparedWorldView {
                     peer,
                     ticket,
                     generation,
                     epoch,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .prepared_world_view(&peer, &ticket, generation, epoch)
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::ReadyForWorld {
                     peer,
                     ticket,
@@ -281,32 +290,32 @@ impl NetworkHttpService {
                     self.network
                         .ready_for_world(&peer, &ticket, generation, epoch)
                         .map_err(failure)?;
-                    json!({"ready":true,"epoch":epoch})
+                    encode_ok(&json!({"ready":true,"epoch":epoch}))
                 }
-                NetworkRequest::Input { ticket, packet } => {
-                    json!({"admission":self.network.submit(&ticket,packet).map_err(failure)?})
-                }
+                NetworkRequest::Input { ticket, packet } => encode_ok(
+                    &json!({"admission":self.network.submit(&ticket,packet).map_err(failure)?}),
+                ),
                 NetworkRequest::Poll {
                     peer,
                     ticket,
                     generation,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .poll(&peer, &ticket, generation)
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::PollUpdate {
                     peer,
                     ticket,
                     generation,
                     acknowledged,
-                } => serde_json::to_value(
-                    self.network
+                } => encode_ok(
+                    &self
+                        .network
                         .poll_update(&peer, &ticket, generation, acknowledged.as_deref())
                         .map_err(failure)?,
-                )
-                .map_err(crate::serialization_error)?,
+                ),
                 NetworkRequest::Disconnect {
                     peer,
                     ticket,
@@ -315,10 +324,9 @@ impl NetworkHttpService {
                     self.network
                         .disconnect(&peer, &ticket, generation)
                         .map_err(failure)?;
-                    json!({"disconnected":true})
+                    encode_ok(&json!({"disconnected":true}))
                 }
             };
-            return encode(json!({"ok":true,"result":result}));
         }
         if request.method().as_str() != "GET" {
             return Err(failure("Unknown network route"));
@@ -359,12 +367,11 @@ impl NetworkHttpService {
             {
                 return Err(failure("Invalid asset hash"));
             }
-            let bytes = self
+            let (bytes, _, mime) = self
                 .project
                 .as_ref()
                 .ok_or_else(|| failure("No project assets"))?
-                .asset_bytes(id)?;
-            let (_, mime) = crate::project::asset_format(&bytes)?;
+                .asset_bytes_with_format(id)?;
             return Ok((mime, bytes));
         }
         if !path
@@ -411,10 +418,16 @@ impl NetworkHttpService {
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static HTTP header")
 }
-fn encode(value: Value) -> Result<(&'static str, Vec<u8>), CliError> {
+#[derive(serde::Serialize)]
+struct OkEnvelope<'a, T: serde::Serialize> {
+    ok: bool,
+    result: &'a T,
+}
+
+fn encode_ok<T: serde::Serialize>(result: &T) -> Result<(&'static str, Vec<u8>), CliError> {
     Ok((
         "application/json",
-        serde_json::to_vec(&value).map_err(crate::serialization_error)?,
+        serde_json::to_vec(&OkEnvelope { ok: true, result }).map_err(crate::serialization_error)?,
     ))
 }
 pub(super) fn failure(message: impl ToString) -> CliError {

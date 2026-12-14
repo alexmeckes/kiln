@@ -87,88 +87,134 @@ fn hash_directory(
     total_bytes: &mut u64,
     normalized_app: &mut Option<String>,
 ) -> Result<(), CliError> {
-    if directory
-        .strip_prefix(root)
-        .expect("package directory")
-        .components()
-        .count()
-        > 64
-    {
-        return Err(CliError::new(
-            "size_limit",
-            "Browser package exceeds its directory depth bound",
-            json!({"maximum_depth":64}),
-        ));
-    }
-    for entry in fs::read_dir(directory).map_err(|error| CliError::io(directory, error))? {
-        let entry = entry.map_err(|error| CliError::io(directory, error))?;
-        let path = entry.path();
-        let kind = entry
-            .file_type()
-            .map_err(|error| CliError::io(&path, error))?;
-        if kind.is_symlink() {
+    fn collect(
+        root: &Path,
+        directory: &Path,
+        pending: &mut Vec<(std::path::PathBuf, String)>,
+    ) -> Result<(), CliError> {
+        if directory
+            .strip_prefix(root)
+            .expect("package directory")
+            .components()
+            .count()
+            > 64
+        {
             return Err(CliError::new(
-                "build_corrupt",
-                "Browser packages cannot contain symlinks",
-                json!({"path":path}),
+                "size_limit",
+                "Browser package exceeds its directory depth bound",
+                json!({"maximum_depth":64}),
             ));
         }
-        if kind.is_dir() {
-            hash_directory(
-                root,
-                &path,
-                normalize_build,
-                files,
-                total_bytes,
-                normalized_app,
-            )?;
-        } else if kind.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .expect("package child")
-                .to_string_lossy()
-                .replace('\\', "/");
-            // Only stamped Studio source needs its bytes for normalization.
-            let studio = if let Some(id) = normalize_build.filter(|_| relative == "app.js") {
-                Some((id, read_bounded(&path, MAX_PACKAGE_BYTES)?))
-            } else {
-                None
-            };
-            let (hash, size) = match &studio {
-                Some((_, bytes)) => (digest(bytes), bytes.len() as u64),
-                None => crate::store::bounded_file_digest(&path, MAX_PACKAGE_BYTES)?,
-            };
-            *total_bytes += size;
-            if *total_bytes > MAX_PACKAGE_BYTES || files.len() >= 10_000 {
+        for entry in fs::read_dir(directory).map_err(|error| CliError::io(directory, error))? {
+            let entry = entry.map_err(|error| CliError::io(directory, error))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|error| CliError::io(&path, error))?;
+            if kind.is_symlink() {
                 return Err(CliError::new(
-                    "size_limit",
-                    "Browser package exceeds its integrity scan bound",
-                    json!({"maximum_bytes":MAX_PACKAGE_BYTES,"maximum_files":10000}),
+                    "build_corrupt",
+                    "Browser packages cannot contain symlinks",
+                    json!({"path":path}),
                 ));
             }
-            if let Some((build_id, bytes)) = studio {
-                let source = String::from_utf8(bytes).map_err(|error| {
-                    CliError::new("build_corrupt", error.to_string(), json!({"path":path}))
-                })?;
-                let stamp = studio_stamp(build_id);
-                if source.matches(&stamp).count() != 1 {
+            if kind.is_dir() {
+                collect(root, &path, pending)?;
+            } else if kind.is_file() {
+                if pending.len() >= 10_000 {
                     return Err(CliError::new(
-                        "build_corrupt",
-                        "Studio script identity differs from its publication",
-                        json!({"path":path}),
+                        "size_limit",
+                        "Browser package exceeds its integrity scan bound",
+                        json!({"maximum_bytes":MAX_PACKAGE_BYTES,"maximum_files":10000}),
                     ));
                 }
-                *normalized_app =
-                    Some(digest(source.replacen(&stamp, STUDIO_MARKER, 1).as_bytes()));
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("package child")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                pending.push((path, relative));
+            } else {
+                return Err(CliError::new(
+                    "build_corrupt",
+                    "Browser packages require ordinary files and directories",
+                    json!({"path":path}),
+                ));
             }
-            files.insert(relative, hash);
+        }
+        Ok(())
+    }
+
+    let mut pending = Vec::new();
+    collect(root, directory, &mut pending)?;
+
+    type HashedEntry = Result<(String, String, u64, Option<String>), CliError>;
+    let hash_one = |(path, relative): &(std::path::PathBuf, String)| -> HashedEntry {
+        // Only stamped Studio source needs its bytes for normalization.
+        if let Some(build_id) = normalize_build.filter(|_| relative == "app.js") {
+            let bytes = read_bounded(path, MAX_PACKAGE_BYTES)?;
+            let hash = digest(&bytes);
+            let size = bytes.len() as u64;
+            let source = String::from_utf8(bytes).map_err(|error| {
+                CliError::new("build_corrupt", error.to_string(), json!({"path":path}))
+            })?;
+            let stamp = studio_stamp(build_id);
+            if source.matches(&stamp).count() != 1 {
+                return Err(CliError::new(
+                    "build_corrupt",
+                    "Studio script identity differs from its publication",
+                    json!({"path":path}),
+                ));
+            }
+            let normalized = digest(source.replacen(&stamp, STUDIO_MARKER, 1).as_bytes());
+            return Ok((relative.clone(), hash, size, Some(normalized)));
+        }
+        let (hash, size) = crate::store::bounded_file_digest(path, MAX_PACKAGE_BYTES)?;
+        Ok((relative.clone(), hash, size, None))
+    };
+
+    let results: Vec<HashedEntry> = if pending.len() >= 16 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(pending.len());
+        if workers <= 1 {
+            pending.iter().map(hash_one).collect()
         } else {
+            let chunk_size = pending.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || chunk.iter().map(hash_one).collect::<Vec<_>>())
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(pending.len());
+                for handle in handles {
+                    out.extend(handle.join().expect("publication hash worker panicked"));
+                }
+                out
+            })
+        }
+    } else {
+        pending.iter().map(hash_one).collect()
+    };
+
+    for item in results {
+        let (relative, hash, size, normalized) = item?;
+        *total_bytes += size;
+        if *total_bytes > MAX_PACKAGE_BYTES || files.len() >= 10_000 {
             return Err(CliError::new(
-                "build_corrupt",
-                "Browser packages require ordinary files and directories",
-                json!({"path":path}),
+                "size_limit",
+                "Browser package exceeds its integrity scan bound",
+                json!({"maximum_bytes":MAX_PACKAGE_BYTES,"maximum_files":10000}),
             ));
         }
+        if let Some(norm) = normalized {
+            *normalized_app = Some(norm);
+        }
+        files.insert(relative, hash);
     }
     Ok(())
 }

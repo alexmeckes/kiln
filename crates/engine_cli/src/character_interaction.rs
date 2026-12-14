@@ -48,10 +48,7 @@ pub(super) fn prepare(
     options: InteractionRecipeOptions,
 ) -> Result<Value, CliError> {
     available()?;
-    if serde_json::to_vec(&options)
-        .map_err(crate::serialization_error)?
-        .len()
-        > 256 * 1024
+    if crate::store::json_byte_len(&options)? > 256 * 1024
         || options.targets.is_empty()
         || options.targets.len() > MAX_TARGETS
     {
@@ -163,11 +160,7 @@ pub(super) fn prepare(
             json!({"diagnostics":diagnostics}),
         ));
     }
-    if serde_json::to_vec(&candidate)
-        .map_err(crate::serialization_error)?
-        .len()
-        > engine_model::MAX_JSON_BYTES
-    {
+    if crate::store::json_byte_len(&candidate)? > engine_model::MAX_JSON_BYTES {
         return Err(invalid("Candidate scene exceeds byte limit", json!({})));
     }
     project.validate_assets(&candidate)?;

@@ -119,13 +119,29 @@ impl ProjectService {
         };
         let result = self.session.with_active(|| self.route(&mut request));
         let (status, content_type, bytes) = match result {
-            Ok(Reply::Json(value)) => (
-                200,
-                "application/json; charset=utf-8",
-                serde_json::to_vec(&json!({"ok":true,"result":value})).expect("response JSON"),
-            ),
+            Ok(Reply::Json(value)) => {
+                #[derive(serde::Serialize)]
+                struct OkReply<'a> {
+                    ok: bool,
+                    result: &'a Value,
+                }
+                (
+                    200,
+                    "application/json; charset=utf-8",
+                    serde_json::to_vec(&OkReply {
+                        ok: true,
+                        result: &value,
+                    })
+                    .expect("response JSON"),
+                )
+            }
             Ok(Reply::Bytes(content_type, bytes)) => (200, content_type, bytes),
             Err(error) => {
+                #[derive(serde::Serialize)]
+                struct ErrReply<'a> {
+                    ok: bool,
+                    error: &'a CliError,
+                }
                 let status = match error.code.as_str() {
                     "forbidden_origin"
                     | "forbidden_host"
@@ -179,7 +195,11 @@ impl ProjectService {
                 (
                     status,
                     "application/json; charset=utf-8",
-                    serde_json::to_vec(&json!({"ok":false,"error":error})).expect("error JSON"),
+                    serde_json::to_vec(&ErrReply {
+                        ok: false,
+                        error: &error,
+                    })
+                    .expect("error JSON"),
                 )
             }
         };
@@ -333,6 +353,14 @@ impl ProjectService {
                         "Source-only inspection cannot include runtime startup",
                         json!({}),
                     ));
+                }
+                if source_only && summary {
+                    return Ok(Reply::Json(self.project.inspect_filtered(
+                        &path,
+                        true,
+                        true,
+                        &entity_ids,
+                    )?));
                 }
                 let result = if source_only {
                     self.project.inspect_source(&path)?
@@ -532,8 +560,7 @@ impl ProjectService {
             _ if method == Method::Get && path.starts_with("/assets/") => {
                 let name = path.strip_prefix("/assets/").unwrap_or("");
                 let id = name.split_once('.').map(|(id, _)| id).unwrap_or(name);
-                let bytes = self.project.asset_bytes(id)?;
-                let (_, mime) = crate::project::asset_format(&bytes)?;
+                let (bytes, _, mime) = self.project.asset_bytes_with_format(id)?;
                 Ok(Reply::Bytes(mime, bytes))
             }
             _ if method == Method::Get && !path.starts_with("/api/") => {
@@ -578,32 +605,54 @@ pub(crate) fn validate_loopback_origin(
     request: &Request,
     address: SocketAddr,
 ) -> Result<(), CliError> {
-    let hosts: Vec<_> = request
-        .headers()
-        .iter()
-        .filter(|h| h.field.equiv("Host"))
-        .collect();
-    let allowed = [
-        format!("127.0.0.1:{}", address.port()),
-        format!("localhost:{}", address.port()),
-    ];
-    if hosts.len() != 1 || !allowed.contains(&hosts[0].value.as_str().to_owned()) {
+    let port = address.port();
+    let mut host: Option<&str> = None;
+    let mut origin: Option<&str> = None;
+    for header in request.headers() {
+        if header.field.equiv("Host") {
+            if host.is_some() {
+                return Err(CliError::new(
+                    "forbidden_host",
+                    "Host must identify this loopback service",
+                    json!({}),
+                ));
+            }
+            host = Some(header.value.as_str());
+        } else if header.field.equiv("Origin") {
+            if origin.is_some() {
+                return Err(CliError::new(
+                    "forbidden_origin",
+                    "Browser requests must come from this service's exact origin",
+                    json!({}),
+                ));
+            }
+            origin = Some(header.value.as_str());
+        }
+    }
+    let Some(host) = host else {
+        return Err(CliError::new(
+            "forbidden_host",
+            "Host must identify this loopback service",
+            json!({}),
+        ));
+    };
+    let valid_host = host
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| host.strip_prefix("localhost:"))
+        .is_some_and(|p| {
+            (port == 0 && p == "0")
+                || (!p.starts_with('0')
+                    && !p.starts_with('+')
+                    && p.parse::<u16>().ok() == Some(port))
+        });
+    if !valid_host {
         return Err(CliError::new(
             "forbidden_host",
             "Host must identify this loopback service",
             json!({}),
         ));
     }
-    let origins: Vec<_> = request
-        .headers()
-        .iter()
-        .filter(|h| h.field.equiv("Origin"))
-        .collect();
-    if origins.len() > 1
-        || origins.first().is_some_and(|origin| {
-            origin.value.as_str() != format!("http://{}", hosts[0].value.as_str())
-        })
-    {
+    if origin.is_some_and(|value| value.strip_prefix("http://") != Some(host)) {
         return Err(CliError::new(
             "forbidden_origin",
             "Browser requests must come from this service's exact origin",

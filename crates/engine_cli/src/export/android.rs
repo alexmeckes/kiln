@@ -239,7 +239,7 @@ fn build_content(
             .as_str()
             .ok_or_else(|| CliError::new("android_build", "Missing library", json!({})))?,
     );
-    if digest(&read_bounded(&library, 128 * 1024 * 1024)?) != build["sha256"] {
+    if bounded_file_digest(&library, 128 * 1024 * 1024)?.0 != build["sha256"] {
         return Err(CliError::new(
             "android_build",
             "Android library changed after build",
@@ -285,8 +285,8 @@ fn package_dev(
             options.orientation.map(Orientation::name),
             legacy.as_deref(),
         )?;
-        let apk = read_bounded(&staging.join("game.apk"), 384 * 1024 * 1024)?;
-        let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":digest(&apk),"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
+        let (apk_sha256, _) = bounded_file_digest(&staging.join("game.apk"), 384 * 1024 * 1024)?;
+        let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":apk_sha256,"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
         publish(staging, output, manifest)
     })
 }
@@ -677,15 +677,15 @@ fn package_template(
                 manifest["library"] = json!(PROJECT_LIBRARY);
             }
             Some(staged) => {
-                let bundle = read_bounded(&staged.bundle, 384 * 1024 * 1024)?;
+                let (bundle_sha256, _) = bounded_file_digest(&staged.bundle, 384 * 1024 * 1024)?;
                 manifest["certificate_sha256"] = json!(certificate);
                 manifest["bundle"] = json!("game.aab");
-                manifest["bundle_sha256"] = json!(digest(&bundle));
+                manifest["bundle_sha256"] = json!(bundle_sha256);
                 if let Some(universal) = &staged.apk {
-                    let apk = read_bounded(universal, 384 * 1024 * 1024)?;
+                    let (apk_sha256, _) = bounded_file_digest(universal, 384 * 1024 * 1024)?;
                     manifest["package_kind"] = json!("android_apk");
                     manifest["apk"] = json!("game.apk");
-                    manifest["sha256"] = json!(digest(&apk));
+                    manifest["sha256"] = json!(apk_sha256);
                 }
             }
         }

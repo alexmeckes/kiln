@@ -7,7 +7,7 @@
 use crate::{
     CliError,
     project::Project,
-    store::{atomic_write_new, digest, read_bounded},
+    store::{atomic_write_new, bounded_file_digest, digest, read_bounded},
 };
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -858,12 +858,11 @@ fn package_index(
         executable: Option<(PathBuf, u64)>,
         total: u64,
     }
-    fn visit(
+    fn collect(
         root: &Path,
         directory: &Path,
         bounds: &Bounds,
-        files: &mut Vec<engine_desktop::DesktopPayload>,
-        bytes: &mut u64,
+        pending: &mut Vec<(PathBuf, String, u64)>,
     ) -> Result<(), CliError> {
         let mut entries = fs::read_dir(directory)
             .map_err(|error| CliError::io(directory, error))?
@@ -882,27 +881,22 @@ fn package_index(
                 ));
             }
             if kind.is_dir() {
-                visit(root, &entry.path(), bounds, files, bytes)?;
+                collect(root, &entry.path(), bounds, pending)?;
             } else {
                 let path = entry.path();
-                let maximum = match &bounds.executable {
-                    Some((executable, limit)) if *executable == path => *limit,
-                    _ => PAYLOAD_FILE_LIMIT,
-                };
-                let content = read_bounded(&path, maximum)?;
-                *bytes = bytes.saturating_add(content.len() as u64);
-                if files.len() >= 4096 || *bytes > bounds.total {
+                if pending.len() >= 4096 {
                     return Err(CliError::new(
                         "size_limit",
                         "Desktop package exceeds its bounded file or byte limit",
                         json!({"maximum_files":4096,"maximum_bytes":bounds.total}),
                     ));
                 }
-                files.push(engine_desktop::DesktopPayload {
-                    path: portable_path(path.strip_prefix(root).expect("walked payload root")),
-                    sha256: digest(&content),
-                    bytes: content.len() as u64,
-                });
+                let maximum = match &bounds.executable {
+                    Some((executable, limit)) if *executable == path => *limit,
+                    _ => PAYLOAD_FILE_LIMIT,
+                };
+                let rel = portable_path(path.strip_prefix(root).expect("walked payload root"));
+                pending.push((path, rel, maximum));
             }
         }
         Ok(())
@@ -911,8 +905,75 @@ fn package_index(
         total: PLAYER_CONTENT_LIMIT + executable.map_or(PAYLOAD_FILE_LIMIT, |(_, limit)| limit),
         executable: executable.map(|(path, limit)| (root.join(path), limit)),
     };
-    let mut files = Vec::new();
-    visit(root, root, &bounds, &mut files, &mut 0)?;
+    let mut pending = Vec::new();
+    collect(root, root, &bounds, &mut pending)?;
+
+    let hashed: Vec<Result<(String, String, u64), CliError>> = if pending.len() >= 16 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8)
+            .min(pending.len());
+        if workers <= 1 {
+            pending
+                .into_iter()
+                .map(|(path, rel, maximum)| {
+                    let (sha256, size) = bounded_file_digest(&path, maximum)?;
+                    Ok((rel, sha256, size))
+                })
+                .collect()
+        } else {
+            let chunk_size = pending.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|(path, rel, maximum)| {
+                                    let (sha256, size) = bounded_file_digest(path, *maximum)?;
+                                    Ok((rel.clone(), sha256, size))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(pending.len());
+                for handle in handles {
+                    out.extend(handle.join().expect("package_index worker panicked"));
+                }
+                out
+            })
+        }
+    } else {
+        pending
+            .into_iter()
+            .map(|(path, rel, maximum)| {
+                let (sha256, size) = bounded_file_digest(&path, maximum)?;
+                Ok((rel, sha256, size))
+            })
+            .collect()
+    };
+
+    let mut files = Vec::with_capacity(hashed.len());
+    let mut total_bytes = 0u64;
+    for item in hashed {
+        let (path, sha256, size) = item?;
+        total_bytes = total_bytes.saturating_add(size);
+        if total_bytes > bounds.total {
+            return Err(CliError::new(
+                "size_limit",
+                "Desktop package exceeds its bounded file or byte limit",
+                json!({"maximum_files":4096,"maximum_bytes":bounds.total}),
+            ));
+        }
+        files.push(engine_desktop::DesktopPayload {
+            path,
+            sha256,
+            bytes: size,
+        });
+    }
     Ok(files)
 }
 
@@ -1673,5 +1734,28 @@ mod tests {
             payload_index(&payload).unwrap_err().code,
             "desktop_payload_invalid"
         );
+    }
+
+    #[test]
+    fn parallel_streaming_package_index_matches_serial_digests_and_ordering() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("assets");
+        fs::create_dir(&sub).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..24u32 {
+            let name = format!("assets/file-{i:02}.bin");
+            let data = format!("payload-{i}-{}", "x".repeat((i as usize) * 37));
+            let path = dir.path().join(&name);
+            fs::write(&path, data.as_bytes()).unwrap();
+            expected.push((name, digest(data.as_bytes()), data.len() as u64));
+        }
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let indexed = payload_index(dir.path()).unwrap();
+        let actual: Vec<_> = indexed
+            .into_iter()
+            .map(|p| (p.path, p.sha256, p.bytes))
+            .collect();
+        assert_eq!(actual, expected);
     }
 }

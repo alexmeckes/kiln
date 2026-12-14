@@ -673,6 +673,52 @@ impl Project {
         Ok(self.read_verified_asset_locked(id)?.0)
     }
 
+    /// Return verified asset bytes together with its validated extension and MIME
+    /// type so HTTP/play adapters avoid running `asset_format` (including full
+    /// GLB/JSON parsing) a second time on the same bytes.
+    pub(crate) fn asset_bytes_with_format(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<u8>, &'static str, &'static str), CliError> {
+        let _guard = self.authored_guard()?;
+        self.read_verified_asset_locked(id)
+    }
+
+    /// Verify via streaming SHA-256 that a previously validated content-addressed
+    /// asset on disk still exists, is confined, fits within `MAX_ASSET_BYTES`, and
+    /// matches its content ID without retaining a full file buffer or reparsing.
+    pub(crate) fn verify_asset_unchanged(&self, id: &str) -> Result<(), CliError> {
+        let _guard = self.observation_guard()?;
+        if !is_asset_id(id) {
+            return Err(CliError::new(
+                "invalid_asset_id",
+                "Asset ID must be 64 lowercase hexadecimal characters",
+                json!({}),
+            ));
+        }
+        let relative = ASSET_EXTENSIONS
+            .into_iter()
+            .map(|extension| format!("assets/{id}.{extension}"))
+            .find(|path| self.root.join(path).exists())
+            .ok_or_else(|| {
+                CliError::new(
+                    "asset_not_found",
+                    "Referenced content asset is missing",
+                    json!({"asset_id":id}),
+                )
+            })?;
+        let path = confined_path(&self.root, &relative, false)?;
+        let (actual, _) = crate::store::bounded_file_digest(&path, MAX_ASSET_BYTES)?;
+        if actual != id {
+            return Err(CliError::new(
+                "asset_corrupt",
+                "Asset bytes differ from their content ID",
+                json!({"asset_id":id}),
+            ));
+        }
+        Ok(())
+    }
+
     fn read_verified_asset_locked(
         &self,
         id: &str,

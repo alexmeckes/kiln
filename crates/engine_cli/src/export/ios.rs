@@ -60,7 +60,7 @@ pub(super) fn package(
                 .as_str()
                 .ok_or_else(|| CliError::new("ios_build", "Missing executable", json!({})))?,
         );
-        if digest(&read_bounded(executable, 128 * 1024 * 1024)?) != build["sha256"] {
+        if bounded_file_digest(executable, 128 * 1024 * 1024)?.0 != build["sha256"] {
             return Err(CliError::new(
                 "ios_build",
                 "iOS executable changed after build",

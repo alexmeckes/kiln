@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     CliError,
-    store::{digest, read_bounded},
+    store::{bounded_file_digest, digest, json_digest, read_bounded},
 };
 use serde_json::{Value, json};
 use std::{
@@ -81,23 +81,35 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
             json!({"path":executable,"target":target}),
         ));
     }
-    let bytes = read_bounded(&executable, 128 * 1024 * 1024)?;
-    let sha256 = digest(&bytes);
+    let (sha256, size) = bounded_file_digest(&executable, 128 * 1024 * 1024)?;
     // Freeze the Cargo artifact while owning the build lock. A second export may
     // start compiling after return; its output must not replace this candidate.
     let snapshot = project.join(".engine/desktop-builds").join(&sha256);
     fs::create_dir_all(&snapshot).map_err(|error| CliError::io(&snapshot, error))?;
     let snapshot_file = snapshot.join(super::executable_name("engine-game"));
-    match crate::store::atomic_write_new(&snapshot_file, &bytes) {
-        Ok(()) => {}
-        Err(_)
-            if snapshot_file.is_file()
-                && read_bounded(&snapshot_file, 128 * 1024 * 1024)
-                    .is_ok_and(|existing| existing == bytes) => {}
-        Err(error) => return Err(error),
+    let already_frozen = snapshot_file.is_file()
+        && bounded_file_digest(&snapshot_file, 128 * 1024 * 1024)
+            .is_ok_and(|(existing, _)| existing == sha256);
+    if !already_frozen {
+        let bytes = read_bounded(&executable, 128 * 1024 * 1024)?;
+        if digest(&bytes) != sha256 {
+            return Err(CliError::new(
+                "desktop_build_changed",
+                "Shell executable changed during snapshot",
+                json!({"path":executable}),
+            ));
+        }
+        match crate::store::atomic_write_new(&snapshot_file, &bytes) {
+            Ok(()) => {}
+            Err(_)
+                if snapshot_file.is_file()
+                    && bounded_file_digest(&snapshot_file, 128 * 1024 * 1024)
+                        .is_ok_and(|(existing, _)| existing == sha256) => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(json!({
-        "format_version":1,"executable":snapshot_file,"sha256":sha256,"bytes":bytes.len(),
+        "format_version":1,"executable":snapshot_file,"sha256":sha256,"bytes":size,
         "source_hash":source_hash,"target_os":std::env::consts::OS,"target_arch":host.split('-').next(),"target_triple":host,
         "toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":"release","features":["shell"],"cargo_target_scope":"project_private_desktop",
         "cargo_output":artifacts.report.summary(),"diagnostics":diagnostics,
@@ -166,7 +178,7 @@ fn fingerprint(sdk: &Path, host: &str, settings: super::BuildSettings) -> Result
         let path = sdk.join(name);
         files.insert(
             name.to_owned(),
-            digest(&read_bounded(&path, 16 * 1024 * 1024)?),
+            bounded_file_digest(&path, 16 * 1024 * 1024)?.0,
         );
     }
     source_files(
@@ -178,7 +190,9 @@ fn fingerprint(sdk: &Path, host: &str, settings: super::BuildSettings) -> Result
     )?;
     cargo_config_inputs(sdk, &mut files)?;
     let environment = compiler_environment(settings);
-    Ok(digest(&serde_json::to_vec(&json!({"execution_policy":1,"files":files,"environment":environment,"toolchain":crate::toolchain::prerequisites::rust_channel(),"target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
+    json_digest(
+        &json!({"execution_policy":1,"files":files,"environment":environment,"toolchain":crate::toolchain::prerequisites::rust_channel(),"target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]}),
+    )
 }
 
 fn compiler_environment(settings: super::BuildSettings) -> BTreeMap<String, String> {
@@ -571,17 +585,14 @@ pub(super) fn native_sdk_inputs(
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
         files.insert(
             format!("sdk/{name}"),
-            digest(&read_bounded(&sdk.join(name), 4 * 1024 * 1024)?),
+            bounded_file_digest(&sdk.join(name), 4 * 1024 * 1024)?.0,
         );
     }
     cargo_config_inputs(sdk, &mut files)?;
     let environment = compiler_environment(settings);
     files.insert(
         "compiler_environment".into(),
-        digest(
-            &serde_json::to_vec(&json!({"execution_policy":1,"environment":environment}))
-                .map_err(crate::serialization_error)?,
-        ),
+        json_digest(&json!({"execution_policy":1,"environment":environment}))?,
     );
     Ok(files)
 }
@@ -601,7 +612,7 @@ fn generated_inputs(directory: &Path) -> Result<BTreeMap<String, String>, CliErr
     for name in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
         files.insert(
             name.into(),
-            digest(&read_bounded(&directory.join(name), 4 * 1024 * 1024)?),
+            bounded_file_digest(&directory.join(name), 4 * 1024 * 1024)?.0,
         );
     }
     cargo_config_inputs(directory, &mut files)?;
@@ -630,16 +641,13 @@ fn player_digest(
     host: &str,
     profile: super::BuildProfile,
 ) -> Result<String, CliError> {
-    Ok(digest(
-        &serde_json::to_vec(&json!({
-            "sdk":sdk,"wrapper":wrapper,
-            "simulation_identity":expected.map_or("", |e| e.simulation.as_str()),
-            "authoring_identity":expected.map_or("", |e| e.authoring.as_str()),
-            "project_source_hash":expected.map(|e| e.source_hash.as_str()),
-            "target":host,"profile":profile.name(),"features":["native"]
-        }))
-        .map_err(crate::serialization_error)?,
-    ))
+    json_digest(&json!({
+        "sdk":sdk,"wrapper":wrapper,
+        "simulation_identity":expected.map_or("", |e| e.simulation.as_str()),
+        "authoring_identity":expected.map_or("", |e| e.authoring.as_str()),
+        "project_source_hash":expected.map(|e| e.source_hash.as_str()),
+        "target":host,"profile":profile.name(),"features":["native"]
+    }))
 }
 
 /// The application a native player must be compiled against: the source hash
@@ -820,22 +828,31 @@ pub(crate) fn build_native_player(
             json!({}),
         ));
     }
-    let bytes = read_bounded(&executable, executable_limit(profile))?;
-    let sha256 = digest(&bytes);
+    let limit = executable_limit(profile);
+    let (sha256, size) = bounded_file_digest(&executable, limit)?;
     let frozen = project.join(".engine/desktop-builds").join(&sha256);
     fs::create_dir_all(&frozen).map_err(|e| CliError::io(&frozen, e))?;
     let path = frozen.join(super::executable_name("engine-native"));
     if !path.exists() {
+        let bytes = read_bounded(&executable, limit)?;
+        if digest(&bytes) != sha256 {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Native executable changed during snapshot",
+                json!({}),
+            ));
+        }
         crate::store::atomic_write_new(&path, &bytes)?;
-    } else if read_bounded(&path, executable_limit(profile))? != bytes {
+    } else if bounded_file_digest(&path, limit)?.0 != sha256 {
         return Err(CliError::new(
             "native_snapshot_corrupt",
             "Native artifact snapshot differs",
             json!({}),
         ));
     }
+    let lock_sha256 = bounded_file_digest(&directory.join("Cargo.lock"), 4 * 1024 * 1024)?.0;
     Ok(
-        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":profile.name(),"features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
+        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":size,"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":profile.name(),"features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":lock_sha256,"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
     )
 }
 
