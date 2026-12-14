@@ -207,9 +207,11 @@ pub(crate) fn read(
         let mut tracks = Vec::with_capacity(channels.len());
         for channel in channels {
             let mut values = Vec::with_capacity(count);
+            let mut cursor = 1usize;
+            let mut cached_rot_span: Option<(usize, Quat, Quat)> = None;
             for tick in 0..=duration_ticks {
                 let time = (tick as f64 / SAMPLE_RATE as f64) as f32;
-                let value = sample(&channel, time)?;
+                let value = sample_monotonic(&channel, time, &mut cursor, &mut cached_rot_span)?;
                 validate_sample(value, channel.property, &channel.path)?;
                 values.push(value);
             }
@@ -257,7 +259,12 @@ fn validate_sample(value: [f32; 4], property: TransformProperty, path: &str) -> 
     }
 }
 
-fn sample(channel: &Channel, time: f32) -> ParseResult<[f32; 4]> {
+fn sample_monotonic(
+    channel: &Channel,
+    time: f32,
+    cursor: &mut usize,
+    cached_rot_span: &mut Option<(usize, Quat, Quat)>,
+) -> ParseResult<[f32; 4]> {
     let cubic = channel.interpolation == Interpolation::CubicSpline;
     let key = |index: usize| channel.values[if cubic { index * 3 + 1 } else { index }];
     let last = channel.times.len() - 1;
@@ -266,22 +273,35 @@ fn sample(channel: &Channel, time: f32) -> ParseResult<[f32; 4]> {
     } else if time >= channel.times[last] {
         key(last)
     } else {
-        let right = channel.times.partition_point(|&t| t <= time);
+        while *cursor < last && channel.times[*cursor] <= time {
+            *cursor += 1;
+        }
+        let right = *cursor;
         let left = right - 1;
         let dt = channel.times[right] - channel.times[left];
         let t = (time - channel.times[left]) / dt;
-        let a = key(left);
-        let b = key(right);
         match channel.interpolation {
-            Interpolation::Step => a,
+            Interpolation::Step => key(left),
             Interpolation::Linear if channel.property == TransformProperty::Rotation => {
-                Quat::from_array(a)
-                    .normalize()
-                    .slerp(Quat::from_array(b).normalize(), t)
-                    .to_array()
+                let (qa, qb) = match *cached_rot_span {
+                    Some((cached_left, qa, qb)) if cached_left == left => (qa, qb),
+                    _ => {
+                        let qa = Quat::from_array(key(left)).normalize();
+                        let qb = Quat::from_array(key(right)).normalize();
+                        *cached_rot_span = Some((left, qa, qb));
+                        (qa, qb)
+                    }
+                };
+                qa.slerp(qb, t).to_array()
             }
-            Interpolation::Linear => std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t),
+            Interpolation::Linear => {
+                let a = key(left);
+                let b = key(right);
+                std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t)
+            }
             Interpolation::CubicSpline => {
+                let a = key(left);
+                let b = key(right);
                 let t2 = t * t;
                 let t3 = t2 * t;
                 let out_tangent = channel.values[left * 3 + 2];
@@ -309,4 +329,84 @@ fn sample(channel: &Channel, time: f32) -> ParseResult<[f32; 4]> {
         result = quaternion.normalize().to_array();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_binary_search(channel: &Channel, time: f32) -> ParseResult<[f32; 4]> {
+        let mut cursor = channel.times.partition_point(|t| *t <= time);
+        if cursor == 0 {
+            cursor = 1;
+        }
+        let mut cache = None;
+        sample_monotonic(channel, time, &mut cursor, &mut cache)
+    }
+
+    #[test]
+    fn monotonic_sampling_matches_binary_search_across_interpolations() {
+        let times = vec![0.1, 0.25, 0.25, 0.6, 1.0];
+        let trans_values = vec![
+            [0., 1., 2., 0.],
+            [3., 4., 5., 0.],
+            [6., 7., 8., 0.],
+            [9., 10., 11., 0.],
+            [12., 13., 14., 0.],
+        ];
+        let rot_values = vec![
+            Quat::from_rotation_y(0.0).to_array(),
+            Quat::from_rotation_y(0.7).to_array(),
+            Quat::from_rotation_x(0.4).to_array(),
+            Quat::from_rotation_z(1.2).to_array(),
+            Quat::from_rotation_y(2.1).to_array(),
+        ];
+        let cubic_values: Vec<[f32; 4]> = (0..times.len() * 3)
+            .map(|i| [i as f32 * 0.1, i as f32 * -0.05, 1. + i as f32 * 0.02, 0.])
+            .collect();
+        let channels = [
+            Channel {
+                node: 0,
+                property: TransformProperty::Translation,
+                interpolation: Interpolation::Step,
+                times: times.clone(),
+                values: trans_values.clone(),
+                path: "/test/step".into(),
+            },
+            Channel {
+                node: 0,
+                property: TransformProperty::Translation,
+                interpolation: Interpolation::Linear,
+                times: times.clone(),
+                values: trans_values,
+                path: "/test/linear".into(),
+            },
+            Channel {
+                node: 0,
+                property: TransformProperty::Rotation,
+                interpolation: Interpolation::Linear,
+                times: times.clone(),
+                values: rot_values,
+                path: "/test/rot".into(),
+            },
+            Channel {
+                node: 0,
+                property: TransformProperty::Translation,
+                interpolation: Interpolation::CubicSpline,
+                times,
+                values: cubic_values,
+                path: "/test/cubic".into(),
+            },
+        ];
+        for channel in &channels {
+            let mut cursor = 1usize;
+            let mut cache = None;
+            for tick in 0..=80 {
+                let time = (tick as f64 / SAMPLE_RATE as f64) as f32;
+                let fast = sample_monotonic(channel, time, &mut cursor, &mut cache).unwrap();
+                let reference = sample_binary_search(channel, time).unwrap();
+                assert_eq!(fast, reference, "path={} tick={tick}", channel.path);
+            }
+        }
+    }
 }

@@ -63,7 +63,7 @@ pub fn pack(
     if inputs.values().map(|v| v.bytes.len() as u64).sum::<u64>() > 32 * 1024 * 1024 {
         return Err("Atlas sources exceed32MiB encoded".into());
     }
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(inputs.len());
     let mut pixels = 0u64;
     for (name, input) in inputs {
         if name.is_empty()
@@ -116,16 +116,34 @@ pub fn pack(
         .find_map(|(w, h)| layout(&items, w, h, options.padding).map(|p| (w, h, p)))
         .ok_or("Frames do not fit one bounded atlas; reduce images or split explicitly")?;
     let mut atlas = RgbaImage::new(width, height);
+    let atlas_stride = width as usize * 4;
     let mut frames = BTreeMap::new();
     for (item, (x, y)) in items.into_iter().zip(positions) {
         let [sx, sy, w, h] = item.rect;
         let p = options.padding;
-        // Extrude every edge/corner through the complete padding ring.
+        let src_stride = item.image.width() as usize * 4;
+        let src_raw = item.image.as_raw();
+        let dst_raw = atlas.as_mut();
+        let row_bytes = w as usize * 4;
+        // Extrude every edge/corner through the complete padding ring using scanline copies.
         for dy in 0..h + 2 * p {
-            for dx in 0..w + 2 * p {
-                let ix = sx + dx.saturating_sub(p).min(w - 1);
-                let iy = sy + dy.saturating_sub(p).min(h - 1);
-                atlas.put_pixel(x + dx, y + dy, *item.image.get_pixel(ix, iy));
+            let iy = (sy + dy.saturating_sub(p).min(h - 1)) as usize;
+            let src_row = iy * src_stride + sx as usize * 4;
+            let dst_row = (y + dy) as usize * atlas_stride + x as usize * 4;
+            // Left extruded border
+            let left_px = &src_raw[src_row..src_row + 4];
+            for px in 0..p as usize {
+                dst_raw[dst_row + px * 4..dst_row + px * 4 + 4].copy_from_slice(left_px);
+            }
+            // Interior scanline bulk copy
+            let mid_start = dst_row + p as usize * 4;
+            dst_raw[mid_start..mid_start + row_bytes]
+                .copy_from_slice(&src_raw[src_row..src_row + row_bytes]);
+            // Right extruded border
+            let right_px = &src_raw[src_row + row_bytes - 4..src_row + row_bytes];
+            let right_start = mid_start + row_bytes;
+            for px in 0..p as usize {
+                dst_raw[right_start + px * 4..right_start + px * 4 + 4].copy_from_slice(right_px);
             }
         }
         let pivot = [
@@ -174,7 +192,7 @@ pub fn pack(
 }
 fn layout(items: &[Item], width: u32, height: u32, padding: u32) -> Option<Vec<(u32, u32)>> {
     let (mut x, mut y, mut row) = (0, 0, 0);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
     for item in items {
         let w = item.rect[2] + 2 * padding;
         let h = item.rect[3] + 2 * padding;
@@ -201,12 +219,19 @@ fn trim_rect(image: &RgbaImage, pivot: [f32; 2], trim: bool) -> [u32; 4] {
         return [0, 0, w, h];
     }
     let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
-    for (x, y, pixel) in image.enumerate_pixels() {
-        if pixel[3] > 0 {
-            l = l.min(x);
-            t = t.min(y);
-            r = r.max(x + 1);
-            b = b.max(y + 1);
+    let stride = w as usize * 4;
+    let raw = image.as_raw();
+    for y in 0..h {
+        let row = &raw[y as usize * stride..(y as usize + 1) * stride];
+        let (pixels, _) = row.as_chunks::<4>();
+        for (x, pixel) in pixels.iter().enumerate() {
+            if pixel[3] > 0 {
+                let x = x as u32;
+                l = l.min(x);
+                t = t.min(y);
+                r = r.max(x + 1);
+                b = b.max(y + 1);
+            }
         }
     }
     let px = pivot[0] * w as f32;

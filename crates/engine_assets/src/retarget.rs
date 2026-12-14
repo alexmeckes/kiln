@@ -97,19 +97,19 @@ fn error(code: &str, path: impl Into<String>, message: impl Into<String>) -> Dia
 fn name_valid(name: &str) -> bool {
     !name.is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
 }
-fn policy_valid(policy: &TranslationPolicy, path: &str) -> Result<()> {
+fn policy_valid(policy: &TranslationPolicy, path: impl FnOnce() -> String) -> Result<()> {
     if let TranslationPolicy::ScaledDelta { scale } = policy
         && (!scale.is_finite() || !(0. ..=1000.).contains(scale))
     {
         return Err(error(
             "retarget_translation_scale",
-            path,
+            path(),
             "Translation scale must be finite in [0,1000]",
         ));
     }
     Ok(())
 }
-fn transform_valid(value: &NodeTransform, path: &str) -> Result<()> {
+fn transform_valid(value: &NodeTransform, path: impl FnOnce() -> String) -> Result<()> {
     if value
         .translation
         .iter()
@@ -123,7 +123,7 @@ fn transform_valid(value: &NodeTransform, path: &str) -> Result<()> {
     {
         return Err(error(
             "retarget_transform_bounds",
-            path,
+            path(),
             "Retarget transforms require translation ±100000, positive scale [0.001,1000] and a normalized finite XYZW quaternion",
         ));
     }
@@ -145,16 +145,22 @@ pub(crate) fn nodes_valid(nodes: &[AssetNode], path: &str) -> Result<()> {
                 "Node indices must be contiguous source indices and parents must exist",
             ));
         }
-        transform_valid(&node.local, &format!("{path}/{index}/local"))?;
-        let mut seen = BTreeSet::new();
+        transform_valid(&node.local, || format!("{path}/{index}/local"))?;
+        let mut seen = [false; MAX_RETARGET_NODES];
+        let mut depth = 0usize;
         let mut ancestor = Some(index);
         while let Some(current) = ancestor {
-            if !seen.insert(current) || seen.len() > crate::MAX_DEPTH {
+            depth += 1;
+            let duplicate = current < MAX_RETARGET_NODES && seen[current];
+            if duplicate || depth > crate::MAX_DEPTH {
                 return Err(error(
                     "retarget_hierarchy",
                     format!("{path}/{index}/parent"),
                     "Skeleton hierarchy must be acyclic with at most 64 levels",
                 ));
+            }
+            if current < MAX_RETARGET_NODES {
+                seen[current] = true;
             }
             ancestor = nodes
                 .get(current)
@@ -182,85 +188,217 @@ fn canonical(rotation: Quat) -> Quat {
         q
     }
 }
-fn sample_valid(value: [f32; 4], property: TransformProperty, path: &str) -> Result<()> {
-    let mut transform = NodeTransform {
-        translation: [0.; 3],
-        rotation: [0., 0., 0., 1.],
-        scale: [1.; 3],
-    };
-    match property {
-        TransformProperty::Translation => transform.translation = [value[0], value[1], value[2]],
-        TransformProperty::Rotation => transform.rotation = value,
-        TransformProperty::Scale => transform.scale = [value[0], value[1], value[2]],
-    }
+fn sample_valid(
+    value: [f32; 4],
+    property: TransformProperty,
+    path: impl FnOnce() -> String,
+) -> Result<()> {
     if property != TransformProperty::Rotation && value[3] != 0. {
         return Err(error(
             "retarget_channel_dimensions",
-            path,
+            path(),
             "XYZ channels require a zero reserved fourth value",
         ));
     }
-    transform_valid(&transform, path)
+    let valid = match property {
+        TransformProperty::Translation => value[..3]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 100000.),
+        TransformProperty::Scale => value[..3]
+            .iter()
+            .all(|v| v.is_finite() && (0.001..=1000.).contains(v)),
+        TransformProperty::Rotation => {
+            value.iter().all(|v| v.is_finite())
+                && (value.iter().map(|v| v * v).sum::<f32>() - 1.).abs() <= 0.0001
+        }
+    };
+    if !valid {
+        return Err(error(
+            "retarget_transform_bounds",
+            path(),
+            "Retarget transforms require translation ±100000, positive scale [0.001,1000] and a normalized finite XYZW quaternion",
+        ));
+    }
+    Ok(())
 }
-fn transfer(
-    value: [f32; 4],
-    property: TransformProperty,
-    source: &NodeTransform,
-    target: &NodeTransform,
-    policy: &TranslationPolicy,
-    calibration: Option<&crate::ResolvedCalibration>,
-) -> [f32; 4] {
-    let xyz = Vec3::new(value[0], value[1], value[2]);
-    match property {
-        TransformProperty::Translation => {
-            let result = match policy {
-                TranslationPolicy::Rest => Vec3::from_array(target.translation),
-                TranslationPolicy::ScaledDelta { scale }
-                    if *scale != 0. && xyz.to_array() != source.translation =>
-                {
-                    let delta = xyz - Vec3::from_array(source.translation);
-                    let delta = if let Some(frame) = calibration {
-                        Quat::from_array(frame.parent_rotation_map)
-                            * delta
-                            * frame.translation_scale
+enum TrackTransfer {
+    TranslationRest([f32; 4]),
+    TranslationScaled {
+        source_arr: [f32; 3],
+        source: Vec3,
+        target: Vec3,
+        target_out: [f32; 4],
+        scale: f32,
+        calibration: Option<(Quat, f32)>,
+    },
+    Scale {
+        source_arr: [f32; 3],
+        source: Vec3,
+        target: Vec3,
+        target_out: [f32; 4],
+    },
+    RotationCalibrated {
+        rest: Quat,
+        rest_conj: Quat,
+        target_rotation: [f32; 4],
+        target_basis: Quat,
+        basis_conj: Quat,
+    },
+    RotationSameRest {
+        rest: Quat,
+        target_rotation: [f32; 4],
+    },
+    RotationDirect {
+        rest: Quat,
+        rest_conj: Quat,
+        target_rotation: [f32; 4],
+        target_norm: Quat,
+    },
+}
+impl TrackTransfer {
+    fn new(
+        property: TransformProperty,
+        source: &NodeTransform,
+        target: &NodeTransform,
+        policy: &TranslationPolicy,
+        calibration: Option<&crate::ResolvedCalibration>,
+    ) -> Self {
+        match property {
+            TransformProperty::Translation => {
+                let t = target.translation;
+                let target_out = [t[0], t[1], t[2], 0.];
+                match policy {
+                    TranslationPolicy::ScaledDelta { scale } if *scale != 0. => {
+                        Self::TranslationScaled {
+                            source_arr: source.translation,
+                            source: Vec3::from_array(source.translation),
+                            target: Vec3::from_array(t),
+                            target_out,
+                            scale: *scale,
+                            calibration: calibration.map(|frame| {
+                                (
+                                    Quat::from_array(frame.parent_rotation_map),
+                                    frame.translation_scale,
+                                )
+                            }),
+                        }
+                    }
+                    _ => Self::TranslationRest(target_out),
+                }
+            }
+            TransformProperty::Scale => {
+                let t = target.scale;
+                Self::Scale {
+                    source_arr: source.scale,
+                    source: Vec3::from_array(source.scale),
+                    target: Vec3::from_array(t),
+                    target_out: [t[0], t[1], t[2], 0.],
+                }
+            }
+            TransformProperty::Rotation => {
+                let rest = canonical(Quat::from_array(source.rotation));
+                if let Some(frame) = calibration {
+                    let basis = Quat::from_array(frame.local_rotation_map);
+                    Self::RotationCalibrated {
+                        rest,
+                        rest_conj: rest.conjugate(),
+                        target_rotation: target.rotation,
+                        target_basis: Quat::from_array(target.rotation).normalize() * basis,
+                        basis_conj: basis.conjugate(),
+                    }
+                } else if source.rotation == target.rotation {
+                    Self::RotationSameRest {
+                        rest,
+                        target_rotation: target.rotation,
+                    }
+                } else {
+                    Self::RotationDirect {
+                        rest,
+                        rest_conj: rest.conjugate(),
+                        target_rotation: target.rotation,
+                        target_norm: Quat::from_array(target.rotation).normalize(),
+                    }
+                }
+            }
+        }
+    }
+    #[inline]
+    fn apply(&self, value: [f32; 4]) -> [f32; 4] {
+        match self {
+            Self::TranslationRest(out) => *out,
+            Self::TranslationScaled {
+                source_arr,
+                source,
+                target,
+                target_out,
+                scale,
+                calibration,
+            } => {
+                let xyz_arr = [value[0], value[1], value[2]];
+                if xyz_arr == *source_arr {
+                    *target_out
+                } else {
+                    let delta = Vec3::from_array(xyz_arr) - *source;
+                    let delta = if let Some((rot, trans_scale)) = *calibration {
+                        rot * delta * trans_scale
                     } else {
                         delta
                     };
-                    Vec3::from_array(target.translation) + delta * *scale
+                    let result = *target + delta * *scale;
+                    [result.x, result.y, result.z, 0.]
                 }
-                _ => Vec3::from_array(target.translation),
-            };
-            [result.x, result.y, result.z, 0.]
-        }
-        TransformProperty::Scale => {
-            let result = if xyz.to_array() == source.scale {
-                Vec3::from_array(target.scale)
-            } else {
-                Vec3::from_array(target.scale) * (xyz / Vec3::from_array(source.scale))
-            };
-            [result.x, result.y, result.z, 0.]
-        }
-        TransformProperty::Rotation => {
-            let rest = canonical(Quat::from_array(source.rotation));
-            let sampled = canonical(Quat::from_array(value));
-            if sampled == rest {
-                target.rotation
-            } else if let Some(frame) = calibration {
-                let basis = Quat::from_array(frame.local_rotation_map);
-                canonical(
-                    Quat::from_array(target.rotation).normalize()
-                        * basis
-                        * (rest.conjugate() * sampled)
-                        * basis.conjugate(),
-                )
-                .to_array()
-            } else if source.rotation == target.rotation {
-                value
-            } else {
-                canonical(
-                    Quat::from_array(target.rotation).normalize() * (rest.conjugate() * sampled),
-                )
-                .to_array()
+            }
+            Self::Scale {
+                source_arr,
+                source,
+                target,
+                target_out,
+            } => {
+                let xyz_arr = [value[0], value[1], value[2]];
+                if xyz_arr == *source_arr {
+                    *target_out
+                } else {
+                    let result = *target * (Vec3::from_array(xyz_arr) / *source);
+                    [result.x, result.y, result.z, 0.]
+                }
+            }
+            Self::RotationCalibrated {
+                rest,
+                rest_conj,
+                target_rotation,
+                target_basis,
+                basis_conj,
+            } => {
+                let sampled = canonical(Quat::from_array(value));
+                if sampled == *rest {
+                    *target_rotation
+                } else {
+                    canonical(*target_basis * (*rest_conj * sampled) * *basis_conj).to_array()
+                }
+            }
+            Self::RotationSameRest {
+                rest,
+                target_rotation,
+            } => {
+                let sampled = canonical(Quat::from_array(value));
+                if sampled == *rest {
+                    *target_rotation
+                } else {
+                    value
+                }
+            }
+            Self::RotationDirect {
+                rest,
+                rest_conj,
+                target_rotation,
+                target_norm,
+            } => {
+                let sampled = canonical(Quat::from_array(value));
+                if sampled == *rest {
+                    *target_rotation
+                } else {
+                    canonical(*target_norm * (*rest_conj * sampled)).to_array()
+                }
             }
         }
     }
@@ -283,7 +421,7 @@ fn retarget(
 ) -> Result<RetargetResult> {
     nodes_valid(&source.nodes, "/source/nodes")?;
     nodes_valid(target, "/target/nodes")?;
-    policy_valid(&request.translation, "/translation")?;
+    policy_valid(&request.translation, || "/translation".into())?;
     if request.mapping.is_empty() || request.mapping.len() > MAX_RETARGET_NODES {
         return Err(error(
             "retarget_mapping_budget",
@@ -304,24 +442,23 @@ fn retarget(
     let mut mapping = BTreeMap::new();
     let mut targets = BTreeSet::new();
     for (index, entry) in request.mapping.iter().enumerate() {
-        let path = format!("/mapping/{index}");
         if entry.source_node >= source.nodes.len() || entry.target_node >= target.len() {
             return Err(error(
                 "retarget_missing_node",
-                &path,
+                format!("/mapping/{index}"),
                 "Mapping indices must exist in the inspected source and target",
             ));
         }
         if mapping.contains_key(&entry.source_node) || !targets.insert(entry.target_node) {
             return Err(error(
                 "retarget_duplicate_mapping",
-                path,
+                format!("/mapping/{index}"),
                 "Each source and target node may appear only once",
             ));
         }
         let mut resolved = entry.clone();
         let policy = entry.translation.as_ref().unwrap_or(&request.translation);
-        policy_valid(policy, &format!("{path}/translation"))?;
+        policy_valid(policy, || format!("/mapping/{index}/translation"))?;
         resolved.translation = Some(policy.clone());
         mapping.insert(entry.source_node, resolved);
     }
@@ -410,24 +547,25 @@ fn retarget(
         let mut channels = BTreeSet::new();
         let mut transferred = 0;
         for (index, track) in clip.tracks.iter().enumerate() {
-            let path = format!("/source/clips/{}/tracks/{index}", clip.index);
             if track.node >= source.nodes.len()
                 || !channels.insert((track.node, track.property))
                 || track.samples.len() != clip.duration_ticks as usize + 1
             {
                 return Err(error(
                     "retarget_channel_shape",
-                    &path,
+                    format!("/source/clips/{}/tracks/{index}", clip.index),
                     "Tracks require unique existing node/property targets and one sample for every tick including endpoint",
                 ));
             }
             for (tick, value) in track.samples.iter().enumerate() {
-                sample_valid(*value, track.property, &format!("{path}/samples/{tick}"))?;
+                sample_valid(*value, track.property, || {
+                    format!("/source/clips/{}/tracks/{index}/samples/{tick}", clip.index)
+                })?;
             }
             let Some(entry) = mapping.get(&track.node) else {
                 warn(error(
                     "retarget_unmapped_channel",
-                    path,
+                    format!("/source/clips/{}/tracks/{index}", clip.index),
                     format!(
                         "Source node {} has no explicit target; channel is omitted",
                         track.node
@@ -440,7 +578,7 @@ fn retarget(
             {
                 warn(error(
                     "retarget_translation_held",
-                    path,
+                    format!("/source/clips/{}/tracks/{index}", clip.index),
                     "Translation policy holds target rest; source translation channel is omitted",
                 ));
                 continue;
@@ -495,24 +633,22 @@ fn retarget(
                 {
                     continue;
                 }
+                let transfer = TrackTransfer::new(
+                    track.property,
+                    &source.nodes[track.node].local,
+                    &target[entry.target_node].local,
+                    policy,
+                    calibration.get(&track.node),
+                );
                 let mut samples = Vec::with_capacity(track.samples.len());
                 for (tick, value) in track.samples.iter().enumerate() {
-                    let value = transfer(
-                        *value,
-                        track.property,
-                        &source.nodes[track.node].local,
-                        &target[entry.target_node].local,
-                        policy,
-                        calibration.get(&track.node),
-                    );
-                    sample_valid(
-                        value,
-                        track.property,
-                        &format!(
+                    let value = transfer.apply(*value);
+                    sample_valid(value, track.property, || {
+                        format!(
                             "/clips/{alias_path}/nodes/{}/samples/{tick}",
                             entry.target_node
-                        ),
-                    )?;
+                        )
+                    })?;
                     samples.push(value);
                 }
                 tracks.push(TransformTrack {

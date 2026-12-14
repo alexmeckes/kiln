@@ -26,21 +26,24 @@ pub fn morph_vertices(
     {
         return Err("Morph weights/target arrays must match the source vertex and target counts; weights are finite [-8,8]".into());
     }
-    if weights.iter().all(|w| *w == 0.) {
+    let active: Vec<(&MorphTarget, f32)> = targets
+        .iter()
+        .zip(weights)
+        .filter_map(|(target, &weight)| (weight != 0.).then_some((target, weight)))
+        .collect();
+    if active.is_empty() {
         return Ok(vertices.to_vec());
     }
     let mut output = vertices.to_vec();
     for (i, vertex) in output.iter_mut().enumerate() {
         let mut position = Vec3::from_array(vertex.position);
         let mut normal = Vec3::from_array(vertex.normal);
-        let mut tangent = Vec3::from_array(vertex.tangent[..3].try_into().unwrap());
-        for (target, weight) in targets.iter().zip(weights) {
-            if *weight == 0. {
-                continue;
-            }
-            position += Vec3::from_array(target.positions[i]) * *weight;
-            normal += Vec3::from_array(target.normals[i]) * *weight;
-            tangent += Vec3::from_array(target.tangents[i]) * *weight;
+        let mut tangent =
+            Vec3::from_array([vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]]);
+        for &(target, weight) in &active {
+            position += Vec3::from_array(target.positions[i]) * weight;
+            normal += Vec3::from_array(target.normals[i]) * weight;
+            tangent += Vec3::from_array(target.tangents[i]) * weight;
         }
         if !position.is_finite()
             || position.abs().max_element() > 100_000.

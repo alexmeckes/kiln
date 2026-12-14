@@ -4,7 +4,7 @@ use crate::{CharacterAsset, Primitive, Vertex};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimplifyOptions {
@@ -34,6 +34,58 @@ fn normal(vertices: &[Vertex], t: [u32; 3]) -> Vec3 {
 fn edge(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
+#[derive(Clone, Copy, Default)]
+struct EdgeAdj {
+    count: u8,
+    opp: [u32; 2],
+}
+
+impl EdgeAdj {
+    #[inline]
+    fn push(&mut self, c: u32) {
+        if (self.count as usize) < 2 {
+            self.opp[self.count as usize] = c;
+        }
+        self.count = self.count.saturating_add(1);
+    }
+}
+
+/// Zero-alloc check that the sorted neighbor intersection of `a` and `b` equals `{opp[0], opp[1]}`.
+#[inline]
+fn common_neighbors_match(a: &[u32], b: &[u32], opp: [u32; 2]) -> bool {
+    let (target_lo, target_hi, distinct) = if opp[0] == opp[1] {
+        (opp[0], opp[0], 1usize)
+    } else {
+        (opp[0].min(opp[1]), opp[0].max(opp[1]), 2usize)
+    };
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut found = 0usize;
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                let v = a[i];
+                if found == 0 {
+                    if v != target_lo {
+                        return false;
+                    }
+                } else if found == 1 {
+                    if distinct != 2 || v != target_hi {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+                found += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    found == distinct
+}
+
 fn reduce(
     p: &Primitive,
     options: &SimplifyOptions,
@@ -48,54 +100,66 @@ fn reduce(
     {
         return Err("Simplification needs <=4096 vertices/triangles, target1..source and local error0..1000".into());
     }
+    let vert_count = p.vertices.len();
     let mut triangles: Vec<[u32; 3]> = p.indices.as_chunks::<3>().0.to_vec();
-    let mut clusters: Vec<Vec<usize>> = (0..p.vertices.len()).map(|i| vec![i]).collect();
+    let mut clusters: Vec<Vec<usize>> = (0..vert_count).map(|i| vec![i]).collect();
     let mut collapsed = 0;
     let mut maximum = 0f32;
     let mut tested_faces = 0usize;
+    // Reusable scratch buffers eliminate millions of per-iteration BTreeSet/Vec allocations.
+    let mut edges = BTreeMap::<(u32, u32), EdgeAdj>::new();
+    let mut neighbors: Vec<Vec<u32>> = vec![Vec::new(); vert_count];
+    let mut locked = vec![false; vert_count];
+    let mut candidates: Vec<(f32, u32, u32)> = Vec::new();
+    let mut old_normals: Vec<Vec3> = Vec::with_capacity(triangles.len());
+    let mut unique: HashSet<[u32; 3]> = HashSet::with_capacity(triangles.len());
+    let mut next_buf: Vec<[u32; 3]> = Vec::with_capacity(triangles.len());
+
     'collapse: while triangles.len() > options.target_triangles && collapsed < 2048 {
-        let mut edges = BTreeMap::<(u32, u32), Vec<u32>>::new();
-        let mut neighbors = vec![BTreeSet::new(); p.vertices.len()];
-        for t in &triangles {
+        edges.clear();
+        for list in &mut neighbors {
+            list.clear();
+        }
+        locked.fill(false);
+        old_normals.clear();
+        for &t in &triangles {
+            old_normals.push(normal(&p.vertices, t).normalize());
             for i in 0..3 {
                 let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
                 edges.entry(edge(a, b)).or_default().push(c);
-                neighbors[a as usize].insert(b);
-                neighbors[b as usize].insert(a);
+                neighbors[a as usize].push(b);
+                neighbors[b as usize].push(a);
             }
         }
-        let locked: BTreeSet<u32> = edges
-            .iter()
-            .filter(|(_, v)| v.len() != 2)
-            .flat_map(|((a, b), _)| [*a, *b])
-            .collect();
-        let mut candidates: Vec<_> = edges
-            .iter()
-            .filter(|((a, b), v)| v.len() == 2 && !locked.contains(a) && !locked.contains(b))
-            .map(|(&(a, b), _)| {
-                (
-                    (Vec3::from_array(p.vertices[a as usize].position)
-                        - Vec3::from_array(p.vertices[b as usize].position))
-                    .length_squared(),
-                    a,
-                    b,
-                )
-            })
-            .collect();
-        candidates.extend(
-            candidates
-                .clone()
-                .into_iter()
-                .map(|(cost, a, b)| (cost, b, a)),
-        );
+        for list in &mut neighbors {
+            if list.len() > 1 {
+                list.sort_unstable();
+                list.dedup();
+            }
+        }
+        for (&(a, b), adj) in &edges {
+            if adj.count != 2 {
+                locked[a as usize] = true;
+                locked[b as usize] = true;
+            }
+        }
+        candidates.clear();
+        candidates.reserve(edges.len() * 2);
+        for (&(a, b), adj) in &edges {
+            if adj.count == 2 && !locked[a as usize] && !locked[b as usize] {
+                let cost = (Vec3::from_array(p.vertices[a as usize].position)
+                    - Vec3::from_array(p.vertices[b as usize].position))
+                .length_squared();
+                candidates.push((cost, a, b));
+                candidates.push((cost, b, a));
+            }
+        }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let mut selected = None;
-        for (_, keep, remove) in candidates {
-            let common: BTreeSet<_> = neighbors[keep as usize]
-                .intersection(&neighbors[remove as usize])
-                .copied()
-                .collect();
-            if common != edges[&edge(keep, remove)].iter().copied().collect() {
+        for &(_, keep, remove) in &candidates {
+            let opp = edges[&edge(keep, remove)].opp;
+            if !common_neighbors_match(&neighbors[keep as usize], &neighbors[remove as usize], opp)
+            {
                 continue;
             }
             let destination = Vec3::from_array(p.vertices[keep as usize].position);
@@ -107,44 +171,59 @@ fn reduce(
             if error > options.max_error {
                 continue;
             }
-            let mut next = Vec::new();
-            let mut unique = BTreeSet::new();
+            next_buf.clear();
+            unique.clear();
             let mut valid = true;
-            for &t in &triangles {
+            for (tri_idx, &t) in triangles.iter().enumerate() {
                 if tested_faces >= 8_000_000 {
                     break 'collapse;
                 }
                 tested_faces += 1;
-                let updated = t.map(|i| if i == remove { keep } else { i });
-                if updated[0] == updated[1] || updated[1] == updated[2] || updated[2] == updated[0]
+                let touched = t[0] == remove || t[1] == remove || t[2] == remove;
+                let updated = if touched {
+                    t.map(|i| if i == remove { keep } else { i })
+                } else {
+                    t
+                };
+                if touched
+                    && (updated[0] == updated[1]
+                        || updated[1] == updated[2]
+                        || updated[2] == updated[0])
                 {
                     continue;
                 }
                 let mut key = updated;
                 key.sort();
-                let old = normal(&p.vertices, t);
-                let new = normal(&p.vertices, updated);
-                if !unique.insert(key)
-                    || new.length_squared() < 1e-16
-                    || old.normalize().dot(new.normalize()) < 0.2
-                {
+                if !unique.insert(key) {
                     valid = false;
                     break;
                 }
-                next.push(updated);
+                let new = if touched {
+                    normal(&p.vertices, updated)
+                } else {
+                    normal(&p.vertices, t)
+                };
+                if new.length_squared() < 1e-16 || old_normals[tri_idx].dot(new.normalize()) < 0.2 {
+                    valid = false;
+                    break;
+                }
+                next_buf.push(updated);
             }
-            if valid && next.len() >= options.target_triangles && next.len() < triangles.len() {
-                selected = Some((keep, remove, error, next));
+            if valid
+                && next_buf.len() >= options.target_triangles
+                && next_buf.len() < triangles.len()
+            {
+                selected = Some((keep, remove, error));
                 break;
             }
         }
-        let Some((keep, remove, error, next)) = selected else {
+        let Some((keep, remove, error)) = selected else {
             break;
         };
         let removed = std::mem::take(&mut clusters[remove as usize]);
         clusters[keep as usize].extend(removed);
         maximum = maximum.max(error);
-        triangles = next;
+        std::mem::swap(&mut triangles, &mut next_buf);
         collapsed += 1;
     }
     let used: BTreeSet<_> = triangles.iter().flatten().copied().collect();
@@ -307,7 +386,7 @@ pub fn prepare(
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
-    let mut glb = Vec::new();
+    let mut glb = Vec::with_capacity(28 + json.len() + bin.len());
     for n in [
         0x46546c67u32,
         2,
@@ -323,4 +402,36 @@ pub fn prepare(
     glb.extend(bin);
     CharacterAsset::parse(&glb).map_err(|e| format!("Simplified candidate invalid: {e:?}"))?;
     Ok(SimplifiedMesh { glb, report })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn common_neighbors_match_matches_btreeset_intersection() {
+        let cases: &[(&[u32], &[u32], [u32; 2])] = &[
+            (&[], &[], [1, 2]),
+            (&[1, 2], &[1, 2], [1, 2]),
+            (&[1, 2], &[1, 2], [2, 1]),
+            (&[0, 1, 2, 5], &[1, 2, 7], [1, 2]),
+            (&[0, 1, 2, 5], &[1, 2, 5], [1, 2]),
+            (&[1, 3, 5], &[1, 4, 5], [1, 5]),
+            (&[1, 3], &[1, 4], [1, 1]),
+            (&[1, 3], &[1, 4], [1, 2]),
+            (&[2, 4, 6], &[1, 3, 5], [2, 4]),
+        ];
+        for &(a, b, opp) in cases {
+            let sa: BTreeSet<u32> = a.iter().copied().collect();
+            let sb: BTreeSet<u32> = b.iter().copied().collect();
+            let expected = sa.intersection(&sb).copied().collect::<BTreeSet<_>>()
+                == opp.into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(
+                common_neighbors_match(a, b, opp),
+                expected,
+                "a={a:?} b={b:?} opp={opp:?}"
+            );
+        }
+    }
 }

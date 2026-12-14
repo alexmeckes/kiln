@@ -9,18 +9,41 @@ pub struct PreparedBitmapFont {
     pub component: Value,
     pub warnings: Vec<Value>,
 }
+#[derive(Clone, Copy)]
+struct OutlineEdge {
+    a: [f32; 2],
+    b: [f32; 2],
+    dx: f32,
+    dy: f32,
+}
+#[derive(Clone, Copy)]
+struct ActiveEdge {
+    ax: f32,
+    dy: f32,
+    lhs: f32,
+    upward: bool,
+}
 #[derive(Default)]
 struct Outline {
     contours: Vec<Vec<[f32; 2]>>,
+    edges: Vec<OutlineEdge>,
     current: [f32; 2],
 }
 impl Outline {
+    fn clear(&mut self) {
+        self.contours.clear();
+        self.edges.clear();
+        self.current = [0., 0.];
+    }
     fn point(&mut self, p: [f32; 2]) {
         self.contours.last_mut().unwrap().push(p);
         self.current = p;
     }
-    fn contains(&self, x: f32, y: f32) -> bool {
-        let mut winding = 0i32;
+    fn point_count(&self) -> usize {
+        self.contours.iter().map(Vec::len).sum()
+    }
+    fn build_edges(&mut self) {
+        self.edges.clear();
         for contour in &self.contours {
             if contour.len() < 2 {
                 continue;
@@ -28,17 +51,52 @@ impl Outline {
             for i in 0..contour.len() {
                 let a = contour[i];
                 let b = contour[(i + 1) % contour.len()];
-                let cross = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
-                if a[1] <= y && b[1] > y && cross > 0. {
-                    winding += 1;
-                }
-                if a[1] > y && b[1] <= y && cross < 0. {
-                    winding -= 1;
+                if a[1] != b[1] {
+                    self.edges.push(OutlineEdge {
+                        a,
+                        b,
+                        dx: b[0] - a[0],
+                        dy: b[1] - a[1],
+                    });
                 }
             }
         }
-        winding != 0
     }
+    fn active_edges_for_y(&self, y: f32, out: &mut Vec<ActiveEdge>) {
+        out.clear();
+        for edge in &self.edges {
+            if edge.a[1] <= y && edge.b[1] > y {
+                out.push(ActiveEdge {
+                    ax: edge.a[0],
+                    dy: edge.dy,
+                    lhs: edge.dx * (y - edge.a[1]),
+                    upward: true,
+                });
+            } else if edge.a[1] > y && edge.b[1] <= y {
+                out.push(ActiveEdge {
+                    ax: edge.a[0],
+                    dy: edge.dy,
+                    lhs: edge.dx * (y - edge.a[1]),
+                    upward: false,
+                });
+            }
+        }
+    }
+}
+#[inline]
+fn contains_active(edges: &[ActiveEdge], x: f32) -> bool {
+    let mut winding = 0i32;
+    for edge in edges {
+        let cross = edge.lhs - (x - edge.ax) * edge.dy;
+        if edge.upward {
+            if cross > 0. {
+                winding += 1;
+            }
+        } else if cross < 0. {
+            winding -= 1;
+        }
+    }
+    winding != 0
 }
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
@@ -107,17 +165,22 @@ pub fn prepare(
         .clamp(1., 256.) as u16;
     let mut atlas = RgbaImage::new(2048, 2048);
     let (mut px, mut py, mut row_h) = (1u32, 1u32, 0u32);
-    let mut glyphs = Vec::new();
+    let mut glyphs = Vec::with_capacity(chars.len());
     let mut warnings = Vec::new();
     let mut work = 0u64;
+    let mut outline = Outline::default();
+    let mut pixels: Vec<(u32, u32)> = Vec::new();
+    let mut center_edges: Vec<ActiveEdge> = Vec::new();
+    let mut sub_edges: [Vec<ActiveEdge>; 4] = std::array::from_fn(|_| Vec::new());
     for ch in chars {
         let Some(id) = face.glyph_index(ch) else {
             warnings.push(json!({"char":ch.to_string(),"reason":"missing_glyph"}));
             continue;
         };
-        let mut outline = Outline::default();
+        outline.clear();
         let bounds = face.outline_glyph(id, &mut outline);
-        if outline.contours.iter().map(Vec::len).sum::<usize>() > 32768 {
+        let point_count = outline.point_count();
+        if point_count > 32768 {
             return Err("Glyph outline exceeds bounded preparation work".into());
         }
         let advance = (f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale)
@@ -136,12 +199,7 @@ pub fn prepare(
         if w > 256 || h > 256 || left.abs() > 256. || (f32::from(baseline) - top).abs() > 256. {
             return Err("Glyph exceeds 256px bounds".into());
         }
-        work = work.saturating_add(
-            u64::from(w)
-                * u64::from(h)
-                * 17
-                * outline.contours.iter().map(Vec::len).sum::<usize>() as u64,
-        );
+        work = work.saturating_add(u64::from(w) * u64::from(h) * 17 * point_count as u64);
         if work > 200_000_000 {
             return Err("Font rasterization exceeds 200 million bounded edge samples; reduce charset or pixel size".into());
         }
@@ -153,20 +211,23 @@ pub fn prepare(
         if py + h + 1 > 2048 {
             return Err("Bitmap atlas exceeds 2048 square".into());
         }
-        let mut pixels = Vec::new();
+        outline.build_edges();
+        pixels.clear();
         let mut coverage_error = 0f32;
         for y in 0..h {
+            outline.active_edges_for_y((top - y as f32 - 0.5) / scale, &mut center_edges);
+            for (sy, edges) in sub_edges.iter_mut().enumerate() {
+                outline
+                    .active_edges_for_y((top - y as f32 - (sy as f32 + 0.5) / 4.) / scale, edges);
+            }
             for x in 0..w {
-                let inside = outline.contains(
-                    (left + x as f32 + 0.5) / scale,
-                    (top - y as f32 - 0.5) / scale,
-                );
+                let inside = contains_active(&center_edges, (left + x as f32 + 0.5) / scale);
                 let mut samples = 0;
-                for sy in 0..4 {
+                for edges in &sub_edges {
                     for sx in 0..4 {
-                        samples += u32::from(outline.contains(
+                        samples += u32::from(contains_active(
+                            edges,
                             (left + x as f32 + (sx as f32 + 0.5) / 4.) / scale,
-                            (top - y as f32 - (sy as f32 + 0.5) / 4.) / scale,
                         ));
                     }
                 }
@@ -188,11 +249,16 @@ pub fn prepare(
             );
             continue;
         }
-        let minx = pixels.iter().map(|p| p.0).min().unwrap();
-        let miny = pixels.iter().map(|p| p.1).min().unwrap();
-        let width = pixels.iter().map(|p| p.0).max().unwrap() - minx + 1;
-        let height = pixels.iter().map(|p| p.1).max().unwrap() - miny + 1;
-        for (x, y) in pixels {
+        let (mut minx, mut miny, mut maxx, mut maxy) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for &(x, y) in &pixels {
+            minx = minx.min(x);
+            miny = miny.min(y);
+            maxx = maxx.max(x);
+            maxy = maxy.max(y);
+        }
+        let width = maxx - minx + 1;
+        let height = maxy - miny + 1;
+        for &(x, y) in &pixels {
             atlas.put_pixel(px + x - minx, py + y - miny, Rgba([255, 255, 255, 255]));
         }
         glyphs.push(json!({"char":ch.to_string(),"source":[px,py,width,height],"offset":[left as i16+minx as i16,baseline as i16-top as i16+miny as i16],"advance":advance}));
@@ -203,11 +269,11 @@ pub fn prepare(
         return Err("Font needs fallback '?' glyph".into());
     }
     let height = (py + row_h + 1).next_power_of_two().min(2048);
-    let atlas = image::imageops::crop_imm(&atlas, 0, 0, 2048, height).to_image();
+    let raw_len = 2048 * height as usize * 4;
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
-            atlas.as_raw(),
+            &atlas.as_raw()[..raw_len],
             2048,
             height,
             image::ExtendedColorType::Rgba8,

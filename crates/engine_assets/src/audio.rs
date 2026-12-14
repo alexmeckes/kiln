@@ -43,12 +43,7 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
     Diagnostic::new("invalid_audio", "audio", message)
 }
 
-fn info(
-    codec: &str,
-    sample_rate: u32,
-    channels: u32,
-    frames: u64,
-) -> Result<AudioInfo, Diagnostic> {
+fn check_audio_bounds(sample_rate: u32, channels: u32, frames: u64) -> Result<u64, Diagnostic> {
     if !(8000..=192000).contains(&sample_rate) || !(1..=2).contains(&channels) || frames == 0 {
         return Err(invalid(
             "Audio requires 8–192 kHz, one or two channels and nonzero frames",
@@ -65,6 +60,16 @@ fn info(
             "Decoded audio exceeds 32 MiB at the maximum device sample rate; segment the source",
         ));
     }
+    Ok(decoded_bytes)
+}
+
+fn info(
+    codec: &str,
+    sample_rate: u32,
+    channels: u32,
+    frames: u64,
+) -> Result<AudioInfo, Diagnostic> {
+    let decoded_bytes = check_audio_bounds(sample_rate, channels, frames)?;
     Ok(AudioInfo {
         codec: codec.into(),
         sample_rate,
@@ -149,10 +154,10 @@ pub fn inspect_audio(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
         return Err(invalid("Encoded audio exceeds 32 MiB"));
     }
     if bytes.starts_with(b"fLaC") {
-        return visit_flac(bytes, |_| {});
+        return visit_flac(bytes, None);
     }
     if compressed::matches(bytes) {
-        return compressed::visit(bytes, |_| {});
+        return compressed::visit(bytes, None);
     }
     inspect_wav(bytes)
 }
@@ -164,7 +169,7 @@ pub fn decode_compressed_audio(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Di
         return decode_flac(bytes);
     }
     let mut samples = Vec::new();
-    let metadata = compressed::visit(bytes, |value| samples.push(value))?;
+    let metadata = compressed::visit(bytes, Some(&mut samples))?;
     Ok((metadata, samples))
 }
 pub fn is_compressed_audio(bytes: &[u8]) -> bool {
@@ -176,11 +181,11 @@ pub fn is_compressed_audio(bytes: &[u8]) -> bool {
 /// admits compressed chunks on browsers without a native FLAC decoder.
 pub fn decode_flac(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
     let mut samples = Vec::new();
-    let metadata = visit_flac(bytes, |sample| samples.push(sample))?;
+    let metadata = visit_flac(bytes, Some(&mut samples))?;
     Ok((metadata, samples))
 }
 
-fn visit_flac(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioInfo, Diagnostic> {
+fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds 32 MiB"));
     }
@@ -204,6 +209,9 @@ fn visit_flac(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioInfo, Di
             .samples
             .ok_or_else(|| invalid("FLAC must declare an exact frame count"))?,
     )?;
+    if let Some(dst) = out.as_deref_mut() {
+        dst.reserve((result.frames * u64::from(result.channels)) as usize);
+    }
     let mut decoder = reader.blocks();
     let mut buffer = Vec::new();
     let mut frames = 0;
@@ -225,7 +233,9 @@ fn visit_flac(bytes: &[u8], mut sample: impl FnMut(f32)) -> Result<AudioInfo, Di
                 if !(-1.0..=1.0).contains(&value) {
                     return Err(invalid("FLAC sample exceeds its declared bit depth"));
                 }
-                sample(value);
+                if let Some(dst) = out.as_deref_mut() {
+                    dst.push(value);
+                }
             }
         }
         buffer = block.into_buffer();

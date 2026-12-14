@@ -1,6 +1,6 @@
 use crate::*;
 use glam::{Mat4, Quat, Vec3};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
     if bytes.len() > MAX_GLB_BYTES || bytes.len() < 20 || bytes.get(..4) != Some(b"glTF") {
@@ -63,7 +63,7 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         .or_else(|| document.scenes().next())
         .ok_or_else(|| Diagnostic::new("missing_scene", "/scenes", "GLB requires a scene"))?;
     let scene_roots: Vec<_> = selected.nodes().map(|n| n.index()).collect();
-    let mut active = BTreeSet::new();
+    let mut active = vec![false; nodes.len()];
     let mut stack = scene_roots.clone();
     for &root in &scene_roots {
         if nodes[root].parent.is_some() {
@@ -75,13 +75,14 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         }
     }
     while let Some(id) = stack.pop() {
-        if !active.insert(id) {
+        if active[id] {
             return Err(Diagnostic::new(
                 "duplicate_scene_node",
                 "/scenes",
                 "A selected node is reachable more than once",
             ));
         }
+        active[id] = true;
         nodes[id].active = true;
         stack.extend(nodes[id].children.iter().copied());
     }
@@ -137,25 +138,25 @@ fn validate_accessors(document: &gltf::Document, blob: &[u8]) -> ParseResult<()>
         }
     }
     for accessor in document.accessors() {
-        let path = format!("/accessors/{}", accessor.index());
+        let accessor_idx = accessor.index();
         if accessor.sparse().is_some() {
             return Err(Diagnostic::new(
                 "unsupported_sparse_accessor",
-                path,
+                format!("/accessors/{accessor_idx}"),
                 "Sparse accessors are unsupported; export dense data",
             ));
         }
         if accessor.count() == 0 || accessor.count() > MAX_INDICES {
             return Err(Diagnostic::new(
                 "accessor_budget",
-                path,
+                format!("/accessors/{accessor_idx}"),
                 "Accessor count must be within 1..1500000",
             ));
         }
         let view = accessor.view().ok_or_else(|| {
             Diagnostic::new(
                 "missing_buffer_view",
-                &path,
+                format!("/accessors/{accessor_idx}"),
                 "Dense accessor requires a buffer view",
             )
         })?;
@@ -167,7 +168,7 @@ fn validate_accessors(document: &gltf::Document, blob: &[u8]) -> ParseResult<()>
         if stride < accessor.size() || end.is_none_or(|end| end > view.length()) {
             return Err(Diagnostic::new(
                 "accessor_bounds",
-                path,
+                format!("/accessors/{accessor_idx}"),
                 "Accessor stride/count exceeds its buffer view",
             ));
         }
@@ -186,11 +187,11 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
     }
     let mut nodes = Vec::with_capacity(count);
     for node in document.nodes() {
-        let path = format!("/nodes/{}", node.index());
+        let node_idx = node.index();
         if node.camera().is_some() {
             return Err(Diagnostic::new(
                 "unsupported_node_feature",
-                &path,
+                format!("/nodes/{node_idx}"),
                 "Embedded cameras are unsupported",
             ));
         }
@@ -198,7 +199,7 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
         if !matrix.is_finite() || matrix.determinant() <= 0. {
             return Err(Diagnostic::new(
                 "node_transform",
-                &path,
+                format!("/nodes/{node_idx}"),
                 "Node transform must be finite, nonsingular and orientation preserving",
             ));
         }
@@ -219,7 +220,7 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
             {
                 return Err(Diagnostic::new(
                     "unsupported_local_shear",
-                    &path,
+                    format!("/nodes/{node_idx}"),
                     "Local matrix contains shear or perspective and cannot be authored as TRS",
                 ));
             }
@@ -247,7 +248,7 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
         {
             return Err(Diagnostic::new(
                 "node_transform",
-                &path,
+                format!("/nodes/{node_idx}"),
                 "TRS requires finite bounded translation, positive scale and a unit quaternion",
             ));
         }
@@ -265,13 +266,13 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
         {
             return Err(Diagnostic::new(
                 "unsupported_local_shear",
-                &path,
+                format!("/nodes/{node_idx}"),
                 "Local matrix contains shear or perspective and cannot be authored as TRS",
             ));
         }
         nodes.push(AssetNode {
-            index: node.index(),
-            name: label(node.name(), "node", node.index())?,
+            index: node_idx,
+            name: label(node.name(), "node", node_idx)?,
             parent: None,
             children: node.children().map(|n| n.index()).collect(),
             local,
@@ -282,7 +283,9 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
         });
     }
     for parent in 0..count {
-        for child in nodes[parent].children.clone() {
+        let child_count = nodes[parent].children.len();
+        for ci in 0..child_count {
+            let child = nodes[parent].children[ci];
             if nodes[child].parent.replace(parent).is_some() || child == parent {
                 return Err(Diagnostic::new(
                     "node_multiple_parents",
@@ -347,27 +350,30 @@ fn skins(
             "At most 32 skins are supported",
         ));
     }
-    let mut skins = Vec::new();
+    let mut skins = Vec::with_capacity(document.skins().len());
     for skin in document.skins() {
-        let path = format!("/skins/{}", skin.index());
+        let skin_idx = skin.index();
         let joints: Vec<_> = skin.joints().map(|n| n.index()).collect();
-        if joints.is_empty()
-            || joints.len() > MAX_JOINTS
-            || joints.iter().collect::<BTreeSet<_>>().len() != joints.len()
-        {
+        let has_duplicate_joint = joints.len() <= MAX_JOINTS && {
+            let mut sorted = [0usize; MAX_JOINTS];
+            sorted[..joints.len()].copy_from_slice(&joints);
+            sorted[..joints.len()].sort_unstable();
+            sorted[..joints.len()].windows(2).any(|w| w[0] == w[1])
+        };
+        if joints.is_empty() || joints.len() > MAX_JOINTS || has_duplicate_joint {
             return Err(Diagnostic::new(
                 "skin_joints",
-                &path,
+                format!("/skins/{skin_idx}"),
                 "Skin requires 1..64 distinct joints",
             ));
         }
         let active = nodes
             .iter()
-            .any(|node| node.active && node.skin == Some(skin.index()));
+            .any(|node| node.active && node.skin == Some(skin_idx));
         if active && joints.iter().any(|&id| !nodes[id].active) {
             return Err(Diagnostic::new(
                 "skin_joint_outside_scene",
-                &path,
+                format!("/skins/{skin_idx}"),
                 "All joints of an active skin must belong to the selected scene",
             ));
         }
@@ -378,7 +384,7 @@ fn skins(
         {
             return Err(Diagnostic::new(
                 "inverse_bind_count",
-                &path,
+                format!("/skins/{skin_idx}"),
                 "Inverse bind accessor must contain one float MAT4 per joint",
             ));
         }
@@ -388,7 +394,7 @@ fn skins(
                 .ok_or_else(|| {
                     Diagnostic::new(
                         "inverse_bind_data",
-                        &path,
+                        format!("/skins/{skin_idx}"),
                         "Cannot read inverse bind matrices",
                     )
                 })?
@@ -408,14 +414,14 @@ fn skins(
             {
                 return Err(Diagnostic::new(
                     "inverse_bind_matrix",
-                    &path,
+                    format!("/skins/{skin_idx}"),
                     "Inverse binds must be finite, nonsingular affine matrices",
                 ));
             }
         }
         skins.push(AssetSkin {
-            index: skin.index(),
-            name: label(skin.name(), "skin", skin.index())?,
+            index: skin_idx,
+            name: label(skin.name(), "skin", skin_idx)?,
             joints,
             inverse_bind_matrices: matrices,
             skeleton: skin.skeleton().map(|n| n.index()),

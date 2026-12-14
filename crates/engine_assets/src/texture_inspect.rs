@@ -27,7 +27,7 @@ pub struct TextureInspection {
 /// The returned dimensions are useful for rejecting updates that would change an
 /// authored atlas's meaning. Decoded pixels are discarded before returning.
 pub fn inspect_texture(bytes: &[u8]) -> Result<TextureInspection, Vec<Diagnostic>> {
-    decode_texture(bytes)
+    decode_dynamic_image(bytes)
         .map(|(info, _)| info)
         .map_err(|diagnostic| vec![diagnostic])
 }
@@ -35,6 +35,13 @@ pub fn inspect_texture(bytes: &[u8]) -> Result<TextureInspection, Vec<Diagnostic
 pub(crate) fn decode_texture(
     bytes: &[u8],
 ) -> Result<(TextureInspection, image::RgbaImage), Diagnostic> {
+    let (info, image) = decode_dynamic_image(bytes)?;
+    Ok((info, image.into_rgba8()))
+}
+
+fn decode_dynamic_image(
+    bytes: &[u8],
+) -> Result<(TextureInspection, image::DynamicImage), Diagnostic> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(Diagnostic::new(
             "image_encoding",
@@ -103,16 +110,14 @@ pub(crate) fn decode_texture(
     }
     // Inspecting headers alone would accept corrupt pixel streams and publish a
     // candidate that only fails later when the player attempts to decode it.
-    let rgba = image::DynamicImage::from_decoder(decoder)
-        .map_err(decode_error)?
-        .to_rgba8();
+    let decoded = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     Ok((
         TextureInspection {
             width,
             height,
             format: name.into(),
         },
-        rgba,
+        decoded,
     ))
 }
 
