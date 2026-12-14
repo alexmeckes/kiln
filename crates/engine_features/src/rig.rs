@@ -499,12 +499,15 @@ pub(crate) fn sample_clip_poses_into(
     }
     Ok(())
 }
-pub(crate) fn sample_clip_poses(
-    rest: &BTreeMap<String, Transform>,
+pub(crate) fn sample_clip_poses_from_joints(
+    joints: &RigJoints,
     clip: &RigClip,
     tick: u32,
 ) -> Result<BTreeMap<String, Transform>, String> {
-    let mut poses = rest.clone();
+    let mut poses: BTreeMap<String, Transform> = joints
+        .iter()
+        .map(|(name, (_, rest))| (name.clone(), rest.clone()))
+        .collect();
     sample_clip_poses_into(&mut poses, clip, tick)?;
     Ok(poses)
 }
@@ -820,9 +823,16 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             })
             .map(|marker| marker.name.clone())
             .collect();
-        let clip_name = state.clip.clone();
         let finished = !state.playing;
+        let needs_clip_name = !markers.is_empty() || looped || finished;
+        let clip_name = needs_clip_name.then(|| state.clip.clone()).flatten();
         sample_rig_state_with_joints(world, &id, state, rig_joints, true)?;
+        let deactivated = !finished && !world.is_entity_active(&id);
+        let clip_name = if deactivated && clip_name.is_none() {
+            world.get::<RigState>(&id).and_then(|s| s.clip.clone())
+        } else {
+            clip_name
+        };
         for marker in markers {
             behavior_animation::record(
                 world,
@@ -849,7 +859,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             )?;
             world.emit("rig.looped", &id, None, clip_name.as_deref().unwrap());
         }
-        if finished || !world.is_entity_active(&id) {
+        if finished || deactivated {
             behavior_animation::record(
                 world,
                 &id,
@@ -866,6 +876,9 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<Rig>() {
+        return Ok(());
+    }
     let mut by_rig: Option<BTreeMap<String, RigJoints>> = None;
     let empty_joints = RigJoints::new();
     for (id, rig) in world.iter::<Rig>() {

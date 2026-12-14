@@ -596,6 +596,7 @@ fn displacement(
         return Ok(([0.; 3], 0.));
     }
     let rig = world.get::<Rig>(id).unwrap();
+    let is_controller = crate::animation_controller::owns(world, id);
     let mut leaves = BTreeMap::new();
     let mut yaw_leaves = BTreeMap::new();
     for (node, clock) in &state.clips {
@@ -603,7 +604,7 @@ fn displacement(
             .clips
             .get(&clock.clip)
             .ok_or("Root-motion clock has missing clip")?;
-        let (delta, yaw) = if crate::animation_controller::owns(world, id) {
+        let (delta, yaw) = if is_controller {
             leaf_interval(clip, joint, &previous[node], clock, definition)?
         } else {
             leaf_delta(clip, joint, &previous[node], clock, definition)?
@@ -699,6 +700,14 @@ pub(crate) fn strip_pose(
         return Ok(());
     };
     let joint = source(world, id, definition)?;
+    strip_pose_for_joint(definition, joint, poses)
+}
+
+fn strip_pose_for_joint(
+    definition: &RootMotion,
+    joint: &Joint,
+    poses: &mut BTreeMap<String, Transform>,
+) -> Result<(), String> {
     let pose = poses
         .get_mut(&joint.name)
         .ok_or("Root-motion source is absent from sampled pose")?;
@@ -734,17 +743,17 @@ pub(crate) fn prepare_sample(
     world: &EngineWorld,
     id: &str,
     state: &AnimationBlendState,
-    previous: Option<&AnimationBlendState>,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Option<RootMotionState>, String> {
-    prepare_sample_for_graph(
-        world,
-        id,
-        crate::active_animation_graph(world, id)?,
-        state,
-        previous,
-        poses,
-    )
+    let Some(definition) = world.get::<RootMotion>(id) else {
+        return Ok(None);
+    };
+    let graph = crate::active_animation_graph(world, id)?;
+    let joint = source(world, id, definition)?;
+    let output = make_output(world, id, graph, definition, state, previous_clips)?;
+    strip_pose_for_joint(definition, joint, poses)?;
+    Ok(Some(output))
 }
 
 pub(crate) fn prepare_sample_for_graph(
@@ -752,14 +761,15 @@ pub(crate) fn prepare_sample_for_graph(
     id: &str,
     graph: &AnimationBlendGraph,
     state: &AnimationBlendState,
-    previous: Option<&AnimationBlendState>,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Option<RootMotionState>, String> {
     let Some(definition) = world.get::<RootMotion>(id) else {
         return Ok(None);
     };
-    let output = make_output(world, id, graph, definition, state, previous)?;
-    strip_pose(world, id, poses)?;
+    let joint = source(world, id, definition)?;
+    let output = make_output(world, id, graph, definition, state, previous_clips)?;
+    strip_pose_for_joint(definition, joint, poses)?;
     Ok(Some(output))
 }
 
@@ -769,9 +779,9 @@ fn make_output(
     graph: &AnimationBlendGraph,
     definition: &RootMotion,
     state: &AnimationBlendState,
-    previous: Option<&AnimationBlendState>,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
 ) -> Result<RootMotionState, String> {
-    let clocks = &previous.unwrap_or(state).clips;
+    let clocks = previous_clips.unwrap_or(&state.clips);
     let (delta, delta_yaw, delta_rotation) = pose_displacement(
         world,
         id,
@@ -779,7 +789,7 @@ fn make_output(
         definition,
         state,
         clocks,
-        previous.is_some(),
+        previous_clips.is_some(),
     )?;
     let output = RootMotionState {
         delta,
@@ -787,7 +797,7 @@ fn make_output(
         delta_rotation,
         rotation: definition.rotation,
         sampled_tick: world.tick(),
-        advanced: previous.is_some(),
+        advanced: previous_clips.is_some(),
         source_joint: definition.source_joint.clone(),
         axes: definition.axes,
         yaw: definition.yaw,

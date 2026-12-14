@@ -494,6 +494,49 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.register_context_scene_validator("engine.animation_blend.scene@1", validate_scene)?;
     Ok(())
 }
+pub(crate) fn validate_clip_map(
+    graph: &AnimationBlendGraph,
+    rig: &Rig,
+    clips: &BTreeMap<String, BlendClipState>,
+) -> Result<(), String> {
+    if clips.is_empty()
+        || clips.len() > MAX_LEAVES
+        || clips.iter().any(|(id, s)| {
+            !valid_name(id)
+                || !valid_name(&s.clip)
+                || s.position_ticks > 216000
+                || s.cycles > MAX_TICK
+        })
+    {
+        return Err("Invalid bounded animation blend observation state".into());
+    }
+    let mut leaf_count = 0usize;
+    for (id, node) in &graph.nodes {
+        let BlendNode::Clip { clip } = node else {
+            continue;
+        };
+        leaf_count += 1;
+        let clock = clips.get(id).ok_or("Blend state missing a leaf clock")?;
+        let definition = rig
+            .clips
+            .get(clip)
+            .ok_or("Blend leaf references missing clip")?;
+        if definition.duration_ticks == 0
+            || clock.clip != *clip
+            || clock.position_ticks > definition.duration_ticks
+            || (!definition.looped && clock.cycles != 0)
+        {
+            return Err("Blend clock disagrees with its graph clip or duration".into());
+        }
+    }
+    if leaf_count != clips.len() {
+        return Err(
+            "Blend state must contain exactly the graph leaf clocks; reset after structural edits"
+                .into(),
+        );
+    }
+    Ok(())
+}
 pub(crate) fn validate_clocks(
     graph: &AnimationBlendGraph,
     rig: &Rig,
@@ -502,21 +545,21 @@ pub(crate) fn validate_clocks(
     // Trusted game systems can mutate typed state before the next world-wide
     // validation. Reject invalid timer bounds before fixed-tick arithmetic.
     validate_state(state)?;
-    let leaves: BTreeMap<_, _> = graph
+    let leaf_count = graph
         .nodes
-        .iter()
-        .filter_map(|(id, node)| match node {
-            BlendNode::Clip { clip } => Some((id, clip)),
-            _ => None,
-        })
-        .collect();
-    if leaves.len() != state.clips.len() {
+        .values()
+        .filter(|node| matches!(node, BlendNode::Clip { .. }))
+        .count();
+    if leaf_count != state.clips.len() {
         return Err(
             "Blend state must contain exactly the graph leaf clocks; reset after structural edits"
                 .into(),
         );
     }
-    for (id, clip) in leaves {
+    for (id, node) in &graph.nodes {
+        let BlendNode::Clip { clip } = node else {
+            continue;
+        };
         let clock = state
             .clips
             .get(id)
@@ -588,16 +631,16 @@ fn commit_sample(
     world: &mut EngineWorld,
     id: &str,
     state: AnimationBlendState,
-    previous: Option<&AnimationBlendState>,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
 ) -> Result<(), String> {
     let joints = crate::rig::joints(world, id);
-    commit_sample_with_joints(world, id, state, previous, &joints)
+    commit_sample_with_joints(world, id, state, previous_clips, &joints)
 }
 fn commit_sample_with_joints(
     world: &mut EngineWorld,
     id: &str,
     mut state: AnimationBlendState,
-    previous: Option<&AnimationBlendState>,
+    previous_clips: Option<&BTreeMap<String, BlendClipState>>,
     joints: &crate::rig::RigJoints,
 ) -> Result<(), String> {
     let graph = world
@@ -621,16 +664,17 @@ fn commit_sample_with_joints(
     validate_mapping(graph, rig, values, &names)?;
     validate_clocks(graph, rig, &state)?;
     state.sampled_parameters = parameters(graph, values)?;
-    let rest = joints
-        .iter()
-        .map(|(name, (_, rest))| (name.clone(), rest.clone()))
-        .collect();
-    let mut evaluated = eval::evaluate(graph, rig, &rest, &state)?;
+    let mut evaluated = eval::evaluate(graph, rig, joints, &state)?;
     state.weights = evaluated.weights;
     state.sampled_tick = world.tick();
     validate_state(&state)?;
-    let root_motion =
-        crate::root_motion::prepare_sample(world, id, &state, previous, &mut evaluated.poses)?;
+    let root_motion = crate::root_motion::prepare_sample(
+        world,
+        id,
+        &state,
+        previous_clips,
+        &mut evaluated.poses,
+    )?;
     let modifiers = crate::ik::prepare_sample(world, id, &mut evaluated.poses)?;
     // Complete validation precedes writes. All target transforms are guaranteed
     // by Joint's required component and checked here for direct helper callers.
@@ -749,7 +793,10 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             }
         }
         let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        let previous = state.clone();
+        let previous_clips = world
+            .get::<crate::RootMotion>(&id)
+            .is_some()
+            .then(|| state.clips.clone());
         let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
         validate_clocks(world.get::<AnimationBlendGraph>(&id).unwrap(), rig, &state)?;
         for clock in state.clips.values_mut() {
@@ -766,7 +813,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 clock.position_ticks = next.min(clip.duration_ticks);
             }
         }
-        commit_sample_with_joints(world, &id, state, Some(&previous), rig_joints)?;
+        commit_sample_with_joints(world, &id, state, previous_clips.as_ref(), rig_joints)?;
     }
     Ok(())
 }
@@ -811,11 +858,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .get_or_insert_with(|| crate::rig::joints_by_rig(world))
             .get(id)
             .unwrap_or(&empty_joints);
-        let rest = joints
-            .iter()
-            .map(|(name, (_, rest))| (name.clone(), rest.clone()))
-            .collect();
-        let mut evaluated = eval::evaluate(graph, rig, &rest, state)?;
+        let mut evaluated = eval::evaluate(graph, rig, joints, state)?;
         crate::root_motion::strip_pose(world, id, &mut evaluated.poses)?;
         crate::ik::validate_sample(world, id, &mut evaluated.poses)?;
         if evaluated.weights != state.weights {
@@ -845,10 +888,6 @@ pub(crate) fn evaluate_controller_graph(
     state: &AnimationBlendState,
 ) -> Result<(GraphPoses, GraphWeights), String> {
     validate_clocks(graph, rig, state)?;
-    let rest = joints
-        .iter()
-        .map(|(name, (_, pose))| (name.clone(), pose.clone()))
-        .collect();
-    let evaluated = eval::evaluate(graph, rig, &rest, state)?;
+    let evaluated = eval::evaluate(graph, rig, joints, state)?;
     Ok((evaluated.poses, evaluated.weights))
 }

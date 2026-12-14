@@ -194,9 +194,10 @@ fn allocate_music(source: &AudioMixer, state: &mut AudioMixerState) -> Result<()
     state.music.as_mut().unwrap().playing = true;
     Ok(())
 }
-fn initial_state(source: &AudioMixer) -> Result<AudioMixerState, String> {
+fn initial_state(admitted: &AdmittedMixer) -> Result<AudioMixerState, String> {
+    let source = &admitted.source;
     let mut state = AudioMixerState {
-        source_hash: audio_mixer_source_hash(source)?,
+        source_hash: admitted.hash.clone(),
         clock: 0,
         paused: false,
         next_voice_id: 1,
@@ -560,8 +561,12 @@ fn advance_fades_and_music_transition(source: &AudioMixer, state: &mut AudioMixe
     }
     // A boundary starts the destination ramp at its exact zero sample. Subsequent
     // ticks advance it. Existing layer clocks never restart at a transition.
-    if let Some(pending) = state.music.as_ref().and_then(|m| m.pending.clone())
-        && pending.at_clock <= state.clock
+    if state
+        .music
+        .as_ref()
+        .and_then(|m| m.pending.as_ref())
+        .is_some_and(|pending| pending.at_clock <= state.clock)
+        && let Some(pending) = state.music.as_ref().and_then(|m| m.pending.clone())
     {
         transition(source, state, &pending.state, pending.fade_ticks);
     }
