@@ -12,12 +12,13 @@ pub mod worker;
 use crate::{
     CliError,
     project::Project,
-    store::{atomic_write, atomic_write_new, digest, read_bounded},
+    store::{atomic_write_json_bounded, atomic_write_new, digest, read_bounded},
 };
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
+    io::{BufReader, Read},
     path::{Path, PathBuf},
 };
 use types::*;
@@ -51,15 +52,66 @@ fn read_session(path: &Path) -> Result<Session, CliError> {
     serde_json::from_slice(&read_bounded(path, MAX_SESSION_BYTES)?)
         .map_err(crate::serialization_error)
 }
-fn save_session(path: &Path, session: &Session) -> Result<(), CliError> {
-    let bytes = serde_json::to_vec(session).map_err(crate::serialization_error)?;
-    if bytes.len() as u64 > MAX_SESSION_BYTES {
-        return Err(error(
-            "debug_storage_limit",
-            "Session exceeds 128 MiB; start a smaller experiment",
+fn read_session_summary(path: &Path) -> Result<SessionSummaryRecord, CliError> {
+    struct BoundedReader {
+        inner: File,
+        read: u64,
+        limit: u64,
+        exceeded: bool,
+    }
+    impl Read for BoundedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read = self.read.saturating_add(n as u64);
+            if self.read > self.limit {
+                self.exceeded = true;
+                return Err(std::io::Error::other("File exceeds the allowed byte limit"));
+            }
+            Ok(n)
+        }
+    }
+
+    let file = File::open(path).map_err(|e| CliError::io(path, e))?;
+    if file.metadata().map_err(|e| CliError::io(path, e))?.len() > MAX_SESSION_BYTES {
+        return Err(CliError::new(
+            "size_limit",
+            "File exceeds the allowed byte limit",
+            json!({ "path": path, "maximum": MAX_SESSION_BYTES }),
         ));
     }
-    atomic_write(path, &bytes)
+    let mut reader = BufReader::with_capacity(
+        64 * 1024,
+        BoundedReader {
+            inner: file,
+            read: 0,
+            limit: MAX_SESSION_BYTES,
+            exceeded: false,
+        },
+    );
+    match serde_json::from_reader(&mut reader) {
+        Ok(record) => Ok(record),
+        Err(error) => {
+            if reader.get_ref().exceeded {
+                Err(CliError::new(
+                    "size_limit",
+                    "File exceeds the allowed byte limit",
+                    json!({ "path": path, "maximum": MAX_SESSION_BYTES }),
+                ))
+            } else if error.is_io() {
+                Err(CliError::io(path, std::io::Error::other(error.to_string())))
+            } else {
+                Err(crate::serialization_error(error))
+            }
+        }
+    }
+}
+fn save_session(path: &Path, session: &Session) -> Result<(), CliError> {
+    atomic_write_json_bounded(path, session, MAX_SESSION_BYTES, || {
+        error(
+            "debug_storage_limit",
+            "Session exceeds 128 MiB; start a smaller experiment",
+        )
+    })
 }
 fn worker_request(session: &Session) -> WorkerRequest {
     WorkerRequest {
@@ -97,7 +149,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
         for file in fs::read_dir(&sessions).map_err(|e| CliError::io(&sessions, e))? {
             let path = file.map_err(|e| CliError::io(&sessions, e))?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                results.push(read_session(&path)?.summary());
+                results.push(read_session_summary(&path)?.summary());
             }
         }
         results.sort_by_key(|s| {

@@ -284,8 +284,8 @@ pub(super) fn validate_observation(project: &Project, args: &Value) -> Result<()
             args.get("scene").and_then(Value::as_str),
             args.get("instance_id").and_then(Value::as_str),
         ) {
-            let scene =
-                SceneStore::open_for_observation(&project.scene_path(scene_path)?)?.read_scene()?;
+            let scene = SceneStore::open_for_observation(&project.scene_path(scene_path)?)?
+                .read_scene_model()?;
             include_instance_sources(project, &mut loaded, &scene.model, instance_id)?;
         }
         let mut actual = observation(project, source, &loaded)?;
@@ -348,7 +348,7 @@ pub(super) fn read_operation(
                 .as_ref()
                 .ok_or_else(|| missing("instance_id"))?;
             let store = SceneStore::open_for_observation(&project.scene_path(scene_path)?)?;
-            let scene = store.read_scene()?;
+            let scene = store.read_scene_model()?;
             if request
                 .document_revision
                 .as_ref()
@@ -459,19 +459,16 @@ pub(super) fn read_operation(
             }
             let value = effective.pointer(path);
             let value_bytes = value
-                .map(serde_json::to_vec)
-                .transpose()
-                .map_err(crate::serialization_error)?
-                .map_or(0, |bytes| bytes.len());
+                .map(crate::store::json_byte_len)
+                .transpose()?
+                .unwrap_or(0);
             let retained = origins.len().saturating_sub(64);
             let row = json!({"path":path,"origins":&origins[retained..],"origin_count":origins.len(),"origins_truncated":retained > 0,
                 "origins_hash":engine_core::canonical_hash(origins).map_err(crate::runtime_error)?,
                 "present":value.is_some(),"value":if value_bytes <= 4096 {value.cloned()} else {None},
                 "value_bytes":value_bytes,"value_truncated":value_bytes > 4096,
                 "value_hash":value.map(engine_core::canonical_hash).transpose().map_err(crate::runtime_error)?});
-            let row_bytes = serde_json::to_vec(&row)
-                .map_err(crate::serialization_error)?
-                .len();
+            let row_bytes = crate::store::json_byte_len(&row)?;
             if response_bytes + row_bytes > 256 * 1024 {
                 if provenance.is_empty() {
                     return Err(CliError::new(

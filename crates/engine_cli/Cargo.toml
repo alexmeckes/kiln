@@ -31,7 +31,7 @@ engine_runtime = { path = "../engine_runtime", default-features = false }
 clap.workspace = true
 fs2.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 tiny_http = { path = "../vendor/tiny_http-0.12.0", version = "=0.12.0" }

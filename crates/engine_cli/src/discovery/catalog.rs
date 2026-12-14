@@ -48,8 +48,8 @@ fn static_operation_entries() -> Result<&'static [Entry], CliError> {
         insert(
             &mut entries,
             DiscoveryKind::Operation,
-            &name,
-            descriptor,
+            name,
+            descriptor.clone(),
             None,
         )?;
     }

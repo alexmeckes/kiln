@@ -3,8 +3,10 @@
 //! child per `(project, build_id, native_path)` instead of paying cold process
 //! startup on every call, while preserving strict build-freshness verification.
 use crate::CliError;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json, value::RawValue};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     fs,
@@ -19,6 +21,32 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Serialize)]
+struct RequestEnvelope<'a> {
+    operation: &'a str,
+    args: &'a Value,
+}
+
+#[derive(Serialize)]
+struct OkReply<'a> {
+    ok: bool,
+    result: &'a Value,
+}
+
+#[derive(Serialize)]
+struct ErrReply<'a> {
+    ok: bool,
+    error: &'a CliError,
+}
+
+#[derive(Deserialize)]
+struct IncomingRequest<'a> {
+    #[serde(borrow, default)]
+    operation: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    args: Option<&'a RawValue>,
+}
 
 const PROTOCOL_VERSION: u64 = 1;
 const MAX_REQUEST_LINE_BYTES: u64 = 32 * 1024 * 1024;
@@ -66,9 +94,11 @@ struct WarmWorker {
     build_id: String,
     native: PathBuf,
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
+    write_buf: Vec<u8>,
+    read_buf: Vec<u8>,
 }
 
 impl Drop for WarmWorker {
@@ -105,8 +135,9 @@ impl WarmWorker {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| StartError::Failed(CliError::io(native, e)))?;
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let stdin = BufWriter::with_capacity(64 * 1024, child.stdin.take().expect("piped stdin"));
+        let stdout =
+            BufReader::with_capacity(64 * 1024, child.stdout.take().expect("piped stdout"));
         let stderr_pipe = child.stderr.take().expect("piped stderr");
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         let stderr_sink = Arc::clone(&stderr_tail);
@@ -121,6 +152,8 @@ impl WarmWorker {
             stdin: Some(stdin),
             stdout,
             stderr_tail,
+            write_buf: Vec::new(),
+            read_buf: Vec::new(),
         };
         let line = match read_bounded_line(&mut worker.stdout, 4096) {
             Ok(Some(line)) => line,
@@ -180,18 +213,47 @@ impl WarmWorker {
     }
 
     fn request(&mut self, operation: &str, args: &Value) -> Result<Value, CliError> {
-        let payload = serde_json::to_vec(&json!({
-            "operation": operation,
-            "args": args,
-        }))
-        .map_err(crate::serialization_error)?;
-        if payload.len() as u64 > MAX_REQUEST_LINE_BYTES {
-            return Err(CliError::new(
-                "size_limit",
-                "Operation session request exceeds 32 MiB",
-                json!({"maximum": MAX_REQUEST_LINE_BYTES}),
-            ));
+        const SCRATCH_RETAIN_BYTES: usize = 64 * 1024;
+        struct BoundedVecWriter<'a> {
+            buf: &'a mut Vec<u8>,
+            limit: usize,
+            exceeded: bool,
         }
+        impl Write for BoundedVecWriter<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if self.buf.len().saturating_add(data.len()) > self.limit {
+                    self.exceeded = true;
+                    return Err(io::Error::other("request line exceeds limit"));
+                }
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        self.write_buf.clear();
+        let envelope = RequestEnvelope { operation, args };
+        let mut writer = BoundedVecWriter {
+            buf: &mut self.write_buf,
+            limit: MAX_REQUEST_LINE_BYTES as usize,
+            exceeded: false,
+        };
+        if let Err(error) = serde_json::to_writer(&mut writer, &envelope) {
+            let exceeded = writer.exceeded;
+            self.write_buf.clear();
+            self.write_buf.shrink_to(SCRATCH_RETAIN_BYTES);
+            if exceeded {
+                return Err(CliError::new(
+                    "size_limit",
+                    "Operation session request exceeds 32 MiB",
+                    json!({"maximum": MAX_REQUEST_LINE_BYTES}),
+                ));
+            }
+            return Err(crate::serialization_error(error));
+        }
+        self.write_buf.push(b'\n');
         let stdin = self.stdin.as_mut().ok_or_else(|| {
             CliError::new(
                 "application_protocol",
@@ -199,25 +261,33 @@ impl WarmWorker {
                 json!({}),
             )
         })?;
-        stdin
-            .write_all(&payload)
-            .and_then(|()| stdin.write_all(b"\n"))
-            .and_then(|()| stdin.flush())
-            .map_err(|e| {
-                CliError::new(
-                    "application_input",
-                    e.to_string(),
-                    json!({"stderr": self.stderr_string()}),
-                )
-            })?;
-        let Some(reply_line) = read_bounded_line(&mut self.stdout, MAX_REPLY_LINE_BYTES)? else {
+        let write_result = stdin
+            .write_all(&self.write_buf)
+            .and_then(|()| stdin.flush());
+        if self.write_buf.capacity() > SCRATCH_RETAIN_BYTES {
+            self.write_buf.clear();
+            self.write_buf.shrink_to(SCRATCH_RETAIN_BYTES);
+        }
+        write_result.map_err(|e| {
+            CliError::new(
+                "application_input",
+                e.to_string(),
+                json!({"stderr": self.stderr_string()}),
+            )
+        })?;
+        if !read_bounded_line_into(&mut self.stdout, MAX_REPLY_LINE_BYTES, &mut self.read_buf)? {
             return Err(CliError::new(
                 "application_protocol",
                 "Project operation worker exited before replying",
                 json!({"stderr": self.stderr_string()}),
             ));
-        };
-        let mut envelope: Value = serde_json::from_slice(&reply_line).map_err(|e| {
+        }
+        let parsed = serde_json::from_slice::<Value>(&self.read_buf);
+        if self.read_buf.capacity() > SCRATCH_RETAIN_BYTES {
+            self.read_buf.clear();
+            self.read_buf.shrink_to(SCRATCH_RETAIN_BYTES);
+        }
+        let mut envelope = parsed.map_err(|e| {
             CliError::new(
                 "application_protocol",
                 e.to_string(),
@@ -264,14 +334,18 @@ fn drain_stderr(mut pipe: impl Read, sink: &Mutex<Vec<u8>>) {
     }
 }
 
-fn read_bounded_line(reader: &mut impl BufRead, maximum: u64) -> Result<Option<Vec<u8>>, CliError> {
-    let mut bytes = Vec::new();
+fn read_bounded_line_into(
+    reader: &mut impl BufRead,
+    maximum: u64,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, CliError> {
+    bytes.clear();
     let count = Read::by_ref(reader)
         .take(maximum.saturating_add(1))
-        .read_until(b'\n', &mut bytes)
+        .read_until(b'\n', bytes)
         .map_err(|e| CliError::new("application_protocol", e.to_string(), json!({})))?;
     if count == 0 {
-        return Ok(None);
+        return Ok(false);
     }
     if bytes.len() as u64 > maximum {
         return Err(CliError::new(
@@ -280,7 +354,16 @@ fn read_bounded_line(reader: &mut impl BufRead, maximum: u64) -> Result<Option<V
             json!({"maximum": maximum}),
         ));
     }
-    Ok(Some(bytes))
+    Ok(true)
+}
+
+fn read_bounded_line(reader: &mut impl BufRead, maximum: u64) -> Result<Option<Vec<u8>>, CliError> {
+    let mut bytes = Vec::new();
+    if read_bounded_line_into(reader, maximum, &mut bytes)? {
+        Ok(Some(bytes))
+    } else {
+        Ok(None)
+    }
 }
 
 fn canonical_key(path: &Path) -> PathBuf {
@@ -572,27 +655,33 @@ pub(crate) fn worker(
             )),
             IncomingLine::Bytes(line) => handle_request_line(root, &line),
         };
-        let envelope = match reply {
-            Ok(result) => json!({"ok": true, "result": result}),
-            Err(error) => json!({"ok": false, "error": error}),
+        let encoded_len = match &reply {
+            Ok(result) => crate::store::json_byte_len(&OkReply { ok: true, result })?,
+            Err(error) => crate::store::json_byte_len(&ErrReply { ok: false, error })?,
         };
-        let serialized = serde_json::to_vec(&envelope).map_err(crate::serialization_error)?;
-        let write_result = if serialized.len() as u64 > MAX_REPLY_LINE_BYTES {
-            let oversize = json!({
-                "ok": false,
-                "error": CliError::new(
-                    "size_limit",
-                    "Project operation response exceeds 128 MiB",
-                    json!({"maximum": MAX_REPLY_LINE_BYTES}),
-                )
-            });
-            serde_json::to_writer(&mut output, &oversize)
-                .map_err(io::Error::other)
-                .and_then(|()| output.write_all(b"\n"))
-                .and_then(|()| output.flush())
+        let write_result = if encoded_len as u64 > MAX_REPLY_LINE_BYTES {
+            let oversize = CliError::new(
+                "size_limit",
+                "Project operation response exceeds 128 MiB",
+                json!({"maximum": MAX_REPLY_LINE_BYTES}),
+            );
+            serde_json::to_writer(
+                &mut output,
+                &ErrReply {
+                    ok: false,
+                    error: &oversize,
+                },
+            )
+            .map_err(io::Error::other)
+            .and_then(|()| output.write_all(b"\n"))
+            .and_then(|()| output.flush())
         } else {
-            output
-                .write_all(&serialized)
+            let write_json = match &reply {
+                Ok(result) => serde_json::to_writer(&mut output, &OkReply { ok: true, result }),
+                Err(error) => serde_json::to_writer(&mut output, &ErrReply { ok: false, error }),
+            };
+            write_json
+                .map_err(io::Error::other)
                 .and_then(|()| output.write_all(b"\n"))
                 .and_then(|()| output.flush())
         };
@@ -604,14 +693,13 @@ pub(crate) fn worker(
 }
 
 fn handle_request_line(root: &Path, line: &[u8]) -> Result<Value, CliError> {
-    let request: Value = serde_json::from_slice(line)
+    let request: IncomingRequest<'_> = serde_json::from_slice(line)
         .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
-    let operation = request["operation"]
-        .as_str()
+    let operation = request
+        .operation
         .ok_or_else(|| CliError::new("invalid_request", "Missing operation", json!({})))?;
-    let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-    let bytes = serde_json::to_vec(&args).map_err(crate::serialization_error)?;
-    super::execute_bridge_bytes(root, operation, &bytes)
+    let raw_args = request.args.map_or(&b"{}"[..], |raw| raw.get().as_bytes());
+    super::execute_bridge_bytes(root, &operation, raw_args)
 }
 
 #[cfg(test)]
@@ -749,5 +837,21 @@ mod tests {
         assert!(session.has_feedback_session(dir.path()));
         session.invalidate(dir.path());
         assert!(!session.has_feedback_session(dir.path()));
+    }
+
+    #[test]
+    fn incoming_request_borrows_raw_args_without_dom_roundtrip() {
+        let line = br#"{"operation":"project_query","args":{"kind":"entities","limit":10}}"#;
+        let parsed: IncomingRequest<'_> = serde_json::from_slice(line).unwrap();
+        assert_eq!(parsed.operation.as_deref(), Some("project_query"));
+        assert_eq!(
+            parsed.args.unwrap().get(),
+            r#"{"kind":"entities","limit":10}"#
+        );
+
+        let missing_args = br#"{"operation":"schema"}"#;
+        let parsed: IncomingRequest<'_> = serde_json::from_slice(missing_args).unwrap();
+        assert_eq!(parsed.operation.as_deref(), Some("schema"));
+        assert!(parsed.args.is_none());
     }
 }

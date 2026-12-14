@@ -277,9 +277,7 @@ impl<'a> PrefabResolver<'a> {
             if !seen.insert((path.clone(), source_revision.clone())) {
                 continue;
             }
-            closure_bytes += serde_json::to_vec(&source)
-                .map_err(crate::serialization_error)?
-                .len();
+            closure_bytes += crate::store::json_byte_len(&source)?;
             if sources.len() >= engine_features::MAX_PREFAB_SOURCES
                 || closure_bytes > engine_features::MAX_PREFAB_CLOSURE_BYTES
             {

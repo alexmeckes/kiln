@@ -2,7 +2,7 @@
 //! Each contract has one provider; discovery never maintains a schema copy.
 use crate::CliError;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 struct OperationContract {
     /// Public CLI spelling used as the stable discovery name.
@@ -140,11 +140,30 @@ fn contracts() -> Vec<OperationContract> {
 
 /// Exact JSON-request contracts, keyed by their public command spelling. This
 /// deliberately does not pretend that every CLI command has a JSON request.
-pub(crate) fn operation_schemas() -> BTreeMap<String, Value> {
-    contracts()
-        .into_iter()
-        .map(|contract| (contract.name.to_owned(), (contract.schema)()))
-        .collect()
+pub(crate) fn operation_schemas() -> &'static BTreeMap<String, Value> {
+    static SCHEMAS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        contracts()
+            .into_iter()
+            .map(|contract| (contract.name.to_owned(), (contract.schema)()))
+            .collect()
+    })
+}
+
+fn static_full_schema_fields() -> &'static serde_json::Map<String, Value> {
+    static FIELDS: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        let operations = operation_schemas();
+        let mut map = serde_json::Map::new();
+        map.insert("authoring".into(), crate::store::authoring_schema());
+        for contract in contracts() {
+            if let Some(field) = contract.legacy_field {
+                map.insert(field.into(), operations[contract.name].clone());
+            }
+        }
+        map.insert("release_formats".into(), crate::export::release_schemas());
+        map
+    })
 }
 
 /// Search summaries for contracts without a root description. These describe
@@ -220,19 +239,33 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
 
 /// Preserve the legacy full-schema shape while sharing providers with discovery.
 pub(crate) fn full_schema() -> Result<Value, CliError> {
-    let mut result = json!({
-        "validation_catalog": crate::store::catalog_revision(),
-        "schema": engine_runtime::application_registry().map_err(crate::runtime_error)?.catalog(),
-        "authoring": crate::store::authoring_schema(),
-        "runtime_catalog": engine_runtime::application_catalog().map_err(crate::runtime_error)?,
-    });
-    for contract in contracts() {
-        if let Some(field) = contract.legacy_field {
-            result[field] = (contract.schema)();
+    let build = || -> Result<Value, CliError> {
+        let mut map = static_full_schema_fields().clone();
+        map.insert(
+            "validation_catalog".into(),
+            Value::String(crate::store::catalog_revision()),
+        );
+        map.insert(
+            "schema".into(),
+            engine_runtime::application_registry()
+                .map_err(crate::runtime_error)?
+                .catalog(),
+        );
+        map.insert(
+            "runtime_catalog".into(),
+            engine_runtime::application_catalog().map_err(crate::runtime_error)?,
+        );
+        Ok(Value::Object(map))
+    };
+    if !engine_runtime::has_application() {
+        static BUILTIN: OnceLock<Value> = OnceLock::new();
+        if let Some(cached) = BUILTIN.get() {
+            return Ok(cached.clone());
         }
+        let built = build()?;
+        return Ok(BUILTIN.get_or_init(|| built).clone());
     }
-    result["release_formats"] = crate::export::release_schemas();
-    Ok(result)
+    build()
 }
 
 /// Exact serialized InputState frames, shared by ordinary tapes and scenario's
@@ -348,5 +381,22 @@ mod input_frame_tests {
         assert_eq!(scenario.actions.len(), 2);
         assert_eq!(scenario.actions[0].messages.len(), 1);
         assert!(scenario.actions[1].messages.is_empty());
+    }
+
+    #[test]
+    fn cached_operation_and_full_schemas_are_stable() {
+        let first = operation_schemas();
+        let second = operation_schemas();
+        assert!(std::ptr::eq(first, second));
+        assert!(first.contains_key("apply"));
+        assert!(first.contains_key("transact"));
+        assert!(first.contains_key("prefab.inspect"));
+
+        let full_a = full_schema().unwrap();
+        let full_b = full_schema().unwrap();
+        assert_eq!(full_a, full_b);
+        assert_eq!(full_a["transaction_schema"], first["transact"]);
+        assert!(full_a.get("authoring").is_some());
+        assert!(full_a.get("release_formats").is_some());
     }
 }

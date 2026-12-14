@@ -1966,6 +1966,119 @@ pub(super) fn execute_bridge_bytes(
             json!({}),
         ));
     }
+    // Direct-decode operations avoid allocating an intermediate `Value` DOM.
+    let validate_json_syntax = |bytes: &[u8]| -> Result<(), CliError> {
+        serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+            .map(|_| ())
+            .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
+    };
+    let decode_typed = |error: serde_json::Error| -> CliError {
+        if error.is_syntax() || error.is_eof() {
+            CliError::new("invalid_request", error.to_string(), json!({}))
+        } else {
+            crate::serialization_error(error)
+        }
+    };
+    match operation {
+        "change" => {
+            let request = crate::changes::ChangeRequest::from_json(bytes)?;
+            return Project::open(root)?.change(request);
+        }
+        "discover" => {
+            let request = crate::discovery::DiscoveryRequest::from_json(bytes)?;
+            return Project::open(root)?.discover(request);
+        }
+        "project_query" => {
+            let request = crate::query::QueryRequest::from_json(bytes)?;
+            return Project::open(root)?.query(request);
+        }
+        "project_transaction"
+        | "tiles"
+        | "audio"
+        | "sequence"
+        | "behavior"
+        | "sprites"
+        | "trails"
+        | "effects"
+        | "material"
+        | "collider"
+        | "navigation"
+        | "navigation2d"
+        | "character"
+        | "world"
+        | "doctor"
+        | "ui_layout"
+        | "ui_layout_batch"
+        | "scenario"
+        | "asset_pipeline"
+        | "progress"
+        | "platform"
+        | "profile" => {
+            let project = match Project::open(root) {
+                Ok(project) => project,
+                Err(error) => {
+                    validate_json_syntax(bytes)?;
+                    return Err(error);
+                }
+            };
+            return match operation {
+                "project_transaction" => {
+                    project.transaction(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "tiles" => project.tiles(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "audio" => project.audio(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "sequence" => {
+                    project.sequence(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "behavior" => {
+                    project.behavior(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "sprites" => project.sprites(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "trails" => project.trails(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "effects" => project.effects(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "material" => {
+                    project.material(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "collider" => {
+                    project.collider(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "navigation" => {
+                    project.navigation(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "navigation2d" => {
+                    project.navigation2d(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "character" => {
+                    project.character(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "world" => project.world(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "doctor" => project.doctor(serde_json::from_slice(bytes).map_err(decode_typed)?),
+                "ui_layout" => {
+                    project.ui_layout(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "ui_layout_batch" => {
+                    project.ui_layout_batch(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "scenario" => {
+                    project.scenario(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "asset_pipeline" => {
+                    project.asset_pipeline(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "progress" => {
+                    project.progress(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "platform" => {
+                    project.platform(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                "profile" => {
+                    project.profile_input(serde_json::from_slice(bytes).map_err(decode_typed)?)
+                }
+                _ => unreachable!(),
+            };
+        }
+        _ => {}
+    }
     let args: Value = serde_json::from_slice(bytes)
         .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
     let project = Project::open(root)?;
@@ -1975,53 +2088,6 @@ pub(super) fn execute_bridge_bytes(
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
-        "change" => project.change(crate::changes::ChangeRequest::from_json(bytes)?),
-        "discover" => project.discover(crate::discovery::DiscoveryRequest::from_json(bytes)?),
-        "project_query" => project.query(crate::query::QueryRequest::from_json(bytes)?),
-        "project_transaction" => {
-            project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "tiles" => project.tiles(serde_json::from_value(args).map_err(crate::serialization_error)?),
-        "audio" => project.audio(serde_json::from_value(args).map_err(crate::serialization_error)?),
-        "sequence" => {
-            project.sequence(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "behavior" => {
-            project.behavior(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "sprites" => {
-            project.sprites(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "trails" => {
-            project.trails(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "effects" => {
-            project.effects(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "material" => {
-            project.material(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "collider" => {
-            project.collider(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "navigation" => {
-            project.navigation(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "navigation2d" => {
-            project.navigation2d(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "character" => {
-            project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "world" => project.world(serde_json::from_value(args).map_err(crate::serialization_error)?),
-        "doctor" => {
-            project.doctor(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "ui_layout" => {
-            project.ui_layout(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "ui_layout_batch" => project
-            .ui_layout_batch(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
         "schema" => execute(Cli {
             command: Command::Schema,
@@ -2079,20 +2145,6 @@ pub(super) fn execute_bridge_bytes(
             )
         }
         "test_scenarios" => test_suite::execute(&project, &args),
-        "scenario" => {
-            project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "asset_pipeline" => project
-            .asset_pipeline(serde_json::from_value(args).map_err(crate::serialization_error)?),
-        "progress" => {
-            project.progress(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "platform" => {
-            project.platform(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
-        "profile" => {
-            project.profile_input(serde_json::from_value(args).map_err(crate::serialization_error)?)
-        }
         "dev_web_play_package" => web_play::stage_pinned(
             &project,
             text("path")?,

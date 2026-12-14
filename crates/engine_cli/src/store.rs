@@ -24,7 +24,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_OPERATIONS: usize = 1000;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyRequest {
     pub protocol_version: String,
@@ -33,7 +33,7 @@ pub struct ApplyRequest {
     pub params: ApplyParams,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyParams {
     pub documents: BTreeMap<String, String>,
@@ -45,7 +45,7 @@ pub struct ApplyParams {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum AuthoringOperation {
     #[serde(rename = "entity.create")]
@@ -102,7 +102,7 @@ pub enum AuthoringOperation {
     SceneReplace { document_id: String, value: Value },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChildrenPolicy {
     Reject,
@@ -286,7 +286,81 @@ pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     atomic_write_inner(path, bytes, false)
 }
 
+/// Stream compact JSON directly into a temporary file, aborting before
+/// publication if the encoded stream exceeds `max_bytes`.
+pub(crate) fn atomic_write_json_bounded(
+    path: &Path,
+    value: &impl Serialize,
+    max_bytes: u64,
+    on_limit: impl FnOnce() -> CliError,
+) -> Result<(), CliError> {
+    struct BoundedFileWriter<'a> {
+        inner: &'a mut File,
+        written: u64,
+        limit: u64,
+        exceeded: bool,
+    }
+    impl Write for BoundedFileWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let next = self.written.saturating_add(buf.len() as u64);
+            if next > self.limit {
+                self.exceeded = true;
+                return Err(std::io::Error::other(
+                    "JSON payload exceeds allowed byte limit",
+                ));
+            }
+            let n = self.inner.write(buf)?;
+            self.written = self.written.saturating_add(n as u64);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    let mut on_limit = Some(on_limit);
+    atomic_write_with(path, true, |file, temporary| {
+        let mut writer = std::io::BufWriter::with_capacity(
+            64 * 1024,
+            BoundedFileWriter {
+                inner: file,
+                written: 0,
+                limit: max_bytes,
+                exceeded: false,
+            },
+        );
+        let write_result = serde_json::to_writer(&mut writer, value)
+            .and_then(|()| writer.flush().map_err(serde_json::Error::io));
+        match write_result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if writer.get_ref().exceeded {
+                    Err(on_limit.take().expect("limit error callback")())
+                } else if error.is_io() {
+                    Err(CliError::io(
+                        temporary,
+                        std::io::Error::other(error.to_string()),
+                    ))
+                } else {
+                    Err(crate::serialization_error(error))
+                }
+            }
+        }
+    })
+}
+
 fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), CliError> {
+    atomic_write_with(path, replace, |file, temporary| {
+        file.write_all(bytes)
+            .map_err(|error| CliError::io(temporary, error))
+    })
+}
+
+fn atomic_write_with(
+    path: &Path,
+    replace: bool,
+    write_contents: impl FnOnce(&mut File, &Path) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -313,8 +387,7 @@ fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Cl
         let mut file = options
             .open(&temporary)
             .map_err(|error| CliError::io(&temporary, error))?;
-        file.write_all(bytes)
-            .map_err(|error| CliError::io(&temporary, error))?;
+        write_contents(&mut file, &temporary)?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)
                 .map_err(|error| CliError::io(&temporary, error))?;
@@ -1008,8 +1081,8 @@ impl SceneStore {
         load_scene_model(&bytes)
     }
 
-    pub(crate) fn read_raw_bytes(&self) -> Result<Vec<u8>, CliError> {
-        read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)
+    pub(crate) fn read_raw_bytes_bounded(&self, maximum: u64) -> Result<Vec<u8>, CliError> {
+        read_bounded(&self.scene_path, maximum)
     }
 
     /// Decode authored structure without a component registry. Only source
@@ -1707,5 +1780,34 @@ mod contextual_recovery_tests {
             digest(&serde_json::to_vec(&sample).unwrap())
         );
         assert_eq!(catalog_revision(), catalog_revision());
+    }
+
+    #[test]
+    fn atomic_write_json_bounded_streams_and_enforces_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("session.json");
+        let small = json!({"ok": true, "items": [1, 2, 3]});
+        atomic_write_json_bounded(&target, &small, 1024, || {
+            CliError::new("limit", "too big", Value::Null)
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&target).unwrap()).unwrap(),
+            small
+        );
+
+        let large = json!({"payload": "x".repeat(512)});
+        let err = atomic_write_json_bounded(&target, &large, 64, || {
+            CliError::new("debug_storage_limit", "too big", Value::Null)
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "debug_storage_limit");
+        // Existing file remains intact and no temporary file lingers.
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&target).unwrap()).unwrap(),
+            small
+        );
+        let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
     }
 }
