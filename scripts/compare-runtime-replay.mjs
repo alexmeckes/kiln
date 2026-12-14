@@ -164,7 +164,15 @@ try {
         assert.equal(bundle.ok, true, 'Expected world evidence');
         world = bundle.result;
       } else assert(!request.mode || request.mode === 'scene', 'Unknown scenario mode');
-      const scene = (path) => read(confined(project, path));
+      const caseScenes = new Map();
+      const scene = (path) => {
+        let bytes = caseScenes.get(path);
+        if (!bytes) {
+          bytes = read(confined(project, path));
+          caseScenes.set(path, bytes);
+        }
+        return bytes;
+      };
       if (publication) {
         verifyReleaseScenario(build, native.result, request, world, (path) => sha(scene(path)));
         assert.match(row.snapshot_sha256 ?? '', /^[a-f0-9]{64}$/, 'Missing release snapshot hash');

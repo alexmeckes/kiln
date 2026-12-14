@@ -6,7 +6,7 @@
 use crate::{
     CliError,
     project::Project,
-    store::{LoadedScene, SceneStore, catalog_revision},
+    store::{LoadedSceneBytes, SceneStore, catalog_revision, json_byte_len},
     wire_value,
 };
 use engine_features::{WORLD, WorldDefinition};
@@ -48,7 +48,7 @@ pub struct WorldSceneObservation {
 pub(crate) struct ResolvedWorld {
     pub bundle: WorldBundle,
     pub definition: WorldDefinition,
-    pub root: LoadedScene,
+    pub root: LoadedSceneBytes,
     pub observations: Vec<WorldSceneObservation>,
     pub world_revision: String,
 }
@@ -145,7 +145,7 @@ impl Project {
         open: fn(&std::path::Path) -> Result<SceneStore, CliError>,
     ) -> Result<ResolvedWorld, CliError> {
         let root_path = self.scene_path(relative)?;
-        let initial = open(&root_path)?.read_scene()?;
+        let initial = open(&root_path)?.read_scene_model()?;
         let definition = definition(&initial.model)?;
         let root_source = definition.scenes.get(&initial.document_id).ok_or_else(|| {
             invalid(
@@ -185,44 +185,67 @@ impl Project {
         let mut root = None;
         let mut total_bytes = 0usize;
         for (id, store) in &stores {
-            let loaded = store.read_scene().map_err(|error| {
+            let map_load_err = |error| {
                 invalid(
                     "A declared scene could not be loaded",
                     json!({"scene_id": id, "path": definition.scenes[*id].path, "cause": error}),
                 )
-            })?;
-            total_bytes = total_bytes.saturating_add(loaded.bytes.len());
-            if total_bytes > MAX_WORLD_BYTES {
-                return Err(CliError::new(
-                    "world_size_limit",
-                    "The declared world exceeds the 64 MiB source budget",
-                    json!({"maximum": MAX_WORLD_BYTES}),
-                ));
-            }
-            if loaded.document_id != **id {
-                return Err(invalid(
-                    "Declared scene UUID differs from the source document",
-                    json!({"path": definition.scenes[*id].path, "expected": id, "actual": loaded.document_id}),
-                ));
-            }
-            if loaded.document_id == root_id && loaded.document_revision != root_revision {
-                return Err(CliError::new(
-                    "world_revision_conflict",
-                    "World definition changed while its read set was being acquired; inspect again",
-                    json!({"expected": root_revision, "actual": loaded.document_revision}),
-                ));
-            }
-            observations.push(WorldSceneObservation {
-                scene_id: (*id).clone(),
-                path: definition.scenes[*id].path.clone(),
-                document_revision: loaded.document_revision.clone(),
-                scene_revision: loaded.model.revision(),
-                bytes: loaded.bytes.len(),
-            });
-            if loaded.document_id == root_id {
+            };
+            if **id == root_id {
+                let loaded = store.read_scene_bytes().map_err(map_load_err)?;
+                total_bytes = total_bytes.saturating_add(loaded.bytes.len());
+                if total_bytes > MAX_WORLD_BYTES {
+                    return Err(CliError::new(
+                        "world_size_limit",
+                        "The declared world exceeds the 64 MiB source budget",
+                        json!({"maximum": MAX_WORLD_BYTES}),
+                    ));
+                }
+                if loaded.document_id != **id {
+                    return Err(invalid(
+                        "Declared scene UUID differs from the source document",
+                        json!({"path": definition.scenes[*id].path, "expected": id, "actual": loaded.document_id}),
+                    ));
+                }
+                if loaded.document_revision != root_revision {
+                    return Err(CliError::new(
+                        "world_revision_conflict",
+                        "World definition changed while its read set was being acquired; inspect again",
+                        json!({"expected": root_revision, "actual": loaded.document_revision}),
+                    ));
+                }
+                observations.push(WorldSceneObservation {
+                    scene_id: (*id).clone(),
+                    path: definition.scenes[*id].path.clone(),
+                    document_revision: loaded.document_revision.clone(),
+                    scene_revision: loaded.model.revision(),
+                    bytes: loaded.bytes.len(),
+                });
                 scenes.insert((*id).clone(), loaded.model.clone());
                 root = Some(loaded);
             } else {
+                let (loaded, byte_len) = store.read_scene_model_len().map_err(map_load_err)?;
+                total_bytes = total_bytes.saturating_add(byte_len);
+                if total_bytes > MAX_WORLD_BYTES {
+                    return Err(CliError::new(
+                        "world_size_limit",
+                        "The declared world exceeds the 64 MiB source budget",
+                        json!({"maximum": MAX_WORLD_BYTES}),
+                    ));
+                }
+                if loaded.document_id != **id {
+                    return Err(invalid(
+                        "Declared scene UUID differs from the source document",
+                        json!({"path": definition.scenes[*id].path, "expected": id, "actual": loaded.document_id}),
+                    ));
+                }
+                observations.push(WorldSceneObservation {
+                    scene_id: (*id).clone(),
+                    path: definition.scenes[*id].path.clone(),
+                    document_revision: loaded.document_revision,
+                    scene_revision: loaded.model.revision(),
+                    bytes: byte_len,
+                });
                 scenes.insert((*id).clone(), loaded.model);
             }
         }
@@ -237,9 +260,7 @@ impl Project {
         bundle
             .validate()
             .map_err(|message| invalid(message, json!({"path": relative})))?;
-        let serialized_bytes = serde_json::to_vec(&bundle)
-            .map_err(crate::serialization_error)?
-            .len();
+        let serialized_bytes = json_byte_len(&bundle)?;
         if serialized_bytes > MAX_WORLD_BYTES {
             return Err(CliError::new(
                 "world_size_limit",
@@ -249,13 +270,15 @@ impl Project {
         }
         // Asset validity is checked against the pinned scene models, not a later
         // reread of a possibly edited file. Content hashes bind asset bytes.
+        let mut asset_cache = crate::project::AssetValidationCache::new();
         for scene in bundle.scenes.values() {
-            self.validate_assets(scene).map_err(|error| {
-                invalid(
-                    "A declared scene references invalid assets",
-                    json!({"scene_id": scene.id, "path": definition.scenes[&scene.id].path, "cause": error}),
-                )
-            })?;
+            self.validate_assets_cached(scene, &mut asset_cache)
+                .map_err(|error| {
+                    invalid(
+                        "A declared scene references invalid assets",
+                        json!({"scene_id": scene.id, "path": definition.scenes[&scene.id].path, "cause": error}),
+                    )
+                })?;
         }
         let world_revision = bundle.revision().map_err(crate::runtime_error)?;
         Ok(ResolvedWorld {

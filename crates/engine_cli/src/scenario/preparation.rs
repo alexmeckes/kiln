@@ -28,7 +28,7 @@ impl PreparedScenario {
                     validation: engine_core::ValidationPolicy::Full,
                 }
             } else {
-                let original = Self::observe(project, request)?;
+                let original = Self::observe_validated_locked(project, request)?;
                 sources.insert(key, prepared.len());
                 original
             };
@@ -46,8 +46,16 @@ impl PreparedScenario {
         prepared: &[Self],
     ) -> Result<(), CliError> {
         let _guard = project.observation_guard()?;
+        let mut seen_sources = BTreeSet::<usize>::new();
         let mut checked = BTreeSet::new();
         for original in prepared {
+            // Fast-path: cases that share the exact same Arc<ScenarioSource>
+            // from observe_batch also share identical (mode, path, metadata).
+            // Independently prepared observations have distinct Arc pointers and
+            // still flow through (mode, path, identity) deduplication.
+            if !seen_sources.insert(std::sync::Arc::as_ptr(&original.source) as usize) {
+                continue;
+            }
             // Include the identity: independently prepared, conflicting versions
             // of one path must never hide each other behind deduplication.
             let key = (

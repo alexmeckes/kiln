@@ -15,6 +15,15 @@ impl DiscoveryRequest {
         Ok(request)
     }
 
+    pub(crate) fn from_value(value: serde_json::Value) -> Result<Self, CliError> {
+        if crate::store::json_byte_len(&value)? > MAX_REQUEST_BYTES {
+            return Err(limit_error("Discovery request exceeds 16 KiB"));
+        }
+        let request: Self = serde_json::from_value(value).map_err(parse_error)?;
+        request.validate()?;
+        Ok(request)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), CliError> {
         if crate::store::json_byte_len(self)? > MAX_REQUEST_BYTES {
             return Err(limit_error("Discovery request exceeds 16 KiB"));

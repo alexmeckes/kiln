@@ -21,8 +21,16 @@ impl Project {
         &self,
         scene: &str,
     ) -> Result<AuthoringObservation, CliError> {
-        self.observe_authoring_document(scene)
-            .map(|(observation, _)| observation)
+        let loaded = {
+            let _guard = self.observation_guard()?;
+            SceneStore::open_for_observation(&self.scene_path(scene)?)?.read_scene_model()?
+        };
+        Ok(AuthoringObservation {
+            model: loaded.model,
+            document_id: loaded.document_id,
+            document_revision: loaded.document_revision,
+            validation_catalog: crate::store::catalog_revision(),
+        })
     }
 
     /// Keep the authored JSON for source inspection. Feature queries only need

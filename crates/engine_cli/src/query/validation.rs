@@ -16,6 +16,15 @@ impl QueryRequest {
         Ok(request)
     }
 
+    pub(crate) fn from_value(value: Value) -> Result<Self, CliError> {
+        if crate::store::json_byte_len(&value)? > MAX_REQUEST_BYTES {
+            return Err(limit_error("Query request exceeds 64 KiB"));
+        }
+        let request: Self = serde_json::from_value(value).map_err(parse_error)?;
+        request.validate()?;
+        Ok(request)
+    }
+
     pub(super) fn validate(&self) -> Result<(), CliError> {
         if crate::store::json_byte_len(self)? > MAX_REQUEST_BYTES {
             return Err(limit_error("Query request exceeds 64 KiB"));

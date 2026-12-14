@@ -1,6 +1,6 @@
 //! `inspect`: the platform tables of a world restored from a checkpoint, an `engine-save`
 //! snapshot, a durable progress save or a mobile report's launch state.
-use super::{invalid, newest};
+use super::{MAX_ROWS, invalid};
 use crate::{CliError, project::Project, store::SceneStore};
 use engine_core::{Checkpoint, Engine};
 use engine_model::Scene;
@@ -28,8 +28,8 @@ pub(super) fn read_scene(project: &Project, path: &str) -> Result<Scene, CliErro
         .model)
 }
 
-fn checkpoint_of(value: &Value, field: &str) -> Result<Checkpoint, CliError> {
-    serde_json::from_value(value.clone()).map_err(|error| invalid(field, error.to_string()))
+fn checkpoint_of(value: Value, field: &str) -> Result<Checkpoint, CliError> {
+    serde_json::from_value(value).map_err(|error| invalid(field, error.to_string()))
 }
 
 fn restore(scene: Scene, checkpoint: Checkpoint, field: &str) -> Result<Simulation, CliError> {
@@ -37,9 +37,9 @@ fn restore(scene: Scene, checkpoint: Checkpoint, field: &str) -> Result<Simulati
 }
 
 /// `saved_candidate`'s admission rules, applied in owned code.
-fn snapshot_checkpoint(value: &Value) -> Result<Checkpoint, CliError> {
-    let save: SaveGame = serde_json::from_value(value.clone())
-        .map_err(|error| invalid("snapshot", error.to_string()))?;
+fn snapshot_checkpoint(value: Value) -> Result<Checkpoint, CliError> {
+    let save: SaveGame =
+        serde_json::from_value(value).map_err(|error| invalid("snapshot", error.to_string()))?;
     let mismatch = || invalid("snapshot", "Savegame format, bounds or checksum mismatch");
     if save.format != "engine-save"
         || save.version != 1
@@ -100,18 +100,21 @@ pub(super) fn inspect(project: &Project, scene: &str, source: Source) -> Result<
     }
     let scene = read_scene(project, scene)?;
     let mut extra = json!({});
-    let mut result = if let Some(value) = &source.checkpoint {
+    let mut result = if let Some(value) = source.checkpoint {
         view(restore(scene, checkpoint_of(value, "checkpoint")?, "checkpoint")?.engine())?
-    } else if let Some(value) = &source.snapshot {
+    } else if let Some(value) = source.snapshot {
         view(restore(scene, snapshot_checkpoint(value)?, "snapshot")?.engine())?
-    } else if let Some(value) = &source.progress_save {
-        let save = progress_save_of(value, "progress_save")?;
+    } else if let Some(value) = source.progress_save {
+        let save = progress_save_of(&value, "progress_save")?;
         extra["durable_view"] = serde_json::to_value(durable_view_of_progress(&save))
             .map_err(crate::serialization_error)?;
         view(&restore_progress(scene, &save)?)?
     } else {
-        let report = source.mobile_report.as_ref().expect("one source is set");
-        let Some(initial) = report.get("initial_checkpoint") else {
+        let mut report = source.mobile_report.expect("one source is set");
+        let Some(initial) = report
+            .as_object_mut()
+            .and_then(|map| map.remove("initial_checkpoint"))
+        else {
             return Err(invalid(
                 "mobile_report",
                 "The report has no initial_checkpoint; pass the checkpoint you want as checkpoint",
@@ -138,6 +141,23 @@ pub(super) fn inspect(project: &Project, scene: &str, source: Source) -> Result<
     Ok(result)
 }
 
+fn newest_values<'a, T: serde::Serialize + 'a>(
+    name: &str,
+    items: impl ExactSizeIterator<Item = &'a T>,
+    totals: &mut Value,
+) -> Result<Value, CliError> {
+    let total = items.len();
+    let skip = total.saturating_sub(MAX_ROWS);
+    if skip > 0 {
+        totals[name] = json!({"total": total, "truncated": true});
+    }
+    let rows = items
+        .skip(skip)
+        .map(to_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(rows))
+}
+
 /// The platform tables of one engine (PS-5's `world_tables`, whole): requests, ledger,
 /// entitlements, inbox, desired config, clock, consent and the effect tail, each list cut to
 /// its newest 256 rows.
@@ -150,36 +170,9 @@ fn view(engine: &Engine) -> Result<Value, CliError> {
         ));
     };
     let mut totals = json!({});
-    let requests = newest(
-        "requests",
-        state
-            .requests
-            .records
-            .values()
-            .map(to_value)
-            .collect::<Result<_, _>>()?,
-        &mut totals,
-    );
-    let effects = newest(
-        "effects",
-        state
-            .effects
-            .entries
-            .iter()
-            .map(to_value)
-            .collect::<Result<_, _>>()?,
-        &mut totals,
-    );
-    let inbox = newest(
-        "inbox",
-        state
-            .inbox
-            .items
-            .iter()
-            .map(to_value)
-            .collect::<Result<_, _>>()?,
-        &mut totals,
-    );
+    let requests = newest_values("requests", state.requests.records.values(), &mut totals)?;
+    let effects = newest_values("effects", state.effects.entries.iter(), &mut totals)?;
+    let inbox = newest_values("inbox", state.inbox.items.iter(), &mut totals)?;
     let mut result = json!({
         "boundary":state.boundary,"ready":state.ready,"tick":engine.world().tick(),
         "requests":{"serial":state.requests.serial,"records":requests},

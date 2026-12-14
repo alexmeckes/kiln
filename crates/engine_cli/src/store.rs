@@ -157,6 +157,14 @@ pub(crate) struct LoadedSceneModel {
     pub document_revision: String,
 }
 
+/// Model plus raw scene bytes without constructing a duplicate `serde_json::Value` DOM.
+pub(crate) struct LoadedSceneBytes {
+    pub model: Scene,
+    pub bytes: Vec<u8>,
+    pub document_id: String,
+    pub document_revision: String,
+}
+
 pub struct SceneStore {
     scene_path: PathBuf,
     history: PathBuf,
@@ -210,6 +218,30 @@ pub(crate) fn json_digest(value: &impl Serialize) -> Result<String, CliError> {
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, value).map_err(crate::serialization_error)?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Stream compact JSON into SHA-256 while counting exact encoded bytes in one zero-alloc pass.
+pub(crate) fn json_digest_and_len(value: &impl Serialize) -> Result<(String, usize), CliError> {
+    struct HashCounter {
+        hash: Sha256,
+        len: usize,
+    }
+    impl Write for HashCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.hash.update(buf);
+            self.len = self.len.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashCounter {
+        hash: Sha256::new(),
+        len: 0,
+    };
+    serde_json::to_writer(&mut writer, value).map_err(crate::serialization_error)?;
+    Ok((format!("{:x}", writer.hash.finalize()), writer.len))
 }
 
 pub fn catalog_revision() -> String {
@@ -809,10 +841,8 @@ pub fn apply_request_schema() -> Value {
 }
 
 fn contextual_request_digest(request: &ApplyRequest, context_digest: &str) -> String {
-    digest(
-        &serde_json::to_vec(&json!({"request":request,"native_context":context_digest}))
-            .expect("request is JSON"),
-    )
+    json_digest(&json!({"request":request,"native_context":context_digest}))
+        .expect("request is JSON")
 }
 
 /// The request digest pins the original supplied catalog. A receipt admitted
@@ -849,11 +879,12 @@ fn source_scene_model(value: Value, bytes: &[u8]) -> Result<LoadedSceneModel, Cl
 
 fn load_source_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
     let value = source_json(&bytes)?;
-    let loaded = source_scene_model(value.clone(), &bytes)?;
+    let model = Scene::deserialize(&value)
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
     Ok(LoadedScene {
-        document_id: loaded.document_id,
-        document_revision: loaded.document_revision,
-        model: loaded.model,
+        document_id: model.id.clone(),
+        document_revision: digest(&bytes),
+        model,
         value,
         bytes,
     })
@@ -948,11 +979,28 @@ impl SceneStore {
     /// admitted immutable scene. Opening the store still enforces path and
     /// pending-transaction rules; callers must hold the project observation guard.
     pub(crate) fn read_revision(&self) -> Result<String, CliError> {
-        Ok(digest(&read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?))
+        Ok(bounded_file_digest(&self.scene_path, MAX_DOCUMENT_BYTES)?.0)
     }
 
     pub fn read_scene(&self) -> Result<LoadedScene, CliError> {
         load_scene(read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?)
+    }
+
+    pub(crate) fn read_scene_bytes(&self) -> Result<LoadedSceneBytes, CliError> {
+        let bytes = read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?;
+        let loaded = load_scene_model(&bytes)?;
+        Ok(LoadedSceneBytes {
+            model: loaded.model,
+            bytes,
+            document_id: loaded.document_id,
+            document_revision: loaded.document_revision,
+        })
+    }
+
+    pub(crate) fn read_scene_model_len(&self) -> Result<(LoadedSceneModel, usize), CliError> {
+        let bytes = read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?;
+        let len = bytes.len();
+        Ok((load_scene_model(&bytes)?, len))
     }
 
     pub(crate) fn read_scene_model(&self) -> Result<LoadedSceneModel, CliError> {
@@ -1121,7 +1169,7 @@ impl SceneStore {
         } else {
             let digest_value = match context_digest {
                 Some(context) => contextual_request_digest(&request, context),
-                None => digest(&serde_json::to_vec(&request).expect("request is JSON")),
+                None => json_digest(&request).expect("request is JSON"),
             };
             if let Some(receipt) = self.deduplicate(&request.request_id, &digest_value)? {
                 return Ok(json!(receipt));
@@ -1167,9 +1215,15 @@ impl SceneStore {
                 json!({ "count": request.params.operations.len() }),
             ));
         }
-        let mut candidate = loaded.value.clone();
+        let LoadedScene {
+            model: _,
+            value: mut candidate,
+            bytes: before_bytes,
+            document_id,
+            document_revision,
+        } = loaded;
         for (index, operation) in request.params.operations.iter().enumerate() {
-            if operation.document_id() != loaded.document_id {
+            if operation.document_id() != document_id {
                 return Err(CliError::new(
                     "document_scope",
                     "Every operation must address the guarded scene",
@@ -1197,8 +1251,8 @@ impl SceneStore {
             return Ok(json!({
                 "dry_run": true,
                 "valid": true,
-                "document_id": loaded.document_id,
-                "before_revision": loaded.document_revision,
+                "document_id": document_id,
+                "before_revision": document_revision,
                 "after_revision": after.document_revision,
                 "scene_revision": after.model.revision(),
                 "validation_catalog": catalog,
@@ -1206,7 +1260,9 @@ impl SceneStore {
             }));
         }
         self.commit(
-            loaded,
+            before_bytes,
+            document_id,
+            document_revision,
             after,
             bytes,
             request.request_id,
@@ -1219,7 +1275,7 @@ impl SceneStore {
     pub fn undo(&mut self, transaction_id: &str, request_id: String) -> Result<Value, CliError> {
         check_request_id(&request_id)?;
         let transaction_id = transaction_uuid(transaction_id)?;
-        let request_digest = digest(&serde_json::to_vec(&json!({ "protocol_version": "1.0", "request_id": request_id, "method": "project.undo", "transaction_id": transaction_id })).expect("undo is JSON"));
+        let request_digest = json_digest(&json!({ "protocol_version": "1.0", "request_id": request_id, "method": "project.undo", "transaction_id": transaction_id })).expect("undo is JSON");
         if let Some(receipt) = self.deduplicate(&request_id, &request_digest)? {
             return Ok(json!(receipt));
         }
@@ -1241,7 +1297,7 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let current = self.read_scene()?;
+        let current = self.read_scene_bytes()?;
         if current.document_revision != receipt.after_revision
             || current.document_id != receipt.document_id
         {
@@ -1261,7 +1317,9 @@ impl SceneStore {
         }
         let restored = load_scene_model(&before)?;
         self.commit(
-            current,
+            current.bytes,
+            current.document_id,
+            current.document_revision,
             restored,
             before,
             request_id,
@@ -1274,7 +1332,9 @@ impl SceneStore {
     #[allow(clippy::too_many_arguments)]
     fn commit(
         &mut self,
-        before: LoadedScene,
+        before_bytes: Vec<u8>,
+        before_document_id: String,
+        before_document_revision: String,
         after: LoadedSceneModel,
         after_bytes: Vec<u8>,
         request_id: String,
@@ -1292,7 +1352,7 @@ impl SceneStore {
             .create(&folder)
             .map_err(|error| CliError::io(&folder, error))?;
         // Persist snapshot bytes before the pending decision can refer to them.
-        atomic_write(&folder.join("before.json"), &before.bytes)?;
+        atomic_write(&folder.join("before.json"), &before_bytes)?;
         atomic_write(&folder.join("after.json"), &after_bytes)?;
         sync_directory(folder.parent().expect("transaction parent"))?;
         let receipt = Receipt {
@@ -1300,8 +1360,8 @@ impl SceneStore {
             request_id,
             request_digest,
             transaction_id,
-            document_id: before.document_id,
-            before_revision: before.document_revision,
+            document_id: before_document_id,
+            before_revision: before_document_revision,
             after_revision: after.document_revision,
             scene_revision: after.model.revision(),
             validation_catalog: catalog_revision(),
@@ -1311,7 +1371,7 @@ impl SceneStore {
             runtime: "not_attached".into(),
         };
         // Detect a non-cooperating writer before recording the durable decision.
-        let current_revision = digest(&read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?);
+        let current_revision = self.read_revision()?;
         if current_revision != receipt.before_revision {
             return Err(CliError::new(
                 "revision_conflict",

@@ -64,11 +64,11 @@ pub(super) fn observe_web(
         &mut total_bytes,
         &mut normalized_app,
     )?;
-    let payload = digest(&serde_json::to_vec(&files).map_err(crate::serialization_error)?);
+    let payload = crate::store::json_digest(&files)?;
     let wasm = files.get("pkg/engine_web_bg.wasm").cloned();
     let source = if let Some(hash) = normalized_app {
         files.insert("app.js".into(), hash);
-        digest(&serde_json::to_vec(&files).map_err(crate::serialization_error)?)
+        crate::store::json_digest(&files)?
     } else {
         payload.clone()
     };

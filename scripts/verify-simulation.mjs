@@ -239,13 +239,17 @@ export function replayCase(
           });
       }
       if (frame === request.checkpoint_at) {
-        const saved = JSON.stringify(JSON.parse(simulation.save_game('Verifier continuation')));
+        const saved = simulation.save_game('Verifier continuation');
         retain('wasm-save', JSON.parse(saved));
         restored.push(simulation.saved_candidate(saved));
         restored.push(simulation.saved_candidate(JSON.stringify(native.continuation.save)));
-        const checkpointState = state(simulation);
-        for (const [i, candidate] of restored.entries())
-          same(checkpointState, state(candidate), `restore-${i}-frame-${frame}`, retain);
+        const checkpointJson = simulation.state_json();
+        const checkpointState = JSON.parse(checkpointJson);
+        for (const [i, candidate] of restored.entries()) {
+          const candidateJson = candidate.state_json();
+          if (candidateJson !== checkpointJson)
+            same(checkpointState, JSON.parse(candidateJson), `restore-${i}-frame-${frame}`, retain);
+        }
       }
       for (const [index, observation] of observations.entries()) {
         if (observation.at !== frame) continue;
@@ -276,7 +280,8 @@ export function replayCase(
       }
       frame += batch.ticks;
     }
-    const actual = state(simulation);
+    const actualJson = simulation.state_json();
+    const actual = JSON.parse(actualJson);
     same(native.snapshot, actual, 'native-wasm-final', retain);
     same(
       native.snapshot,
@@ -284,8 +289,11 @@ export function replayCase(
       'native-continuation-final',
       retain,
     );
-    for (const [i, candidate] of restored.entries())
-      same(actual, state(candidate), `continuation-${i}-final`, retain);
+    for (const [i, candidate] of restored.entries()) {
+      const candidateJson = candidate.state_json();
+      if (candidateJson !== actualJson)
+        same(actual, JSON.parse(candidateJson), `continuation-${i}-final`, retain);
+    }
     return {
       passed: true,
       replay_work: work,
@@ -488,8 +496,9 @@ For development builds, run engine verify --mode iteration --project GAME --outp
       try {
         const prefix = `case-${String(index).padStart(3, '0')}`;
         const bytes = readFileSync(confined(inputs, item.path));
+        const requestSha = sha(bytes);
         assert.equal(
-          sha(bytes),
+          requestSha,
           item.revision,
           `Suite conflict: ${item.path} changed since discovery`,
         );
@@ -510,7 +519,7 @@ For development builds, run engine verify --mode iteration --project GAME --outp
             request.checkpoint_at <= request.ticks,
           'Invalid checkpoint_at input-frame boundary',
         );
-        row.request_sha256 = sha(bytes);
+        row.request_sha256 = requestSha;
         retain(prefix + '-request', request);
         function command(command, args, name) {
           const isBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
@@ -593,7 +602,7 @@ For development builds, run engine verify --mode iteration --project GAME --outp
         row.native_seconds = (performance.now() - nativeStarted) / 1000;
         if (interrupts) await interrupts.check();
         phase('scene');
-        let source, world;
+        let source, sourceBytes, world;
         if (request.mode === 'session') {
           retain(prefix + '-world-request', { path: request.path, op: 'bundle' });
           world = command(
@@ -610,11 +619,16 @@ For development builds, run engine verify --mode iteration --project GAME --outp
           source = JSON.stringify(world.bundle);
         } else {
           assert(!request.mode || request.mode === 'scene', 'Unknown scenario mode');
-          source = readFileSync(confined(inputs, request.path), 'utf8');
+          sourceBytes = readFileSync(confined(inputs, request.path));
+          source = sourceBytes.toString('utf8');
         }
         if (release) {
           verifyReleaseScenario(build, observed, request, world, (path) =>
-            sha(readFileSync(confined(inputs, path))),
+            sha(
+              sourceBytes && path === request.path
+                ? sourceBytes
+                : readFileSync(confined(inputs, path)),
+            ),
           );
         }
         phase('wasm_parity_and_saves');

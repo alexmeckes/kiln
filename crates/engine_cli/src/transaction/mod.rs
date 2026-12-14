@@ -208,11 +208,7 @@ impl Project {
 }
 
 fn validate_request_size(request: &TransactionRequest) -> Result<(), CliError> {
-    if serde_json::to_vec(request)
-        .map_err(crate::serialization_error)?
-        .len()
-        > MAX_REQUEST_BYTES
-    {
+    if crate::store::json_byte_len(request)? > MAX_REQUEST_BYTES {
         return Err(CliError::new(
             "transaction_limit",
             "Transaction request exceeds 8 MiB",
