@@ -36,7 +36,7 @@ fn frame(world: &EngineWorld, id: &str) -> Result<PlatformerFrame2d, String> {
     if agent.speed > controller.max_speed || world.get::<crate::TopDownController2d>(id).is_some() {
         return Err("Platformer speed exceeds motor or conflicts with top-down authority".into());
     }
-    let surfaces = surfaces::resolve(&world.scene()?, &graph)?;
+    let surfaces = surfaces::resolve_live(world, &graph)?;
     let value = PlatformerFrame2d {
         graph,
         agent,

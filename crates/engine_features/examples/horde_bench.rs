@@ -16,7 +16,7 @@ use engine_core::{
     SpriteInstance2d, SystemDescriptor, TickContext, Transform, ValidationPolicy,
     interpolate_sprite_batches,
 };
-use engine_features::FeaturesPlugin;
+use engine_features::{FeaturesPlugin, SpatialHash2d};
 use engine_model::{EntityDef, MAX_2D_QUADS, MAX_ENTITIES, Scene, Sprite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,6 +50,7 @@ struct BenchConfig {
     batch_counts: Vec<usize>,
     warmup_ticks: u32,
     measured_ticks: u32,
+    spatial: bool,
     table: bool,
 }
 
@@ -614,6 +615,7 @@ fn parse_args() -> Result<BenchConfig, String> {
     let mut batch_counts = DEFAULT_BATCH_COUNTS.to_vec();
     let mut warmup_ticks = DEFAULT_WARMUP_TICKS;
     let mut measured_ticks = DEFAULT_MEASURED_TICKS;
+    let mut spatial = false;
     let mut table = false;
 
     let mut args = std::env::args().skip(1);
@@ -657,6 +659,7 @@ fn parse_args() -> Result<BenchConfig, String> {
                     .ok_or("--batch-counts requires a comma-separated list")?;
                 batch_counts = parse_counts(&raw, MAX_2D_QUADS, "--batch-counts")?;
             }
+            "--spatial" => spatial = true,
             "--table" => table = true,
             other => return Err(format!("Unknown argument: {other}")),
         }
@@ -668,11 +671,123 @@ fn parse_args() -> Result<BenchConfig, String> {
         batch_counts,
         warmup_ticks,
         measured_ticks,
+        spatial,
         table,
     })
 }
 
-fn print_table(cases: &[CaseReport], batch_cases: &[BatchCaseReport], config: &BenchConfig) {
+struct SpatialBenchReport {
+    entries: usize,
+    queries_per_tick: usize,
+    rebuild: Stats,
+    query_radius: Stats,
+    query_segment: Stats,
+    raycast_nearest: Stats,
+    checksum: u64,
+}
+
+impl SpatialBenchReport {
+    fn to_json(&self) -> Value {
+        json!({
+            "entries": self.entries,
+            "queries_per_tick": self.queries_per_tick,
+            "rebuild_ms": self.rebuild.to_json(),
+            "query_radius_ms": self.query_radius.to_json(),
+            "query_segment_ms": self.query_segment.to_json(),
+            "raycast_nearest_ms": self.raycast_nearest.to_json(),
+            "checksum": self.checksum,
+        })
+    }
+}
+
+fn run_spatial_bench(warmup_ticks: u32, measured_ticks: u32) -> Result<SpatialBenchReport, String> {
+    const ENTRIES: usize = 16_000;
+    const QUERIES: usize = 64;
+    let mut positions: Vec<(f32, f32)> = (0..ENTRIES)
+        .map(|i| {
+            let col = (i % 128) as f32;
+            let row = (i / 128) as f32;
+            (
+                ((col - 63.5) * 0.75).clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+                ((row - 63.5) * 0.75).clamp(-ARENA_HALF_EXTENT, ARENA_HALF_EXTENT),
+            )
+        })
+        .collect();
+    let mut grid = SpatialHash2d::with_capacity(4.0, ENTRIES)?;
+    let mut out = Vec::with_capacity(256);
+    let dt = 1.0_f32 / 60.0;
+
+    let mut rebuild_samples = Vec::with_capacity(measured_ticks as usize);
+    let mut radius_samples = Vec::with_capacity(measured_ticks as usize);
+    let mut segment_samples = Vec::with_capacity(measured_ticks as usize);
+    let mut ray_samples = Vec::with_capacity(measured_ticks as usize);
+    let mut checksum = 0_u64;
+
+    for step in 0..(warmup_ticks + measured_ticks) {
+        let measured = step >= warmup_ticks;
+        let t0 = Instant::now();
+        grid.clear();
+        for (i, pos) in positions.iter_mut().enumerate() {
+            let (nx, ny) = step_position(i, u64::from(step), dt, pos.0, pos.1);
+            *pos = (nx, ny);
+            grid.insert(i as u32, nx, ny, 0.45)?;
+        }
+        let rebuild_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        for q in 0..QUERIES {
+            let (qx, qy) = positions[(q * 241) % ENTRIES];
+            grid.query_radius(qx, qy, 4.0, &mut out);
+            checksum = checksum.wrapping_add(out.len() as u64);
+        }
+        let radius_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = Instant::now();
+        for q in 0..QUERIES {
+            let (x0, y0) = positions[(q * 241) % ENTRIES];
+            let (x1, y1) = positions[(q * 241 + 17) % ENTRIES];
+            grid.query_segment(x0, y0, x1, y1, 0.5, &mut out);
+            checksum = checksum.wrapping_add(out.len() as u64);
+        }
+        let segment_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        for q in 0..QUERIES {
+            let (x0, y0) = positions[(q * 241) % ENTRIES];
+            let angle = (q as f32) * 0.25;
+            let hit = grid.raycast_nearest(x0, y0, libm::cosf(angle), libm::sinf(angle), 20.0, 0.4);
+            if let Some((id, _)) = hit {
+                checksum = checksum.wrapping_add(u64::from(id));
+            }
+        }
+        let ray_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+        if measured {
+            rebuild_samples.push(rebuild_ms);
+            radius_samples.push(radius_ms);
+            segment_samples.push(segment_ms);
+            ray_samples.push(ray_ms);
+        }
+    }
+    black_box(checksum);
+
+    Ok(SpatialBenchReport {
+        entries: ENTRIES,
+        queries_per_tick: QUERIES,
+        rebuild: Stats::from_samples(&mut rebuild_samples),
+        query_radius: Stats::from_samples(&mut radius_samples),
+        query_segment: Stats::from_samples(&mut segment_samples),
+        raycast_nearest: Stats::from_samples(&mut ray_samples),
+        checksum,
+    })
+}
+
+fn print_table(
+    cases: &[CaseReport],
+    batch_cases: &[BatchCaseReport],
+    spatial: Option<&SpatialBenchReport>,
+    config: &BenchConfig,
+) {
     if !cases.is_empty() {
         println!(
             "| Entities | Validation | Tick median / p95 / max (ms) | Systems median (ms) | World validation median / max (ms) | Presentation median (ms) | Other median (ms) | Patched / Rebuilt / Modifiers |"
@@ -721,6 +836,28 @@ fn print_table(cases: &[CaseReport], batch_cases: &[BatchCaseReport], config: &B
                 case.interpolate_half.p95_ms,
             );
         }
+    }
+    if let Some(sp) = spatial {
+        if !cases.is_empty() || !batch_cases.is_empty() {
+            println!();
+        }
+        println!(
+            "| SpatialHash2d Entries | Queries/tick | Rebuild med / p95 (ms) | Radius(64) med / p95 (ms) | Segment(64) med / p95 (ms) | Raycast(64) med / p95 (ms) |"
+        );
+        println!("| ---: | ---: | ---: | ---: | ---: | ---: |");
+        println!(
+            "| {} | {} | {:.3} / {:.3} | {:.3} / {:.3} | {:.3} / {:.3} | {:.3} / {:.3} |",
+            sp.entries,
+            sp.queries_per_tick,
+            sp.rebuild.median_ms,
+            sp.rebuild.p95_ms,
+            sp.query_radius.median_ms,
+            sp.query_radius.p95_ms,
+            sp.query_segment.median_ms,
+            sp.query_segment.p95_ms,
+            sp.raycast_nearest.median_ms,
+            sp.raycast_nearest.p95_ms,
+        );
     }
     eprintln!(
         "profile={} warmup_ticks={} measured_ticks={} all_hashes_matched={}",
@@ -779,8 +916,17 @@ fn main() -> Result<(), String> {
         }
     }
 
+    let spatial = if config.spatial {
+        Some(run_spatial_bench(
+            config.warmup_ticks,
+            config.measured_ticks,
+        )?)
+    } else {
+        None
+    };
+
     if config.table {
-        print_table(&cases, &batch_cases, &config);
+        print_table(&cases, &batch_cases, spatial.as_ref(), &config);
     } else {
         let mut report = json!({
             "scope": "native_horde_moving_sprites",
@@ -799,6 +945,9 @@ fn main() -> Result<(), String> {
                     .map(BatchCaseReport::to_json)
                     .collect::<Vec<_>>()
             );
+        }
+        if let Some(sp) = spatial {
+            report["spatial"] = sp.to_json();
         }
         println!(
             "{}",

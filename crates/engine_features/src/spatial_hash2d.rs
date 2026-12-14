@@ -285,6 +285,163 @@ impl SpatialHash2d {
         }
     }
 
+    /// Populate `out` with all entry IDs whose circle `(entry.x, entry.y, entry.radius)`
+    /// intersects the swept capsule from `(x0, y0)` to `(x1, y1)` with `radius`,
+    /// visiting only grid cells overlapped by the swept capsule and returning
+    /// deterministically sorted deduplicated `u32` IDs.
+    pub fn query_segment(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        if self.entries.is_empty()
+            || !x0.is_finite()
+            || !y0.is_finite()
+            || !x1.is_finite()
+            || !y1.is_finite()
+            || !radius.is_finite()
+            || radius < 0.0
+        {
+            return;
+        }
+        let abx = f64::from(x1) - f64::from(x0);
+        let aby = f64::from(y1) - f64::from(y0);
+        let ab_len_sq = abx * abx + aby * aby;
+        self.visit_capsule_cells(x0, y0, x1, y1, radius, |entry| {
+            let apx = f64::from(entry.x) - f64::from(x0);
+            let apy = f64::from(entry.y) - f64::from(y0);
+            let t = if ab_len_sq > 0.0 {
+                ((apx * abx + apy * aby) / ab_len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cx = f64::from(x0) + abx * t;
+            let cy = f64::from(y0) + aby * t;
+            let dx = f64::from(entry.x) - cx;
+            let dy = f64::from(entry.y) - cy;
+            let limit = f64::from(radius) + f64::from(entry.radius);
+            if dx * dx + dy * dy <= limit * limit {
+                out.push(entry.id);
+            }
+        });
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Cast a swept circle of `radius` from `(x0, y0)` along `(dx, dy)` up to `max_dist`,
+    /// returning the closest hit `(id, distance)` with deterministic lowest-`id` tie-breaking.
+    pub fn raycast_nearest(
+        &self,
+        x0: f32,
+        y0: f32,
+        dx: f32,
+        dy: f32,
+        max_dist: f32,
+        radius: f32,
+    ) -> Option<(u32, f32)> {
+        if self.entries.is_empty()
+            || !x0.is_finite()
+            || !y0.is_finite()
+            || !dx.is_finite()
+            || !dy.is_finite()
+            || !max_dist.is_finite()
+            || max_dist < 0.0
+            || !radius.is_finite()
+            || radius < 0.0
+        {
+            return None;
+        }
+        let dxf = f64::from(dx);
+        let dyf = f64::from(dy);
+        let dir_len = (dxf * dxf + dyf * dyf).sqrt();
+        if !dir_len.is_finite() || dir_len == 0.0 {
+            return None;
+        }
+        let ux = dxf / dir_len;
+        let uy = dyf / dir_len;
+        let max_d = f64::from(max_dist);
+        let x1 = (f64::from(x0) + ux * max_d) as f32;
+        let y1 = (f64::from(y0) + uy * max_d) as f32;
+        if !x1.is_finite() || !y1.is_finite() {
+            return None;
+        }
+        let mut best: Option<(f64, u32)> = None;
+        self.visit_capsule_cells(x0, y0, x1, y1, radius, |entry| {
+            let Some(dist) = ray_circle_hit_distance(x0, y0, ux, uy, max_d, radius, entry) else {
+                return;
+            };
+            let better = match best {
+                None => true,
+                Some((best_dist, best_id)) => match dist.total_cmp(&best_dist) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => entry.id < best_id,
+                    std::cmp::Ordering::Greater => false,
+                },
+            };
+            if better {
+                best = Some((dist, entry.id));
+            }
+        });
+        best.map(|(dist, id)| (id, dist as f32))
+    }
+
+    fn visit_capsule_cells(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        mut visit: impl FnMut(SpatialEntry2d),
+    ) {
+        let min_y = y0.min(y1) - radius;
+        let max_y = y0.max(y1) + radius;
+        let min_cy = self.cell_coord(min_y);
+        let max_cy = self.cell_coord(max_y);
+        let x0f = f64::from(x0);
+        let y0f = f64::from(y0);
+        let dxf = f64::from(x1) - x0f;
+        let dyf = f64::from(y1) - y0f;
+        let rf = f64::from(radius);
+        let cell = f64::from(self.cell_size);
+        let mask = self.buckets.len() - 1;
+        for cy in min_cy..=max_cy {
+            let (row_min_x, row_max_x) = if dyf.abs() <= 1e-12 {
+                (x0f.min(f64::from(x1)) - rf, x0f.max(f64::from(x1)) + rf)
+            } else {
+                let band_min_y = f64::from(cy) * cell - rf;
+                let band_max_y = f64::from(cy + 1) * cell + rf;
+                let ta = (band_min_y - y0f) / dyf;
+                let tb = (band_max_y - y0f) / dyf;
+                let t_lo = ta.min(tb).clamp(0.0, 1.0);
+                let t_hi = ta.max(tb).clamp(0.0, 1.0);
+                if t_lo > t_hi {
+                    continue;
+                }
+                let xa = x0f + dxf * t_lo;
+                let xb = x0f + dxf * t_hi;
+                (xa.min(xb) - rf, xa.max(xb) + rf)
+            };
+            let min_cx = self.cell_coord(row_min_x as f32);
+            let max_cx = self.cell_coord(row_max_x as f32);
+            for cx in min_cx..=max_cx {
+                let mut node_idx = self.buckets[cell_hash(cx, cy) & mask];
+                while node_idx != EMPTY_BUCKET {
+                    let node = self.nodes[node_idx as usize];
+                    if node.cell_x == cx && node.cell_y == cy {
+                        visit(self.entries[node.entry_idx as usize]);
+                    }
+                    node_idx = node.next;
+                }
+            }
+        }
+    }
+
     #[inline]
     fn cell_coord(&self, value: f32) -> i32 {
         let scaled = libm::floorf(value * self.inv_cell_size);
@@ -301,6 +458,36 @@ impl SpatialHash2d {
             self.buckets[bucket] = idx as u32;
         }
     }
+}
+
+#[inline]
+fn ray_circle_hit_distance(
+    x0: f32,
+    y0: f32,
+    ux: f64,
+    uy: f64,
+    max_dist: f64,
+    radius: f32,
+    entry: SpatialEntry2d,
+) -> Option<f64> {
+    let ox = f64::from(entry.x) - f64::from(x0);
+    let oy = f64::from(entry.y) - f64::from(y0);
+    let r = f64::from(radius) + f64::from(entry.radius);
+    let r_sq = r * r;
+    let dist_sq = ox * ox + oy * oy;
+    if dist_sq <= r_sq {
+        return Some(0.0);
+    }
+    let proj = ox * ux + oy * uy;
+    if proj < 0.0 {
+        return None;
+    }
+    let perp_sq = dist_sq - proj * proj;
+    if perp_sq > r_sq {
+        return None;
+    }
+    let hit = (proj - (r_sq - perp_sq).max(0.0).sqrt()).max(0.0);
+    (hit <= max_dist).then_some(hit)
 }
 
 #[inline]
@@ -425,5 +612,103 @@ mod tests {
         grid.insert(7, 1.0, 2.0, 0.5).unwrap();
         grid.query_radius(1.0, 2.0, 0.5, &mut actual);
         assert_eq!(actual, vec![7]);
+    }
+
+    #[test]
+    fn segment_and_raycast_queries_match_brute_force_and_break_ties_deterministically() {
+        let mut grid = SpatialHash2d::with_capacity(6.0, 2_000).unwrap();
+        let mut entries = Vec::with_capacity(2_000);
+        let mut seed = 0x517c_c1b7_u32;
+        for id in 0..2_000_u32 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = ((seed >> 8) as f32 / 16_777_215.0) * 160.0 - 80.0;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let y = ((seed >> 8) as f32 / 16_777_215.0) * 160.0 - 80.0;
+            let r = 0.25 + (id % 6) as f32 * 0.2;
+            entries.push((id, x, y, r));
+            grid.insert(id, x, y, r).unwrap();
+        }
+
+        let segments = [
+            (-50.0_f32, -40.0_f32, 60.0_f32, 55.0_f32, 1.5_f32),
+            (-70.0, 10.0, 70.0, 10.0, 0.0),
+            (5.0, -70.0, 5.0, 70.0, 2.0),
+            (12.0, -8.0, 12.0, -8.0, 3.0),
+        ];
+        let mut actual = Vec::new();
+        for &(x0, y0, x1, y1, radius) in &segments {
+            grid.query_segment(x0, y0, x1, y1, radius, &mut actual);
+            let abx = f64::from(x1) - f64::from(x0);
+            let aby = f64::from(y1) - f64::from(y0);
+            let ab_len_sq = abx * abx + aby * aby;
+            let mut expected: Vec<u32> = entries
+                .iter()
+                .filter_map(|&(id, ex, ey, er)| {
+                    let apx = f64::from(ex) - f64::from(x0);
+                    let apy = f64::from(ey) - f64::from(y0);
+                    let t = if ab_len_sq > 0.0 {
+                        ((apx * abx + apy * aby) / ab_len_sq).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = f64::from(ex) - (f64::from(x0) + abx * t);
+                    let dy = f64::from(ey) - (f64::from(y0) + aby * t);
+                    let lim = f64::from(radius) + f64::from(er);
+                    (dx * dx + dy * dy <= lim * lim).then_some(id)
+                })
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(
+                actual, expected,
+                "segment mismatch for ({x0},{y0})->({x1},{y1}) r={radius}"
+            );
+        }
+
+        for &(x0, y0, dx, dy, max_dist, radius) in &[
+            (-60.0_f32, -45.0_f32, 1.2_f32, 0.9_f32, 140.0_f32, 0.5_f32),
+            (0.0, 0.0, -1.0, 0.0, 80.0, 0.0),
+            (25.0, -30.0, 0.0, 1.0, 60.0, 1.25),
+        ] {
+            let got = grid.raycast_nearest(x0, y0, dx, dy, max_dist, radius);
+            let len = (f64::from(dx) * f64::from(dx) + f64::from(dy) * f64::from(dy)).sqrt();
+            let ux = f64::from(dx) / len;
+            let uy = f64::from(dy) / len;
+            let mut expected: Option<(f64, u32)> = None;
+            for &(id, x, y, r) in &entries {
+                if let Some(d) = ray_circle_hit_distance(
+                    x0,
+                    y0,
+                    ux,
+                    uy,
+                    f64::from(max_dist),
+                    radius,
+                    SpatialEntry2d {
+                        id,
+                        x,
+                        y,
+                        radius: r,
+                    },
+                ) {
+                    let take = match expected {
+                        None => true,
+                        Some((bd, bid)) => d.total_cmp(&bd).then_with(|| id.cmp(&bid)).is_lt(),
+                    };
+                    if take {
+                        expected = Some((d, id));
+                    }
+                }
+            }
+            assert_eq!(got, expected.map(|(d, id)| (id, d as f32)));
+        }
+
+        // Exact equal-distance tie must deterministically choose the lowest ID.
+        let mut tie_grid = SpatialHash2d::new(4.0).unwrap();
+        tie_grid.insert(99, 10.0, 0.0, 1.0).unwrap();
+        tie_grid.insert(12, 10.0, 0.0, 1.0).unwrap();
+        tie_grid.insert(45, 10.0, 0.0, 1.0).unwrap();
+        assert_eq!(
+            tie_grid.raycast_nearest(0.0, 0.0, 1.0, 0.0, 20.0, 0.0),
+            Some((12, 9.0))
+        );
     }
 }
