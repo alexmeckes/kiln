@@ -1,6 +1,6 @@
 //! Bounded, host-independent texture decoding. Color images and mip levels stay in sRGB.
 use image::{ImageDecoder, ImageFormat, ImageReader};
-use std::io::Cursor;
+use std::{io::Cursor, sync::OnceLock};
 
 pub(super) const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_DECODED_BYTES: usize = 16 * 1024 * 1024;
@@ -145,64 +145,240 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
 }
 
 pub(super) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Image {
-    from_rgba_with_encoding(width, height, rgba, true)
+    from_rgba_with_encoding(width, height, rgba, true, None)
 }
 
 /// Data maps must be averaged as linear channel values, not decoded as sRGB.
 pub(super) fn linear_image(image: &Image) -> Image {
     let base = &image.levels[0];
-    from_rgba_with_encoding(base.width, base.height, base.rgba.clone(), false)
+    from_rgba_with_encoding(
+        base.width,
+        base.height,
+        base.rgba.clone(),
+        false,
+        Some(image.has_alpha),
+    )
 }
 
-fn from_rgba_with_encoding(width: u32, height: u32, rgba: Vec<u8>, srgb: bool) -> Image {
-    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
-    let mut levels = vec![Mip {
+#[inline]
+fn encode_srgb_reference(value: f32) -> u8 {
+    let encoded = if value <= 0.0031308 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1. / 2.4) - 0.055
+    };
+    (encoded * 255.).round().clamp(0., 255.) as u8
+}
+
+struct SrgbTables {
+    to_linear: [f32; 256],
+    /// Exact IEEE-754 `f32` transition thresholds: `encode_srgb_reference(v) >= k` iff `v >= thresholds[k]`.
+    thresholds: [f32; 256],
+}
+
+fn srgb_tables() -> &'static SrgbTables {
+    static TABLES: OnceLock<SrgbTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let to_linear: [f32; 256] = std::array::from_fn(|v| {
+            let x = v as f32 / 255.;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let mut thresholds = [0f32; 256];
+        thresholds[0] = f32::NEG_INFINITY;
+        for (k, slot) in thresholds.iter_mut().enumerate().skip(1) {
+            let y = (k as f64 - 0.5) / 255.0;
+            let mut t = if y <= 0.04045 {
+                (y / 12.92) as f32
+            } else {
+                ((y + 0.055) / 1.055).powf(2.4) as f32
+            };
+            while encode_srgb_reference(t) < k as u8 {
+                t = t.next_up();
+            }
+            while t > 0.0 && encode_srgb_reference(t.next_down()) >= k as u8 {
+                t = t.next_down();
+            }
+            *slot = t;
+        }
+        SrgbTables {
+            to_linear,
+            thresholds,
+        }
+    })
+}
+
+#[inline]
+fn encode_srgb_u8(value: f32, thresholds: &[f32; 256]) -> u8 {
+    // 8-step branchless binary search: 100% bit-exact to `encode_srgb_reference` for all
+    // finite `f32` in `[0, 1]` with zero `powf()` calls and a 1 KiB L1-resident LUT.
+    let mut lo = 0usize;
+    if value >= thresholds[lo + 128] {
+        lo += 128;
+    }
+    if value >= thresholds[lo + 64] {
+        lo += 64;
+    }
+    if value >= thresholds[lo + 32] {
+        lo += 32;
+    }
+    if value >= thresholds[lo + 16] {
+        lo += 16;
+    }
+    if value >= thresholds[lo + 8] {
+        lo += 8;
+    }
+    if value >= thresholds[lo + 4] {
+        lo += 4;
+    }
+    if value >= thresholds[lo + 2] {
+        lo += 2;
+    }
+    if value >= thresholds[lo + 1] {
+        lo += 1;
+    }
+    lo as u8
+}
+
+fn from_rgba_with_encoding(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    srgb: bool,
+    known_has_alpha: Option<bool>,
+) -> Image {
+    let has_alpha = known_has_alpha
+        .unwrap_or_else(|| rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255));
+    let max_dim = width.max(height).max(1);
+    let mut levels = Vec::with_capacity(max_dim.ilog2() as usize + 1);
+    levels.push(Mip {
         width,
         height,
         rgba,
-    }];
-    let linear: [f32; 256] = std::array::from_fn(|v| {
-        let x = v as f32 / 255.;
-        if !srgb {
-            x
-        } else if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        }
     });
+    let tables = srgb.then(srgb_tables);
     while levels.last().unwrap().width > 1 || levels.last().unwrap().height > 1 {
         let parent = levels.last().unwrap();
+        let pw = parent.width as usize;
+        let ph = parent.height as usize;
         let width = (parent.width / 2).max(1);
         let height = (parent.height / 2).max(1);
-        let mut rgba = vec![0; (width * height * 4) as usize];
-        for y in 0..height {
-            for x in 0..width {
-                let mut sum = [0.; 4];
-                let mut count = 0.;
-                for py in y * parent.height / height..(y + 1) * parent.height / height {
-                    for px in x * parent.width / width..(x + 1) * parent.width / width {
-                        let pixel = &parent.rgba[((py * parent.width + px) * 4) as usize..];
+        let w = width as usize;
+        let h = height as usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        if pw == w * 2 && ph == h * 2 {
+            // Exact 2x2 box-filter fast path: zero inner-loop divisions and zero powf().
+            let row_bytes = pw * 4;
+            if let Some(tables) = tables {
+                let to_linear = &tables.to_linear;
+                let thresholds = &tables.thresholds;
+                for y in 0..h {
+                    let src0 = &parent.rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
+                    let src1 = &parent.rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
+                    let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                    for x in 0..w {
+                        let sx = x * 8;
+                        let dx = x * 4;
+                        let p00 = &src0[sx..sx + 4];
+                        let p01 = &src0[sx + 4..sx + 8];
+                        let p10 = &src1[sx..sx + 4];
+                        let p11 = &src1[sx + 4..sx + 8];
                         for c in 0..3 {
-                            sum[c] += linear[pixel[c] as usize];
+                            let avg = (to_linear[p00[c] as usize]
+                                + to_linear[p01[c] as usize]
+                                + to_linear[p10[c] as usize]
+                                + to_linear[p11[c] as usize])
+                                * 0.25;
+                            dst_row[dx + c] = encode_srgb_u8(avg, thresholds);
                         }
-                        sum[3] += pixel[3] as f32 / 255.;
-                        count += 1.;
+                        dst_row[dx + 3] = ((u32::from(p00[3])
+                            + u32::from(p01[3])
+                            + u32::from(p10[3])
+                            + u32::from(p11[3])
+                            + 2)
+                            >> 2) as u8;
                     }
                 }
-                let offset = ((y * width + x) * 4) as usize;
-                for c in 0..3 {
-                    let value = sum[c] / count;
-                    let encoded = if !srgb {
-                        value
-                    } else if value <= 0.0031308 {
-                        value * 12.92
-                    } else {
-                        1.055 * value.powf(1. / 2.4) - 0.055
-                    };
-                    rgba[offset + c] = (encoded * 255.).round().clamp(0., 255.) as u8;
+            } else {
+                for y in 0..h {
+                    let src0 = &parent.rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
+                    let src1 = &parent.rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
+                    let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                    for x in 0..w {
+                        let sx = x * 8;
+                        let dx = x * 4;
+                        for c in 0..4 {
+                            let sum = u32::from(src0[sx + c])
+                                + u32::from(src0[sx + 4 + c])
+                                + u32::from(src1[sx + c])
+                                + u32::from(src1[sx + 4 + c]);
+                            dst_row[dx + c] = ((sum + 2) >> 2) as u8;
+                        }
+                    }
                 }
-                rgba[offset + 3] = (sum[3] / count * 255.).round() as u8;
+            }
+        } else if let Some(tables) = tables {
+            let to_linear = &tables.to_linear;
+            let thresholds = &tables.thresholds;
+            for y in 0..h {
+                let py0 = y * ph / h;
+                let py1 = (y + 1) * ph / h;
+                for x in 0..w {
+                    let px0 = x * pw / w;
+                    let px1 = (x + 1) * pw / w;
+                    let mut sum = [0f32; 3];
+                    let mut alpha = 0u32;
+                    let mut count = 0u32;
+                    for py in py0..py1 {
+                        let row_off = py * pw;
+                        for px in px0..px1 {
+                            let idx = (row_off + px) * 4;
+                            let pixel = &parent.rgba[idx..idx + 4];
+                            sum[0] += to_linear[pixel[0] as usize];
+                            sum[1] += to_linear[pixel[1] as usize];
+                            sum[2] += to_linear[pixel[2] as usize];
+                            alpha += u32::from(pixel[3]);
+                            count += 1;
+                        }
+                    }
+                    let inv_count = 1. / count as f32;
+                    let offset = (y * w + x) * 4;
+                    rgba[offset] = encode_srgb_u8(sum[0] * inv_count, thresholds);
+                    rgba[offset + 1] = encode_srgb_u8(sum[1] * inv_count, thresholds);
+                    rgba[offset + 2] = encode_srgb_u8(sum[2] * inv_count, thresholds);
+                    rgba[offset + 3] = ((alpha + count / 2) / count) as u8;
+                }
+            }
+        } else {
+            for y in 0..h {
+                let py0 = y * ph / h;
+                let py1 = (y + 1) * ph / h;
+                for x in 0..w {
+                    let px0 = x * pw / w;
+                    let px1 = (x + 1) * pw / w;
+                    let mut sum = [0u32; 4];
+                    let mut count = 0u32;
+                    for py in py0..py1 {
+                        let row_off = py * pw;
+                        for px in px0..px1 {
+                            let idx = (row_off + px) * 4;
+                            let pixel = &parent.rgba[idx..idx + 4];
+                            sum[0] += u32::from(pixel[0]);
+                            sum[1] += u32::from(pixel[1]);
+                            sum[2] += u32::from(pixel[2]);
+                            sum[3] += u32::from(pixel[3]);
+                            count += 1;
+                        }
+                    }
+                    let half = count / 2;
+                    let offset = (y * w + x) * 4;
+                    for c in 0..4 {
+                        rgba[offset + c] = ((sum[c] + half) / count) as u8;
+                    }
+                }
             }
         }
         levels.push(Mip {
@@ -245,5 +421,111 @@ mod tests {
         assert_eq!(image.levels.len(), 4);
         assert_eq!((image.levels[0].width, image.levels[0].height), (8, 8));
         assert_eq!((image.levels[3].width, image.levels[3].height), (1, 1));
+    }
+
+    #[test]
+    fn srgb_threshold_lut_is_bit_exact_to_powf_reference() {
+        let tables = srgb_tables();
+        // Verify every exact ULP transition boundary for all 255 steps.
+        for k in 1..=255usize {
+            let t = tables.thresholds[k];
+            assert_eq!(encode_srgb_u8(t, &tables.thresholds), k as u8);
+            assert_eq!(encode_srgb_reference(t), k as u8);
+            assert_eq!(
+                encode_srgb_u8(t.next_down(), &tables.thresholds),
+                k as u8 - 1
+            );
+            assert_eq!(encode_srgb_reference(t.next_down()), k as u8 - 1);
+        }
+        // Verify edge points and every 2-value and sampled 4-value sRGB box average.
+        for v in [
+            0.0f32,
+            -0.0,
+            0.0031308f32.next_down(),
+            0.0031308,
+            0.0031308f32.next_up(),
+            0.5,
+            1.0,
+        ] {
+            assert_eq!(
+                encode_srgb_u8(v, &tables.thresholds),
+                encode_srgb_reference(v)
+            );
+        }
+        for a in 0..=255usize {
+            for b in (0..=255usize).step_by(3) {
+                let avg2 = (tables.to_linear[a] + tables.to_linear[b]) * 0.5;
+                assert_eq!(
+                    encode_srgb_u8(avg2, &tables.thresholds),
+                    encode_srgb_reference(avg2)
+                );
+                let c = (a * 3 + b * 7) & 255;
+                let d = (a * 11 + b * 5 + 13) & 255;
+                let avg4 = (tables.to_linear[a]
+                    + tables.to_linear[b]
+                    + tables.to_linear[c]
+                    + tables.to_linear[d])
+                    * 0.25;
+                assert_eq!(
+                    encode_srgb_u8(avg4, &tables.thresholds),
+                    encode_srgb_reference(avg4)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mip_generation_handles_power_of_two_and_odd_dimensions() {
+        let mut rgba = Vec::with_capacity(8 * 8 * 4);
+        for i in 0..(8 * 8) {
+            rgba.extend_from_slice(&[
+                ((i * 17) & 255) as u8,
+                ((i * 43 + 11) & 255) as u8,
+                ((i * 89 + 5) & 255) as u8,
+                if i % 5 == 0 { 128 } else { 255 },
+            ]);
+        }
+        let srgb = from_rgba(8, 8, rgba.clone());
+        let lin = linear_image(&srgb);
+        assert!(srgb.has_alpha);
+        assert!(lin.has_alpha);
+        assert_eq!(srgb.levels.len(), 4);
+        assert_eq!(lin.levels.len(), 4);
+        // Verify level 1 (4x4) sRGB matches reference powf formula pixel-for-pixel.
+        let tables = srgb_tables();
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let mut sum = [0f32; 3];
+                let mut alpha = 0u32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let idx = ((y * 2 + dy) * 8 + (x * 2 + dx)) * 4;
+                        for c in 0..3 {
+                            sum[c] += tables.to_linear[rgba[idx + c] as usize];
+                        }
+                        alpha += u32::from(rgba[idx + 3]);
+                    }
+                }
+                let out = (y * 4 + x) * 4;
+                for (c, &channel_sum) in sum.iter().enumerate() {
+                    assert_eq!(
+                        srgb.levels[1].rgba[out + c],
+                        encode_srgb_reference(channel_sum * 0.25)
+                    );
+                }
+                assert_eq!(srgb.levels[1].rgba[out + 3], ((alpha + 2) >> 2) as u8);
+            }
+        }
+        // Odd dimensions exercise the general non-2x2 path cleanly.
+        let odd_rgba = vec![123u8; 7 * 5 * 4];
+        let odd = from_rgba(7, 5, odd_rgba);
+        assert_eq!((odd.levels[1].width, odd.levels[1].height), (3, 2));
+        assert_eq!(
+            (
+                odd.levels.last().unwrap().width,
+                odd.levels.last().unwrap().height
+            ),
+            (1, 1)
+        );
     }
 }

@@ -89,7 +89,8 @@ impl PendingUpload {
         resident_bytes: usize,
         texture_bytes: usize,
     ) -> Self {
-        let mut work = VecDeque::new();
+        let mut work = VecDeque::with_capacity(parsed.images.len() * 2 + parsed.primitives.len());
+        let primitive_count = parsed.primitives.len();
         for (key, image) in parsed.images {
             work.push_back(Self::image_work(key, image, true));
             work.push_back(Self::image_work(key, linear.remove(&key).unwrap(), false));
@@ -113,7 +114,7 @@ impl PendingUpload {
                 asset: Asset {
                     nodes: parsed.nodes,
                     skins: parsed.skins,
-                    parts: Vec::new(),
+                    parts: Vec::with_capacity(primitive_count),
                     min: parsed.min,
                     max: parsed.max,
                     bytes,
@@ -155,14 +156,14 @@ impl PendingUpload {
                 // Recheck against live caches: another public operation may have
                 // imported assets between steps. Never evict active data to fit.
                 renderer.check_texture_budget(asset.texture_bytes, descriptors.len())?;
-                let resident: usize = renderer.assets.values().map(|a| a.resident_bytes).sum();
-                let source: usize = renderer
-                    .assets
-                    .iter()
-                    .filter(|(id, _)| **id != self.id)
-                    .map(|(_, a)| a.bytes)
-                    .sum();
-                let parts: usize = renderer.assets.values().map(|a| a.parts.len()).sum();
+                let (mut resident, mut source, mut parts) = (0usize, 0usize, 0usize);
+                for (id, existing) in renderer.assets.iter() {
+                    resident += existing.resident_bytes;
+                    if *id != self.id {
+                        source += existing.bytes;
+                    }
+                    parts += existing.parts.len();
+                }
                 if resident + asset.resident_bytes > 128 * 1024 * 1024
                     || source + asset.bytes > 128 * 1024 * 1024
                     || parts + asset.parts.len() > 8192
@@ -185,7 +186,9 @@ impl PendingUpload {
                         )
                     })
                     .collect();
-                renderer.instance_sets.retain(|_, c| c.mesh != self.id);
+                if !renderer.instance_sets.is_empty() {
+                    renderer.instance_sets.retain(|_, c| c.mesh != self.id);
+                }
                 renderer.assets.insert(self.id, asset);
             }
             Output::Texture {
@@ -279,6 +282,8 @@ impl ImageWork {
         );
         self.row += rows;
         if self.row == mip.height {
+            // Release CPU mip bytes immediately once every row of this level is queued.
+            self.image.levels[self.level].rgba = Vec::new();
             self.level += 1;
             self.row = 0;
         }
