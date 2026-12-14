@@ -153,46 +153,57 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     character_motion::validate_live(world)?;
     character_frame::validate_world(world)?;
     character_push::validate_world(world)?;
-    if world.iter::<CharacterController>().count() > MAX_CHARACTERS {
-        return Err(format!("At most {MAX_CHARACTERS} characters are supported"));
+    let has_controller = world.has_component_type::<CharacterController>();
+    let has_motor = world.has_component_type::<CharacterMotor>();
+    if !has_controller && !has_motor {
+        return Ok(());
     }
-    for (view, controller) in world.iter_views_with::<CharacterController>() {
-        let id = view.id();
-        let local = view
-            .get::<Transform>()
-            .ok_or("Character missing transform")?;
-        let transform = physical_world_transform(local, physical_parent(world, id)?)?;
-        validate_character(
-            controller,
-            view.get::<RigidBody>()
-                .ok_or("Character missing rigid body")?,
-            view.get::<Collider>().ok_or("Character missing collider")?,
-            &transform,
-            view.get::<CharacterFrame>(),
-        )?;
-        let motor = view
-            .get::<CharacterMotor>()
-            .ok_or("Character missing motor")?;
-        validate_motor(motor)?;
-        if let Some(support) = &motor.support
-            && (support == id
-                || world.entity_view(support).is_none_or(|v| {
-                    v.get::<RigidBody>().is_none() || v.get::<Collider>().is_none_or(|c| c.sensor)
-                }))
-        {
-            return Err(
-                "Character support must name a distinct nonsensor physical collider".into(),
-            );
-        }
-        for blocked in motor.blocked_platform.iter().chain(motor.pushed_by.iter()) {
-            if blocked == id || world.get::<CharacterPlatform>(blocked).is_none() {
-                return Err("Character platform reference is invalid".into());
+    if has_controller {
+        let mut count = 0usize;
+        for (view, controller) in world.iter_views_with::<CharacterController>() {
+            count += 1;
+            if count > MAX_CHARACTERS {
+                return Err(format!("At most {MAX_CHARACTERS} characters are supported"));
+            }
+            let id = view.id();
+            let local = view
+                .get::<Transform>()
+                .ok_or("Character missing transform")?;
+            let transform = physical_world_transform(local, physical_parent(world, id)?)?;
+            validate_character(
+                controller,
+                view.get::<RigidBody>()
+                    .ok_or("Character missing rigid body")?,
+                view.get::<Collider>().ok_or("Character missing collider")?,
+                &transform,
+                view.get::<CharacterFrame>(),
+            )?;
+            let motor = view
+                .get::<CharacterMotor>()
+                .ok_or("Character missing motor")?;
+            validate_motor(motor)?;
+            if let Some(support) = &motor.support
+                && (support == id
+                    || world.entity_view(support).is_none_or(|v| {
+                        v.get::<RigidBody>().is_none()
+                            || v.get::<Collider>().is_none_or(|c| c.sensor)
+                    }))
+            {
+                return Err(
+                    "Character support must name a distinct nonsensor physical collider".into(),
+                );
+            }
+            for blocked in motor.blocked_platform.iter().chain(motor.pushed_by.iter()) {
+                if blocked == id || world.get::<CharacterPlatform>(blocked).is_none() {
+                    return Err("Character platform reference is invalid".into());
+                }
             }
         }
     }
-    if world
-        .iter_views_with::<CharacterMotor>()
-        .any(|(view, _)| view.get::<CharacterController>().is_none())
+    if has_motor
+        && world
+            .iter_views_with::<CharacterMotor>()
+            .any(|(view, _)| !has_controller || view.get::<CharacterController>().is_none())
     {
         return Err("Character motor requires a character controller".into());
     }

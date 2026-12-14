@@ -246,6 +246,10 @@ fn move_circle(
 }
 
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<TopDownController2d>() {
+        return Ok(());
+    }
+    let has_activation = world.has_activation_overrides();
     let mut scratch = STEP_SCRATCH.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::replace(&mut *s, StepScratch::new()))
@@ -253,11 +257,12 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     });
     let result = (|| -> Result<(), String> {
         let mut count = 0usize;
-        for (id, config) in world.iter::<TopDownController2d>() {
-            if !world.is_entity_active(id) {
+        for (view, config) in world.iter_views_with::<TopDownController2d>() {
+            let id = view.id();
+            if has_activation && !view.is_active() {
                 continue;
             }
-            let motor = world.get::<TopDownMotor2d>(id).unwrap();
+            let motor = view.get::<TopDownMotor2d>().unwrap();
             if count < scratch.inputs.len() {
                 let slot = &mut scratch.inputs[count];
                 slot.id.clear();
@@ -391,13 +396,18 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
 /// Read the actual solver endpoint after physics, never assume a scheduled target
 /// was applied. The cached state is published only after these receipts complete.
 pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<TopDownMotor2d>() {
+        return Ok(());
+    }
+    let has_activation = world.has_activation_overrides();
     let mut updates: Vec<(String, [f32; 2], [f32; 2], bool)> = Vec::new();
     {
         let physics = world.resource::<PhysicsState>().unwrap();
-        for (id, motor) in world.iter::<TopDownMotor2d>() {
-            if !world.is_entity_active(id) {
+        for (view, motor) in world.iter_views_with::<TopDownMotor2d>() {
+            if has_activation && !view.is_active() {
                 continue;
             }
+            let id = view.id();
             let receipt = motor
                 .receipt
                 .as_ref()

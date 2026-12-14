@@ -14,7 +14,7 @@ use serde_json::json;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -336,7 +336,7 @@ struct Node<'a> {
 struct Tree<'a> {
     nodes: BTreeMap<String, Node<'a>>,
     roots: Vec<String>,
-    heights: RefCell<BTreeMap<(usize, u32), f32>>,
+    heights: RefCell<HashMap<(usize, u32), f32>>,
 }
 impl<'a> Tree<'a> {
     fn read<'scene: 'a>(source: impl Into<UiReadSource<'a, 'scene>>) -> Result<Self, String> {
@@ -349,8 +349,22 @@ impl<'a> Tree<'a> {
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
         let source = source.into();
+        let has_layout_comp = source.may_have(UI_LAYOUT);
+        let has_style = source.may_have(crate::UI_STYLE);
+        let has_world_anchor = source.may_have(crate::UI_WORLD_ANCHOR);
+        let has_popup = source.may_have(crate::UI_POPUP);
+        let has_progress = source.may_have(crate::UI_PROGRESS);
+        let has_image = source.may_have(crate::UI_IMAGE);
+        let has_widget = source.may_have(UI_WIDGET);
+        let has_widget_state = source.may_have(UI_WIDGET_STATE);
+        let has_state = source.may_have(UI_STATE);
+        let has_locale = source.may_have(crate::UI_LOCALIZED);
+        let has_text = source.may_have(UI_TEXT);
+        let has_control = source.may_have(UI_CONTROL);
+        let has_drag = source.may_have(crate::UI_DRAG_SOURCE);
+        let has_motion = source.may_have(crate::UI_MOTION);
         // The popup validator also owns the first capacity diagnostic.
-        if ui_ids.len() > MAX_UI_ELEMENTS || source.may_have(crate::UI_POPUP) {
+        if ui_ids.len() > MAX_UI_ELEMENTS || has_popup {
             crate::ui_popup::validate_source(source.ui_source(), ui_ids)?;
         }
         let mut nodes = BTreeMap::new();
@@ -372,13 +386,20 @@ impl<'a> Tree<'a> {
                 .map_err(|error| format!("UI element {id}: {error}"))?
                 .expect("UI presence was checked on an immutable source");
             crate::validate_ui(&ui).map_err(|e| format!("UI element {id}: {e}"))?;
-            let layout = source
-                .component::<UiLayout>(id, UI_LAYOUT)
-                .map_err(|e| format!("UI layout {id}: {e}"))?;
+            let layout = if has_layout_comp {
+                source
+                    .component::<UiLayout>(id, UI_LAYOUT)
+                    .map_err(|e| format!("UI layout {id}: {e}"))?
+            } else {
+                None
+            };
             let has_layout = layout.is_some();
             let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
-            let mut visual =
-                crate::ui_visual::resolve_style(source, id, &mut ui, &mut layout, &mut themes)?;
+            let mut visual = if has_style {
+                crate::ui_visual::resolve_style(source, id, &mut ui, &mut layout, &mut themes)?
+            } else {
+                None
+            };
             let preview = overrides.get(id);
             if let Some(patch) = preview {
                 patch.apply(ui.to_mut(), layout.to_mut())?;
@@ -401,26 +422,40 @@ impl<'a> Tree<'a> {
                     }
                 }
             }
-            let world_anchor = crate::ui_world_anchor::read(source.ui_source(), id)?;
-            let popup = source
-                .component::<crate::UiPopup>(id, crate::UI_POPUP)?
-                .map(Cow::into_owned);
-            let progress = crate::ui_progress::resolve(source.ui_source(), id)?;
-            if progress.is_some()
-                && source
-                    .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
-                    .is_some()
-            {
+            let world_anchor = if has_world_anchor {
+                crate::ui_world_anchor::read(source.ui_source(), id)?
+            } else {
+                None
+            };
+            let popup = if has_popup {
+                source
+                    .component::<crate::UiPopup>(id, crate::UI_POPUP)?
+                    .map(Cow::into_owned)
+            } else {
+                None
+            };
+            let progress = if has_progress {
+                crate::ui_progress::resolve(source.ui_source(), id)?
+            } else {
+                None
+            };
+            let widget = if has_widget {
+                source.component::<UiWidget>(id, UI_WIDGET)?
+            } else {
+                None
+            };
+            if progress.is_some() && widget.is_some() {
                 return Err("UI progress requires a separate element behind typed widgets".into());
             }
-            let image = source
-                .component::<crate::UiImage>(id, crate::UI_IMAGE)?
-                .map(Cow::into_owned);
+            let image = if has_image {
+                source
+                    .component::<crate::UiImage>(id, crate::UI_IMAGE)?
+                    .map(Cow::into_owned)
+            } else {
+                None
+            };
             if let Some(image) = &image {
-                if source
-                    .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
-                    .is_some()
-                {
+                if widget.is_some() {
                     return Err("UI images require a separate element behind typed widgets".into());
                 }
                 crate::validate_ui_image(image)?;
@@ -439,10 +474,7 @@ impl<'a> Tree<'a> {
             }
             if let Some(visual) = &visual {
                 for image in visual.paints().filter_map(|p| p.face_image.as_ref()) {
-                    if source
-                        .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
-                        .is_some()
-                    {
+                    if widget.is_some() {
                         return Err(
                             "UI face images require a separate element behind typed widgets".into(),
                         );
@@ -461,8 +493,8 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
-            if let Some(widget) = source.component::<UiWidget>(id, crate::UI_WIDGET)?
-                && let crate::UiWidgetKind::Collection { collection } = &widget.control
+            if let Some(widget_ref) = widget.as_ref()
+                && let crate::UiWidgetKind::Collection { collection } = &widget_ref.control
             {
                 collection.validate()?;
                 for (texture, size) in collection.image_declarations()? {
@@ -478,17 +510,27 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
-            validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
-            let state = source
-                .component::<UiState>(id, UI_STATE)
-                .map_err(|e| format!("UI state {id}: {e}"))?;
+            if has_layout || visual.is_some() || preview.is_some() {
+                validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
+            }
+            let state = if has_state {
+                source
+                    .component::<UiState>(id, UI_STATE)
+                    .map_err(|e| format!("UI state {id}: {e}"))?
+            } else {
+                None
+            };
             if let Some(state) = &state {
                 crate::validate_ui_state(state)?;
             }
             let visible = state.as_ref().map_or(ui.visible, |state| state.visible);
-            let localization = match source.ui_source() {
-                UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, id)?,
-                UiSource::World(world) => crate::ui_locale::world_localization(world, id)?,
+            let localization = if has_locale {
+                match source.ui_source() {
+                    UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, id)?,
+                    UiSource::World(world) => crate::ui_locale::world_localization(world, id)?,
+                }
+            } else {
+                None
             };
             let mut plain_text = localization.as_ref().map_or_else(
                 || {
@@ -501,7 +543,11 @@ impl<'a> Tree<'a> {
             if let Some(text) = preview.and_then(|p| p.text.as_ref()) {
                 plain_text.clone_from(text);
             }
-            let mut text = source.component::<UiText>(id, UI_TEXT)?;
+            let mut text = if has_text {
+                source.component::<UiText>(id, UI_TEXT)?
+            } else {
+                None
+            };
             if let Some(ui_text) = text.as_ref()
                 && ui_text.spans.iter().any(|s| s.binding.is_some())
             {
@@ -610,9 +656,13 @@ impl<'a> Tree<'a> {
                 })
                 .transpose()?
                 .unwrap_or([ui.rect[2], ui.rect[3]]);
-            let control = source
-                .component::<UiControl>(id, UI_CONTROL)
-                .map_err(|e| format!("UI control {id}: {e}"))?;
+            let control = if has_control {
+                source
+                    .component::<UiControl>(id, UI_CONTROL)
+                    .map_err(|e| format!("UI control {id}: {e}"))?
+            } else {
+                None
+            };
             if let Some(control) = &control {
                 crate::validate_ui_control(control)?;
                 if ui.action.is_some() {
@@ -621,15 +671,18 @@ impl<'a> Tree<'a> {
                     ));
                 }
             }
-            let widget = source.component::<UiWidget>(id, UI_WIDGET)?;
-            let drag_source_enabled = source
-                .component::<crate::UiDragSource>(id, crate::UI_DRAG_SOURCE)?
-                .map(|drag| {
-                    crate::validate_ui_drag_source(&drag)?;
-                    Ok::<_, String>(!drag.disabled)
-                })
-                .transpose()?
-                .unwrap_or(false);
+            let drag_source_enabled = if has_drag {
+                source
+                    .component::<crate::UiDragSource>(id, crate::UI_DRAG_SOURCE)?
+                    .map(|drag| {
+                        crate::validate_ui_drag_source(&drag)?;
+                        Ok::<_, String>(!drag.disabled)
+                    })
+                    .transpose()?
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             let widget_state = widget
                 .as_ref()
                 .map(|widget| -> Result<UiWidgetState, String> {
@@ -637,27 +690,36 @@ impl<'a> Tree<'a> {
                     if control.is_some() || ui.action.is_some() {
                         return Err("Widget conflicts with click/virtual control".into());
                     }
-                    let state = source
-                        .component::<UiWidgetState>(id, UI_WIDGET_STATE)?
-                        .map_or_else(|| widget.initial_state(), |state| state.into_owned());
+                    let state = if has_widget_state {
+                        source
+                            .component::<UiWidgetState>(id, UI_WIDGET_STATE)?
+                            .map_or_else(|| widget.initial_state(), |state| state.into_owned())
+                    } else {
+                        widget.initial_state()
+                    };
                     crate::validate_widget_value(widget, &state.value, false)?;
                     Ok(state)
                 })
                 .transpose()?;
             let memo_index = nodes.len();
+            let motion = if has_motion {
+                source
+                    .component::<crate::UiMotion>(id, crate::UI_MOTION)?
+                    .map(|m| {
+                        crate::validate_ui_motion(&m)?;
+                        Ok::<_, String>(m.offset)
+                    })
+                    .transpose()?
+                    .unwrap_or([0.; 2])
+            } else {
+                [0.; 2]
+            };
             nodes.insert(
                 id.to_string(),
                 Node {
                     memo_index,
                     bitmap_font,
-                    motion: source
-                        .component::<crate::UiMotion>(id, crate::UI_MOTION)?
-                        .map(|m| {
-                            crate::validate_ui_motion(&m)?;
-                            Ok::<_, String>(m.offset)
-                        })
-                        .transpose()?
-                        .unwrap_or([0.; 2]),
+                    motion,
                     world_anchor,
                     popup,
                     progress,
@@ -729,7 +791,7 @@ impl<'a> Tree<'a> {
         let mut tree = Self {
             nodes,
             roots,
-            heights: RefCell::new(BTreeMap::new()),
+            heights: RefCell::new(HashMap::new()),
         };
         tree.measure_containers()?;
         if source.may_have(crate::UI_MASK) {
@@ -744,88 +806,102 @@ impl<'a> Tree<'a> {
         // A bounded postorder pass supplies natural widths before top-down allocation.
         // Reject parent-dependent lengths instead of iterating a circular equation.
         fn visit(tree: &mut Tree<'_>, id: &str) -> Result<(), String> {
-            let children = tree.nodes[id].children.clone();
-            for child in &children {
-                visit(tree, child)?;
-            }
-            let node = &tree.nodes[id];
-            for axis in 0..2 {
-                if ![node.layout.width, node.layout.height][axis]
-                    .is_some_and(|l| l.kind == UiLengthKind::Auto)
-                {
-                    continue;
+            let children = std::mem::take(&mut tree.nodes.get_mut(id).unwrap().children);
+            let result = (|| -> Result<(), String> {
+                for child in &children {
+                    visit(tree, child)?;
                 }
-                if node.layout.direction == UiDirection::Column && node.layout.wrap {
-                    return Err(format!(
-                        "UI intrinsic sizing {id}: wrapped column requires explicit width and height"
-                    ));
-                }
-                for child_id in &children {
-                    let child = &tree.nodes[child_id];
-                    let length = [child.layout.width, child.layout.height][axis];
-                    let stretched = length.is_none()
-                        && node.layout.align == UiAlign::Stretch
-                        && match node.layout.direction {
-                            // Horizontal rows with auto height + stretch resolve in two passes:
-                            // measure each child's natural height, compute the row's max height,
-                            // then stretch children to it.
-                            UiDirection::Row => false,
-                            UiDirection::Column => axis == 0 && !node.layout.wrap,
-                            UiDirection::Grid => axis == 0,
-                            UiDirection::Overlay => false,
-                        };
-                    if length.is_some_and(|l| {
-                        matches!(l.kind, UiLengthKind::Percent | UiLengthKind::Fill)
-                    }) || stretched
+                let node = &tree.nodes[id];
+                for axis in 0..2 {
+                    if ![node.layout.width, node.layout.height][axis]
+                        .is_some_and(|l| l.kind == UiLengthKind::Auto)
                     {
+                        continue;
+                    }
+                    if node.layout.direction == UiDirection::Column && node.layout.wrap {
                         return Err(format!(
-                            "UI intrinsic sizing cycle: parent {id} auto axis {axis} depends on child {child_id} percent/fill/stretch"
+                            "UI intrinsic sizing {id}: wrapped column requires explicit width and height"
                         ));
                     }
-                }
-            }
-            let mut content = if node.text.is_some() {
-                node.intrinsic
-            } else {
-                [0.; 2]
-            };
-            let mut widths = Vec::new();
-            for child_id in &children {
-                let child = &tree.nodes[child_id];
-                widths.push(dimension(child, 0, 0., false) + child.ui.rect[0].max(0.));
-            }
-            let natural_width = match node.layout.direction {
-                UiDirection::Row => {
-                    let mut cursor: f32 = 0.;
-                    let mut extent: f32 = 0.;
                     for child_id in &children {
                         let child = &tree.nodes[child_id];
-                        let width = dimension(child, 0, 0., false);
-                        extent = extent.max(cursor + child.ui.rect[0] + width);
-                        cursor += width + node.layout.gap;
+                        let length = [child.layout.width, child.layout.height][axis];
+                        let stretched = length.is_none()
+                            && node.layout.align == UiAlign::Stretch
+                            && match node.layout.direction {
+                                // Horizontal rows with auto height + stretch resolve in two passes:
+                                // measure each child's natural height, compute the row's max height,
+                                // then stretch children to it.
+                                UiDirection::Row => false,
+                                UiDirection::Column => axis == 0 && !node.layout.wrap,
+                                UiDirection::Grid => axis == 0,
+                                UiDirection::Overlay => false,
+                            };
+                        if length.is_some_and(|l| {
+                            matches!(l.kind, UiLengthKind::Percent | UiLengthKind::Fill)
+                        }) || stretched
+                        {
+                            return Err(format!(
+                                "UI intrinsic sizing cycle: parent {id} auto axis {axis} depends on child {child_id} percent/fill/stretch"
+                            ));
+                        }
                     }
-                    extent
                 }
-                UiDirection::Grid if !widths.is_empty() => {
-                    let columns = node.layout.columns.len();
-                    let unit = widths
-                        .iter()
-                        .enumerate()
-                        .map(|(i, width)| width / node.layout.columns[i % columns])
-                        .fold(0., f32::max);
-                    unit * node.layout.columns.iter().sum::<f32>()
-                        + node.layout.gap * columns.saturating_sub(1) as f32
-                }
-                _ => widths.into_iter().fold(0., f32::max),
-            };
-            content[0] = content[0].max(natural_width);
-            tree.nodes.get_mut(id).unwrap().intrinsic = content;
-            Ok(())
+                let mut content = if node.text.is_some() {
+                    node.intrinsic
+                } else {
+                    [0.; 2]
+                };
+                let natural_width = match node.layout.direction {
+                    UiDirection::Row => {
+                        let mut cursor: f32 = 0.;
+                        let mut extent: f32 = 0.;
+                        for child_id in &children {
+                            let child = &tree.nodes[child_id];
+                            let width = dimension(child, 0, 0., false);
+                            extent = extent.max(cursor + child.ui.rect[0] + width);
+                            cursor += width + node.layout.gap;
+                        }
+                        extent
+                    }
+                    UiDirection::Grid if !children.is_empty() => {
+                        let columns = node.layout.columns.len();
+                        let mut unit: f32 = 0.;
+                        for (i, child_id) in children.iter().enumerate() {
+                            let child = &tree.nodes[child_id];
+                            let width = dimension(child, 0, 0., false) + child.ui.rect[0].max(0.);
+                            unit = unit.max(width / node.layout.columns[i % columns]);
+                        }
+                        unit * node.layout.columns.iter().sum::<f32>()
+                            + node.layout.gap * columns.saturating_sub(1) as f32
+                    }
+                    _ => {
+                        let mut extent: f32 = 0.;
+                        for child_id in &children {
+                            let child = &tree.nodes[child_id];
+                            let width = dimension(child, 0, 0., false) + child.ui.rect[0].max(0.);
+                            extent = extent.max(width);
+                        }
+                        extent
+                    }
+                };
+                content[0] = content[0].max(natural_width);
+                tree.nodes.get_mut(id).unwrap().intrinsic = content;
+                Ok(())
+            })();
+            tree.nodes.get_mut(id).unwrap().children = children;
+            result
         }
-        for id in self.roots.clone() {
-            visit(self, &id)?;
+        let roots = std::mem::take(&mut self.roots);
+        let mut result = Ok(());
+        for id in &roots {
+            if let Err(err) = visit(self, id) {
+                result = Err(err);
+                break;
+            }
         }
-        Ok(())
+        self.roots = roots;
+        result
     }
 }
 

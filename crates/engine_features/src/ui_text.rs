@@ -196,7 +196,6 @@ struct Glyph {
 }
 struct RunStyle {
     size: f32,
-    line_height: f32,
     color: [f32; 4],
     bold: bool,
     italic: bool,
@@ -235,6 +234,10 @@ pub(crate) fn measure_ui_text_metrics(
     measure::<false>(text, plain, font_size, color, width).map(|(metrics, _)| metrics)
 }
 
+thread_local! {
+    static GLYPH_SCRATCH: std::cell::RefCell<Vec<Glyph>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn measure<const REPORT: bool>(
     text: &UiText,
     plain: &str,
@@ -264,171 +267,197 @@ fn measure<const REPORT: bool>(
     } else {
         &text.spans
     };
-    let mut glyphs = Vec::new();
-    let mut styles = Vec::with_capacity(spans.len());
-    let mut missing = 0;
-    let mut plain_text = String::new();
-    let mut expanded_bytes = 0;
-    for (index, span) in spans.iter().enumerate() {
-        let metrics = bundled_metrics(span.italic, span.bold)?;
-        let size = span.font_size.unwrap_or(font_size);
-        let scale = size / f32::from(metrics.units_per_em);
-        // A shared line height accommodates real ascent/descent metrics as well
-        // as the authored leading. Each run retains its own glyph metrics.
-        let natural = f32::from(metrics.line_units) * scale;
-        let line_height = (size * text.line_height).max(natural);
-        // The fallback supplies style defaults; its text stays borrowed from the caller.
-        let content = if use_plain { plain } else { &span.text };
-        let normalized = normalize::normalize(content);
-        if normalized.chars().any(|ch| ch.is_control() && ch != '\n') {
-            return Err("UI text contains unsupported control characters".into());
-        }
-        expanded_bytes += normalized.len();
-        if REPORT {
-            plain_text.push_str(&normalized);
-        }
-        // Reserve scalar slots, not UTF-8 bytes, before appending this span's glyphs.
-        glyphs.reserve(normalized.chars().count());
-        for character in normalized.chars() {
-            let (character, advance) = if character == '\n' {
-                (character, 0.)
-            } else {
-                let glyph = metrics.glyph(character);
-                if glyph.missing {
-                    missing += 1;
+    let mut glyphs = GLYPH_SCRATCH.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut buf| {
+                buf.clear();
+                std::mem::take(&mut *buf)
+            })
+            .unwrap_or_default()
+    });
+    let result = (|| -> Result<(UiTextMetrics, Option<UiTextReport>), String> {
+        let mut styles = if REPORT {
+            Vec::with_capacity(spans.len())
+        } else {
+            Vec::new()
+        };
+        let mut first_line_height: Option<f32> = None;
+        let mut missing = 0;
+        let mut plain_text = String::new();
+        let mut expanded_bytes = 0;
+        let mut unwrapped_width: f32 = 0.;
+        let mut current_unwrapped: f32 = 0.;
+        for (index, span) in spans.iter().enumerate() {
+            let metrics = bundled_metrics(span.italic, span.bold)?;
+            let size = span.font_size.unwrap_or(font_size);
+            let scale = size / f32::from(metrics.units_per_em);
+            // A shared line height accommodates real ascent/descent metrics as well
+            // as the authored leading. Each run retains its own glyph metrics.
+            let natural = f32::from(metrics.line_units) * scale;
+            let line_height = (size * text.line_height).max(natural);
+            if first_line_height.is_none() {
+                first_line_height = Some(line_height);
+            }
+            // The fallback supplies style defaults; its text stays borrowed from the caller.
+            let content = if use_plain { plain } else { &span.text };
+            let normalized = normalize::normalize(content);
+            expanded_bytes += normalized.len();
+            if REPORT {
+                plain_text.push_str(&normalized);
+            }
+            glyphs.reserve(normalized.len());
+            for character in normalized.chars() {
+                if character.is_control() && character != '\n' {
+                    return Err("UI text contains unsupported control characters".into());
                 }
-                (
-                    if glyph.missing { '\u{fffd}' } else { character },
-                    f32::from(glyph.advance) * scale + text.letter_spacing,
-                )
-            };
-            glyphs.push(Glyph {
-                character,
-                span: index,
-                advance,
-                line_height,
-            });
+                let (character, advance) = if character == '\n' {
+                    unwrapped_width = unwrapped_width.max(current_unwrapped);
+                    current_unwrapped = 0.;
+                    (character, 0.)
+                } else {
+                    let glyph = metrics.glyph(character);
+                    if glyph.missing {
+                        missing += 1;
+                    }
+                    let adv = f32::from(glyph.advance) * scale + text.letter_spacing;
+                    current_unwrapped += adv;
+                    (if glyph.missing { '\u{fffd}' } else { character }, adv)
+                };
+                glyphs.push(Glyph {
+                    character,
+                    span: index,
+                    advance,
+                    line_height,
+                });
+            }
+            if REPORT {
+                styles.push(RunStyle {
+                    size,
+                    color: span.color.unwrap_or(color),
+                    bold: span.bold,
+                    italic: span.italic,
+                    underline: span.underline,
+                });
+            }
         }
-        styles.push(RunStyle {
-            size,
-            line_height,
-            color: span.color.unwrap_or(color),
-            bold: span.bold,
-            italic: span.italic,
-            underline: span.underline,
+        if expanded_bytes > 8192 {
+            return Err("Expanded UI text exceeds 8192 bytes".into());
+        }
+        unwrapped_width = unwrapped_width.max(current_unwrapped);
+        let fallback_line_height = first_line_height.unwrap_or(font_size * text.line_height);
+        let mut fragments = Vec::new();
+        let mut height = 0.;
+        let mut max_width: f32 = 0.;
+        let mut line_count = 0usize;
+        let mut last_line_was_trailing_empty = false;
+        let mut start = 0;
+        let mut process_line = |line_start: usize, line_end: usize| {
+            let line = &glyphs[line_start..line_end];
+            let mut line_width = 0.0_f32;
+            let empty_height = glyphs
+                .get(line_start)
+                .or_else(|| glyphs.last())
+                .map_or(fallback_line_height, |glyph| glyph.line_height);
+            let mut line_height = empty_height;
+            for g in line {
+                line_width += g.advance;
+                line_height = line_height.max(g.line_height);
+            }
+            if REPORT {
+                let mut x = match text.align {
+                    UiTextAlign::Start => 0.,
+                    UiTextAlign::Center => (width - line_width).max(0.) / 2.,
+                    UiTextAlign::End => (width - line_width).max(0.),
+                };
+                let mut cursor = line_start;
+                while cursor < line_end {
+                    let span = glyphs[cursor].span;
+                    let next = (cursor..line_end)
+                        .find(|i| glyphs[*i].span != span)
+                        .unwrap_or(line_end);
+                    let run = &glyphs[cursor..next];
+                    let run_width = run.iter().map(|g| g.advance).sum();
+                    let style = &styles[span];
+                    fragments.push(UiTextFragment {
+                        text: run.iter().map(|g| g.character).collect(),
+                        position: [x, height],
+                        size: [run_width, line_height],
+                        color: style.color,
+                        font_size: style.size,
+                        bold: style.bold,
+                        italic: style.italic,
+                        underline: style.underline,
+                    });
+                    x += run_width;
+                    cursor = next;
+                }
+            }
+            max_width = max_width.max(line_width);
+            height += line_height;
+        };
+        while start < glyphs.len() && line_count < text.max_lines {
+            let mut end = start;
+            let mut used = 0.;
+            let mut break_at = None;
+            while end < glyphs.len() && glyphs[end].character != '\n' {
+                let glyph = &glyphs[end];
+                if text.wrap != UiTextWrap::None && end > start && used + glyph.advance > width {
+                    if text.wrap == UiTextWrap::Word
+                        && let Some(at) = break_at
+                    {
+                        end = at;
+                    }
+                    break;
+                }
+                used += glyph.advance;
+                end += 1;
+                if glyph.character.is_whitespace() {
+                    break_at = Some(end);
+                }
+            }
+            process_line(start, end);
+            line_count += 1;
+            start = if end < glyphs.len() && glyphs[end].character == '\n' {
+                end + 1
+            } else {
+                end
+            };
+        }
+        let trailing_newline = glyphs.last().is_some_and(|g| g.character == '\n');
+        if (glyphs.is_empty() || trailing_newline) && line_count < text.max_lines {
+            process_line(glyphs.len(), glyphs.len());
+            line_count += 1;
+            last_line_was_trailing_empty = true;
+        }
+        let truncated = start < glyphs.len() || (trailing_newline && !last_line_was_trailing_empty);
+        let metrics = UiTextMetrics {
+            size: [max_width, height],
+            unwrapped_width,
+        };
+        let report = REPORT.then(|| UiTextReport {
+            bitmap: None,
+            shaped: None,
+            font: ui_font_family().into(),
+            plain_text,
+            size: metrics.size,
+            unwrapped_width,
+            line_count,
+            truncated,
+            missing_glyphs: missing,
+            letter_spacing: text.letter_spacing,
+            fragments,
+        });
+        Ok((metrics, report))
+    })();
+    if glyphs.capacity() <= 4096 {
+        glyphs.clear();
+        GLYPH_SCRATCH.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = glyphs;
+            }
         });
     }
-    if expanded_bytes > 8192 {
-        return Err("Expanded UI text exceeds 8192 bytes".into());
-    }
-    let unwrapped_width = glyphs
-        .split(|g| g.character == '\n')
-        .map(|line| line.iter().map(|g| g.advance).sum::<f32>())
-        .fold(0., f32::max);
-    let mut lines = Vec::new();
-    let mut start = 0;
-    while start < glyphs.len() && lines.len() < text.max_lines {
-        let mut end = start;
-        let mut used = 0.;
-        let mut break_at = None;
-        while end < glyphs.len() && glyphs[end].character != '\n' {
-            let glyph = &glyphs[end];
-            if text.wrap != UiTextWrap::None && end > start && used + glyph.advance > width {
-                if text.wrap == UiTextWrap::Word
-                    && let Some(at) = break_at
-                {
-                    end = at;
-                }
-                break;
-            }
-            used += glyph.advance;
-            end += 1;
-            if glyph.character.is_whitespace() {
-                break_at = Some(end);
-            }
-        }
-        lines.push((start, end));
-        start = if end < glyphs.len() && glyphs[end].character == '\n' {
-            end + 1
-        } else {
-            end
-        };
-    }
-    let trailing_newline = glyphs.last().is_some_and(|g| g.character == '\n');
-    if (glyphs.is_empty() || trailing_newline) && lines.len() < text.max_lines {
-        lines.push((glyphs.len(), glyphs.len()));
-    }
-    let truncated = start < glyphs.len()
-        || (trailing_newline && lines.last() != Some(&(glyphs.len(), glyphs.len())));
-    let mut fragments = Vec::new();
-    let mut height = 0.;
-    let mut max_width: f32 = 0.;
-    for (start, end) in &lines {
-        let line = &glyphs[*start..*end];
-        let line_width = line.iter().map(|g| g.advance).sum::<f32>();
-        let empty_height = glyphs
-            .get(*start)
-            .or_else(|| glyphs.last())
-            .map(|glyph| glyph.line_height)
-            .unwrap_or_else(|| {
-                styles
-                    .first()
-                    .map_or(font_size * text.line_height, |style| style.line_height)
-            });
-        let line_height = line
-            .iter()
-            .map(|g| g.line_height)
-            .fold(empty_height, f32::max);
-        if REPORT {
-            let mut x = match text.align {
-                UiTextAlign::Start => 0.,
-                UiTextAlign::Center => (width - line_width).max(0.) / 2.,
-                UiTextAlign::End => (width - line_width).max(0.),
-            };
-            let mut cursor = *start;
-            while cursor < *end {
-                let span = glyphs[cursor].span;
-                let next = (cursor..*end)
-                    .find(|i| glyphs[*i].span != span)
-                    .unwrap_or(*end);
-                let run = &glyphs[cursor..next];
-                let run_width = run.iter().map(|g| g.advance).sum();
-                let style = &styles[span];
-                fragments.push(UiTextFragment {
-                    text: run.iter().map(|g| g.character).collect(),
-                    position: [x, height],
-                    size: [run_width, line_height],
-                    color: style.color,
-                    font_size: style.size,
-                    bold: style.bold,
-                    italic: style.italic,
-                    underline: style.underline,
-                });
-                x += run_width;
-                cursor = next;
-            }
-        }
-        max_width = max_width.max(line_width);
-        height += line_height;
-    }
-    let metrics = UiTextMetrics {
-        size: [max_width, height],
-        unwrapped_width,
-    };
-    let report = REPORT.then(|| UiTextReport {
-        bitmap: None,
-        shaped: None,
-        font: ui_font_family().into(),
-        plain_text,
-        size: metrics.size,
-        unwrapped_width,
-        line_count: lines.len(),
-        truncated,
-        missing_glyphs: missing,
-        letter_spacing: text.letter_spacing,
-        fragments,
-    });
-    Ok((metrics, report))
+    result
 }
 
 fn text_wire_eligible(text: &UiText) -> bool {

@@ -350,6 +350,16 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     if context.tick >= engine_core::MAX_TICK {
         return Err("Navigation2D sampled intent/source/profile is invalid".into());
     }
+    if !world.has_component_type::<NavigationAgent2d>()
+        && !budgeted::enabled(world)
+        && !shared::enabled(world)
+        && world
+            .resource::<ownership::Navigation2dOwnership>()
+            .is_some_and(|o| o.owners.is_empty())
+    {
+        dynamic::sample(world, context.tick)?;
+        return Ok(());
+    }
     let mut scratch = FOLLOW_SCRATCH.with(|cell| {
         cell.try_borrow_mut()
             .map(|mut s| std::mem::replace(&mut *s, FollowScratch::new()))
@@ -956,6 +966,13 @@ fn follow_with_scratch(
 }
 
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<NavigationAgent2d>()
+        && world
+            .resource::<ownership::Navigation2dOwnership>()
+            .is_some_and(|o| o.owners.is_empty())
+    {
+        return Ok(());
+    }
     {
         let owners = &world
             .resource::<ownership::Navigation2dOwnership>()

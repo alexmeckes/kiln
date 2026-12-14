@@ -561,8 +561,9 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
     validate_ui_style(&style)?;
     let ui = ui.to_mut();
     let layout = layout.to_mut();
-    let mut rule = if let Some(theme_id) = &style.theme {
-        // Live layout borrows the shared theme; only the selected rule is copied.
+    let has_overrides = style.overrides != UiStyleRule::default();
+    let rule_cow: std::borrow::Cow<'_, UiStyleRule> = if let Some(theme_id) = &style.theme {
+        // Live layout borrows the shared theme; only copy when overrides apply.
         if !themes.contains_key(theme_id) {
             let theme = source
                 .cached_component::<UiTheme>(theme_id, UI_THEME)?
@@ -570,15 +571,25 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
             validate_ui_theme(&theme)?;
             themes.insert(theme_id.clone(), theme);
         }
-        themes[theme_id]
+        let base = themes[theme_id]
             .styles
             .get(&style.name)
-            .ok_or("Named UI style missing from theme")?
-            .clone()
+            .ok_or("Named UI style missing from theme")?;
+        if has_overrides {
+            let mut merged = base.clone();
+            merged.overlay(&style.overrides);
+            std::borrow::Cow::Owned(merged)
+        } else {
+            std::borrow::Cow::Borrowed(base)
+        }
+    } else if has_overrides {
+        let mut merged = UiStyleRule::default();
+        merged.overlay(&style.overrides);
+        std::borrow::Cow::Owned(merged)
     } else {
-        UiStyleRule::default()
+        std::borrow::Cow::Owned(UiStyleRule::default())
     };
-    rule.overlay(&style.overrides);
+    let rule = rule_cow.as_ref();
     if let Some(v) = rule.font_size {
         ui.font_size = v;
     }
@@ -623,29 +634,31 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
 }
 pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
     let mut ids = BTreeSet::new();
-    for id in world.query::<UiImage>() {
-        if let Some(image) = world.get::<UiImage>(&id) {
+    if world.has_component_type::<UiImage>() {
+        for (_, image) in world.iter::<UiImage>() {
             for (texture, _) in image.texture_declarations() {
                 ids.insert(texture.to_owned());
             }
         }
     }
-    for id in world.query::<crate::UiWidget>() {
-        if let Some(crate::UiWidget {
-            control: crate::UiWidgetKind::Collection { collection },
-            ..
-        }) = world.get::<crate::UiWidget>(&id)
-            && let Some(p) = &collection.presentation
-        {
-            for image in p.images() {
-                for (texture, _) in image.texture_declarations() {
-                    ids.insert(texture.to_owned());
+    if world.has_component_type::<crate::UiWidget>() {
+        for (_, widget) in world.iter::<crate::UiWidget>() {
+            if let crate::UiWidget {
+                control: crate::UiWidgetKind::Collection { collection },
+                ..
+            } = widget
+                && let Some(p) = &collection.presentation
+            {
+                for image in p.images() {
+                    for (texture, _) in image.texture_declarations() {
+                        ids.insert(texture.to_owned());
+                    }
                 }
             }
         }
     }
-    for id in world.query::<UiTheme>() {
-        if let Some(theme) = world.get::<UiTheme>(&id) {
+    if world.has_component_type::<UiTheme>() {
+        for (_, theme) in world.iter::<UiTheme>() {
             for rule in theme.styles.values() {
                 for image in rule.paints().filter_map(|p| p.face_image.as_ref()) {
                     for (texture, _) in image.texture_declarations() {
@@ -655,8 +668,8 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
             }
         }
     }
-    for id in world.query::<UiStyle>() {
-        if let Some(style) = world.get::<UiStyle>(&id) {
+    if world.has_component_type::<UiStyle>() {
+        for (_, style) in world.iter::<UiStyle>() {
             for image in style
                 .overrides
                 .paints()
@@ -668,8 +681,8 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
             }
         }
     }
-    for id in world.query::<crate::UiBitmapFont>() {
-        if let Some(font) = world.get::<crate::UiBitmapFont>(&id) {
+    if world.has_component_type::<crate::UiBitmapFont>() {
+        for (_, font) in world.iter::<crate::UiBitmapFont>() {
             ids.insert(font.texture.clone());
         }
     }

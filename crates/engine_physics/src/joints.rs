@@ -277,26 +277,35 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    let ids = world.query::<PhysicsJoint>();
-    if ids.len() > MAX_PHYSICS_JOINTS {
-        return Err(format!(
-            "At most {MAX_PHYSICS_JOINTS} physics joints are supported"
-        ));
+    if !world.has_component_type::<PhysicsJoint>() {
+        return Ok(());
     }
-    for id in ids {
+    let has_character = world.has_component_type::<crate::CharacterController>();
+    let mut count = 0usize;
+    for (view, joint) in world.iter_views_with::<PhysicsJoint>() {
+        count += 1;
+        if count > MAX_PHYSICS_JOINTS {
+            return Err(format!(
+                "At most {MAX_PHYSICS_JOINTS} physics joints are supported"
+            ));
+        }
+        let id = view.id();
         validate_endpoints(
-            &id,
-            world.get::<PhysicsJoint>(&id).unwrap(),
+            id,
+            joint,
             |body_id| {
-                world.get::<RigidBody>(body_id).map(|body| {
-                    (
-                        body.kind.clone(),
-                        world.get::<crate::Collider>(body_id).is_some(),
-                        world.get::<crate::CharacterController>(body_id).is_some(),
-                    )
+                world.entity_view(body_id).and_then(|body_view| {
+                    body_view.get::<RigidBody>().map(|body| {
+                        (
+                            body.kind.clone(),
+                            body_view.get::<crate::Collider>().is_some(),
+                            has_character
+                                && body_view.get::<crate::CharacterController>().is_some(),
+                        )
+                    })
                 })
             },
-            world.get::<RigidBody>(&id).is_some(),
+            view.get::<RigidBody>().is_some(),
         )
         .map_err(|error| format!("Physics joint {id}: {error}"))?;
     }

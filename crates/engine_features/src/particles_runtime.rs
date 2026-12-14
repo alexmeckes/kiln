@@ -192,13 +192,16 @@ pub fn restart_particles(world: &mut EngineWorld, id: &str) -> Result<(), String
     world.insert(id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<ParticleEmitter>() {
+        return validate_world(world);
+    }
     for id in world.query::<ParticleEmitter>() {
         ensure_state(world, &id)?;
     }
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if world.iter::<ParticleEmitter>().next().is_none() {
+    if !world.has_component_type::<ParticleEmitter>() {
         return Ok(());
     }
     // Capacity is reserved by the complete authored population. An emitter cannot
@@ -280,6 +283,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     }
                 }
             } else {
+                let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
                 for particle in &mut state.particles {
                     particle.age_ticks += 1;
                     let collision = dynamics::advance(world, &id, source, particle)?;
@@ -288,7 +292,14 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         any_expired = true;
                     }
                     if has_sub_emitters && (collision || dead) {
-                        let birth_mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                        let birth_mat = match cached_frame {
+                            Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                            _ => {
+                                let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                                cached_frame = Some((&particle.birth_frame, mat));
+                                mat
+                            }
+                        };
                         let (pos, _) = presentation::particle_kinematics_with_frame(
                             source,
                             particle,
@@ -328,17 +339,20 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     .map_or(state.emission_ticks, |period| {
                         state.emission_ticks % u64::from(period)
                     });
+                let mut cached_birth_frame: Option<[[f32; 4]; 4]> = None;
                 if let Some(burst) = source
                     .timed_bursts
                     .iter()
                     .find(|burst| u64::from(burst.tick) == schedule_tick)
                 {
+                    let frame = birth_frame(world, &id, source, None)?;
+                    cached_birth_frame = Some(frame);
                     spawn(
                         source,
                         &mut state,
                         ParticleBurst {
                             count: burst.count,
-                            birth_frame: birth_frame(world, &id, source, None)?,
+                            birth_frame: frame,
                         },
                         context.tick + 1,
                     )?;
@@ -352,12 +366,16 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 let count = state.rate_remainder / 60;
                 state.rate_remainder %= 60;
                 if count > 0 {
+                    let frame = match cached_birth_frame {
+                        Some(frame) => frame,
+                        None => birth_frame(world, &id, source, None)?,
+                    };
                     spawn(
                         source,
                         &mut state,
                         ParticleBurst {
                             count,
-                            birth_frame: birth_frame(world, &id, source, None)?,
+                            birth_frame: frame,
                         },
                         context.tick + 1,
                     )?;
@@ -409,6 +427,7 @@ fn spawn(
     let admitted = burst
         .count
         .min(source.capacity - state.particles.len() as u32);
+    state.particles.reserve(admitted as usize);
     for serial in state.next_serial..state.next_serial + admitted {
         state.particles.push(Particle {
             serial,
