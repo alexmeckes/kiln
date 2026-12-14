@@ -322,13 +322,17 @@ fn write_sample_in_place(
 fn sync_route_cache_from_state(world: &mut EngineWorld, id: &str, route_changed: bool) {
     let needs_sync = {
         let cache = world.resource::<cache::Navigation2dCache>().unwrap();
-        let has_route = world
+        let state_route = world
             .get::<NavigationAgentState2d>(id)
             .unwrap()
             .route
-            .is_some();
-        let cached = cache.routes.contains_key(id);
-        route_changed || has_route != cached
+            .as_ref();
+        let cached = cache.routes.get(id);
+        if route_changed {
+            cached != state_route
+        } else {
+            state_route.is_some() != cached.is_some()
+        }
     };
     if !needs_sync {
         return;

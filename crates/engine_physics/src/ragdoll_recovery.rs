@@ -52,24 +52,24 @@ fn valid(source: &RagdollRecovery) -> Result<(), String> {
     }
     Ok(())
 }
-fn choose(source: &RagdollRecovery, rotation: [f32; 4]) -> (f32, String) {
+fn choose(source: &RagdollRecovery, rotation: [f32; 4]) -> (f32, &str) {
     let facing = (Quat::from_array(rotation) * Vec3::from_array(source.front_axis))
         .dot(Vec3::from_array(source.up));
     let clip = if facing > source.side_threshold {
-        &source.face_up_clip
+        source.face_up_clip.as_str()
     } else if facing < -source.side_threshold {
-        &source.face_down_clip
+        source.face_down_clip.as_str()
     } else {
-        &source.side_clip
+        source.side_clip.as_str()
     };
-    (facing, clip.clone())
+    (facing, clip)
 }
 fn state_valid(state: &RagdollRecoveryState) -> Result<(), String> {
     if let Some(s) = &state.sample {
         valid(&s.source)?;
         if s.tick > engine_core::MAX_TICK
             || !convex::unit_rotation(s.body_rotation)
-            || (s.facing_up, s.selected_clip.clone()) != choose(&s.source, s.body_rotation)
+            || (s.facing_up, s.selected_clip.as_str()) != choose(&s.source, s.body_rotation)
         {
             return Err("Recovery receipt differs from sampled body orientation".into());
         }
@@ -116,7 +116,10 @@ pub(super) fn select(w: &mut EngineWorld, id: &str) -> Result<(String, u32), Str
         .get::<Transform>(&source.body)
         .ok_or("Missing recovery body transform")?
         .rotation;
-    let (facing_up, selected_clip) = choose(&source, rotation);
+    let (facing_up, selected_clip) = {
+        let (facing_up, clip) = choose(&source, rotation);
+        (facing_up, clip.to_owned())
+    };
     let fade = source.fade_ticks;
     w.insert(
         id,
@@ -133,35 +136,48 @@ pub(super) fn select(w: &mut EngineWorld, id: &str) -> Result<(String, u32), Str
     Ok((selected_clip, fade))
 }
 pub(super) fn initialize(w: &mut EngineWorld) -> Result<(), String> {
-    for id in w.query::<RagdollRecovery>() {
+    if !w.has_component_type::<RagdollRecovery>() {
+        return Ok(());
+    }
+    let mut uninitialized = Vec::new();
+    for (id, recovery) in w.iter::<RagdollRecovery>() {
         bindings(
-            w.get::<RagdollRecovery>(&id).unwrap(),
-            w.get::<Ragdoll>(&id).ok_or("Recovery requires ragdoll")?,
-            w.get::<engine_features::Rig>(&id)
+            recovery,
+            w.get::<Ragdoll>(id).ok_or("Recovery requires ragdoll")?,
+            w.get::<engine_features::Rig>(id)
                 .ok_or("Recovery requires rig")?,
         )?;
-        if w.get::<RagdollRecoveryState>(&id).is_none() {
-            w.insert(&id, RagdollRecoveryState::default())?;
+        if w.get::<RagdollRecoveryState>(id).is_none() {
+            uninitialized.push(id.to_owned());
         }
+    }
+    for id in uninitialized {
+        w.insert(&id, RagdollRecoveryState::default())?;
     }
     Ok(())
 }
 pub(super) fn validate_restored(w: &EngineWorld) -> Result<(), String> {
-    for id in w.query::<RagdollRecoveryState>() {
-        if w.get::<RagdollRecovery>(&id).is_none() {
-            return Err("Orphan recovery receipt".into());
-        }
-        let state = w.get::<RagdollRecoveryState>(&id).unwrap();
-        state_valid(state)?;
-        if state.sample.as_ref().is_some_and(|s| s.tick > w.tick()) {
-            return Err("Recovery receipt is from the future".into());
+    if !w.has_component_type::<RagdollRecoveryState>() && !w.has_component_type::<Ragdoll>() {
+        return Ok(());
+    }
+    if w.has_component_type::<RagdollRecoveryState>() {
+        for (id, state) in w.iter::<RagdollRecoveryState>() {
+            if w.get::<RagdollRecovery>(id).is_none() {
+                return Err("Orphan recovery receipt".into());
+            }
+            state_valid(state)?;
+            if state.sample.as_ref().is_some_and(|s| s.tick > w.tick()) {
+                return Err("Recovery receipt is from the future".into());
+            }
         }
     }
-    for id in w.query::<Ragdoll>() {
-        if w.get::<RagdollState>(&id)
-            .is_some_and(|s| s.pending == Some(RagdollRequest::RecoverAutomatic))
-        {
-            validate_request(w, &id)?;
+    if w.has_component_type::<Ragdoll>() {
+        for (id, _) in w.iter::<Ragdoll>() {
+            if w.get::<RagdollState>(id)
+                .is_some_and(|s| s.pending == Some(RagdollRequest::RecoverAutomatic))
+            {
+                validate_request(w, id)?;
+            }
         }
     }
     Ok(())
