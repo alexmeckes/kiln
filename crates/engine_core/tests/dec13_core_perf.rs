@@ -452,3 +452,136 @@ fn last_step_delta_tracks_entities_resources_structural_and_events_deterministic
     );
     assert_eq!(d4.event_count, 0);
 }
+
+#[test]
+fn flat_world_typed_query_and_periodic_validation_preserve_exact_parity() {
+    use engine_core::{
+        PresentationMode, ValidationPolicy,
+        typed_queries::{Read, TypedQuery, Write},
+    };
+
+    fn move_and_tint(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        let mut q = TypedQuery::<(Write<Transform>, Read<Sprite>)>::new();
+        q.for_each(world, |_id, (tr, _sprite)| {
+            tr.translation[0] += 0.25;
+            Ok(())
+        })?;
+        // On tick 2, also mutate Sprite on entity 3 so it must take full_rebuilt while others patch.
+        if ctx.tick == 2 {
+            world.get_mut::<Sprite>(&uuid(3)).unwrap().tint[1] = 0.5;
+        }
+        Ok(())
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("move_and_tint"), move_and_tint)
+        .unwrap();
+    let mut entities = BTreeMap::new();
+    for i in 1..=32 {
+        entities.insert(uuid(i), sprite_entity(i as f32, None));
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(444_444),
+        label: "Flat fast path".into(),
+        entities,
+    };
+    let mut fast = builder.clone().build(scene.clone(), 11).unwrap();
+    fast.set_validation_policy(ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    let mut oracle = builder.build(scene, 11).unwrap();
+    oracle.set_presentation_mode(PresentationMode::PerTick);
+
+    for tick in 0..4 {
+        fast.step(InputState::default()).unwrap();
+        oracle.step(InputState::default()).unwrap();
+        assert_eq!(fast.presentation_ref(), oracle.presentation_ref());
+        assert_eq!(fast.state_hash().unwrap(), oracle.state_hash().unwrap());
+        if tick == 1 {
+            // Flat world direct path: all 32 moving root sprites transform-patched, 0 hierarchy cache churn.
+            let receipt = fast.presentation_receipt();
+            assert_eq!(receipt.dirty_rows_last_step, 32);
+            assert_eq!(receipt.transform_patched_last_step, 32);
+            assert_eq!(receipt.full_rebuilt_last_step, 0);
+            assert_eq!(fast.world().hierarchy_stats().matrices_recomputed, 0);
+        }
+        if tick == 2 {
+            // Entity 3 mutated both Transform and Sprite -> 31 transform-patched, 1 full rebuilt.
+            let receipt = fast.presentation_receipt();
+            assert_eq!(receipt.dirty_rows_last_step, 32);
+            assert_eq!(receipt.transform_patched_last_step, 31);
+            assert_eq!(receipt.full_rebuilt_last_step, 1);
+        }
+    }
+}
+
+#[test]
+fn single_pass_direct_live_preserves_projection_first_fallback_and_diagnostic_order() {
+    // Entity 1 has a semantic Sprite error (bad texture), Entity 2 has an ineligible NaN Transform.
+    // Single-pass validate_direct_live must bail cleanly to scene_projection so the projection-first
+    // wire-number error on Entity 2 still wins (identical to the 2-pass algorithm).
+    fn inject_mixed_faults(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        if ctx.tick == 1 {
+            world.get_mut::<Sprite>(&uuid(1)).unwrap().texture = "bad-id".into();
+            world.get_mut::<Transform>(&uuid(2)).unwrap().translation[0] = f32::NAN;
+        }
+        Ok(())
+    }
+
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(SystemDescriptor::new("fault"), inject_mixed_faults)
+        .unwrap();
+    let scene = Scene {
+        schema_version: 1,
+        id: uuid(333_333),
+        label: "Fallback order".into(),
+        entities: BTreeMap::from([
+            (uuid(1), sprite_entity(0.0, None)),
+            (uuid(2), sprite_entity(1.0, None)),
+        ]),
+    };
+    let mut full_engine = builder.clone().build(scene.clone(), 5).unwrap();
+    full_engine.step(InputState::default()).unwrap();
+    let full_err = full_engine.step(InputState::default()).unwrap_err();
+    // Single-pass validate_direct_live must bail cleanly on Entity 2's NaN Transform so
+    // scene_projection encodes NaN -> null and emits all three diagnostics in exact order.
+    let diags: Vec<serde_json::Value> = serde_json::from_str(&full_err).unwrap();
+    assert_eq!(diags.len(), 3, "unexpected diagnostics: {full_err}");
+    assert_eq!(diags[0]["code"], "invalid_component");
+    assert!(diags[0]["path"].as_str().unwrap().contains(&uuid(1)));
+    assert_eq!(diags[1]["code"], "invalid_asset_id");
+    assert!(diags[1]["path"].as_str().unwrap().contains(&uuid(1)));
+    assert_eq!(diags[2]["code"], "invalid_component");
+    assert!(diags[2]["path"].as_str().unwrap().contains(&uuid(2)));
+    assert!(
+        diags[2]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid type: null"),
+        "expected NaN->null fallback diagnostic on entity 2, got: {full_err}"
+    );
+
+    // Periodic(300) validate_changed pre-resolved validators must also catch corrupt Sprite on tick 1.
+    fn inject_sprite_fault(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+        if ctx.tick == 1 {
+            world.get_mut::<Sprite>(&uuid(1)).unwrap().texture = "bad-id".into();
+        }
+        Ok(())
+    }
+    let mut periodic_builder = EngineBuilder::new();
+    periodic_builder
+        .add_system(SystemDescriptor::new("sprite_fault"), inject_sprite_fault)
+        .unwrap();
+    let mut periodic = periodic_builder.build(scene, 5).unwrap();
+    periodic
+        .set_validation_policy(engine_core::ValidationPolicy::Periodic { every: 300 })
+        .unwrap();
+    periodic.step(InputState::default()).unwrap();
+    let periodic_err = periodic.step(InputState::default()).unwrap_err();
+    assert!(
+        periodic_err.contains("invalid_component") && periodic_err.contains("SHA256"),
+        "expected invalid_component SHA256 error from validate_changed, got: {periodic_err}"
+    );
+}

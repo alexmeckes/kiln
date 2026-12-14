@@ -511,15 +511,27 @@ impl OnDemandPresentation {
         }
         let rows = self.rows.as_ref().expect("Dirty-row cache present");
         let changes = StepChanges::read(world, rows);
-        let dirty = self.dirty_rows(world, rows, &changes);
-        let (commit, full, stats) = match self.compute(world, rows, &changes, &dirty) {
-            Ok(computed) => computed,
-            Err(error) => {
-                #[cfg(debug_assertions)]
-                check_failure(world, &error)?;
-                return Err(error);
-            }
-        };
+        let (dirty_count, (commit, full, stats)) =
+            match self.try_compute_direct_flat(world, rows, &changes) {
+                Some(Ok((dirty_count, computed))) => (dirty_count, computed),
+                Some(Err(error)) => {
+                    #[cfg(debug_assertions)]
+                    check_failure(world, &error)?;
+                    return Err(error);
+                }
+                None => {
+                    let dirty = self.dirty_rows(world, rows, &changes);
+                    let computed = match self.compute(world, rows, &changes, &dirty) {
+                        Ok(computed) => computed,
+                        Err(error) => {
+                            #[cfg(debug_assertions)]
+                            check_failure(world, &error)?;
+                            return Err(error);
+                        }
+                    };
+                    (dirty.all.len(), computed)
+                }
+            };
         #[cfg(debug_assertions)]
         {
             let would_be = |position: usize| -> Option<std::borrow::Cow<'_, RenderEntity>> {
@@ -571,7 +583,7 @@ impl OnDemandPresentation {
             rows.index = index;
         }
         rows.world_modifiers = changes.world_modifiers;
-        self.dirty_rows_last_step = dirty.all.len();
+        self.dirty_rows_last_step = dirty_count;
         self.transform_patched_last_step = stats.transform_patched;
         self.full_rebuilt_last_step = stats.full_rebuilt;
         self.modifiers_run_last_step = stats.modifiers_run;
@@ -694,6 +706,176 @@ impl OnDemandPresentation {
             }
         }
         DirtySet { all, full_row }
+    }
+
+    /// Direct flat-world fast path: when there are no structural changes, no parent/skin
+    /// dependency graph, no full modifier pass, and all active modifiers are per-row gated,
+    /// resolve `(entity, position)` directly from `tick_dirty.dirty_scratch` without
+    /// `RuntimeEntityId`, `BTreeMap<String>` lookups, or building `DirtySet`.
+    #[allow(clippy::type_complexity)]
+    fn try_compute_direct_flat(
+        &self,
+        world: &EngineWorld,
+        rows: &Rows,
+        changes: &StepChanges<'_>,
+    ) -> Option<
+        Result<
+            (
+                usize,
+                (Commit, Option<FullPresentationReason>, ComputeStats),
+            ),
+            String,
+        >,
+    > {
+        if !changes.structural.is_empty() {
+            return None;
+        }
+        let has_graph = !rows.index.children.is_empty()
+            || !rows.index.deformers.is_empty()
+            || changes
+                .index
+                .as_ref()
+                .is_some_and(|idx| !idx.children.is_empty() || !idx.deformers.is_empty());
+        if has_graph {
+            return None;
+        }
+        #[cfg(test)]
+        if self.suppress_dirty.is_some() {
+            return None;
+        }
+        if !changes.world_modifiers.is_empty()
+            || !rows.world_modifiers.is_empty()
+            || changes.rows_trigger(world).is_some()
+        {
+            return None;
+        }
+        let select = |name: &str, modifier: &ScopedModifier| match modifier.scope {
+            PresentationModifierScope::World { .. } => {
+                changes.world_modifiers.iter().any(|active| active == name)
+            }
+            PresentationModifierScope::RowLocal | PresentationModifierScope::Rows { .. } => {
+                modifier.gate.is_none_or(|ty| world.component_present(ty))
+            }
+        };
+        let mut has_active_modifiers = false;
+        let mut active_gate_ids: Vec<bevy_ecs::component::ComponentId> = Vec::new();
+        for (name, modifier) in &world.registry.presentation_modifiers {
+            if select(name, modifier) {
+                has_active_modifiers = true;
+                if modifier.per_row_gate
+                    && let Some(ty) = modifier.gate
+                    && let Some(comp_id) = world.ecs.components().get_id(ty)
+                {
+                    if !active_gate_ids.contains(&comp_id) {
+                        active_gate_ids.push(comp_id);
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+        debug_assert_eq!(rows.base.len(), world.entities.len());
+        let result = (|| {
+            let mut transforms: Vec<TransformPatch> = Vec::new();
+            let mut full_patches: Vec<(usize, RenderEntity, RenderEntity)> = Vec::new();
+            let mut gated_positions: Vec<usize> = Vec::new();
+            let mut gated_fresh: Vec<RenderEntity> = Vec::new();
+            let mut dirty_count = 0usize;
+            let mut full_rebuilt = 0usize;
+            let transform_ty = TypeId::of::<Transform>();
+            let mut entries = world.computed_dirty_entries().peekable();
+            while let Some((entity, position, ty, _)) = entries.next() {
+                let mut transform_only = ty == transform_ty;
+                while let Some(&(_, next_pos, next_ty, _)) = entries.peek() {
+                    if next_pos != position {
+                        break;
+                    }
+                    if next_ty != transform_ty {
+                        transform_only = false;
+                    }
+                    entries.next();
+                }
+                dirty_count += 1;
+                let cached = &rows.base[position];
+                let row_needs_modifier = has_active_modifiers && {
+                    let entity_ref = world.ecs.entity(entity);
+                    let archetype = entity_ref.archetype();
+                    active_gate_ids
+                        .iter()
+                        .any(|&comp_id| archetype.contains(comp_id))
+                };
+                if transform_only && cached.skin.is_none() && cached.sprite_skin.is_none() {
+                    debug_assert!(world.entities[cached.id.as_str()].parent.is_none());
+                    let (transform, world_matrix) =
+                        world.root_presentation_transform(&cached.id, entity)?;
+                    if !row_needs_modifier {
+                        if transforms.is_empty() {
+                            transforms.reserve(entries.len() + 1);
+                        }
+                        transforms.push(TransformPatch {
+                            position,
+                            translation: transform.translation,
+                            rotation: transform.rotation,
+                            scale: transform.scale,
+                            world_matrix,
+                        });
+                    } else {
+                        let mut row = cached.clone();
+                        row.translation = transform.translation;
+                        row.rotation = transform.rotation;
+                        row.scale = transform.scale;
+                        row.world_matrix = Some(world_matrix);
+                        gated_positions.push(position);
+                        gated_fresh.push(row);
+                    }
+                } else {
+                    full_rebuilt += 1;
+                    let id = cached.id.as_str();
+                    let meta = &world.entities[id];
+                    let row = world.presentation_row(id, meta)?;
+                    if row_needs_modifier {
+                        gated_positions.push(position);
+                        gated_fresh.push(row);
+                    } else {
+                        full_patches.push((position, row.clone(), row));
+                    }
+                }
+            }
+            let modifiers_run = if !gated_fresh.is_empty() {
+                let mut derived = gated_fresh.clone();
+                let ran = world.run_presentation_modifiers(&mut derived, select)?;
+                let had_unmatched_full = !full_patches.is_empty();
+                full_patches.reserve(gated_fresh.len());
+                for ((position, base), published) in
+                    gated_positions.into_iter().zip(gated_fresh).zip(derived)
+                {
+                    full_patches.push((position, base, published));
+                }
+                if had_unmatched_full {
+                    full_patches.sort_unstable_by_key(|(pos, _, _)| *pos);
+                }
+                ran
+            } else {
+                0
+            };
+            let transform_patched = transforms.len();
+            Ok((
+                dirty_count,
+                (
+                    Commit::Patch {
+                        transforms,
+                        full: full_patches,
+                    },
+                    None,
+                    ComputeStats {
+                        transform_patched,
+                        full_rebuilt,
+                        modifiers_run,
+                    },
+                ),
+            ))
+        })();
+        Some(result)
     }
 
     /// All fallible work of a dirty-row step, into scratch.
@@ -977,8 +1159,8 @@ impl<'w> StepChanges<'w> {
         let index = if !structural.is_empty() {
             Some(DependencyIndex::build(world))
         } else if world
-            .computed_dirty_components()
-            .any(|(_, name)| name == skin::SKIN || name == SPRITE_SKIN2D)
+            .computed_dirty_entries()
+            .any(|(_, _, ty, _)| ty == TypeId::of::<Skin>() || ty == TypeId::of::<SpriteSkin2d>())
         {
             Some(DependencyIndex {
                 children: rows.index.children.clone(),
@@ -1015,8 +1197,8 @@ impl<'w> StepChanges<'w> {
             }
             let changed = changed.get_or_insert_with(|| {
                 world
-                    .computed_dirty_components()
-                    .map(|(_, component)| component)
+                    .computed_dirty_entries()
+                    .map(|(_, _, _, component)| component)
                     .chain(world.touched_resources())
                     .collect()
             });

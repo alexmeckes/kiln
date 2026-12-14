@@ -36,20 +36,25 @@ impl Hierarchy {
         }
         result
     }
-    fn invalidate(
+    fn invalidate_for(
         &mut self,
         entities: &BTreeMap<String, EntityMeta>,
         id: &str,
+        entity: Entity,
         matrix: bool,
         active: bool,
     ) {
-        if let Some(meta) = entities.get(id) {
-            if matrix {
-                self.matrices.remove(&meta.entity);
-            }
-            if active {
-                self.active.remove(&meta.entity);
-            }
+        if self.children.is_empty() && self.matrices.is_empty() && self.active.is_empty() {
+            return;
+        }
+        if matrix && !self.matrices.is_empty() {
+            self.matrices.remove(&entity);
+        }
+        if active && !self.active.is_empty() {
+            self.active.remove(&entity);
+        }
+        if self.children.is_empty() {
+            return;
         }
         let Some(direct_children) = self.children.get(id) else {
             return;
@@ -73,6 +78,10 @@ impl Hierarchy {
                 pending.extend(children.iter().map(String::as_str));
             }
         }
+    }
+    #[inline]
+    fn is_cache_empty(&self) -> bool {
+        self.children.is_empty() && self.matrices.is_empty() && self.active.is_empty()
     }
 }
 
@@ -200,16 +209,28 @@ impl EngineWorld {
             }
         }
     }
-    pub(crate) fn invalidate_hierarchy_component<T: Component>(&mut self, id: &str) {
+    #[inline]
+    pub(crate) fn hierarchy_cache_is_empty(&mut self) -> bool {
+        self.hierarchy.get_mut().unwrap().is_cache_empty()
+    }
+    pub(crate) fn invalidate_hierarchy_component_for<T: Component>(
+        &mut self,
+        id: &str,
+        entity: Entity,
+    ) {
         let matrix = TypeId::of::<T>() == TypeId::of::<Transform>();
         let active = TypeId::of::<T>() == TypeId::of::<activation::Activation>();
         if matrix || active {
-            self.hierarchy
-                .get_mut()
-                .unwrap()
-                .invalidate(&self.entities, id, matrix, active);
+            self.hierarchy.get_mut().unwrap().invalidate_for(
+                &self.entities,
+                id,
+                entity,
+                matrix,
+                active,
+            );
         }
     }
+    #[inline]
     pub(crate) fn is_hierarchy_component<T: Component>() -> bool {
         TypeId::of::<T>() == TypeId::of::<Transform>()
             || TypeId::of::<T>() == TypeId::of::<activation::Activation>()
@@ -230,7 +251,9 @@ impl EngineWorld {
             }
             return Ok(matrix);
         }
-        let mut chain = Vec::with_capacity(8);
+        let mut stack_chain = [Entity::PLACEHOLDER; 16];
+        let mut stack_len = 0usize;
+        let mut heap_chain: Option<Vec<Entity>> = None;
         let mut seen: Option<HashSet<Entity>> = None;
         let mut current = start_entity;
         let matrix = loop {
@@ -240,14 +263,24 @@ impl EngineWorld {
             let duplicate = if let Some(set) = seen.as_mut() {
                 !set.insert(current)
             } else {
-                chain.contains(&current)
+                stack_chain[..stack_len].contains(&current)
             };
             if duplicate {
                 return Err("Hierarchy cycle".into());
             }
-            chain.push(current);
-            if seen.is_none() && chain.len() == 16 {
-                seen = Some(chain.iter().copied().collect());
+            if let Some(chain) = heap_chain.as_mut() {
+                chain.push(current);
+            } else if stack_len < stack_chain.len() {
+                stack_chain[stack_len] = current;
+                stack_len += 1;
+                if stack_len == stack_chain.len() {
+                    seen = Some(stack_chain.iter().copied().collect());
+                }
+            } else {
+                let mut chain = Vec::with_capacity(32);
+                chain.extend_from_slice(&stack_chain);
+                chain.push(current);
+                heap_chain = Some(chain);
             }
             match cache.parents.get(&current) {
                 Some(Some(parent)) => current = *parent,
@@ -256,7 +289,11 @@ impl EngineWorld {
             }
         };
         let mut matrix = matrix;
-        for node in chain.into_iter().rev() {
+        let chain_slice: &[Entity] = match heap_chain.as_deref() {
+            Some(chain) => chain,
+            None => &stack_chain[..stack_len],
+        };
+        for &node in chain_slice.iter().rev() {
             // Skip transformless nodes, preserving the original exact sequence
             // of matrix multiplications, including the initial identity multiply.
             if let Some(t) = self.ecs.get::<Transform>(node) {
@@ -291,7 +328,9 @@ impl EngineWorld {
         if let Some(&active) = cache.active.get(&meta.entity) {
             return active;
         }
-        let mut chain = Vec::with_capacity(8);
+        let mut stack_chain = [Entity::PLACEHOLDER; 16];
+        let mut stack_len = 0usize;
+        let mut heap_chain: Option<Vec<Entity>> = None;
         let mut current = Some(meta.entity);
         let mut active = true;
         let mut remaining = self.entities.len() + 1;
@@ -304,10 +343,24 @@ impl EngineWorld {
                 return false;
             }
             remaining -= 1;
-            chain.push(node);
+            if let Some(chain) = heap_chain.as_mut() {
+                chain.push(node);
+            } else if stack_len < stack_chain.len() {
+                stack_chain[stack_len] = node;
+                stack_len += 1;
+            } else {
+                let mut chain = Vec::with_capacity(32);
+                chain.extend_from_slice(&stack_chain);
+                chain.push(node);
+                heap_chain = Some(chain);
+            }
             current = cache.parents.get(&node).copied().flatten();
         }
-        for node in chain.into_iter().rev() {
+        let chain_slice: &[Entity] = match heap_chain.as_deref() {
+            Some(chain) => chain,
+            None => &stack_chain[..stack_len],
+        };
+        for &node in chain_slice.iter().rev() {
             active = active
                 && self
                     .ecs

@@ -43,6 +43,7 @@ struct ArchetypeCodecCache {
 #[derive(Clone, Copy)]
 struct DirtyEntry {
     entity: Entity,
+    entity_pos: usize,
     codec_idx: usize,
 }
 
@@ -173,7 +174,7 @@ impl EngineWorld {
         let dirty = &mut self.tick_dirty.dirty_scratch;
         dirty.clear();
         let mut present = 0usize;
-        for meta in self.entities.values() {
+        for (entity_pos, meta) in self.entities.values().enumerate() {
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let arch_idx = archetype.id().index();
@@ -198,6 +199,7 @@ impl EngineWorld {
                 if changed {
                     dirty.push(DirtyEntry {
                         entity: meta.entity,
+                        entity_pos,
                         codec_idx,
                     });
                 }
@@ -205,6 +207,27 @@ impl EngineWorld {
         }
         self.tick_dirty.present_count = present;
         self.tick_dirty.computed = true;
+    }
+
+    /// Borrow the already-computed step dirty `(entity, entity_pos, component TypeId, name)`
+    /// tuples in sorted entity-position then registry name order without touching
+    /// `RuntimeEntityId` or `self.entities`.
+    pub(crate) fn computed_dirty_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (Entity, usize, TypeId, &str)> {
+        debug_assert!(
+            self.tick_dirty.computed,
+            "compute_dirty_values must run before reading computed_dirty_entries"
+        );
+        self.tick_dirty.dirty_scratch.iter().map(|entry| {
+            let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
+            (
+                entry.entity,
+                entry.entity_pos,
+                codec.ty,
+                codec.name.as_str(),
+            )
+        })
     }
 
     /// Borrow the already-computed step dirty `(entity id, component name)` pairs in
@@ -328,51 +351,79 @@ impl EngineWorld {
         report.component_values = self.tick_dirty.present_count;
         report.world_swapped = self.tick_dirty.world_swapped;
         report.resources.clear();
-        for entry in &self.tick_dirty.dirty_scratch {
-            let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
-            let errors = if let Some(adapter) = &codec.runtime_eligible
-                && self.registry.model.runtime_validation_type(&codec.name) == Some(codec.ty)
-                && self
-                    .registry
-                    .model
-                    .runtime_component_registration_matches(&codec.name, &adapter.registration)
-                && let Some(value) = (codec.read)(&self.ecs, entry.entity)
-                && (adapter.eligible)(value)
-                && let Some(errors) =
+        if !self.tick_dirty.dirty_scratch.is_empty() {
+            const STACK_CODECS: usize = 32;
+            let codec_count = self.tick_dirty.cache.codecs.len();
+            let mut stack_validators: [Option<&engine_model::LiveComponentValidation>;
+                STACK_CODECS] = [None; STACK_CODECS];
+            let mut heap_validators: Option<Vec<Option<&engine_model::LiveComponentValidation>>> =
+                None;
+            if codec_count <= STACK_CODECS {
+                for (slot, codec) in stack_validators[..codec_count]
+                    .iter_mut()
+                    .zip(&self.tick_dirty.cache.codecs)
+                {
+                    if codec.runtime_eligible.is_some() {
+                        *slot = self.registry.model.live_component_validator(&codec.name);
+                    }
+                }
+            } else {
+                let mut vec = Vec::with_capacity(codec_count);
+                for codec in &self.tick_dirty.cache.codecs {
+                    vec.push(
+                        codec.runtime_eligible.as_ref().and_then(|_| {
+                            self.registry.model.live_component_validator(&codec.name)
+                        }),
+                    );
+                }
+                heap_validators = Some(vec);
+            }
+            let live_validators: &[Option<&engine_model::LiveComponentValidation>] =
+                match heap_validators.as_deref() {
+                    Some(vec) => vec,
+                    None => &stack_validators[..codec_count],
+                };
+            for entry in &self.tick_dirty.dirty_scratch {
+                let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
+                let errors = if let Some(adapter) = &codec.runtime_eligible
+                    && let Some(validator) = live_validators[entry.codec_idx]
+                    && let Some(value) = (codec.read)(&self.ecs, entry.entity)
+                    && (adapter.eligible)(value)
+                    && let Some(errors) = validator.validate_at(value, "")
+                {
+                    errors
+                } else if let Some(encoded) =
+                    (codec.encode_checked)(&self.ecs, entry.entity, &codec.name)?
+                {
                     self.registry
                         .model
-                        .validate_live_component_at(&codec.name, value, "")
-            {
-                errors
-            } else if let Some(encoded) =
-                (codec.encode_checked)(&self.ecs, entry.entity, &codec.name)?
-            {
-                self.registry
-                    .model
-                    .validate_component(&codec.name, &encoded)
-            } else {
-                continue;
-            };
-            if !errors.is_empty() {
-                let id = self
-                    .ecs
-                    .get::<typed_queries::RuntimeEntityId>(entry.entity)
-                    .expect("Live entity has RuntimeEntityId")
-                    .0
-                    .as_ref();
-                return Err(format!(
-                    "Entity {} component {}: {}",
-                    id,
-                    codec.name,
-                    serde_json::to_string(&errors).unwrap()
-                ));
+                        .validate_component(&codec.name, &encoded)
+                } else {
+                    continue;
+                };
+                if !errors.is_empty() {
+                    let id = self
+                        .ecs
+                        .get::<typed_queries::RuntimeEntityId>(entry.entity)
+                        .expect("Live entity has RuntimeEntityId")
+                        .0
+                        .as_ref();
+                    return Err(format!(
+                        "Entity {} component {}: {}",
+                        id,
+                        codec.name,
+                        serde_json::to_string(&errors).unwrap()
+                    ));
+                }
             }
         }
-        for name in self.touched_resources() {
-            report.resources.push(name.to_owned());
-            let binding = &self.registry.resources[name];
-            (binding.validate)(self.resources[name].as_ref())
-                .map_err(|e| format!("Resource {name}: {e}"))?;
+        if self.tick_dirty.world_swapped || !self.tick_dirty.touched.is_empty() {
+            for name in self.touched_resources() {
+                report.resources.push(name.to_owned());
+                let binding = &self.registry.resources[name];
+                (binding.validate)(self.resources[name].as_ref())
+                    .map_err(|e| format!("Resource {name}: {e}"))?;
+            }
         }
         Ok(())
     }

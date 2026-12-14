@@ -30,31 +30,44 @@ pub struct Exclude<T>(PhantomData<T>);
 pub struct QueryAccess {
     ty: TypeId,
     write: bool,
-    mark: fn(&mut EngineWorld, &str),
+    hierarchy: bool,
+    mark: fn(&mut EngineWorld, Entity, &str),
 }
 fn access<T: Component>(write: bool) -> QueryAccess {
     QueryAccess {
         ty: TypeId::of::<T>(),
         write,
+        hierarchy: EngineWorld::is_hierarchy_component::<T>(),
         mark: mark_write::<T>,
     }
 }
-fn mark_write<T: Component>(world: &mut EngineWorld, id: &str) {
-    if world.get::<T>(id).is_none() {
+fn mark_write<T: Component>(world: &mut EngineWorld, entity: Entity, id: &str) {
+    let need_invalidate =
+        EngineWorld::is_hierarchy_component::<T>() && !world.hierarchy_cache_is_empty();
+    let track = world.change_tracking_enabled();
+    if !need_invalidate && !track {
         return;
     }
-    world.invalidate_hierarchy_component::<T>(id);
-    if world.change_tracking_enabled() {
-        let registry = world.registry.clone();
-        if let Some(name) = registry.component_names_by_type.get(&TypeId::of::<T>()) {
-            world.record_component_change(
-                id,
-                name,
-                change_tracking::ChangeKind::ComponentChanged {
-                    component: name.clone(),
-                },
-            );
-        }
+    if world.ecs.get::<T>(entity).is_none() {
+        return;
+    }
+    if need_invalidate {
+        world.invalidate_hierarchy_component_for::<T>(id, entity);
+    }
+    if track
+        && let Some(name) = world
+            .registry
+            .component_names_by_type
+            .get(&TypeId::of::<T>())
+            .cloned()
+    {
+        world.record_component_change(
+            id,
+            &name,
+            change_tracking::ChangeKind::ComponentChanged {
+                component: name.clone(),
+            },
+        );
     }
 }
 
@@ -341,20 +354,28 @@ impl<Q: QueryTuple, F: QueryExclusions> TypedQuery<Q, F> {
                 .cmp(&world.ecs.get::<RuntimeEntityId>(*b).unwrap().0)
         });
         let compiled = self.compiled.as_mut().unwrap();
-        for entity in &self.scratch {
-            // Membership preflight is read-only; rejected candidates create no write records.
-            if compiled.get(&world.ecs, *entity).is_err() {
-                continue;
-            }
-            let id = world.ecs.get::<RuntimeEntityId>(*entity).unwrap().0.clone();
-            for a in &self.access {
-                if a.write {
-                    (a.mark)(world, &id);
+        let track = world.change_tracking_enabled();
+        let hierarchy_empty = world.hierarchy_cache_is_empty();
+        let need_mark = self
+            .access
+            .iter()
+            .any(|a| a.write && (track || (a.hierarchy && !hierarchy_empty)));
+        for &entity in &self.scratch {
+            if need_mark {
+                // Membership preflight is read-only; rejected candidates create no write records.
+                if compiled.get(&world.ecs, entity).is_err() {
+                    continue;
+                }
+                let id = world.ecs.get::<RuntimeEntityId>(entity).unwrap().0.clone();
+                for a in &self.access {
+                    if a.write {
+                        (a.mark)(world, entity, &id);
+                    }
                 }
             }
-            let (_, identity, row) = compiled
-                .get_mut(&mut world.ecs, *entity)
-                .map_err(|e| e.to_string())?;
+            let Ok((_, identity, row)) = compiled.get_mut(&mut world.ecs, entity) else {
+                continue;
+            };
             callback(&identity.0, Q::project(row))?;
             report.rows_visited += 1;
         }

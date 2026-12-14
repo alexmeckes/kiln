@@ -1760,6 +1760,13 @@ struct EntityMeta {
     parent: Option<String>,
     entity: Entity,
     canonical_uuid: bool,
+    label_valid: bool,
+}
+
+fn is_valid_label(label: &str) -> bool {
+    let mut diagnostics = Vec::new();
+    engine_model::validate_label(label, "", &mut diagnostics);
+    diagnostics.is_empty()
 }
 
 /// Borrowed single-lookup view of a live entity for zero-lookup multi-component reads.
@@ -1924,6 +1931,7 @@ impl EngineWorld {
             self.ecs.despawn(entity);
             return Err(error);
         }
+        let label_valid = is_valid_label(&definition.label);
         self.entities.insert(
             id.into(),
             EntityMeta {
@@ -1931,6 +1939,7 @@ impl EngineWorld {
                 parent: definition.parent,
                 entity,
                 canonical_uuid: engine_model::is_canonical_uuid(id),
+                label_valid,
             },
         );
         Ok(())
@@ -1989,6 +1998,7 @@ impl EngineWorld {
                     parent: meta.parent.clone(),
                     entity: dst_entity,
                     canonical_uuid: meta.canonical_uuid,
+                    label_valid: meta.label_valid,
                 },
             );
         }
@@ -2270,24 +2280,29 @@ impl EngineWorld {
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
         let entity = self.entities.get(id)?.entity;
-        if self.change_tracking_enabled() || Self::is_hierarchy_component::<T>() {
+        let need_invalidate =
+            Self::is_hierarchy_component::<T>() && !self.hierarchy_cache_is_empty();
+        let track = self.change_tracking_enabled();
+        if need_invalidate || track {
             self.ecs.get::<T>(entity)?;
-            self.invalidate_hierarchy_component::<T>(id);
-        }
-        if self.change_tracking_enabled()
-            && let Some(name) = self
-                .registry
-                .component_names_by_type
-                .get(&TypeId::of::<T>())
-                .cloned()
-        {
-            self.record_component_change(
-                id,
-                &name,
-                change_tracking::ChangeKind::ComponentChanged {
-                    component: name.clone(),
-                },
-            );
+            if need_invalidate {
+                self.invalidate_hierarchy_component_for::<T>(id, entity);
+            }
+            if track
+                && let Some(name) = self
+                    .registry
+                    .component_names_by_type
+                    .get(&TypeId::of::<T>())
+                    .cloned()
+            {
+                self.record_component_change(
+                    id,
+                    &name,
+                    change_tracking::ChangeKind::ComponentChanged {
+                        component: name.clone(),
+                    },
+                );
+            }
         }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
@@ -2501,7 +2516,7 @@ impl EngineWorld {
             .change_tracking_enabled()
             .then(|| (name.clone(), self.ecs.get::<T>(entity).is_some()));
         self.ecs.entity_mut(entity).insert(value);
-        self.invalidate_hierarchy_component::<T>(id);
+        self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some((name, existed)) = tracked_change {
             let change = if existed {
                 change_tracking::ChangeKind::ComponentChanged {
@@ -2537,7 +2552,7 @@ impl EngineWorld {
             .change_tracking_enabled()
             .then(|| self.registry.component_names_by_type[&TypeId::of::<T>()].clone());
         self.ecs.entity_mut(entity).remove::<T>();
-        self.invalidate_hierarchy_component::<T>(id);
+        self.invalidate_hierarchy_component_for::<T>(id, entity);
         if let Some(name) = tracked_name {
             self.record_component_change(
                 id,
@@ -2828,8 +2843,10 @@ impl EngineWorld {
     }
     /// Zero-Scene direct validation fast path when no scene validator is active
     /// and every present component type has an enabled, matching live validator.
-    /// Returns `Ok(None)` if any value is ineligible so the caller falls back to
-    /// `scene_projection` with bit-identical projection-first error ordering.
+    /// Runs eligibility and semantic validation in a single entity pass, bailing
+    /// cleanly to `Ok(None)` on any ineligible value or structural limit violation
+    /// so the caller falls back to `scene_projection` with bit-identical
+    /// projection-first error ordering.
     fn validate_direct_live(
         &self,
         codecs: &[(
@@ -2839,12 +2856,18 @@ impl EngineWorld {
             &RuntimeComponentBinding,
         )],
     ) -> Result<Option<()>, String> {
+        if self.entities.len() > engine_model::MAX_ENTITIES {
+            return Ok(None);
+        }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::ModelValidation,
+        );
         let archetype_count = self.ecs.archetypes().len();
         let mut arch_ranges: Vec<Option<(usize, usize, bool)>> = vec![None; archetype_count];
         let mut arch_codecs = Vec::with_capacity(codecs.len().saturating_mul(2));
         let mut missing_requirements = Vec::new();
-        // Resolve paths and validators once per component type. Eligibility and
-        // semantic checks still run for each value, in separate ordered passes.
+        // Resolve paths and validators once per component type.
         let mut validators = Vec::with_capacity(codecs.len());
         for (_, name, _, _) in codecs {
             let Some(validator) = self.registry.model.live_component_validator(name) else {
@@ -2871,11 +2894,71 @@ impl EngineWorld {
             })
             .collect();
 
-        for meta in self.entities.values() {
+        let mut diagnostics = Vec::new();
+        engine_model::validate_id(&self.scene_id, "/id", &mut diagnostics);
+        engine_model::validate_label(&self.scene_label, "/label", &mut diagnostics);
+        // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
+        // per-entity and per-component string formatting on valid frames.
+        let mut path = String::new();
+        let ensure_entity_path = |path: &mut String, id: &str, canonical_uuid: bool| {
+            if path.is_empty() {
+                path.push_str("/entities/");
+                if canonical_uuid {
+                    path.push_str(id);
+                } else {
+                    path.push_str(&engine_model::pointer_segment_escaped(id));
+                }
+            }
+        };
+        let mut any_parent = false;
+        for (id, meta) in &self.entities {
+            path.clear();
+            if !meta.canonical_uuid {
+                ensure_entity_path(&mut path, id, false);
+                engine_model::validate_id(id, &path, &mut diagnostics);
+            }
+            if id == &self.scene_id {
+                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                diagnostics.push(engine_model::Diagnostic::new(
+                    "duplicate_id",
+                    &path,
+                    "The scene and an entity cannot share an ID.",
+                ));
+            }
+            if !meta.label_valid {
+                let before_label = diagnostics.len();
+                engine_model::validate_label(&meta.label, "", &mut diagnostics);
+                if diagnostics.len() > before_label {
+                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                    for diag in &mut diagnostics[before_label..] {
+                        diag.path = format!("{path}/label");
+                    }
+                }
+            }
+            if let Some(parent) = &meta.parent {
+                any_parent = true;
+                let before_parent = diagnostics.len();
+                engine_model::validate_id(parent, "", &mut diagnostics);
+                let missing_parent = !self.entities.contains_key(parent);
+                if diagnostics.len() > before_parent || missing_parent {
+                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                    let parent_path = format!("{path}/parent");
+                    for diag in &mut diagnostics[before_parent..] {
+                        diag.path = parent_path.clone();
+                    }
+                    if missing_parent {
+                        diagnostics.push(engine_model::Diagnostic::new(
+                            "missing_parent",
+                            parent_path,
+                            format!("Parent entity {parent} does not exist."),
+                        ));
+                    }
+                }
+            }
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
             let arch_idx = archetype.id().index();
-            let (start, end, _) = *arch_ranges[arch_idx].get_or_insert_with(|| {
+            let (start, end, has_live_assets) = *arch_ranges[arch_idx].get_or_insert_with(|| {
                 let s = arch_codecs.len();
                 let mut has_live_assets = false;
                 for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
@@ -2896,111 +2979,22 @@ impl EngineWorld {
                 }
                 (s, arch_codecs.len(), has_live_assets)
             });
-            for &(codec_idx, _) in &arch_codecs[start..end] {
+            let members = &arch_codecs[start..end];
+            if members.len() > engine_model::MAX_COMPONENTS_PER_ENTITY {
+                return Ok(None);
+            }
+            let mut visits = 0usize;
+            let mut references = 0usize;
+            let mut asset_error: Option<engine_model::Diagnostic> = None;
+            for &(codec_idx, ref missing) in members {
                 let (_, _, binding, adapter) = codecs[codec_idx];
+                let (segment, validator) = &validators[codec_idx];
                 let Some(value) = (binding.read)(&self.ecs, meta.entity) else {
                     return Ok(None);
                 };
                 if !(adapter.eligible)(value) {
                     return Ok(None);
                 }
-            }
-        }
-
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        let _staging_phase = entity_lifecycle::staging_bench::enter(
-            entity_lifecycle::staging_bench::Phase::ModelValidation,
-        );
-        let mut diagnostics = Vec::new();
-        engine_model::validate_id(&self.scene_id, "/id", &mut diagnostics);
-        engine_model::validate_label(&self.scene_label, "/label", &mut diagnostics);
-        if self.entities.len() > engine_model::MAX_ENTITIES {
-            diagnostics.push(engine_model::Diagnostic::new(
-                "entity_limit",
-                "/entities",
-                format!(
-                    "A scene may contain at most {} entities.",
-                    engine_model::MAX_ENTITIES
-                ),
-            ));
-            return Err(serde_json::to_string(&diagnostics).unwrap());
-        }
-        // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
-        // per-entity and per-component string formatting on valid frames.
-        let mut path = String::new();
-        let ensure_entity_path = |path: &mut String, id: &str, canonical_uuid: bool| {
-            if path.is_empty() {
-                path.push_str("/entities/");
-                if canonical_uuid {
-                    path.push_str(id);
-                } else {
-                    path.push_str(&engine_model::pointer_segment_escaped(id));
-                }
-            }
-        };
-        for (id, meta) in &self.entities {
-            path.clear();
-            if !meta.canonical_uuid {
-                ensure_entity_path(&mut path, id, false);
-                engine_model::validate_id(id, &path, &mut diagnostics);
-            }
-            if id == &self.scene_id {
-                ensure_entity_path(&mut path, id, meta.canonical_uuid);
-                diagnostics.push(engine_model::Diagnostic::new(
-                    "duplicate_id",
-                    &path,
-                    "The scene and an entity cannot share an ID.",
-                ));
-            }
-            let before_label = diagnostics.len();
-            engine_model::validate_label(&meta.label, "", &mut diagnostics);
-            if diagnostics.len() > before_label {
-                ensure_entity_path(&mut path, id, meta.canonical_uuid);
-                for diag in &mut diagnostics[before_label..] {
-                    diag.path = format!("{path}/label");
-                }
-            }
-            if let Some(parent) = &meta.parent {
-                let before_parent = diagnostics.len();
-                engine_model::validate_id(parent, "", &mut diagnostics);
-                let missing_parent = !self.entities.contains_key(parent);
-                if diagnostics.len() > before_parent || missing_parent {
-                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
-                    let parent_path = format!("{path}/parent");
-                    for diag in &mut diagnostics[before_parent..] {
-                        diag.path = parent_path.clone();
-                    }
-                    if missing_parent {
-                        diagnostics.push(engine_model::Diagnostic::new(
-                            "missing_parent",
-                            parent_path,
-                            format!("Parent entity {parent} does not exist."),
-                        ));
-                    }
-                }
-            }
-            let entity = self.ecs.entity(meta.entity);
-            let arch_idx = entity.archetype().id().index();
-            let (start, end, has_live_assets) =
-                arch_ranges[arch_idx].expect("Visited archetype in pass 1");
-            let members = &arch_codecs[start..end];
-            if members.len() > engine_model::MAX_COMPONENTS_PER_ENTITY {
-                ensure_entity_path(&mut path, id, meta.canonical_uuid);
-                diagnostics.push(engine_model::Diagnostic::new(
-                    "component_limit",
-                    format!("{path}/components"),
-                    format!(
-                        "At most {} components are allowed.",
-                        engine_model::MAX_COMPONENTS_PER_ENTITY
-                    ),
-                ));
-                continue;
-            }
-            for &(codec_idx, ref missing) in members {
-                let (_, _, binding, _) = codecs[codec_idx];
-                let (segment, validator) = &validators[codec_idx];
-                let value =
-                    (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
                 let Some(live_diags) = validator.validate_at(value, "") else {
                     return Ok(None);
                 };
@@ -3021,19 +3015,10 @@ impl EngineWorld {
                         ));
                     }
                 }
-            }
-            // Shared per-entity asset-reference budget matching `Scene::validate_registry_values`.
-            if has_live_assets {
-                let mut visits = 0usize;
-                let mut references = 0usize;
-                for &(codec_idx, _) in members {
-                    let (segment, validator) = &validators[codec_idx];
-                    if !validator.has_live_asset_refs() {
-                        continue;
-                    }
-                    let (_, _, binding, _) = codecs[codec_idx];
-                    let value =
-                        (binding.read)(&self.ecs, meta.entity).expect("Archetype member present");
+                // Shared per-entity asset-reference budget matching `Scene::validate_registry_values`.
+                // Deferred until after all component diagnostics on this entity so diagnostic order
+                // and ineligible-value fallback remain identical.
+                if has_live_assets && asset_error.is_none() && validator.has_live_asset_refs() {
                     let Some(asset_result) =
                         validator.validate_asset_refs(value, &mut visits, &mut references)
                     else {
@@ -3042,13 +3027,17 @@ impl EngineWorld {
                     if let Err(mut error) = asset_result {
                         ensure_entity_path(&mut path, id, meta.canonical_uuid);
                         error.path = format!("{path}/components/{segment}{}", error.path);
-                        diagnostics.push(error);
-                        break;
+                        asset_error = Some(error);
                     }
                 }
             }
+            if let Some(error) = asset_error {
+                diagnostics.push(error);
+            }
         }
-        self.validate_world_hierarchy(&mut diagnostics);
+        if any_parent {
+            self.validate_world_hierarchy(&mut diagnostics);
+        }
         if !diagnostics.is_empty() {
             return Err(serde_json::to_string(&diagnostics).unwrap());
         }
@@ -3251,6 +3240,56 @@ impl EngineWorld {
             .map(|(id, meta)| self.presentation_row(id, meta))
             .collect()
     }
+    /// Root-entity fast path for presentation transform calculation: skips
+    /// `Mutex<Hierarchy>`, chain allocation, and `cache.matrices` churn completely,
+    /// and skips `to_scale_rotation_translation()` when rotation and scale are identity.
+    pub(crate) fn root_presentation_transform(
+        &self,
+        id: &str,
+        entity: Entity,
+    ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        let Some(t) = self.ecs.get::<Transform>(entity) else {
+            return Ok((Transform::default(), Mat4::IDENTITY.to_cols_array_2d()));
+        };
+        if t.rotation == [0.0, 0.0, 0.0, 1.0] && t.scale == [1.0, 1.0, 1.0] {
+            let [tx, ty, tz] = t.translation;
+            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+                return Err(format!("Entity {id} has a non-finite world matrix"));
+            }
+            // Canonicalize -0.0 to +0.0 to match `Mat4::IDENTITY * Mat4::from_scale_rotation_translation(...)`
+            // bit-for-bit on every lane.
+            let translation = [
+                if tx == 0.0 { 0.0 } else { tx },
+                if ty == 0.0 { 0.0 } else { ty },
+                if tz == 0.0 { 0.0 } else { tz },
+            ];
+            let world_matrix = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [translation[0], translation[1], translation[2], 1.0],
+            ];
+            return Ok((
+                Transform {
+                    translation,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                world_matrix,
+            ));
+        }
+        let matrix = Mat4::IDENTITY
+            * Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
+        if !matrix.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        let transform = Self::decompose_world_matrix(id, matrix)?;
+        Ok((transform, matrix.to_cols_array_2d()))
+    }
     /// Compute only the world matrix and decomposed transform for `id`, matching
     /// `presentation_row`'s exact transform calculation without reading or cloning
     /// any non-transform component.
@@ -3259,6 +3298,9 @@ impl EngineWorld {
         id: &str,
         meta: &EntityMeta,
     ) -> Result<(Transform, [[f32; 4]; 4]), String> {
+        if meta.parent.is_none() {
+            return self.root_presentation_transform(id, meta.entity);
+        }
         let matrix = self.cached_world_matrix_for(id, meta.entity)?;
         let transform = Self::decompose_world_matrix(id, matrix)?;
         Ok((transform, matrix.to_cols_array_2d()))
@@ -3271,8 +3313,7 @@ impl EngineWorld {
         // matrix for decomposition and geometry; never round or regroup
         // hierarchy multiplication to manufacture matching snapshots.
         let entity = self.ecs.entity(meta.entity);
-        let matrix = self.cached_world_matrix_for(id, meta.entity)?;
-        let transform = Self::decompose_world_matrix(id, matrix)?;
+        let (transform, world_matrix) = self.presentation_transform(id, meta)?;
         let shape = entity.get::<Shape>();
         let material = entity.get::<Material>();
         let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
@@ -3328,7 +3369,7 @@ impl EngineWorld {
             mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
             pixel_snap: entity.get::<PixelSnap>().map(|v| v.0.clone()),
             dither_fade: entity.get::<DitherFade>().map(|v| v.0),
-            world_matrix: Some(matrix.to_cols_array_2d()),
+            world_matrix: Some(world_matrix),
             sprite: entity.get::<Sprite>().cloned(),
             tilemap: entity.get::<Tilemap>().cloned(),
             camera2d: entity.get::<Camera2d>().cloned(),
@@ -4965,5 +5006,149 @@ mod sprite_live_validation_tests {
         );
         assert_eq!(dirty.presentation.transform_patched_last_step, 2);
         assert_eq!(dirty.presentation_ref(), per_tick.presentation_ref());
+    }
+
+    #[test]
+    fn root_presentation_transform_matches_cached_world_matrix_bit_for_bit() {
+        let cases: &[(&str, Option<Transform>)] = &[
+            ("default", Some(Transform::default())),
+            (
+                "pure_translation",
+                Some(Transform {
+                    translation: [3.5, -2.25, 0.125],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                }),
+            ),
+            (
+                "neg_zero_translation_and_rot",
+                Some(Transform {
+                    translation: [-0.0, -0.0, -0.0],
+                    rotation: [-0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                }),
+            ),
+            (
+                "rotated_and_scaled",
+                Some(Transform {
+                    translation: [1.5, -4.0, 2.25],
+                    rotation: Quat::from_rotation_z(0.75).to_array(),
+                    scale: [2.0, 0.5, 3.0],
+                }),
+            ),
+            (
+                "negative_scale",
+                Some(Transform {
+                    translation: [-1.0, 2.0, -3.0],
+                    rotation: Quat::from_rotation_y(-1.1).to_array(),
+                    scale: [-1.0, 2.0, 1.0],
+                }),
+            ),
+            ("missing_transform", None),
+        ];
+        let mut entities = BTreeMap::new();
+        for (idx, (_, tr)) in cases.iter().enumerate() {
+            let id = format!("f0000000-0000-4000-8000-{:012x}", idx + 1);
+            let mut components = BTreeMap::new();
+            if tr.is_some() {
+                components.insert(engine_model::TRANSFORM.into(), json!(Transform::default()));
+            }
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Case {idx}"),
+                    parent: None,
+                    components,
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "f0000000-0000-4000-8000-000000000000".into(),
+            label: "Root transform parity".into(),
+            entities,
+        };
+        let mut engine = EngineBuilder::new().build(scene, 1).unwrap();
+        let world = &mut engine.world;
+        for (idx, (label, tr)) in cases.iter().enumerate() {
+            let id = format!("f0000000-0000-4000-8000-{:012x}", idx + 1);
+            if let Some(tr) = tr {
+                *world.get_mut::<Transform>(&id).unwrap() = tr.clone();
+            }
+            let entity = world.entities[&id].entity;
+            let (fast_tr, fast_mat) = world.root_presentation_transform(&id, entity).unwrap();
+            let oracle_mat = world.cached_world_matrix_for(&id, entity).unwrap();
+            let oracle_tr = EngineWorld::decompose_world_matrix(&id, oracle_mat).unwrap();
+            let oracle_mat = oracle_mat.to_cols_array_2d();
+            assert_eq!(
+                fast_tr.translation.map(f32::to_bits),
+                oracle_tr.translation.map(f32::to_bits),
+                "translation bits mismatch for {label}"
+            );
+            assert_eq!(
+                fast_tr.rotation.map(f32::to_bits),
+                oracle_tr.rotation.map(f32::to_bits),
+                "rotation bits mismatch for {label}"
+            );
+            assert_eq!(
+                fast_tr.scale.map(f32::to_bits),
+                oracle_tr.scale.map(f32::to_bits),
+                "scale bits mismatch for {label}"
+            );
+            for col in 0..4 {
+                assert_eq!(
+                    fast_mat[col].map(f32::to_bits),
+                    oracle_mat[col].map(f32::to_bits),
+                    "matrix col {col} bits mismatch for {label}"
+                );
+            }
+        }
+        // Non-finite pure translation must produce the exact same error as cached_world_matrix_for.
+        let id = "f0000000-0000-4000-8000-000000000001";
+        world.get_mut::<Transform>(id).unwrap().translation[0] = f32::NAN;
+        let entity = world.entities[id].entity;
+        let fast_err = world.root_presentation_transform(id, entity).unwrap_err();
+        let oracle_err = world.cached_world_matrix_for(id, entity).unwrap_err();
+        assert_eq!(fast_err, oracle_err);
+    }
+
+    #[test]
+    fn deep_hierarchy_exceeding_stack_chain_spills_cleanly() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(activation::ActivationPlugin).unwrap();
+        let mut entities = BTreeMap::new();
+        let depth = 24usize;
+        for i in 0..depth {
+            let id = format!("e0000000-0000-4000-8000-{:012x}", i + 1);
+            let parent = (i > 0).then(|| format!("e0000000-0000-4000-8000-{:012x}", i));
+            let components = BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [1.0, 0.0, 0.0],
+                    ..Default::default()
+                }),
+            )]);
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("Node {i}"),
+                    parent,
+                    components,
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "e0000000-0000-4000-8000-000000000000".into(),
+            label: "Deep chain".into(),
+            entities,
+        };
+        let engine = builder.build(scene, 1).unwrap();
+        let leaf = format!("e0000000-0000-4000-8000-{:012x}", depth);
+        let mat = engine.world().world_matrix(&leaf).unwrap();
+        assert_eq!(mat.w_axis.x, depth as f32);
+        assert!(engine.world().is_entity_active(&leaf));
+        let pres = engine.world().presentation().unwrap();
+        assert_eq!(pres.last().unwrap().translation[0], depth as f32);
     }
 }
