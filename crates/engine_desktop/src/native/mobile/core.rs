@@ -212,6 +212,8 @@ pub(super) struct Devices {
     pub(super) admitted: bool,
     ui_origin: [u32; 2],
     ui_size: [u32; 2],
+    sprite_batches_pool: Arc<engine_model::SpriteBatches2d>,
+    sprite_batches_dirty: bool,
 }
 
 /// What survives a renderer re-creation (L8): everything but the GPU side of `Devices`. Parked
@@ -288,30 +290,25 @@ fn fresh_input() -> NativeInput {
 
 /// The checks the mobile player adds to `NativeUi`/`NativeInput` validation.
 pub(crate) fn validate(runtime: &PlayerRuntime) -> Result<()> {
-    NativeUi::validate(runtime.engine().world())?;
-    NativeInput::validate(runtime.engine().world())?;
-    for id in runtime
-        .engine()
-        .world()
-        .query::<engine_features::UiWidget>()
-    {
-        if runtime
-            .engine()
-            .world()
-            .get::<engine_features::UiWidget>(&id)
-            .is_some_and(|widget| {
-                matches!(
-                    widget.control,
-                    engine_features::UiWidgetKind::TextEntry { .. }
-                )
-            })
-        {
-            return Err(
-                "Mobile text entry requires an unsupported software-keyboard adapter".into(),
-            );
+    let world = runtime.engine().world();
+    NativeUi::validate(world)?;
+    NativeInput::validate(world)?;
+    if world.has_component_type::<engine_features::UiWidget>() {
+        for (_, widget) in world.iter::<engine_features::UiWidget>() {
+            if matches!(
+                widget.control,
+                engine_features::UiWidgetKind::TextEntry { .. }
+            ) {
+                return Err(
+                    "Mobile text entry requires an unsupported software-keyboard adapter".into(),
+                );
+            }
         }
     }
-    if engine_features::needs_chunk_pages(runtime.engine().world())? {
+    if (world.has_component_type::<engine_features::terrain::stream::TerrainStream>()
+        || world.has_component_type::<engine_features::ChunkedLevelMap>())
+        && engine_features::needs_chunk_pages(world)?
+    {
         return Err("Initial mobile player does not support streamed terrain/tile pages".into());
     }
     Ok(())
@@ -1149,6 +1146,8 @@ impl Host {
             admitted: false,
             ui_origin: [0, 0],
             ui_size: [0, 0],
+            sprite_batches_pool: Arc::new(engine_model::SpriteBatches2d::default()),
+            sprite_batches_dirty: true,
         });
         // The new renderer has no overlay: the next H10/H11 must upload in full. An attach or a
         // resume is not a loss, so it does not count as an invalidation.
@@ -1238,6 +1237,8 @@ impl Host {
                     admitted: false,
                     ui_origin: kept.ui_origin,
                     ui_size: kept.ui_size,
+                    sprite_batches_pool: Arc::new(engine_model::SpriteBatches2d::default()),
+                    sprite_batches_dirty: true,
                 });
                 // The new renderer has no overlay: the next H10/H11 must upload in full.
                 self.ui_scale.invalidate();
@@ -1383,6 +1384,9 @@ impl Host {
                 // A recovered runtime keeps the validation policy chosen at prepare.
                 runtime.set_validation_policy(self.runtime.engine().validation_policy())?;
                 self.runtime = runtime;
+                if let Some(devices) = self.devices.as_mut() {
+                    devices.sprite_batches_dirty = true;
+                }
                 self.phase = HandlePhase::Running;
                 self.services
                     .attach(self.runtime.engine().world(), &mut self.cb)?;
@@ -1665,6 +1669,7 @@ impl Host {
                 self.services.step_failed();
                 return Err(error);
             }
+            devices.sprite_batches_dirty = true;
             if self.runtime.paused() != paused {
                 touch::cancel_all(devices);
             }
@@ -1752,7 +1757,14 @@ impl Host {
         )?;
         lab.time(Phase::Render, t_camera);
         stage!(self, "H9");
-        let anchors = world_ui::project(&devices.renderer, engine, view)?;
+        let anchors = if engine
+            .world()
+            .has_component_type::<engine_features::UiWorldAnchor>()
+        {
+            world_ui::project(&devices.renderer, engine, view)?
+        } else {
+            world_ui::UiWorldProjections::new()
+        };
         stage!(self, "H10");
         let t = lab.stamp();
         let images = faults::lock(&self.faults).ui_images(&devices.resources.ui_images);
@@ -1803,20 +1815,72 @@ impl Host {
         )?;
         let mut particles = engine_features::extract_particles(engine.world())?;
         let mut trails = engine_features::extract_trails(engine.world())?;
-        {
+        if !particles.is_empty() || !trails.is_empty() {
             let faults = faults::lock(&self.faults);
             faults.filter_particles(&mut particles);
             faults.filter_trails(&mut trails);
         }
-        if let Some(batches) = engine.sprite_batches() {
+        if let Some(batches) = engine.sprite_batches()
+            && !batches.batches.is_empty()
+        {
             let faults = faults::lock(&self.faults);
-            let mut filtered = batches.clone();
-            filtered
+            let kept_count = batches
                 .batches
-                .retain(|batch| !faults.contains(&batch.texture));
-            devices.renderer.set_sprite_batches(filtered)?;
+                .iter()
+                .filter(|batch| !faults.contains(&batch.texture))
+                .count();
+            if kept_count == 0 {
+                drop(faults);
+                devices.renderer.clear_sprite_batches();
+                devices.sprite_batches_dirty = true;
+            } else if !devices.sprite_batches_dirty
+                && devices.sprite_batches_pool.batches.len() == kept_count
+                && devices
+                    .sprite_batches_pool
+                    .batches
+                    .iter()
+                    .all(|batch| !faults.contains(&batch.texture))
+            {
+                drop(faults);
+                devices
+                    .renderer
+                    .set_sprite_batches_shared(Arc::clone(&devices.sprite_batches_pool))?;
+            } else {
+                devices.renderer.clear_sprite_batches();
+                let dst = Arc::make_mut(&mut devices.sprite_batches_pool);
+                let mut out_idx = 0;
+                for src in &batches.batches {
+                    if faults.contains(&src.texture) {
+                        continue;
+                    }
+                    if let Some(slot) = dst.batches.get_mut(out_idx) {
+                        if slot.texture != src.texture {
+                            slot.texture.clear();
+                            slot.texture.push_str(&src.texture);
+                        }
+                        if slot.filter != src.filter {
+                            slot.filter.clear();
+                            slot.filter.push_str(&src.filter);
+                        }
+                        slot.layer = src.layer;
+                        slot.blend = src.blend;
+                        slot.instances.clear();
+                        slot.instances.extend_from_slice(&src.instances);
+                    } else {
+                        dst.batches.push(src.clone());
+                    }
+                    out_idx += 1;
+                }
+                dst.batches.truncate(out_idx);
+                drop(faults);
+                devices
+                    .renderer
+                    .set_sprite_batches_shared(Arc::clone(&devices.sprite_batches_pool))?;
+                devices.sprite_batches_dirty = false;
+            }
         } else {
             devices.renderer.clear_sprite_batches();
+            devices.sprite_batches_dirty = true;
         }
         let drawn = devices
             .renderer

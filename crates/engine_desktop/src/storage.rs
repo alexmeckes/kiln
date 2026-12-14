@@ -499,11 +499,7 @@ impl SaveStore {
                 }
             }
         }
-        if serde_json::to_vec(&metadata(item.clone()))
-            .map_err(|e| e.to_string())?
-            .len()
-            > MAX_METADATA_BYTES
-        {
+        if metadata_encoded_len(object)? > MAX_METADATA_BYTES {
             return Err("Save metadata exceeds its 1900-byte bound".into());
         }
         Ok(())
@@ -535,10 +531,7 @@ impl SaveStore {
             if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
                 continue;
             }
-            let named = name.len() == 69
-                && name[..64]
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            let named = name.len() == 69 && engine_model::is_lowercase_sha256(&name[..64]);
             if !named || self.read_item(&path, None).is_err() {
                 bad.push(path);
             }
@@ -557,11 +550,7 @@ impl SaveStore {
             if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
                 continue;
             }
-            if name.len() != 69
-                || !name[..64]
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            {
+            if name.len() != 69 || !engine_model::is_lowercase_sha256(&name[..64]) {
                 return Err("Unrecognized save filename".into());
             }
             // Validate one complete envelope at a time, retaining only bounded
@@ -577,10 +566,47 @@ impl SaveStore {
 }
 
 fn is_revision(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    engine_model::is_lowercase_sha256(value)
+}
+
+/// Counts serialized bytes without allocating an output buffer.
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Borrowed view of a save record's JSON object omitting the `"json"` payload, so
+/// metadata size checks never clone multi-megabyte save payloads.
+struct MetadataWithoutJson<'a>(&'a serde_json::Map<String, Value>);
+
+impl serde::Serialize for MetadataWithoutJson<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = self.0.len() - usize::from(self.0.contains_key("json"));
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (key, value) in self.0 {
+            if key != "json" {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
+fn metadata_encoded_len(object: &serde_json::Map<String, Value>) -> Result<usize> {
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, &MetadataWithoutJson(object)).map_err(|e| e.to_string())?;
+    Ok(counter.0)
 }
 
 fn metadata(mut item: Value) -> Value {
@@ -1130,5 +1156,32 @@ mod tests {
         store
             .write_document("doc-00", &json!({"index": 0, "updated": true}))
             .unwrap();
+    }
+
+    #[test]
+    fn metadata_encoded_len_matches_serialized_metadata_without_json() {
+        let item = json!({
+            "id": "slot-1",
+            "namespace": "progress:game:slot-1",
+            "game_id": "game",
+            "schema_version": 1,
+            "format": "engine-progress-save",
+            "label": "Run \"Alpha\" \\ 1",
+            "revision": "a".repeat(64),
+            "updated_at": "2026-01-01T00:00:00Z",
+            "json": "x".repeat(64 * 1024),
+        });
+        let object = item.as_object().unwrap();
+        let expected = serde_json::to_vec(&metadata(item.clone())).unwrap().len();
+        assert_eq!(metadata_encoded_len(object).unwrap(), expected);
+
+        let without_json = json!({"id": "slot-2", "tick": 42, "label": "empty"});
+        let expected_no_json = serde_json::to_vec(&metadata(without_json.clone()))
+            .unwrap()
+            .len();
+        assert_eq!(
+            metadata_encoded_len(without_json.as_object().unwrap()).unwrap(),
+            expected_no_json
+        );
     }
 }

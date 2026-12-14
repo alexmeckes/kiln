@@ -332,11 +332,7 @@ impl LabRequest {
 }
 
 pub(crate) fn check_sha256(value: &str, field: &str) -> Result<()> {
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if engine_model::is_lowercase_sha256(value) {
         Ok(())
     } else {
         Err(format!("{field} must be 64 lowercase hex digits"))
@@ -473,28 +469,54 @@ impl Distribution {
     pub fn count(&self) -> u64 {
         self.count
     }
-    /// The `k`-th smallest value (1-based).
-    fn kth_us(&self, k: u64) -> u32 {
+    /// Resolve sorted 1-based order statistics `ks` in a single pass bounded to `[min_us..=max_us]`.
+    fn quantiles_us<const N: usize>(&self, ks: [u64; N]) -> [u32; N] {
+        debug_assert!(ks.windows(2).all(|pair| pair[0] <= pair[1]));
+        let mut out = [self.max_us; N];
+        if self.count == 0 || N == 0 {
+            return out;
+        }
+        let mut idx = 0;
         let mut seen = 0u64;
-        for (value, count) in self.low.iter().enumerate() {
-            seen += *count as u64;
-            if seen >= k {
-                return value as u32;
+        if !self.low.is_empty() && (self.min_us as usize) < LOW_BINS {
+            let start = self.min_us as usize;
+            let end = (self.max_us as usize).min(LOW_BINS - 1);
+            for value in start..=end {
+                let count = self.low[value];
+                if count == 0 {
+                    continue;
+                }
+                seen += count as u64;
+                while idx < N && seen >= ks[idx] {
+                    out[idx] = value as u32;
+                    idx += 1;
+                }
+                if idx == N {
+                    return out;
+                }
             }
         }
-        for (value, count) in &self.high {
-            seen += *count as u64;
-            if seen >= k {
-                return *value;
+        for (&value, &count) in &self.high {
+            seen += count as u64;
+            while idx < N && seen >= ks[idx] {
+                out[idx] = value;
+                idx += 1;
+            }
+            if idx == N {
+                return out;
             }
         }
-        self.max_us
+        out
+    }
+    pub fn nearest_ranks_us<const N: usize>(&self, percents: [u64; N]) -> [u32; N] {
+        if self.count == 0 {
+            return [0; N];
+        }
+        let ks = percents.map(|percent| (self.count * percent).div_ceil(100).max(1));
+        self.quantiles_us(ks)
     }
     pub fn nearest_rank_us(&self, percent: u64) -> u32 {
-        if self.count == 0 {
-            return 0;
-        }
-        self.kth_us((self.count * percent).div_ceil(100).max(1))
+        self.nearest_ranks_us([percent])[0]
     }
     pub fn nearest_rank_ms(&self, percent: u64) -> f64 {
         self.nearest_rank_us(percent) as f64 / 1000.
@@ -505,9 +527,10 @@ impl Distribution {
         }
         let n = self.count;
         let us = if n.is_multiple_of(2) {
-            (self.kth_us(n / 2) as f64 + self.kth_us(n / 2 + 1) as f64) / 2.
+            let [lo, hi] = self.quantiles_us([n / 2, n / 2 + 1]);
+            (lo as f64 + hi as f64) / 2.
         } else {
-            self.kth_us(n.div_ceil(2)) as f64
+            self.quantiles_us([n.div_ceil(2)])[0] as f64
         };
         us / 1000.
     }
@@ -516,12 +539,25 @@ impl Distribution {
     }
     /// `{count, total_ms, min_ms, median_ms, p95_ms, max_ms}` as `engine profile` reports it.
     pub fn stats_json(&self) -> Value {
+        let (median_ms, p95_ms) = if self.count == 0 {
+            (0., 0.)
+        } else {
+            let n = self.count;
+            let k95 = (n * 95).div_ceil(100).max(1);
+            if n.is_multiple_of(2) {
+                let [lo, hi, p95] = self.quantiles_us([n / 2, n / 2 + 1, k95]);
+                ((lo as f64 + hi as f64) / 2000., p95 as f64 / 1000.)
+            } else {
+                let [med, p95] = self.quantiles_us([n.div_ceil(2), k95]);
+                (med as f64 / 1000., p95 as f64 / 1000.)
+            }
+        };
         json!({
             "count": self.count,
             "total_ms": self.total_us as f64 / 1000.,
             "min_ms": if self.count == 0 { 0. } else { self.min_us as f64 / 1000. },
-            "median_ms": self.median_ms(),
-            "p95_ms": self.nearest_rank_ms(95),
+            "median_ms": median_ms,
+            "p95_ms": p95_ms,
             "max_ms": self.max_ms(),
         })
     }
@@ -961,20 +997,29 @@ impl ReportBuilder {
                 frame.ticks = frame.ticks.saturating_add(1);
             }
         }
-        self.pending_touches
-            .retain(|arrival| end_ns.saturating_sub(*arrival) <= TOUCH_EXPIRY_NS);
-        if !reflects_input || !ok {
+        if self.pending_touches.is_empty() {
             return;
         }
-        let mut waiting = Vec::new();
-        for arrival in std::mem::take(&mut self.pending_touches) {
+        if !reflects_input || !ok {
+            self.pending_touches
+                .retain(|arrival| end_ns.saturating_sub(*arrival) <= TOUCH_EXPIRY_NS);
+            return;
+        }
+        let mut keep = 0;
+        let len = self.pending_touches.len();
+        for idx in 0..len {
+            let arrival = self.pending_touches[idx];
+            if end_ns.saturating_sub(arrival) > TOUCH_EXPIRY_NS {
+                continue;
+            }
             if arrival <= start_ns {
                 self.record_touch(end_ns - arrival);
             } else {
-                waiting.push(arrival);
+                self.pending_touches[keep] = arrival;
+                keep += 1;
             }
         }
-        self.pending_touches = waiting;
+        self.pending_touches.truncate(keep);
     }
     pub fn add_host_time(&mut self, phase: HostPhase, ns: u64) {
         if let Some(frame) = &mut self.cur {
@@ -1075,9 +1120,8 @@ impl ReportBuilder {
         let interval = record.interval_us;
         self.interval.record_us(interval);
         let bin = HISTOGRAM_EDGES_US
-            .iter()
-            .rposition(|edge| interval >= *edge)
-            .unwrap_or(0);
+            .partition_point(|&edge| edge <= interval)
+            .saturating_sub(1);
         self.histogram[bin] += 1;
         self.stalls += (interval > STALL_US) as u64;
         self.over_2x += (interval > OVER_2X_US) as u64;
@@ -1250,6 +1294,9 @@ impl ReportBuilder {
         }
         let count = self.interval.count();
         let ms = |us: u32| us as f64 / 1000.;
+        let [interval_p50, interval_p95, interval_p99] =
+            self.interval.nearest_ranks_us([50, 95, 99]);
+        let [touch_p50, touch_p95] = self.touch.nearest_ranks_us([50, 95]);
         let lifecycle: Vec<Value> = self
             .lifecycle
             .iter()
@@ -1297,9 +1344,9 @@ impl ReportBuilder {
             "frames": {
                 "count": count,
                 "interval_ms": {
-                    "p50": ms(self.interval.nearest_rank_us(50)),
-                    "p95": ms(self.interval.nearest_rank_us(95)),
-                    "p99": ms(self.interval.nearest_rank_us(99)),
+                    "p50": ms(interval_p50),
+                    "p95": ms(interval_p95),
+                    "p99": ms(interval_p99),
                     "max": self.interval.max_ms(),
                 },
                 "histogram_ms": {
@@ -1332,8 +1379,8 @@ impl ReportBuilder {
             "platform": [],
             "touch_to_tick_ms": {
                 "count": self.touch.count(),
-                "p50": self.touch.nearest_rank_ms(50),
-                "p95": self.touch.nearest_rank_ms(95),
+                "p50": ms(touch_p50),
+                "p95": ms(touch_p95),
                 "max": self.touch.max_ms(),
                 "samples": self.touch_samples.iter().map(|s| ms(*s)).collect::<Vec<_>>(),
             },
@@ -2609,5 +2656,52 @@ mod tests {
             refused, stored,
             "report-refused.json is stale: rerun with LAB_UPDATE_FIXTURES=1"
         );
+    }
+
+    #[test]
+    fn distribution_single_pass_quantiles_match_exact_order_statistics() {
+        let cases: &[&[u32]] = &[
+            &[],
+            &[16_667],
+            &[10_000, 20_000],
+            &[45_000, 60_000, 120_000],
+            &[0, 1, 16_666, 16_667, 39_999, 40_000, 75_000, 250_000],
+            &[15_000, 16_000, 16_500, 16_667, 17_000, 18_000, 33_333],
+        ];
+        for &samples in cases {
+            let mut dist = Distribution::default();
+            for &value in samples {
+                dist.record_us(value);
+            }
+            let mut sorted = samples.to_vec();
+            sorted.sort_unstable();
+            let stats = dist.stats_json();
+            if sorted.is_empty() {
+                assert_eq!(dist.nearest_ranks_us([50, 95, 99]), [0, 0, 0]);
+                assert_eq!(stats["median_ms"], 0.);
+                assert_eq!(stats["p95_ms"], 0.);
+                continue;
+            }
+            let n = sorted.len();
+            let expect_rank = |pct: usize| sorted[(n * pct).div_ceil(100).max(1) - 1];
+            assert_eq!(
+                dist.nearest_ranks_us([50, 95, 99]),
+                [expect_rank(50), expect_rank(95), expect_rank(99)]
+            );
+            assert_eq!(dist.nearest_rank_us(50), expect_rank(50));
+            assert_eq!(dist.nearest_rank_us(95), expect_rank(95));
+            assert_eq!(dist.nearest_rank_us(99), expect_rank(99));
+            let expect_median_ms = if n.is_multiple_of(2) {
+                (sorted[n / 2 - 1] as f64 + sorted[n / 2] as f64) / 2000.
+            } else {
+                sorted[n / 2] as f64 / 1000.
+            };
+            assert_eq!(dist.median_ms(), expect_median_ms);
+            assert_eq!(stats["median_ms"].as_f64().unwrap(), expect_median_ms);
+            assert_eq!(
+                stats["p95_ms"].as_f64().unwrap(),
+                expect_rank(95) as f64 / 1000.
+            );
+        }
     }
 }
