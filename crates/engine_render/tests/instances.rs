@@ -140,7 +140,7 @@ fn burst_capture_is_restorable_at_tick_one_hundred_million() {
     let empty = renderer.capture_rgba().unwrap().pixel_sha256();
     let source: InstanceBurst =
         serde_json::from_str(include_str!("../../../test-assets/instances/burst.json")).unwrap();
-    entities[0].instance_burst = Some(source.clone());
+    entities[0].instance_burst = Some(Box::new(source.clone()));
     let envelope: Value = serde_json::from_str(
         &renderer
             .entity_bounds_json(&entities, &entities[0].id)
@@ -192,7 +192,7 @@ fn burst_capture_is_restorable_at_tick_one_hundred_million() {
     assert_eq!(first, renderer.capture_rgba().unwrap().pixel_sha256());
     let mut rebased = source;
     rebased.bursts[0].start_tick = 0;
-    entities[0].instance_burst = Some(rebased);
+    entities[0].instance_burst = Some(Box::new(rebased));
     renderer.set_presentation_tick(20, 0.25).unwrap();
     renderer.draw_entities(&entities, &[]).unwrap();
     assert_eq!(first, renderer.capture_rgba().unwrap().pixel_sha256());
@@ -246,10 +246,10 @@ fn instance_cache_revalidates_displacement_materials_and_mesh_lifetimes() {
         let bytes=serde_json::to_vec(&json!({"format":"engine-material-program","version":1,"vertex":{"max_displacement":radius},"parameters":{},"source":"fn vertex_effect(input: VertexInput) -> VertexOutput { return vertex_default(input); } fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"})).unwrap();
         let id = hash(&bytes);
         pollster::block_on(renderer.import_material_program(&id, &bytes).unwrap()).unwrap();
-        entities[0].surface = Some(engine_model::SurfaceDefinition {
+        entities[0].surface = Some(Box::new(engine_model::SurfaceDefinition {
             program: id,
             parameters: Default::default(),
-        });
+        }));
         let cached: Value = serde_json::from_str(
             &renderer
                 .entity_bounds_json(&entities, &entities[0].id)

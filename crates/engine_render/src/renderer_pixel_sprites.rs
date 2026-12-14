@@ -82,7 +82,10 @@ pub(super) fn resolve<'a>(
     let is_pixel = |entity: &RenderEntity| {
         entity.active
             && entity.sprite_skin.is_none()
-            && entity.sprite.as_ref().is_some_and(Sprite::is_pixel_sprite)
+            && entity
+                .sprite
+                .as_deref()
+                .is_some_and(Sprite::is_pixel_sprite)
     };
     let mut receipt = Receipt::default();
     let mut moved: Option<Vec<RenderEntity>> = None;
@@ -154,7 +157,7 @@ impl SceneRenderer {
     ) -> (Cow<'a, [RenderEntity]>, Receipt) {
         if !entities
             .iter()
-            .any(|e| e.sprite.as_ref().is_some_and(Sprite::is_pixel_sprite))
+            .any(|e| e.sprite.as_deref().is_some_and(Sprite::is_pixel_sprite))
         {
             return (entities, Receipt::default());
         }
@@ -282,13 +285,13 @@ mod tests {
             "color": [1., 1., 1.], "role": "prop", "active": true,
         }))
         .unwrap();
-        entity.sprite = Some(Sprite {
+        entity.sprite = Some(Box::new(Sprite {
             texture: "atlas".into(),
             size: [1., 1.],
             uv_rect: [0., 0., 0.25, 0.375],
             pixel_scale: true,
             ..Sprite::default()
-        });
+        }));
         let texture_size = |id: &str| (id == "atlas").then_some([64, 64]);
         let resolved = |pixel_world_size: f64| {
             let context = Context {

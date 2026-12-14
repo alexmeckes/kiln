@@ -630,7 +630,7 @@ fn tilemaps_expand_top_left_rows_and_atlas_frames_without_picking_empty_cells() 
     let mut map = sprite_entity("map", 0, 0.);
     map.sprite = None;
     map.translation = [10., 20., 0.];
-    map.tilemap = Some(engine_core::Tilemap {
+    map.tilemap = Some(Box::new(engine_core::Tilemap {
         texture: "a".repeat(64),
         tile_size: [2., 3.],
         atlas_columns: 2,
@@ -638,7 +638,7 @@ fn tilemaps_expand_top_left_rows_and_atlas_frames_without_picking_empty_cells() 
         columns: 2,
         tiles: vec![Some(0), None, Some(3), Some(1)],
         ..Default::default()
-    });
+    }));
     let entities = [map];
     let quads = sprites::quads(&entities).unwrap();
     assert_eq!(quads.len(), 3);
@@ -1115,7 +1115,7 @@ fn linear_material_data_mips_do_not_receive_srgb_transfer() {
 #[test]
 fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
     let mut light = sprite_entity("light", 0, 0.);
-    light.light = Some(engine_core::RenderLight {
+    light.light = Some(Box::new(engine_core::RenderLight {
         cast_shadows: false,
         area_size: [1., 1.],
         kind: engine_core::LightKind::Spot,
@@ -1125,7 +1125,7 @@ fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
         inner_cone: 0.1,
         outer_cone: 0.4,
         enabled: true,
-    });
+    }));
     light.world_matrix = Some(
         glam::Mat4::from_scale_rotation_translation(
             Vec3::new(2., 3., 4.),
@@ -1157,7 +1157,7 @@ fn expanded_mesh_instances_are_admitted_before_draw_record_allocation() {
 fn point_light_admission_does_not_require_an_unused_direction() {
     let mut entity = sprite_entity("point", 0, 0.);
     entity.world_matrix = Some(glam::Mat4::from_scale(Vec3::new(1., 1., 0.)).to_cols_array_2d());
-    entity.light = Some(engine_core::RenderLight {
+    entity.light = Some(Box::new(engine_core::RenderLight {
         cast_shadows: false,
         area_size: [1., 1.],
         kind: engine_core::LightKind::Point,
@@ -1167,7 +1167,7 @@ fn point_light_admission_does_not_require_an_unused_direction() {
         inner_cone: 0.,
         outer_cone: 0.5,
         enabled: true,
-    });
+    }));
     assert_eq!(lighting::extract(&[entity.clone()]).unwrap().1, 1);
     entity.light.as_mut().unwrap().kind = engine_core::LightKind::Spot;
     assert!(lighting::extract(&[entity]).is_err());
@@ -1304,7 +1304,7 @@ fn programmable_sprite_batches_preserve_order_and_complete_surface_identity() {
         .map(|i| sprite_entity(&format!("sprite{i}"), i, 0.))
         .collect();
     for entity in &mut entities {
-        entity.surface = Some(surface.clone());
+        entity.surface = Some(Box::new(surface.clone()));
     }
     entities[2]
         .surface
@@ -1356,10 +1356,10 @@ fn authored_surface_can_replace_zero_tint_alpha_on_sprites_and_tiles() {
         "Default transparent quads retain their existing optimization"
     );
     for entity in &mut entities {
-        entity.surface = Some(engine_model::SurfaceDefinition {
+        entity.surface = Some(Box::new(engine_model::SurfaceDefinition {
             program: "a".repeat(64),
             parameters: Default::default(),
-        });
+        }));
     }
     let quads = sprites::quads(&entities).unwrap();
     assert_eq!(
@@ -1499,7 +1499,7 @@ fn local_shadow_planner_covers_six_point_faces_and_bounds_capacity() {
     let mut entity = sprite_entity("shadow-light", 0, 0.);
     entity.translation = [3., 2., -1.];
     entity.world_matrix = None;
-    entity.light = Some(engine_core::RenderLight {
+    entity.light = Some(Box::new(engine_core::RenderLight {
         kind: engine_core::LightKind::Point,
         color: [1.; 3],
         intensity: 3.,
@@ -1509,7 +1509,7 @@ fn local_shadow_planner_covers_six_point_faces_and_bounds_capacity() {
         enabled: true,
         cast_shadows: true,
         area_size: [1., 1.],
-    });
+    }));
     let entities = [entity.clone()];
     let (mut lights, _) = lighting::extract(&entities).unwrap();
     let plan = local_shadows::plan(&entities, &mut lights).unwrap();
@@ -1715,17 +1715,17 @@ fn lighting2d_extracts_exact_composed_geometry_and_keeps_legacy_unlit() {
     let quads = sprites::quads(std::slice::from_ref(&receiver)).unwrap();
     assert_eq!(quads[0].instance.lighting, [0.; 4]);
     drop(quads);
-    receiver.light2d_receiver = Some(engine_model::Light2dReceiver {
+    receiver.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver {
         mask: 4,
         ..Default::default()
-    });
+    }));
     let mut lamp = sprite_entity("lamp", 0, 0.);
     lamp.sprite = None;
-    lamp.light2d = Some(engine_model::Light2dDefinition {
+    lamp.light2d = Some(Box::new(engine_model::Light2dDefinition {
         receiver_mask: 4,
         shadow_mask: 2,
         ..Default::default()
-    });
+    }));
     lamp.world_matrix = Some(
         glam::Mat4::from_scale_rotation_translation(
             Vec3::new(2., 3., 1.),
@@ -1764,14 +1764,14 @@ fn lighting2d_extracts_exact_composed_geometry_and_keeps_legacy_unlit() {
 fn lighting2d_raw_admission_rejects_budget_geometry_and_tilt() {
     let mut lamp = sprite_entity("lamp", 0, 0.);
     lamp.sprite = None;
-    lamp.light2d = Some(engine_model::Light2dDefinition::default());
+    lamp.light2d = Some(Box::new(engine_model::Light2dDefinition::default()));
     assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_err());
     lamp.rotation = glam::Quat::from_rotation_x(0.2).to_array();
     assert!(lighting2d::extract(std::slice::from_ref(&lamp)).is_err());
     lamp.rotation = [0., 0., 0., 1.];
     lamp.light2d.as_mut().unwrap().enabled = false;
     assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_ok());
-    lamp.light2d_receiver = Some(engine_model::Light2dReceiver::default());
+    lamp.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver::default()));
     assert!(lighting2d::extract(&[lamp]).is_err());
 }
 
@@ -1779,7 +1779,7 @@ fn lighting2d_raw_admission_rejects_budget_geometry_and_tilt() {
 fn lighting2d_rejects_duplicate_ambient_and_polygon_overflow_without_mutating_input() {
     let mut entity = sprite_entity("occluder", 0, 0.);
     entity.sprite = None;
-    entity.light2d_environment = Some(engine_model::Light2dEnvironment::default());
+    entity.light2d_environment = Some(Box::new(engine_model::Light2dEnvironment::default()));
     assert!(lighting2d::extract(&[entity.clone(), entity.clone()]).is_err());
     entity.light2d_environment = None;
     entity.light2d_occluder = Some(engine_model::Light2dOccluder {
@@ -1813,7 +1813,7 @@ fn weighted_sprite_triangles_share_deformed_picking_bounds_uvs_and_visibility() 
         joints: [0; 4],
         weights: [1., 0., 0., 0.],
     };
-    e.sprite_skin = Some(RenderSpriteSkin2d {
+    e.sprite_skin = Some(Box::new(RenderSpriteSkin2d {
         source: SpriteSkin2d {
             bones: vec![SpriteBone2d {
                 entity: "76000000-0000-4000-8000-000000000002".into(),
@@ -1829,7 +1829,7 @@ fn weighted_sprite_triangles_share_deformed_picking_bounds_uvs_and_visibility() 
         bone_world: vec![
             glam::Mat3::from_translation(glam::Vec2::new(0.2, 0.1)).to_cols_array_2d(),
         ],
-    });
+    }));
     let before = e.clone();
     let entities = [e];
     let q = sprites::quads(&entities).unwrap();
@@ -1869,10 +1869,10 @@ fn weighted_sprite_triangles_share_deformed_picking_bounds_uvs_and_visibility() 
 #[test]
 fn lighting_normal_identity_splits_batches_and_soft_parameters_upload() {
     let mut a = sprite_entity("a", 0, 0.);
-    a.light2d_receiver = Some(engine_model::Light2dReceiver {
+    a.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver {
         normal_texture: Some("a".repeat(64)),
         ..Default::default()
-    });
+    }));
     let mut b = a.clone();
     b.id = "b".into();
     b.light2d_receiver.as_mut().unwrap().normal_texture = Some("b".repeat(64));
@@ -1881,11 +1881,11 @@ fn lighting_normal_identity_splits_batches_and_soft_parameters_upload() {
     assert_eq!(sprites::batches(&quads).len(), 2);
     assert_eq!(quads[0].instance.lighting[3], 1.);
     let mut lamp = sprite_entity("light", 0, 0.);
-    lamp.light2d = Some(engine_model::Light2dDefinition {
+    lamp.light2d = Some(Box::new(engine_model::Light2dDefinition {
         height: 3.,
         soft_radius: 0.5,
         ..Default::default()
-    });
+    }));
     assert_eq!(
         lighting2d::extract(&[lamp]).unwrap().lights[0].shape,
         [3., 0.5, 0., 0.]

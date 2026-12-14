@@ -108,7 +108,7 @@ impl SceneRenderer {
             let parameters = part.features.parameters(textures[1] != TextureKey::White);
             (
                 part.features,
-                self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?,
+                self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_deref())?,
                 part.color,
                 part.roughness,
                 part.metallic,

@@ -88,7 +88,10 @@ fn runtime_update_projects_and_checkpoint_restore_replays_geometry() {
     );
     engine.restore(checkpoint).unwrap();
     assert_eq!(engine.snapshot().unwrap(), before);
-    assert_eq!(engine.presentation()[0].procedural_mesh, Some(triangle()));
+    assert_eq!(
+        engine.presentation()[0].procedural_mesh.as_deref(),
+        Some(&triangle())
+    );
 }
 #[test]
 fn rejects_competing_geometry_and_bad_restore_without_mutation() {

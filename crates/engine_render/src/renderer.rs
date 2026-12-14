@@ -3569,7 +3569,7 @@ impl SceneRenderer {
                                     &part.cpu_vertices,
                                     &part.morph_targets,
                                     &part.morph_weights,
-                                    entity.morph_weights.as_ref(),
+                                    entity.morph_weights.as_deref(),
                                 )
                                 .ok()?,
                                 palette.as_ref(),
@@ -4023,7 +4023,7 @@ impl SceneRenderer {
             if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
                 return Err(error("Compute particle surface programs are unsupported"));
             }
-            if let Some(surface) = e.surface.as_ref() {
+            if let Some(surface) = e.surface.as_deref() {
                 let resolved =
                     self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?;
                 if let Some(cache) = surface_cache.as_deref_mut() {
@@ -4444,7 +4444,7 @@ impl SceneRenderer {
         e: &RenderEntity,
         material_name: Option<&str>,
     ) -> Result<(material::Values, MaterialKey), RenderError> {
-        let features = e.material_features.as_ref();
+        let features = e.material_features.as_deref();
         let values = features.map(material::Values::authored).unwrap_or_default();
         let textures = [
             self.external_texture(e.color_texture.as_deref())?,
@@ -4455,7 +4455,7 @@ impl SceneRenderer {
         ];
         let parameters = values.parameters(textures[1] != TextureKey::White);
         let mut key =
-            self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?;
+            self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_deref())?;
         self.outline_frame.apply(e, &mut key.parameters);
         if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
             key.toon_parameters = toon::part_parameters(Some(toon), material_name);
@@ -4886,7 +4886,7 @@ impl SceneRenderer {
         let mut authored = entities
             .iter()
             .filter(|entity| entity.active)
-            .filter_map(|entity| entity.render_pipeline.as_ref());
+            .filter_map(|entity| entity.render_pipeline.as_deref());
         let selected = authored.next();
         if authored.next().is_some() {
             return Err(error("At most one active render pipeline is allowed"));
@@ -5000,7 +5000,7 @@ impl SceneRenderer {
         let cache = self.render_cache.borrow();
         entities
             .iter()
-            .filter_map(|entity| entity.render_pipeline.as_ref())
+            .filter_map(|entity| entity.render_pipeline.as_deref())
             .chain(std::iter::once(&cache.manual))
             .filter_map(|pipeline| pipeline.post.lut.as_ref())
             .flat_map(|lut| lut.texture_ids().map(str::to_owned))
@@ -5990,7 +5990,7 @@ impl SceneRenderer {
                     &part.cpu_vertices,
                     &part.morph_targets,
                     &part.morph_weights,
-                    entity.morph_weights.as_ref(),
+                    entity.morph_weights.as_deref(),
                 )?,
                 palette.as_ref(),
                 transform,
@@ -6467,7 +6467,7 @@ impl SceneRenderer {
                     if missing {
                         return Err(error(format!("Quad texture {texture} is not loaded")));
                     }
-                    let surface = entity.surface.as_ref();
+                    let surface = entity.surface.as_deref();
                     let normal = entity
                         .light2d_receiver
                         .as_ref()
@@ -6506,7 +6506,7 @@ impl SceneRenderer {
                 entities
                     .iter()
                     .filter(|e| !(exclude_view_textures && e.view_texture.is_some()))
-                    .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface))),
+                    .filter_map(|e| e.surface.as_deref().map(|surface| (e.id.as_str(), surface))),
             );
             effect_surfaces.sort_unstable_by_key(|(id, _)| *id);
         }
@@ -6865,7 +6865,7 @@ impl SceneRenderer {
                             &part.cpu_vertices,
                             &part.morph_targets,
                             &part.morph_weights,
-                            e.morph_weights.as_ref(),
+                            e.morph_weights.as_deref(),
                         )
                         .map_err(error)?;
                         let morphed = matches!(sampled_vertices, std::borrow::Cow::Owned(_));
@@ -6880,7 +6880,7 @@ impl SceneRenderer {
                         let model = self.part_model(e, part);
                         let blended = if e.material_override {
                             e.material_features
-                                .as_ref()
+                                .as_deref()
                                 .map(material::Values::authored)
                                 .unwrap_or_default()
                                 .blended()
@@ -6953,7 +6953,7 @@ impl SceneRenderer {
                                 part.features,
                                 self.attach_surface(
                                     MaterialKey::new(textures, parameters),
-                                    e.surface.as_ref(),
+                                    e.surface.as_deref(),
                                 )?,
                             )
                         };

@@ -47,7 +47,7 @@ pub(super) fn sources(
             }) {
                 return Err("Terrain materials may select UV0 only".into());
             }
-            sources.insert(t.source_hash()?, t);
+            sources.insert(t.source_hash()?, t.as_ref());
         }
     }
     if count > MAX_TERRAINS || samples > MAX_TERRAIN_SAMPLES {
