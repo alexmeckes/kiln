@@ -247,6 +247,7 @@ pub(crate) struct ScenarioRun {
     pub fault: Option<Value>,
     ui_observations: Vec<Value>,
     ui_start_boundary: u32,
+    pages_admitted: bool,
 }
 
 pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
@@ -425,6 +426,7 @@ impl PreparedScenario {
             fault: None,
             ui_observations: vec![],
             ui_start_boundary: 0,
+            pages_admitted: false,
         };
         run.admit_pages().map_err(|fault| {
             CliError::new("chunk_pages", "Initial source page admission failed", fault)
@@ -587,11 +589,14 @@ impl PreparedScenario {
                     fault: None,
                     ui_observations: vec![],
                     ui_start_boundary: boundary,
+                    pages_admitted: true,
                 });
             }
-            run.observe_ui(&self.request, boundary, &mut ui_bytes)?;
-            if let Some(restored) = &mut continuation {
-                restored.observe_ui(&self.request, boundary, &mut ui_bytes)?;
+            if !self.request.ui_observations.is_empty() {
+                run.observe_ui(&self.request, boundary, &mut ui_bytes)?;
+                if let Some(restored) = &mut continuation {
+                    restored.observe_ui(&self.request, boundary, &mut ui_bytes)?;
+                }
             }
             observer(boundary, &run.runtime)?;
             if boundary == self.request.ticks {
@@ -664,6 +669,9 @@ impl ScenarioRuntime {
         request: &ScenarioRequest,
         index: usize,
     ) -> Result<InputState, CliError> {
+        if request.device_inputs.is_none() && request.actions.is_empty() {
+            return Ok(InputState::default());
+        }
         let world = match self {
             Self::Scene(simulation) => simulation.engine().world(),
             Self::Session(session) => session.active().engine().world(),
@@ -739,7 +747,13 @@ impl ScenarioRuntime {
             Self::Scene(s) => s.engine(),
             Self::Session(s) => s.active().engine(),
         };
-        if !engine_features::needs_chunk_pages(engine.world()).map_err(Value::String)? {
+        let world = engine.world();
+        if !world.has_component_type::<engine_features::terrain::stream::TerrainStream>()
+            && !world.has_component_type::<engine_features::ChunkedLevelMap>()
+        {
+            return Ok(());
+        }
+        if !engine_features::needs_chunk_pages(world).map_err(Value::String)? {
             return Ok(());
         }
         let plan = engine_features::chunk_page_plan(engine).map_err(Value::String)?;
@@ -843,11 +857,17 @@ impl ScenarioRun {
         )
     }
     pub(crate) fn admit_pages(&mut self) -> Result<(), Value> {
-        self.runtime.admit_pages(&self.project)
+        self.runtime.admit_pages(&self.project)?;
+        self.pages_admitted = true;
+        Ok(())
     }
     pub fn step(&mut self, input: InputState) -> bool {
-        let result = self
-            .admit_pages()
+        let pre = if self.pages_admitted {
+            Ok(())
+        } else {
+            self.admit_pages()
+        };
+        let result = pre
             .and_then(|()| self.runtime.step(input))
             .and_then(|()| self.admit_pages());
         self.accept_step(result)
@@ -1971,6 +1991,7 @@ mod tests {
             fault: None,
             ui_observations: vec![],
             ui_start_boundary: 0,
+            pages_admitted: false,
         };
         (run, directory)
     }

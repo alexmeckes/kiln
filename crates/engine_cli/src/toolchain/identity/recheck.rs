@@ -205,7 +205,7 @@ impl SourceReadSet {
         }
         for path in &self.paths.literal_inputs {
             let key = path_key(path, &self.root, &self.sdk);
-            let hash = digest(&read_bounded(path, MAX_SOURCE_BYTES)?);
+            let (hash, _) = crate::store::bounded_file_digest(path, MAX_SOURCE_BYTES)?;
             if expected.get(&key) != Some(&hash) {
                 return Ok(Some(key));
             }

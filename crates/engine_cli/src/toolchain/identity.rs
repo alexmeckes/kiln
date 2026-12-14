@@ -178,14 +178,16 @@ fn source_inventory(
     mut directives: Option<&mut inventory::DirectiveIndex>,
 ) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
-    let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
-        if let Some(index) = directives.as_deref_mut()
-            && inventory::has_no_directives(extension, bytes)
-        {
-            index.insert(hash.to_owned(), inventory::Directives::Absent);
-        }
-    };
-    super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
+    if let Some(index) = directives.as_deref_mut() {
+        let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
+            if inventory::has_no_directives(extension, bytes) {
+                index.insert(hash.to_owned(), inventory::Directives::Absent);
+            }
+        };
+        super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
+    } else {
+        source_files(root, root, &mut files, "project", false)?;
+    }
     cargo_config_inputs(root, &mut files)?;
     for name in [
         "Cargo.toml",
@@ -197,15 +199,14 @@ fn source_inventory(
         let path = sdk.join(name);
         if path.is_file() {
             check_path(&path, root, sdk)?;
-            files.insert(
-                format!("sdk/{name}"),
-                digest(&read_bounded(&path, MAX_SOURCE_BYTES)?),
-            );
+            let (hash, _) = crate::store::bounded_file_digest(&path, MAX_SOURCE_BYTES)?;
+            files.insert(format!("sdk/{name}"), hash);
         }
     }
     let web = sdk.join("web");
     if web.is_dir() {
-        super::visit_source_files(sdk, &web, &mut files, "sdk", true, &mut inspect)?;
+        // `sdk/web` contains no Rust sources, so streaming parallel hashing always applies.
+        source_files(sdk, &web, &mut files, "sdk", true)?;
     }
     let crates = sdk.join("crates");
     if crates.is_dir() {
@@ -295,36 +296,93 @@ impl SourceObservation {
             files
                 .iter()
                 .filter(|(key, _)| domains[*key] == selected)
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<BTreeMap<_, _>>()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect::<BTreeMap<&str, &str>>()
         };
         // Host driver files join the native and Wasm applications and nothing below
         // them; without any, the identities keep their earlier values.
+        // Struct field orders match `serde_json::Map`'s alphabetical key ordering
+        // so streaming SHA-256 produces bit-identical hashes with zero DOM/String clones.
         let host = subset(Domain::Host);
-        let with_host = |mut value: Value| {
-            if !host.is_empty() {
-                value["host"] = json!(host);
-            }
-            value
-        };
-        let simulation = hash(json!({"context":context,"files":subset(Domain::Simulation)}));
-        let authoring = hash(json!({"simulation":simulation,"files":subset(Domain::Authoring)}));
-        let native = hash(with_host(
-            json!({"simulation":simulation,"authoring":authoring}),
-        ));
-        let wasm = hash(with_host(
-            json!({"simulation":simulation,"files":subset(Domain::Renderer)}),
-        ));
-        let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
-        let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
-        let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
+        #[derive(Serialize)]
+        struct SimHash<'a> {
+            context: &'a Value,
+            files: BTreeMap<&'a str, &'a str>,
+        }
+        #[derive(Serialize)]
+        struct AuthHash<'a> {
+            files: BTreeMap<&'a str, &'a str>,
+            simulation: &'a str,
+        }
+        #[derive(Serialize)]
+        struct NativeHash<'a> {
+            authoring: &'a str,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            host: &'a BTreeMap<&'a str, &'a str>,
+            simulation: &'a str,
+        }
+        #[derive(Serialize)]
+        struct WasmHash<'a> {
+            files: BTreeMap<&'a str, &'a str>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            host: &'a BTreeMap<&'a str, &'a str>,
+            simulation: &'a str,
+        }
+        #[derive(Serialize)]
+        struct PresHash<'a> {
+            files: BTreeMap<&'a str, &'a str>,
+            wasm: &'a str,
+        }
+        #[derive(Serialize)]
+        struct EditorHash<'a> {
+            files: BTreeMap<&'a str, &'a str>,
+            format_version: u32,
+        }
+        #[derive(Serialize)]
+        struct SourceHash<'a> {
+            boundary: &'a Value,
+            context: &'a Value,
+            files: &'a BTreeMap<String, String>,
+        }
+        let boundary_value = json!(boundary);
+        let simulation = hash_serializable(&SimHash {
+            context: &context,
+            files: subset(Domain::Simulation),
+        });
+        let authoring = hash_serializable(&AuthHash {
+            files: subset(Domain::Authoring),
+            simulation: &simulation,
+        });
+        let native = hash_serializable(&NativeHash {
+            authoring: &authoring,
+            host: &host,
+            simulation: &simulation,
+        });
+        let wasm = hash_serializable(&WasmHash {
+            files: subset(Domain::Renderer),
+            host: &host,
+            simulation: &simulation,
+        });
+        let presentation = hash_serializable(&PresHash {
+            files: subset(Domain::Presentation),
+            wasm: &wasm,
+        });
+        let editor = hash_serializable(&EditorHash {
+            files: subset(Domain::Editor),
+            format_version: FORMAT_VERSION,
+        });
+        let source_hash = hash_serializable(&SourceHash {
+            boundary: &boundary_value,
+            context: &context,
+            files,
+        });
         let mut configuration = environment
             .iter()
-            .map(|(name, value)| (format!("environment/{name}"), hash(json!(value))))
+            .map(|(name, value)| (format!("environment/{name}"), hash_serializable(value)))
             .collect::<BTreeMap<_, _>>();
         for (name, value) in context.as_object().unwrap() {
             if name != "build_environment" {
-                configuration.insert(name.clone(), hash(value.clone()));
+                configuration.insert(name.clone(), hash_serializable(value));
             }
         }
         BuildInputs {
@@ -346,8 +404,26 @@ impl SourceObservation {
     }
 }
 
+fn hash_serializable<T: Serialize + ?Sized>(value: &T) -> String {
+    use sha2::{Digest, Sha256};
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashWriter(Sha256::new());
+    serde_json::to_writer(&mut writer, value).expect("identity JSON serializes");
+    format!("{:x}", writer.0.finalize())
+}
+
+#[cfg(test)]
 fn hash(value: Value) -> String {
-    digest(&serde_json::to_vec(&value).unwrap())
+    hash_serializable(&value)
 }
 
 pub(super) fn rebuild_plan(previous: &Value, current: &BuildInputs) -> Value {
@@ -1570,3 +1646,135 @@ fn promote_shared_web_imports(
 #[cfg(test)]
 #[path = "identity/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod streaming_hash_tests {
+    use super::*;
+
+    fn legacy_hash(value: Value) -> String {
+        digest(&serde_json::to_vec(&value).unwrap())
+    }
+
+    #[test]
+    fn streaming_identity_hashes_match_legacy_value_serialization_bit_for_bit() {
+        for include_host in [false, true] {
+            let mut files = BTreeMap::from([
+                ("project/game/src/lib.rs".into(), "1".repeat(64)),
+                ("sdk/crates/engine_cli/src/lib.rs".into(), "2".repeat(64)),
+                ("sdk/crates/engine_render/src/lib.rs".into(), "3".repeat(64)),
+                ("sdk/web/player.js".into(), "4".repeat(64)),
+                ("sdk/web/app.js".into(), "5".repeat(64)),
+            ]);
+            let mut domains = BTreeMap::from([
+                ("project/game/src/lib.rs".into(), Domain::Simulation),
+                ("sdk/crates/engine_cli/src/lib.rs".into(), Domain::Authoring),
+                (
+                    "sdk/crates/engine_render/src/lib.rs".into(),
+                    Domain::Renderer,
+                ),
+                ("sdk/web/player.js".into(), Domain::Presentation),
+                ("sdk/web/app.js".into(), Domain::Editor),
+            ]);
+            if include_host {
+                files.insert(
+                    "sdk/crates/engine_platform_host/src/lib.rs".into(),
+                    "6".repeat(64),
+                );
+                domains.insert(
+                    "sdk/crates/engine_platform_host/src/lib.rs".into(),
+                    Domain::Host,
+                );
+            }
+            let boundary = BoundaryEvidence {
+                promotions: vec!["promoted:a".into()],
+                fallback_reasons: vec!["reason:b".into()],
+                simulation_authoring_crates: BTreeSet::from(["engine_cli".into()]),
+            };
+            let obs = SourceObservation {
+                files: files.clone(),
+                domains: domains.clone(),
+                boundary: boundary.clone(),
+                settings: super::super::BuildSettings::default(),
+            };
+            let mut env = BTreeMap::from([
+                ("RUSTFLAGS".into(), Some("-C opt-level=2".into())),
+                ("WASM_BINDGEN".into(), None),
+            ]);
+            let actual = obs.with_environment(BuildProfile::Dev, env.clone());
+            obs.settings.normalize(&mut env);
+            let context = json!({
+                "execution_policy": 1,
+                "format_version": FORMAT_VERSION,
+                "toolchain": crate::toolchain::prerequisites::rust_channel(),
+                "bindgen": BINDGEN_VERSION,
+                "profile": BuildProfile::Dev,
+                "build_environment": env,
+                "physics2d": obs.settings.physics2d,
+                "native_os": std::env::consts::OS,
+                "native_arch": std::env::consts::ARCH
+            });
+            let subset = |selected| {
+                files
+                    .iter()
+                    .filter(|(k, _)| domains[*k] == selected)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let host = subset(Domain::Host);
+            let with_host = |mut value: Value| {
+                if !host.is_empty() {
+                    value["host"] = json!(host);
+                }
+                value
+            };
+            let sim = legacy_hash(json!({"context":context,"files":subset(Domain::Simulation)}));
+            let auth = legacy_hash(json!({"simulation":sim,"files":subset(Domain::Authoring)}));
+            let nat = legacy_hash(with_host(json!({"simulation":sim,"authoring":auth})));
+            let wasm = legacy_hash(with_host(
+                json!({"simulation":sim,"files":subset(Domain::Renderer)}),
+            ));
+            let pres = legacy_hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
+            let ed = legacy_hash(
+                json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}),
+            );
+            let src = legacy_hash(json!({"context":context,"files":files,"boundary":boundary}));
+
+            assert_eq!(actual.identities.simulation, sim);
+            assert_eq!(actual.identities.authoring, auth);
+            assert_eq!(actual.identities.native, nat);
+            assert_eq!(actual.identities.wasm, wasm);
+            assert_eq!(actual.identities.presentation, pres);
+            assert_eq!(actual.identities.editor, ed);
+            assert_eq!(actual.source_hash, src);
+        }
+    }
+
+    #[test]
+    fn parallel_source_files_matches_serial_visit_bit_for_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        // Exceed the 32-file parallel threshold.
+        for i in 0..48 {
+            fs::write(
+                src_dir.join(format!("mod_{i:02}.rs")),
+                format!("pub const VALUE_{i}: u32 = {i};\n"),
+            )
+            .unwrap();
+        }
+        let mut parallel_out = BTreeMap::new();
+        source_files(dir.path(), &src_dir, &mut parallel_out, "project", false).unwrap();
+        let mut serial_out = BTreeMap::new();
+        super::super::visit_source_files(
+            dir.path(),
+            &src_dir,
+            &mut serial_out,
+            "project",
+            false,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(parallel_out.len(), 48);
+        assert_eq!(parallel_out, serial_out);
+    }
+}

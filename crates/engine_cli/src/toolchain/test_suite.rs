@@ -231,49 +231,164 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
     };
     let mut reports = Vec::new();
     let mut evidence_bytes = EvidenceBytes(0);
-    for (index, (case, scenario)) in suite.scenarios.iter().zip(&prepared).enumerate() {
-        let started = Instant::now();
-        progress::emit(
-            json!({"phase":"scenario","status":"started","path":case.path(),
-            "index":index+1,"total":prepared.len()}),
-        );
-        // Direct execution consumes the prepared source, never Project.scenario
-        // (which could redispatch and rebuild a different selected application).
-        let result = if options.compact {
-            scenario.execute_compact_default()
-        } else {
-            scenario.execute_selected()
-        };
-        let seconds = started.elapsed().as_secs_f64();
-        let outcome = match &result {
-            Ok(value) if value["passed"] == true => "passed",
-            Ok(_) => "failed",
-            Err(_) => "error",
-        };
-        progress::emit(
-            json!({"phase":"scenario","status":"finished","path":case.path(),
-            "index":index+1,"total":prepared.len(),"seconds":seconds,
-            "passed":result.as_ref().ok().map(|value| value["passed"] == true),
-            "outcome":outcome,"error":result.as_ref().err()}),
-        );
-        let mut report = json!({"path":case.path(),"seconds":seconds,"outcome":outcome});
-        match result {
-            Ok(value) => report["result"] = value,
-            Err(error) => report["error"] = json!(error),
+    let workers = super::feedback::batch_worker_count(prepared.len());
+    if workers > 1 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let total = prepared.len();
+        let mut ordered: Vec<Option<(Result<Value, CliError>, f64)>> =
+            (0..total).map(|_| None).collect();
+        type CaseOutcome = (usize, Result<Value, CliError>, f64);
+        let chunks: Result<Vec<Vec<CaseOutcome>>, CliError> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next_ref = &next;
+                let scenarios_ref = &suite.scenarios;
+                let prepared_ref = &prepared;
+                let compact = options.compact;
+                let handle = std::thread::Builder::new()
+                    .name("test-suite-case".into())
+                    .spawn_scoped(scope, move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let index = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if index >= total {
+                                break;
+                            }
+                            let case = &scenarios_ref[index];
+                            let scenario = &prepared_ref[index];
+                            let started = Instant::now();
+                            progress::emit(json!({
+                                "phase": "scenario",
+                                "status": "started",
+                                "path": case.path(),
+                                "index": index + 1,
+                                "total": total
+                            }));
+                            let result = if compact {
+                                scenario.execute_compact_default()
+                            } else {
+                                scenario.execute_selected()
+                            };
+                            let seconds = started.elapsed().as_secs_f64();
+                            let outcome = match &result {
+                                Ok(value) if value["passed"] == true => "passed",
+                                Ok(_) => "failed",
+                                Err(_) => "error",
+                            };
+                            progress::emit(json!({
+                                "phase": "scenario",
+                                "status": "finished",
+                                "path": case.path(),
+                                "index": index + 1,
+                                "total": total,
+                                "seconds": seconds,
+                                "passed": result.as_ref().ok().map(|value| value["passed"] == true),
+                                "outcome": outcome,
+                                "error": result.as_ref().err()
+                            }));
+                            local.push((index, result, seconds));
+                        }
+                        local
+                    })
+                    .map_err(|e| {
+                        CliError::new(
+                            "test_worker_spawn",
+                            format!("Could not spawn test suite worker thread: {e}"),
+                            json!({}),
+                        )
+                    })?;
+                handles.push(handle);
+            }
+            let mut collected = Vec::with_capacity(handles.len());
+            for handle in handles {
+                let local = handle.join().map_err(|_| {
+                    CliError::new(
+                        "test_worker_panic",
+                        "Test suite worker thread panicked",
+                        json!({}),
+                    )
+                })?;
+                collected.push(local);
+            }
+            Ok(collected)
+        });
+        for local in chunks? {
+            for (idx, result, seconds) in local {
+                ordered[idx] = Some((result, seconds));
+            }
         }
-        if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
-            let mut failed = failure(
-                args,
-                CliError::new(
-                    "test_evidence_limit",
-                    "Suite evidence exceeds 96 MiB; select compact scenario responses",
-                    json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
-                ),
+        for (case, slot) in suite.scenarios.iter().zip(ordered) {
+            let (result, seconds) = slot.expect("every suite case completed");
+            let outcome = match &result {
+                Ok(value) if value["passed"] == true => "passed",
+                Ok(_) => "failed",
+                Err(_) => "error",
+            };
+            let mut report = json!({"path":case.path(),"seconds":seconds,"outcome":outcome});
+            match result {
+                Ok(value) => report["result"] = value,
+                Err(error) => report["error"] = json!(error),
+            }
+            if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
+                let mut failed = failure(
+                    args,
+                    CliError::new(
+                        "test_evidence_limit",
+                        "Suite evidence exceeds 96 MiB; select compact scenario responses",
+                        json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
+                    ),
+                );
+                failed["tests"] = Value::Array(reports);
+                return Ok(failed);
+            }
+            reports.push(report);
+        }
+    } else {
+        for (index, (case, scenario)) in suite.scenarios.iter().zip(&prepared).enumerate() {
+            let started = Instant::now();
+            progress::emit(
+                json!({"phase":"scenario","status":"started","path":case.path(),
+                "index":index+1,"total":prepared.len()}),
             );
-            failed["tests"] = Value::Array(reports);
-            return Ok(failed);
+            // Direct execution consumes the prepared source, never Project.scenario
+            // (which could redispatch and rebuild a different selected application).
+            let result = if options.compact {
+                scenario.execute_compact_default()
+            } else {
+                scenario.execute_selected()
+            };
+            let seconds = started.elapsed().as_secs_f64();
+            let outcome = match &result {
+                Ok(value) if value["passed"] == true => "passed",
+                Ok(_) => "failed",
+                Err(_) => "error",
+            };
+            progress::emit(
+                json!({"phase":"scenario","status":"finished","path":case.path(),
+                "index":index+1,"total":prepared.len(),"seconds":seconds,
+                "passed":result.as_ref().ok().map(|value| value["passed"] == true),
+                "outcome":outcome,"error":result.as_ref().err()}),
+            );
+            let mut report = json!({"path":case.path(),"seconds":seconds,"outcome":outcome});
+            match result {
+                Ok(value) => report["result"] = value,
+                Err(error) => report["error"] = json!(error),
+            }
+            if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
+                let mut failed = failure(
+                    args,
+                    CliError::new(
+                        "test_evidence_limit",
+                        "Suite evidence exceeds 96 MiB; select compact scenario responses",
+                        json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
+                    ),
+                );
+                failed["tests"] = Value::Array(reports);
+                return Ok(failed);
+            }
+            reports.push(report);
         }
-        reports.push(report);
     }
     let verification = (|| {
         let _guard = project.observation_guard()?;

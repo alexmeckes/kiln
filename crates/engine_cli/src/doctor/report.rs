@@ -112,11 +112,7 @@ impl Report {
         // Never turn omitted evidence into a passing report.
         loop {
             let value = crate::wire_value(&self)?;
-            if serde_json::to_vec(&value)
-                .map_err(crate::serialization_error)?
-                .len()
-                <= 1024 * 1024
-            {
+            if crate::scenario::response::encoded_bytes(&value)? <= 1024 * 1024 {
                 return Ok(value);
             }
             self.truncated = true;
@@ -194,7 +190,7 @@ impl Report {
         if [code, pointer, message]
             .iter()
             .any(|text| text.chars().count() > 1024)
-            || serde_json::to_vec(&details).is_ok_and(|bytes| bytes.len() > 4096)
+            || crate::scenario::response::encoded_bytes(&details).is_ok_and(|bytes| bytes > 4096)
         {
             self.truncated = true;
         }
