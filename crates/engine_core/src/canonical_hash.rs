@@ -43,6 +43,8 @@ struct EntrySpan {
 
 struct CanonicalEncoder {
     digest: Sha256,
+    out: [u8; 4096],
+    out_len: usize,
     buf: Vec<u8>,
     buf_depth: usize,
     entry_spans: Vec<EntrySpan>,
@@ -52,10 +54,13 @@ struct CanonicalEncoder {
 
 impl CanonicalEncoder {
     fn new() -> Self {
-        let mut digest = Sha256::new();
-        digest.update(b"engine-semantic-json-v1\0");
+        let mut out = [0u8; 4096];
+        const PREFIX: &[u8] = b"engine-semantic-json-v1\0";
+        out[..PREFIX.len()].copy_from_slice(PREFIX);
         Self {
-            digest,
+            digest: Sha256::new(),
+            out,
+            out_len: PREFIX.len(),
             buf: Vec::new(),
             buf_depth: 0,
             entry_spans: Vec::new(),
@@ -65,9 +70,33 @@ impl CanonicalEncoder {
     }
 
     #[inline]
+    fn flush_out(&mut self) {
+        if self.out_len > 0 {
+            self.digest.update(&self.out[..self.out_len]);
+            self.out_len = 0;
+        }
+    }
+
+    #[inline]
+    fn write_direct(&mut self, bytes: &[u8]) {
+        if bytes.len() <= self.out.len() - self.out_len {
+            self.out[self.out_len..self.out_len + bytes.len()].copy_from_slice(bytes);
+            self.out_len += bytes.len();
+        } else {
+            self.flush_out();
+            if bytes.len() >= self.out.len() {
+                self.digest.update(bytes);
+            } else {
+                self.out[..bytes.len()].copy_from_slice(bytes);
+                self.out_len = bytes.len();
+            }
+        }
+    }
+
+    #[inline]
     fn write_bytes(&mut self, bytes: &[u8]) {
         if self.buf_depth == 0 {
-            self.digest.update(bytes);
+            self.write_direct(bytes);
         } else {
             self.buf.extend_from_slice(bytes);
         }
@@ -76,6 +105,14 @@ impl CanonicalEncoder {
     #[inline]
     fn write_len(&mut self, value: usize) {
         self.write_bytes(&(value as u64).to_be_bytes());
+    }
+
+    #[inline]
+    pub(super) fn write_tag_len(&mut self, tag: u8, value: usize) {
+        let mut tmp = [0u8; 9];
+        tmp[0] = tag;
+        tmp[1..].copy_from_slice(&(value as u64).to_be_bytes());
+        self.write_bytes(&tmp);
     }
 
     #[inline]
@@ -101,20 +138,62 @@ impl CanonicalEncoder {
     }
 
     #[inline]
-    fn write_string(&mut self, value: &str) {
-        self.write_bytes(b"s");
-        self.write_len(value.len());
+    pub(super) fn write_string(&mut self, value: &str) {
+        self.write_tag_len(b's', value.len());
         self.write_bytes(value.as_bytes());
     }
 
-    fn write_object_header(&mut self, entries: usize) {
-        self.write_bytes(b"o");
-        self.write_len(entries);
+    #[inline]
+    pub(super) fn write_object_header(&mut self, entries: usize) {
+        self.write_tag_len(b'o', entries);
     }
 
-    fn write_key(&mut self, key: &str) {
+    #[inline]
+    pub(super) fn write_key(&mut self, key: &str) {
         self.write_len(key.len());
         self.write_bytes(key.as_bytes());
+    }
+
+    #[inline]
+    pub(super) fn write_bool_field(&mut self, key: &str, v: bool) {
+        self.write_key(key);
+        self.write_bytes(if v { b"t" } else { b"f" });
+    }
+
+    #[inline]
+    pub(super) fn write_str_field(&mut self, key: &str, v: &str) {
+        self.write_key(key);
+        self.write_string(v);
+    }
+
+    #[inline]
+    pub(super) fn write_optional_str_field(&mut self, key: &str, v: Option<&str>) {
+        self.write_key(key);
+        match v {
+            Some(s) => self.write_string(s),
+            None => self.write_bytes(b"z"),
+        }
+    }
+
+    #[inline]
+    pub(super) fn write_i32_field(&mut self, key: &str, v: i32) {
+        self.write_key(key);
+        self.write_f64_bits(f64::from(v));
+    }
+
+    #[inline]
+    pub(super) fn write_u32_field(&mut self, key: &str, v: u32) {
+        self.write_key(key);
+        self.write_f64_bits(f64::from(v));
+    }
+
+    #[inline]
+    pub(super) fn write_f32_array_field<const N: usize>(&mut self, key: &str, values: &[f32; N]) {
+        self.write_key(key);
+        self.write_tag_len(b'a', N);
+        for &v in values {
+            self.write_float(f64::from(v));
+        }
     }
 
     fn write_variant_header(&mut self, variant: &str) {
@@ -122,10 +201,11 @@ impl CanonicalEncoder {
         self.write_key(variant);
     }
 
-    fn finish(self) -> Result<String, String> {
+    fn finish(mut self) -> Result<String, String> {
         if self.wire_error {
             return Err(WIRE_ERROR.into());
         }
+        self.flush_out();
         let bytes = self.digest.finalize();
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
@@ -392,13 +472,25 @@ impl SerializeSeq for SeqEncoder<'_> {
             self.encoder.buf[header_pos + 1..header_pos + 9]
                 .copy_from_slice(&(self.count as u64).to_be_bytes());
             if self.encoder.buf_depth == 0 {
-                self.encoder.digest.update(&self.encoder.buf);
+                let len = self.encoder.buf.len();
+                if len <= self.encoder.out.len() - self.encoder.out_len {
+                    self.encoder.out[self.encoder.out_len..self.encoder.out_len + len]
+                        .copy_from_slice(&self.encoder.buf);
+                    self.encoder.out_len += len;
+                } else {
+                    self.encoder.flush_out();
+                    if len >= self.encoder.out.len() {
+                        self.encoder.digest.update(&self.encoder.buf);
+                    } else {
+                        self.encoder.out[..len].copy_from_slice(&self.encoder.buf);
+                        self.encoder.out_len = len;
+                    }
+                }
                 self.encoder.buf.clear();
             }
         } else {
             // Empty top-level sequence: zero heap allocations.
-            self.encoder.digest.update(b"a");
-            self.encoder.digest.update(0u64.to_be_bytes());
+            self.encoder.write_tag_len(b'a', 0);
         }
         Ok(())
     }
@@ -616,14 +708,26 @@ impl<'a> MapEncoder<'a> {
             }
             self.encoder.buf_depth -= 1;
             if self.encoder.buf_depth == 0 {
-                self.encoder.digest.update(&self.encoder.buf);
+                let len = self.encoder.buf.len();
+                if len <= self.encoder.out.len() - self.encoder.out_len {
+                    self.encoder.out[self.encoder.out_len..self.encoder.out_len + len]
+                        .copy_from_slice(&self.encoder.buf);
+                    self.encoder.out_len += len;
+                } else {
+                    self.encoder.flush_out();
+                    if len >= self.encoder.out.len() {
+                        self.encoder.digest.update(&self.encoder.buf);
+                    } else {
+                        self.encoder.out[..len].copy_from_slice(&self.encoder.buf);
+                        self.encoder.out_len = len;
+                    }
+                }
                 self.encoder.buf.clear();
             }
         } else {
             self.encoder.buf_depth -= 1;
             // Empty top-level map: zero heap allocations.
-            self.encoder.digest.update(b"o");
-            self.encoder.digest.update(0u64.to_be_bytes());
+            self.encoder.write_tag_len(b'o', 0);
         }
         Ok(())
     }

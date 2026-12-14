@@ -542,7 +542,81 @@ struct ComponentBinding {
     encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
+    read_ref: for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world dyn Any>,
     runtime_eligible: Option<RuntimeComponentBinding>,
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_transform(t: &Transform) -> bool {
+    let [tx, ty, tz] = [
+        f64::from(t.translation[0]),
+        f64::from(t.translation[1]),
+        f64::from(t.translation[2]),
+    ];
+    let [sx, sy, sz] = [
+        f64::from(t.scale[0]),
+        f64::from(t.scale[1]),
+        f64::from(t.scale[2]),
+    ];
+    let [rx, ry, rz, rw] = [
+        f64::from(t.rotation[0]),
+        f64::from(t.rotation[1]),
+        f64::from(t.rotation[2]),
+        f64::from(t.rotation[3]),
+    ];
+    let norm_sq = ((rx * rx + ry * ry) + rz * rz) + rw * rw;
+    (-100_000.0..=100_000.0).contains(&tx)
+        && (-100_000.0..=100_000.0).contains(&ty)
+        && (-100_000.0..=100_000.0).contains(&tz)
+        && (0.001..=1000.0).contains(&sx)
+        && (0.001..=1000.0).contains(&sy)
+        && (0.001..=1000.0).contains(&sz)
+        && (norm_sq - 1.0).abs() <= 0.001
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_sprite<'a>(
+    s: &'a Sprite,
+    last_valid_texture: &mut Option<&'a str>,
+) -> bool {
+    let [r, g, b, a] = s.tint;
+    let [w, h] = s.size;
+    let [ax, ay] = s.anchor;
+    let [u0, v0, u1, v1] = s.uv_rect;
+    let tex_str = s.texture.as_str();
+    let tex_ok = last_valid_texture.is_some_and(|prev| prev == tex_str)
+        || engine_model::is_lowercase_sha256(tex_str);
+    if tex_ok
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&r)
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&g)
+        && (0.0..=engine_model::MAX_SPRITE_TINT_RGB).contains(&b)
+        && (0.0..=1.0).contains(&a)
+        && (-32768..=32767).contains(&s.layer)
+        && (s.filter == "nearest" || (!s.pixel_scale && s.filter == "linear"))
+        && (0.001..=1000.0).contains(&w)
+        && (0.001..=1000.0).contains(&h)
+        && (0.0..=1.0).contains(&ax)
+        && (0.0..=1.0).contains(&ay)
+        && (0.0..=1.0).contains(&u0)
+        && (0.0..=1.0).contains(&v0)
+        && (0.0..=1.0).contains(&u1)
+        && (0.0..=1.0).contains(&v1)
+        && u0 < u1
+        && v0 < v1
+    {
+        *last_valid_texture = Some(tex_str);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastLiveKind {
+    Generic,
+    BuiltinTransform,
+    BuiltinSprite,
+    BuiltinPresentation,
 }
 
 #[derive(Clone)]
@@ -550,6 +624,7 @@ struct RuntimeComponentBinding {
     registration: engine_model::RuntimeComponentRegistration,
     eligible: RuntimeComponentEligibility,
     hash: Option<canonical_hash::state::ComponentWriter>,
+    fast_kind: FastLiveKind,
 }
 type RuntimeComponentEligibility = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
 
@@ -755,10 +830,35 @@ impl EngineBuilder {
         // by the corresponding live adapter. Other values keep the wire checks.
         out.enable_runtime_component_hash::<Transform>(engine_model::TRANSFORM)
             .expect("builtin transform digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut(engine_model::TRANSFORM)
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.hash = canonical_hash::state::ComponentWriter::for_transform();
+            adapter.fast_kind = FastLiveKind::BuiltinTransform;
+        }
         out.enable_runtime_component_hash::<Shape>(engine_model::SHAPE)
             .expect("builtin shape digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut(engine_model::SHAPE)
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.hash = canonical_hash::state::ComponentWriter::for_shape();
+        }
         out.enable_runtime_component_hash::<Body>(engine_model::BODY)
             .expect("builtin body digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut(engine_model::BODY)
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.hash = canonical_hash::state::ComponentWriter::for_body();
+        }
         out.bind_component::<Decal>(engine_model::DECAL)
             .expect("builtin decal codec");
         out.bind_component::<Terrain>(engine_model::TERRAIN)
@@ -821,6 +921,15 @@ impl EngineBuilder {
         .expect("builtin runtime sprite");
         out.enable_runtime_component_hash::<Sprite>("engine.sprite@1")
             .expect("builtin sprite digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut("engine.sprite@1")
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.hash = canonical_hash::state::ComponentWriter::for_sprite();
+            adapter.fast_kind = FastLiveKind::BuiltinSprite;
+        }
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.registry
             .model
@@ -863,6 +972,15 @@ impl EngineBuilder {
             .expect("builtin runtime presentation");
         out.enable_runtime_component_hash::<Presentation>("engine.presentation@1")
             .expect("builtin presentation digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut("engine.presentation@1")
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.hash = canonical_hash::state::ComponentWriter::for_presentation();
+            adapter.fast_kind = FastLiveKind::BuiltinPresentation;
+        }
         out.registry
             .model
             .declare_builtin_scene_validator_reads(
@@ -930,6 +1048,7 @@ impl EngineBuilder {
             ComponentBinding {
                 ty: TypeId::of::<T>(),
                 read: |world, entity| world.get::<T>(entity).map(|value| value as &dyn Any),
+                read_ref: |entity| entity.get::<T>().map(|value| value as &dyn Any),
                 runtime_eligible: None,
                 copy: |source, from, destination, to| {
                     destination
@@ -1028,6 +1147,7 @@ impl EngineBuilder {
             .enable_runtime_component_validation::<T>(name)?;
         binding.runtime_eligible = Some(RuntimeComponentBinding {
             hash: None,
+            fast_kind: FastLiveKind::Generic,
             registration: self
                 .registry
                 .model
@@ -2911,6 +3031,7 @@ impl EngineWorld {
             }
         };
         let mut any_parent = false;
+        let mut last_valid_texture: Option<&str> = None;
         for (id, meta) in &self.entities {
             path.clear();
             if !meta.canonical_uuid {
@@ -2988,8 +3109,71 @@ impl EngineWorld {
             let mut asset_error: Option<engine_model::Diagnostic> = None;
             for &(codec_idx, ref missing) in members {
                 let (_, _, binding, adapter) = codecs[codec_idx];
+                match adapter.fast_kind {
+                    FastLiveKind::BuiltinTransform => {
+                        if let Some(t) = entity.get::<Transform>()
+                            && is_valid_builtin_transform(t)
+                        {
+                            if !missing.is_empty() {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                for req_name in &missing_requirements[missing.clone()] {
+                                    diagnostics.push(engine_model::Diagnostic::new(
+                                        "missing_component",
+                                        format!("{path}/components"),
+                                        format!("This entity requires component {req_name}."),
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    FastLiveKind::BuiltinSprite => {
+                        let asset_budget_ok = !has_live_assets
+                            || asset_error.is_some()
+                            || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                        if asset_budget_ok
+                            && let Some(s) = entity.get::<Sprite>()
+                            && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                        {
+                            if !missing.is_empty() {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                for req_name in &missing_requirements[missing.clone()] {
+                                    diagnostics.push(engine_model::Diagnostic::new(
+                                        "missing_component",
+                                        format!("{path}/components"),
+                                        format!("This entity requires component {req_name}."),
+                                    ));
+                                }
+                            }
+                            if has_live_assets && asset_error.is_none() {
+                                visits += 2;
+                                references += 1;
+                            }
+                            continue;
+                        }
+                    }
+                    FastLiveKind::BuiltinPresentation => {
+                        if let Some(p) = entity.get::<Presentation>()
+                            && p.role.len() <= 96
+                        {
+                            if !missing.is_empty() {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                for req_name in &missing_requirements[missing.clone()] {
+                                    diagnostics.push(engine_model::Diagnostic::new(
+                                        "missing_component",
+                                        format!("{path}/components"),
+                                        format!("This entity requires component {req_name}."),
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    FastLiveKind::Generic => {}
+                }
                 let (segment, validator) = &validators[codec_idx];
-                let Some(value) = (binding.read)(&self.ecs, meta.entity) else {
+                let Some(value) = (binding.read_ref)(entity) else {
                     return Ok(None);
                 };
                 if !(adapter.eligible)(value) {

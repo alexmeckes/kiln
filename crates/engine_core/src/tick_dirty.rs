@@ -383,8 +383,37 @@ impl EngineWorld {
                     Some(vec) => vec,
                     None => &stack_validators[..codec_count],
                 };
+            let mut last_valid_texture: Option<&str> = None;
             for entry in &self.tick_dirty.dirty_scratch {
                 let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
+                if let Some(adapter) = &codec.runtime_eligible
+                    && live_validators[entry.codec_idx].is_some()
+                {
+                    match adapter.fast_kind {
+                        FastLiveKind::BuiltinTransform => {
+                            if let Some(t) = self.ecs.get::<Transform>(entry.entity)
+                                && is_valid_builtin_transform(t)
+                            {
+                                continue;
+                            }
+                        }
+                        FastLiveKind::BuiltinSprite => {
+                            if let Some(s) = self.ecs.get::<Sprite>(entry.entity)
+                                && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                            {
+                                continue;
+                            }
+                        }
+                        FastLiveKind::BuiltinPresentation => {
+                            if let Some(p) = self.ecs.get::<Presentation>(entry.entity)
+                                && p.role.len() <= 96
+                            {
+                                continue;
+                            }
+                        }
+                        FastLiveKind::Generic => {}
+                    }
+                }
                 let errors = if let Some(adapter) = &codec.runtime_eligible
                     && let Some(validator) = live_validators[entry.codec_idx]
                     && let Some(value) = (codec.read)(&self.ecs, entry.entity)

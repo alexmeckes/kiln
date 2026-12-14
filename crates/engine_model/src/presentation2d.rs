@@ -184,12 +184,13 @@ const MAX_TILE_CELLS: usize = 16_384;
 /// Maximum linear HDR RGB channel multiplier for 2D sprite and tilemap tints.
 pub const MAX_SPRITE_TINT_RGB: f32 = 16.0;
 
+#[inline]
 pub(crate) fn validate_sprite_tint(tint: &[f32; 4]) -> Result<(), String> {
-    if tint[0..3]
-        .iter()
-        .any(|v| !v.is_finite() || !(0.0..=MAX_SPRITE_TINT_RGB).contains(v))
-        || !tint[3].is_finite()
-        || !(0.0..=1.0).contains(&tint[3])
+    let [r, g, b, a] = *tint;
+    if !((0.0..=MAX_SPRITE_TINT_RGB).contains(&r)
+        && (0.0..=MAX_SPRITE_TINT_RGB).contains(&g)
+        && (0.0..=MAX_SPRITE_TINT_RGB).contains(&b)
+        && (0.0..=1.0).contains(&a))
     {
         return Err(
             "Tint must contain finite linear RGBA channels with RGB in [0,16] and alpha in [0,1]"
@@ -199,12 +200,9 @@ pub(crate) fn validate_sprite_tint(tint: &[f32; 4]) -> Result<(), String> {
     Ok(())
 }
 
+#[inline]
 fn validate_common(texture: &str, tint: &[f32; 4], layer: i32, filter: &str) -> Result<(), String> {
-    if texture.len() != 64
-        || !texture
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !crate::is_lowercase_sha256(texture) {
         return Err("Texture must be a lowercase SHA256 content ID".into());
     }
     validate_sprite_tint(tint)?;
@@ -213,11 +211,10 @@ fn validate_common(texture: &str, tint: &[f32; 4], layer: i32, filter: &str) -> 
     }
     Ok(())
 }
+#[inline]
 fn validate_size(size: &[f32; 2]) -> Result<(), String> {
-    if size
-        .iter()
-        .any(|v| !v.is_finite() || !(0.001..=1000.).contains(v))
-    {
+    let [w, h] = *size;
+    if !((0.001..=1000.).contains(&w) && (0.001..=1000.).contains(&h)) {
         Err("2D dimensions must be finite within [0.001,1000]".into())
     } else {
         Ok(())
@@ -236,23 +233,24 @@ impl Sprite {
 /// Shared quad geometry bounds for authored sprites and sampled atlas frames.
 /// Texture, tint, layer and filter validation belongs to the owning Sprite.
 /// Check order and diagnostics match `Sprite::validate`.
+#[inline]
 pub fn validate_sprite_geometry(
     size: &[f32; 2],
     anchor: &[f32; 2],
     uv_rect: &[f32; 4],
 ) -> Result<(), String> {
     validate_size(size)?;
-    if anchor
-        .iter()
-        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-    {
+    let [ax, ay] = *anchor;
+    if !((0.0..=1.0).contains(&ax) && (0.0..=1.0).contains(&ay)) {
         return Err("Sprite anchor must be within [0,1]".into());
     }
-    if uv_rect
-        .iter()
-        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-        || uv_rect[0] >= uv_rect[2]
-        || uv_rect[1] >= uv_rect[3]
+    let [u0, v0, u1, v1] = *uv_rect;
+    if !((0.0..=1.0).contains(&u0)
+        && (0.0..=1.0).contains(&v0)
+        && (0.0..=1.0).contains(&u1)
+        && (0.0..=1.0).contains(&v1))
+        || u0 >= u1
+        || v0 >= v1
     {
         return Err(
             "UV rectangle must be [left,top,right,bottom] within [0,1] with positive area".into(),
