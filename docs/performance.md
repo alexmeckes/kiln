@@ -3392,6 +3392,25 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Measured results after Overnight Wave 2 `RenderEntity` boxing (`8c9b4813`, 2026-12-13)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU, commit `8c9b4813` (boxing 27 rare optional fields on `RenderEntity`,
+shrinking `std::mem::size_of::<RenderEntity>()` from `2,928 B` → `552 B`,
+`-81.1%` / `5.30×` smaller, with 100% wire-identical JSON).
+
+| Entities | Validation | Dec 7 `b8310c68` median (ms) | Wave 1 `a5f61ec8` median (ms) | Wave 2 `8c9b4813` median (ms) | Delta vs Dec 7 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 500 | `periodic_300` | `2.185` | `0.106` | `0.100` | `-95.4%` |
+| 2,000 | `full` | `16.147` | `1.177` | `0.867` | `-94.6%` |
+| 4,000 | `periodic_300` | `29.670` | `1.189` | `0.871` | `-97.1%` (`34.1×` faster, `>1,148 Hz`) |
+
+At `N = 4,000` moving sprites under `ValidationPolicy::Periodic { every: 300 }`,
+shrinking `RenderEntity` stacked another **`-45.6%`** on `phase.presentation`
+(`0.399 ms` → **`0.217 ms`**, `-99.2%` / **125× faster** than Dec 7 `27.191 ms`)
+by reducing the 4,000-entity presentation slice from `11.7 MB` to `2.2 MB`.
+
 ### Measured results after Overnight Wave 1 core hotpaths (`a5f61ec8`, 2026-12-13)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`

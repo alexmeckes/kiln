@@ -34,11 +34,7 @@ pub(super) fn prepare(
             json!({"diagnostics":diagnostics}),
         ));
     }
-    if serde_json::to_vec(&candidate)
-        .map_err(crate::serialization_error)?
-        .len()
-        > engine_model::MAX_JSON_BYTES
-    {
+    if crate::store::json_byte_len(&candidate)? > engine_model::MAX_JSON_BYTES {
         return Err(invalid("Fitted scene exceeds8MiB", json!({})));
     }
     project.validate_assets(&candidate)?;

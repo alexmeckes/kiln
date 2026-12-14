@@ -563,7 +563,7 @@ pub(crate) fn merge(
         "disclosures": merged.disclosures.iter().map(|d| json!([d.kind, d.purpose, d.linked, d.tracking])).collect::<Vec<_>>(),
         "licenses": merged.licenses.iter().map(|l| json!([l.module, l.path, digest(l.text.as_bytes())])).collect::<Vec<_>>(),
     });
-    merged.sha256 = digest(&serde_json::to_vec(&canonical).map_err(crate::serialization_error)?);
+    merged.sha256 = crate::store::json_digest(&canonical)?;
     Ok(merged)
 }
 

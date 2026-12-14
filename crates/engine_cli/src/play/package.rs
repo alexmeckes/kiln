@@ -4,7 +4,7 @@ use super::{MAX_BYTES, MAX_FILES, Payloads};
 use crate::{
     CliError,
     export::WebShell,
-    project::{Project, asset_format, package::PlayPackage, player_payloads},
+    project::{Project, package::PlayPackage, player_payloads},
     store::{digest, read_bounded},
 };
 use serde_json::json;
@@ -104,9 +104,9 @@ pub(crate) fn load(
         ));
     }
     for id in package.asset_ids {
-        // asset_bytes verifies confinement, size, content ID and asset format.
-        let bytes: Arc<[u8]> = project.asset_bytes(&id)?.into();
-        let (extension, _) = asset_format(&bytes)?;
+        // asset_bytes_with_format verifies confinement, size, content ID and asset format once.
+        let (raw, extension, _) = project.asset_bytes_with_format(&id)?;
+        let bytes: Arc<[u8]> = raw.into();
         admitted.insert(format!("assets/{id}.{extension}"), bytes.clone())?;
         admitted.insert(format!("assets/{id}"), bytes)?;
     }

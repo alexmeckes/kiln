@@ -6,7 +6,7 @@ use super::{
 use crate::export::IosPlatform;
 use crate::{
     CliError,
-    store::{digest, read_bounded},
+    store::{bounded_file_digest, json_digest, read_bounded},
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
@@ -154,9 +154,9 @@ pub(crate) fn build_ios_player(
     {
         return Err(error("Project inputs changed during iOS compilation"));
     }
-    let bytes = read_bounded(&path, 128 * 1024 * 1024)?;
+    let (sha256, bytes) = bounded_file_digest(&path, 128 * 1024 * 1024)?;
     Ok(
-        json!({"executable":path,"sha256":digest(&bytes),"bytes":bytes.len(),"target":triple,"runtime":"native","profile":"release","application_source_hash":release["source_hash"],"simulation_identity":release["identities"]["simulation"],"source_hash":digest(&serde_json::to_vec(&before).map_err(crate::serialization_error)?),"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
+        json!({"executable":path,"sha256":sha256,"bytes":bytes,"target":triple,"runtime":"native","profile":"release","application_source_hash":release["source_hash"],"simulation_identity":release["identities"]["simulation"],"source_hash":json_digest(&before)?,"diagnostics":diagnostics,"cargo_output":artifacts.report.summary()}),
     )
 }
 pub(crate) fn package_ios_app(

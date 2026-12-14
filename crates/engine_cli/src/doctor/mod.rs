@@ -11,7 +11,7 @@ use crate::{
     CliError,
     export::{DesktopBackend, ExportTarget, IosPlatform},
     project::Project,
-    store::{SceneStore, digest, read_bounded},
+    store::{SceneStore, bounded_file_digest},
 };
 use clap::Args;
 use report::Report;
@@ -153,12 +153,12 @@ impl Project {
             cache.borrow_mut().insert(id.into(), bytes.clone());
             Ok(bytes)
         };
-        let mut total = 0;
+        let mut total = 0usize;
         let mut observed = BTreeMap::new();
         for relative in &files {
             let path = self.scene_path(relative)?;
-            let bytes = read_bounded(&path, crate::store::MAX_DOCUMENT_BYTES)?;
-            total += bytes.len();
+            let (hash, byte_len) = bounded_file_digest(&path, crate::store::MAX_DOCUMENT_BYTES)?;
+            total = total.saturating_add(byte_len as usize);
             if total > MAX_BYTES {
                 return Err(CliError::new(
                     "doctor_scene_budget",
@@ -166,7 +166,7 @@ impl Project {
                     json!({"maximum":MAX_BYTES}),
                 ));
             }
-            observed.insert(relative.clone(), digest(&bytes));
+            observed.insert(relative.clone(), hash);
             let loaded =
                 match SceneStore::open_for_observation(&path).and_then(|s| s.read_scene_model()) {
                     Ok(value) => value,
@@ -200,18 +200,17 @@ impl Project {
             return Err(changed());
         }
         for (relative, hash) in &observed {
-            if digest(&read_bounded(
+            if bounded_file_digest(
                 &self.scene_path(relative)?,
                 crate::store::MAX_DOCUMENT_BYTES,
-            )?) != *hash
+            )?
+            .0 != *hash
             {
                 return Err(changed());
             }
         }
-        for (id, bytes) in cache.borrow().iter() {
-            if self.asset_bytes(id)? != *bytes {
-                return Err(changed());
-            }
+        for id in cache.borrow().keys() {
+            self.verify_asset_unchanged(id)?;
         }
         report
             .observations

@@ -129,10 +129,7 @@ impl Record {
             let metadata = match &self.plan {
                 Plan::Source { metadata, .. } | Plan::Scene { metadata, .. } => metadata,
             };
-            serde_json::to_vec(metadata)
-                .map_err(crate::serialization_error)?
-                .len()
-                + 16384
+            crate::store::json_byte_len(metadata)? + 16384
         } else {
             0
         };
