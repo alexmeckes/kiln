@@ -10,7 +10,7 @@ mod types;
 use crate::{
     CliError,
     project::Project,
-    store::{digest, read_bounded},
+    store::{bounded_file_digest, json_byte_len},
     wire_value,
 };
 pub use schema::request_schema;
@@ -45,11 +45,7 @@ impl AssetRequest {
 
 impl Project {
     pub fn asset_pipeline(&self, request: AssetRequest) -> Result<Value, CliError> {
-        if serde_json::to_vec(&request)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REQUEST_BYTES
-        {
+        if json_byte_len(&request)? > MAX_REQUEST_BYTES {
             return Err(CliError::new(
                 "asset_pipeline_limit",
                 "Request exceeds 1 MiB",
@@ -80,11 +76,7 @@ impl Project {
             };
         }
         let result = self.asset_pipeline_local(request)?;
-        if serde_json::to_vec(&result)
-            .map_err(crate::serialization_error)?
-            .len()
-            > MAX_REPORT_BYTES
-        {
+        if json_byte_len(&result)? > MAX_REPORT_BYTES {
             return Err(CliError::new(
                 "asset_pipeline_limit",
                 "Report exceeds 8 MiB; narrow bindings or split the recipe",
@@ -120,10 +112,9 @@ impl Project {
                     .map(|path| {
                         record::source_path(path)?;
                         let full = crate::project::confined_path(self.root(), path, false)?;
-                        let bytes = read_bounded(&full, crate::project::MAX_ASSET_BYTES)?;
-                        Ok::<_, CliError>(
-                            json!({"path":path,"hash":digest(&bytes),"bytes":bytes.len()}),
-                        )
+                        let (hash, bytes) =
+                            bounded_file_digest(&full, crate::project::MAX_ASSET_BYTES)?;
+                        Ok::<_, CliError>(json!({"path":path,"hash":hash,"bytes":bytes}))
                     })
                     .transpose()?;
                 Ok(

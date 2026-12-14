@@ -11,7 +11,8 @@ use crate::{
     project::Project,
     store::{
         atomic_write, atomic_write_new, check_request_id, create_durable_directory, digest,
-        history_file_exists, read_history_file, sync_directory, sync_file,
+        history_file_exists, json_byte_len, json_digest, read_history_file, sync_directory,
+        sync_file,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -135,7 +136,7 @@ pub(super) fn has_pending(project: &Project) -> Result<bool, CliError> {
 }
 
 pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<Value, CliError> {
-    let request_digest = digest(&encode(&request)?);
+    let request_digest = json_digest(&request)?;
     match request {
         TransactionRequest::Status { request_id } => {
             check_request_id(&request_id)?;
@@ -391,12 +392,12 @@ fn load_decision(project: &Project, id: &str) -> Result<StoredDecision, CliError
     validate_optional_directory(&directory)?;
     let stored: StoredDecision = read_json(&directory.join("decision.json"), MAX_RECORD_BYTES)?;
     let receipt = &stored.decision.receipt;
-    if stored.checksum != digest(&encode(&stored.decision)?)
+    if stored.checksum != json_digest(&stored.decision)?
         || stored.decision.version != 1
         || receipt.transaction_id != id
         || receipt.documents.is_empty()
         || receipt.documents.len() > MAX_DOCUMENTS
-        || encode(receipt)?.len() > MAX_RECEIPT_BYTES
+        || json_byte_len(receipt)? > MAX_RECEIPT_BYTES
     {
         return Err(corrupt(
             "Decision identity, checksum or bounds failed",
@@ -507,6 +508,7 @@ fn load_snapshots(
             document_id: document.document_id.clone(),
             before: load(&document.before_revision, true)?,
             after: load(&document.after_revision, false)?,
+            after_scene: None,
             write: document.write,
         });
     }
@@ -580,7 +582,7 @@ fn decide(
         world_roots,
     };
     let stored = StoredDecision {
-        checksum: digest(&encode(&decision)?),
+        checksum: json_digest(&decision)?,
         decision,
     };
     let directory = group(project, &transaction_id)?;
@@ -651,13 +653,18 @@ fn receipt(
             before_revision: validation::revision(&document.before),
             after_revision: validation::revision(&document.after),
             scene_revision: if document::kind(&document.path)? == DocumentKind::Scene {
-                document
-                    .after
-                    .as_ref()
-                    .map(|bytes| {
-                        crate::store::load_scene_model(bytes).map(|scene| scene.model.revision())
-                    })
-                    .transpose()?
+                if let Some(scene) = &document.after_scene {
+                    Some(scene.revision())
+                } else {
+                    document
+                        .after
+                        .as_ref()
+                        .map(|bytes| {
+                            crate::store::load_scene_model(bytes)
+                                .map(|scene| scene.model.revision())
+                        })
+                        .transpose()?
+                }
             } else {
                 None
             },
@@ -686,7 +693,7 @@ fn receipt(
         documents: records,
         validated_worlds,
     };
-    if encode(&receipt)?.len() > MAX_RECEIPT_BYTES {
+    if json_byte_len(&receipt)? > MAX_RECEIPT_BYTES {
         return Err(CliError::new(
             "transaction_limit",
             "Group receipt exceeds 128 KiB",

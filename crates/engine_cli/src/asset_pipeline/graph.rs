@@ -12,7 +12,7 @@ use crate::{
 };
 use engine_features::{PREFAB_INSTANCE, PrefabLink, PrefabSource, prefab_source_revision};
 use engine_model::Scene;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -113,10 +113,9 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
         let (id, revision, scene, document_kind, bytes) = if is_scene_path(&path) {
             // Per-scene pending decisions are also refused. Opening a normal
             // SceneStore here would silently recover while reporting observation.
-            let loaded = SceneStore::open_for_observation(&path)
-                .and_then(|store| store.read_scene())
+            let (loaded, bytes) = SceneStore::open_for_observation(&path)
+                .and_then(|store| store.read_scene_model_len())
                 .map_err(|error| document_error(&relative, error))?;
-            let bytes = loaded.bytes.len();
             (
                 loaded.document_id,
                 loaded.document_revision,
@@ -265,7 +264,7 @@ fn append_dependencies(
     let mut linked = BTreeSet::new();
     for (id, entity) in &scene.entities {
         if let Some(value) = entity.components.get(PREFAB_INSTANCE) {
-            let link: PrefabLink = serde_json::from_value(value.clone())
+            let link = PrefabLink::deserialize(value)
                 .map_err(|error| document_error(path, crate::serialization_error(error)))?;
             engine_features::validate_prefab_link(&link).map_err(|message| {
                 document_error(

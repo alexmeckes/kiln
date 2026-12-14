@@ -14,12 +14,25 @@ use crate::{
     store::MAX_DOCUMENT_BYTES,
     toolchain::{guard_build_selection, manifest, native_build},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, BufWriter, Read, Write},
     path::Path,
     time::Instant,
 };
+
+#[derive(Serialize)]
+struct OkReply<'a> {
+    ok: bool,
+    result: &'a Value,
+}
+
+#[derive(Serialize)]
+struct ErrReply<'a> {
+    ok: bool,
+    error: &'a CliError,
+}
 
 const MAX_REQUESTS: usize = 64;
 
@@ -55,7 +68,8 @@ pub(crate) fn run(path: &Path) -> Result<Value, CliError> {
             }
         })
         .map_err(protocol)?;
-    let mut stdout = io::stdout().lock();
+    let stdout = io::stdout();
+    let mut stdout = BufWriter::with_capacity(64 * 1024, stdout.lock());
     for _ in 0..MAX_REQUESTS {
         let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(120)) else {
             break;
@@ -64,11 +78,17 @@ pub(crate) fn run(path: &Path) -> Result<Value, CliError> {
         let result = serde_json::from_slice(&line)
             .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
             .and_then(|request| session.check(&project, request));
-        let reply = match result {
-            Ok(value) => json!({"ok":true,"result":value}),
-            Err(error) => json!({"ok":false,"error":error}),
-        };
-        serde_json::to_writer(&mut stdout, &reply).map_err(crate::serialization_error)?;
+        match &result {
+            Ok(value) => serde_json::to_writer(
+                &mut stdout,
+                &OkReply {
+                    ok: true,
+                    result: value,
+                },
+            ),
+            Err(error) => serde_json::to_writer(&mut stdout, &ErrReply { ok: false, error }),
+        }
+        .map_err(crate::serialization_error)?;
         stdout
             .write_all(b"\n")
             .and_then(|()| stdout.flush())

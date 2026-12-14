@@ -247,6 +247,208 @@ impl Session {
     }
 }
 
+/// Lean projection of a persisted `Session` used by `debug.list` so heavy fields
+/// (`scene`, `world.scenes`, `checkpoint.scene`, `session_save.checkpoint`,
+/// `snapshot.entities`, `actions`, `trace`, `points` payloads, `receipts`,
+/// `hashes`, `start_result`) are skipped directly in the JSON stream.
+#[derive(Debug, Deserialize)]
+pub struct SessionSummaryRecord {
+    pub id: String,
+    #[serde(default)]
+    pub mode: DebugMode,
+    #[serde(default)]
+    pub world: Option<WorldSummary>,
+    #[serde(default)]
+    pub session_save: Option<SessionSaveSummary>,
+    #[serde(default)]
+    pub scene_revisions: Value,
+    pub generation: u64,
+    pub status: String,
+    pub path: String,
+    pub seed: u64,
+    pub document_revision: String,
+    pub build_id: String,
+    #[serde(default)]
+    pub application_identity: Option<String>,
+    pub checkpoint: CheckpointSummary,
+    #[serde(default)]
+    pub snapshot: SnapshotSummary,
+    #[serde(deserialize_with = "deserialize_seq_len")]
+    pub actions: usize,
+    #[serde(deserialize_with = "deserialize_seq_len")]
+    pub trace: usize,
+    pub trace_dropped: u64,
+    #[serde(deserialize_with = "deserialize_map_keys")]
+    pub points: std::collections::BTreeSet<String>,
+    #[serde(deserialize_with = "deserialize_map_len")]
+    pub receipts: usize,
+    #[serde(default)]
+    pub last_failure: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorldSummary {
+    pub root_scene: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionSaveSummary {
+    pub session_tick: u64,
+    pub transition_sequence: u64,
+    pub world_revision: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckpointSummary {
+    pub tick: u64,
+    pub scene_revision: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SnapshotSceneId {
+    #[serde(default)]
+    pub id: Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SnapshotActiveSummary {
+    #[serde(default)]
+    pub scene: Option<SnapshotSceneId>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SnapshotSummary {
+    #[serde(default)]
+    pub state_hash: Value,
+    #[serde(default)]
+    pub scene: Option<SnapshotSceneId>,
+    #[serde(default)]
+    pub active: Option<SnapshotActiveSummary>,
+}
+
+impl SnapshotSummary {
+    fn active_scene_id(&self, mode: DebugMode) -> &Value {
+        let scene = if mode == DebugMode::Session {
+            self.active
+                .as_ref()
+                .and_then(|active| active.scene.as_ref())
+        } else {
+            self.scene.as_ref()
+        };
+        scene.map_or(&Value::Null, |scene| &scene.id)
+    }
+}
+
+fn deserialize_seq_len<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<usize, D::Error> {
+    struct SeqLenVisitor;
+    impl<'de> serde::de::Visitor<'de> for SeqLenVisitor {
+        type Value = usize;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON array")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+            let mut count = 0usize;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+    deserializer.deserialize_seq(SeqLenVisitor)
+}
+
+fn deserialize_map_len<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<usize, D::Error> {
+    struct MapLenVisitor;
+    impl<'de> serde::de::Visitor<'de> for MapLenVisitor {
+        type Value = usize;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<usize, A::Error> {
+            let mut count = 0usize;
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+    deserializer.deserialize_map(MapLenVisitor)
+}
+
+fn deserialize_map_keys<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeSet<String>, D::Error> {
+    struct MapKeysVisitor;
+    impl<'de> serde::de::Visitor<'de> for MapKeysVisitor {
+        type Value = std::collections::BTreeSet<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut keys = std::collections::BTreeSet::new();
+            while let Some((key, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                keys.insert(key);
+            }
+            Ok(keys)
+        }
+    }
+    deserializer.deserialize_map(MapKeysVisitor)
+}
+
+impl SessionSummaryRecord {
+    fn tick(&self) -> u64 {
+        self.session_save
+            .as_ref()
+            .map_or(self.checkpoint.tick, |save| save.session_tick)
+    }
+
+    fn identity(&self) -> Value {
+        serde_json::json!({
+            "session_id": self.id,
+            "mode": self.mode,
+            "generation": self.generation,
+            "tick": self.tick(),
+            "local_tick": self.checkpoint.tick,
+            "active_scene": self.snapshot.active_scene_id(self.mode),
+            "transition_sequence": self.session_save.as_ref().map(|save| save.transition_sequence),
+            "world_id": self.world.as_ref().map(|world| &world.root_scene),
+            "world_revision": self.session_save.as_ref().map(|save| &save.world_revision),
+            "state_hash": self.snapshot.state_hash,
+            "build_id": self.build_id,
+            "application_identity": self.application_identity,
+            "scene_revision": self.checkpoint.scene_revision,
+            "document_revision": self.document_revision,
+            "scene_revision_count": self.scene_revisions.as_array().map_or(0, Vec::len),
+            "scene_revisions_hash": engine_core::canonical_hash(&self.scene_revisions).ok()
+        })
+    }
+
+    pub fn summary(&self) -> Value {
+        serde_json::json!({
+            "identity": self.identity(),
+            "status": self.status,
+            "path": self.path,
+            "seed": self.seed,
+            "recorded_ticks": self.actions,
+            "retained_trace_ticks": self.trace,
+            "trace_dropped": self.trace_dropped,
+            "checkpoints": self.points,
+            "last_failure": self.last_failure.as_ref().map(failure_summary),
+            "request_count": self.receipts
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct WorldSource {
     pub project: PathBuf,
@@ -354,7 +556,7 @@ pub fn failure_summary(failure: &Value) -> Value {
     }
     if let Some(assertions) = failure["assertions"].as_array() {
         let selected: Vec<_> = assertions.iter().filter(|a| a["passed"] == false).take(8)
-            .map(|a| if serde_json::to_vec(a).is_ok_and(|bytes| bytes.len() <= 2048) { a.clone() }
+            .map(|a| if crate::store::json_byte_len(a).is_ok_and(|len| len <= 2048) { a.clone() }
             else { serde_json::json!({"path":a["path"],"op":a["op"],"passed":false,"values_omitted":true}) }).collect();
         summary.insert("failed_assertions".into(), Value::Array(selected));
     }
@@ -365,9 +567,7 @@ pub fn failure_summary(failure: &Value) -> Value {
 /// Trusted callbacks can return arbitrary diagnostics. Retain bounded evidence
 /// and explicitly identify missing coverage instead of losing the durable fault.
 pub fn bounded_failure(failure: Value) -> Value {
-    let bytes = serde_json::to_vec(&failure)
-        .map(|b| b.len())
-        .unwrap_or(usize::MAX);
+    let bytes = crate::store::json_byte_len(&failure).unwrap_or(usize::MAX);
     if bytes <= 128 * 1024 {
         return failure;
     }
@@ -378,4 +578,144 @@ pub fn bounded_failure(failure: Value) -> Value {
         "Fault detail exceeded128KiB; retained summary only. Full systems/values are unavailable."
     );
     summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_model::Scene;
+    use engine_runtime::session::{SessionSave, WorldBundle};
+
+    fn sample_session(mode: DebugMode) -> Session {
+        let scene = Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000001".into(),
+            label: "Demo".into(),
+            entities: BTreeMap::new(),
+        };
+        let checkpoint = Checkpoint {
+            format: 1,
+            engine: "test".into(),
+            catalog_hash: "0".repeat(64),
+            scene_revision: "1".repeat(64),
+            tick: 7,
+            seed: 42,
+            scene: scene.clone(),
+            resources: BTreeMap::new(),
+            events: Vec::new(),
+            checksum: "2".repeat(64),
+        };
+        let (world, session_save, snapshot) = if mode == DebugMode::Session {
+            (
+                Some(WorldBundle {
+                    format: "engine.world_bundle@1".into(),
+                    version: 1,
+                    root_scene: scene.id.clone(),
+                    scenes: BTreeMap::from([(scene.id.clone(), scene.clone())]),
+                }),
+                Some(SessionSave {
+                    format: "engine.session_save@1".into(),
+                    version: 1,
+                    label: "save".into(),
+                    world_id: scene.id.clone(),
+                    world_revision: "3".repeat(64),
+                    active_scene: scene.id.clone(),
+                    session_tick: 19,
+                    transition_sequence: 2,
+                    checkpoint: checkpoint.clone(),
+                    checksum: "4".repeat(64),
+                    archives: BTreeMap::new(),
+                    layer_archives: Default::default(),
+                }),
+                serde_json::json!({
+                    "state_hash": "5".repeat(64),
+                    "active": {
+                        "scene": { "id": scene.id },
+                        "entities": { "heavy": [1, 2, 3, 4] }
+                    }
+                }),
+            )
+        } else {
+            (
+                None,
+                None,
+                serde_json::json!({
+                    "state_hash": "5".repeat(64),
+                    "scene": { "id": scene.id },
+                    "entities": { "heavy": [1, 2, 3, 4] }
+                }),
+            )
+        };
+        let mut points = BTreeMap::new();
+        points.insert(
+            "beta".into(),
+            SavedPoint {
+                checkpoint: checkpoint.clone(),
+                session_save: session_save.clone(),
+                snapshot: snapshot.clone(),
+                actions: vec![InputState::default()],
+                hashes: vec!["a".repeat(64)],
+            },
+        );
+        points.insert(
+            "alpha".into(),
+            SavedPoint {
+                checkpoint: checkpoint.clone(),
+                session_save: None,
+                snapshot: snapshot.clone(),
+                actions: Vec::new(),
+                hashes: Vec::new(),
+            },
+        );
+        let mut receipts = BTreeMap::new();
+        receipts.insert(
+            "req-1".into(),
+            Receipt {
+                digest: "6".repeat(64),
+                result: serde_json::json!({"ok": true}),
+            },
+        );
+        Session {
+            id: "20000000-0000-4000-8000-000000000002".into(),
+            mode,
+            world,
+            session_save,
+            scene_revisions: serde_json::json!([{"path": "scene.json", "revision": "7".repeat(64)}]),
+            start_digest: "8".repeat(64),
+            token: "secret-token".into(),
+            generation: 3,
+            status: "paused".into(),
+            path: "scene.json".into(),
+            seed: 42,
+            document_revision: "9".repeat(64),
+            scene: serde_json::to_value(&scene).unwrap(),
+            executable: PathBuf::from("engine"),
+            executable_hash: "a".repeat(64),
+            build_id: "build-1".into(),
+            application_identity: Some("app-id".into()),
+            web_root: None,
+            checkpoint,
+            snapshot,
+            actions: vec![InputState::default(), InputState::default()],
+            hashes: vec!["b".repeat(64), "c".repeat(64)],
+            trace: vec![serde_json::json!({"tick": 1, "events": [1, 2, 3]})],
+            trace_dropped: 5,
+            system_watch_catalog: None,
+            points,
+            receipts,
+            last_failure: Some(serde_json::json!({"kind": "assertion", "message": "boom"})),
+            last_attempt: Some(serde_json::json!({"ignored": true})),
+            start_result: serde_json::json!({"ignored": true}),
+        }
+    }
+
+    #[test]
+    fn session_summary_record_matches_full_session_summary() {
+        for mode in [DebugMode::Scene, DebugMode::Session] {
+            let session = sample_session(mode);
+            let encoded = serde_json::to_vec(&session).unwrap();
+            let lean: SessionSummaryRecord = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(lean.summary(), session.summary());
+        }
+    }
 }

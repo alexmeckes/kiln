@@ -9,7 +9,8 @@ use crate::{
     project::{MAX_PROJECT_FILES, Project, confined_path},
     store::{
         ApplyParams, ApplyRequest, AuthoringOperation, MAX_DOCUMENT_BYTES, SceneStore,
-        atomic_write, atomic_write_new, catalog_revision, digest, read_bounded,
+        atomic_write, atomic_write_new, bounded_file_digest, catalog_revision, digest,
+        read_bounded,
     },
 };
 use engine_features::{
@@ -333,7 +334,7 @@ fn source_plan(
             ));
         }
         composition::archive_prefab(history, &old)?;
-        Some(digest(&read_bounded(&full, MAX_DOCUMENT_BYTES)?))
+        Some(bounded_file_digest(&full, MAX_DOCUMENT_BYTES)?.0)
     } else {
         if expected.is_some() {
             return Err(conflict(
@@ -356,8 +357,11 @@ fn source_plan(
         metadata: composition_authoring::summary(path, &loaded),
     })
 }
-fn scene_guard(store: &SceneStore, expected: &str) -> Result<crate::store::LoadedScene, CliError> {
-    let loaded = store.read_scene()?;
+fn scene_guard(
+    store: &SceneStore,
+    expected: &str,
+) -> Result<crate::store::LoadedSceneModel, CliError> {
+    let loaded = store.read_scene_model()?;
     if loaded.document_revision != expected {
         return Err(conflict(
             "Scene document revision changed",
@@ -369,7 +373,7 @@ fn scene_guard(store: &SceneStore, expected: &str) -> Result<crate::store::Loade
 fn scene_plan(
     scene: &str,
     request_id: &str,
-    loaded: &crate::store::LoadedScene,
+    loaded: &crate::store::LoadedSceneModel,
     next: Scene,
     metadata: Value,
 ) -> Result<Plan, CliError> {
@@ -543,7 +547,7 @@ fn execute_plan(project: &Project, plan: &Plan) -> Result<Value, CliError> {
         } => {
             let full = prefab_path(project, path, true)?;
             let current = if regular(&full, true)? {
-                Some(digest(&read_bounded(&full, MAX_DOCUMENT_BYTES)?))
+                Some(bounded_file_digest(&full, MAX_DOCUMENT_BYTES)?.0)
             } else {
                 None
             };
@@ -572,12 +576,8 @@ fn execute_plan(project: &Project, plan: &Plan) -> Result<Value, CliError> {
             metadata,
         } => {
             let mut store = SceneStore::open(&project.scene_path(scene)?)?;
-            let request = serde_json::from_value(
-                serde_json::to_value(request).map_err(crate::serialization_error)?,
-            )
-            .map_err(crate::serialization_error)?;
-            let mut receipt =
-                store.apply_with_validator(request, |scene| project.validate_assets(scene))?;
+            let mut receipt = store
+                .apply_with_validator(request.clone(), |scene| project.validate_assets(scene))?;
             receipt["prefab"] = metadata.clone();
             Ok(receipt)
         }

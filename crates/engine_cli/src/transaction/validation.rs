@@ -5,12 +5,13 @@ use super::{
 use crate::{
     CliError,
     project::{Project, confined_path},
-    store::{SceneStore, catalog_revision, digest, load_scene, read_bounded},
+    store::{SceneStore, catalog_revision, digest, load_scene_model, read_bounded},
 };
 use engine_model::Scene;
 use engine_runtime::session::WorldBundle;
 use serde_json::{Value, json};
 use std::{
+    borrow::{Borrow, Cow},
     collections::{BTreeMap, BTreeSet},
     fs,
     path::PathBuf,
@@ -21,6 +22,7 @@ pub(super) struct StagedDocument {
     pub document_id: String,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
+    pub after_scene: Option<Scene>,
     pub write: bool,
 }
 
@@ -186,16 +188,29 @@ fn stage_documents(
         // Publication finishes old scene decisions; preparation refuses them.
         // The project lock is already held, and each scene lock is released
         // before the next one is acquired.
+        let kind = document::kind(relative)?;
         let path = document::path(project, relative)?;
-        let before = match current_bytes(project, relative)? {
-            Some(_) if document::kind(relative)? == DocumentKind::Scene => {
-                let store = match admission {
-                    SceneAdmission::Recover => SceneStore::open(&path)?,
-                    SceneAdmission::Observe => SceneStore::open_for_observation(&path)?,
-                };
-                Some(store.read_raw_bytes()?)
+        let before = if kind == DocumentKind::Scene {
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {
+                    let store = match admission {
+                        SceneAdmission::Recover => SceneStore::open(&path)?,
+                        SceneAdmission::Observe => SceneStore::open_for_observation(&path)?,
+                    };
+                    Some(store.read_raw_bytes_bounded(engine_model::MAX_JSON_BYTES as u64)?)
+                }
+                Ok(_) => {
+                    return Err(CliError::new(
+                        "invalid_file_type",
+                        "Transaction document must be a regular file",
+                        json!({"path":relative}),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(CliError::io(&path, error)),
             }
-            bytes => bytes,
+        } else {
+            current_bytes(project, relative)?
         };
         if revision(&before) != guard.revision {
             return Err(CliError::new(
@@ -204,13 +219,21 @@ fn stage_documents(
                 json!({"path":relative,"expected":guard.revision,"actual":revision(&before)}),
             ));
         }
+        let mut before_scene = None;
         if let Some(bytes) = &before {
-            check_identity(
-                &document::validate_bytes(relative, bytes)?,
-                &guard.document_id,
-                relative,
-            )?;
+            if kind == DocumentKind::Scene {
+                let loaded = load_scene_model(bytes)?;
+                check_identity(&loaded.document_id, &guard.document_id, relative)?;
+                before_scene = Some(loaded.model);
+            } else {
+                check_identity(
+                    &document::validate_bytes(relative, bytes)?,
+                    &guard.document_id,
+                    relative,
+                )?;
+            }
         }
+        let is_write = writes.contains_key(relative);
         let after = writes
             .get(relative)
             .cloned()
@@ -218,8 +241,7 @@ fn stage_documents(
         // A pinned prefab may resolve from history while its live path is
         // absent. Keep that absence in the durable read set so later creation
         // conflicts just like a changed file. Only prefab reads admit this form.
-        let absent_prefab_read =
-            document::kind(relative)? == DocumentKind::Prefab && !writes.contains_key(relative);
+        let absent_prefab_read = kind == DocumentKind::Prefab && !is_write;
         if before.is_none() && after.is_none() && !absent_prefab_read {
             return Err(CliError::new(
                 "document_scope",
@@ -227,7 +249,10 @@ fn stage_documents(
                 json!({"path":relative}),
             ));
         }
-        if let Some(bytes) = &after {
+        let after_scene = if !is_write {
+            // Unchanged guarded document: `after == before`, already validated above.
+            before_scene
+        } else if let Some(bytes) = &after {
             if bytes.len() > engine_model::MAX_JSON_BYTES {
                 return Err(CliError::new(
                     "transaction_limit",
@@ -235,12 +260,21 @@ fn stage_documents(
                     json!({"path":relative}),
                 ));
             }
-            check_identity(
-                &document::validate_bytes(relative, bytes)?,
-                &guard.document_id,
-                relative,
-            )?;
-        }
+            if kind == DocumentKind::Scene {
+                let loaded = load_scene_model(bytes)?;
+                check_identity(&loaded.document_id, &guard.document_id, relative)?;
+                Some(loaded.model)
+            } else {
+                check_identity(
+                    &document::validate_bytes(relative, bytes)?,
+                    &guard.document_id,
+                    relative,
+                )?;
+                None
+            }
+        } else {
+            None
+        };
         total += before.as_ref().map_or(0, Vec::len) + after.as_ref().map_or(0, Vec::len);
         if total > MAX_SOURCE_BYTES {
             return Err(CliError::new(
@@ -254,7 +288,8 @@ fn stage_documents(
             document_id: guard.document_id.clone(),
             before,
             after,
-            write: writes.contains_key(relative),
+            after_scene,
+            write: is_write,
         });
     }
     Ok(result)
@@ -297,7 +332,7 @@ pub(super) fn validate_overlay_with_assets(
             super::limits(),
         ));
     }
-    let mut scenes = BTreeMap::<String, Scene>::new();
+    let mut scenes = BTreeMap::<String, Cow<'_, Scene>>::new();
     let mut identities = BTreeMap::new();
     let mut roots: BTreeSet<String> = requested_roots.iter().cloned().collect();
     let guarded: BTreeMap<_, _> = documents
@@ -307,6 +342,35 @@ pub(super) fn validate_overlay_with_assets(
     let mut prefab_resolver = crate::content::composition::PrefabResolver::new(project);
     for document in documents {
         if let Some(bytes) = &document.after {
+            let kind = document::kind(&document.path)?;
+            if kind == DocumentKind::Scene {
+                let scene = match &document.after_scene {
+                    Some(scene) => {
+                        check_identity(&scene.id, &document.document_id, &document.path)?;
+                        Cow::Borrowed(scene)
+                    }
+                    None => {
+                        let loaded = load_scene_model(bytes)?;
+                        check_identity(&loaded.document_id, &document.document_id, &document.path)?;
+                        Cow::Owned(loaded.model)
+                    }
+                };
+                if let Some(other) = identities.insert(scene.id.clone(), document.path.clone()) {
+                    return Err(CliError::new(
+                        "document_identity_conflict",
+                        "Guarded documents must have distinct UUIDs",
+                        json!({"path":document.path,"other_path":other}),
+                    ));
+                }
+                // Import preparation resolves its proposed immutable blob from an
+                // in-memory override. The same resolver checks prefab dependencies.
+                validate_assets(scene.as_ref())?;
+                if crate::world::has_world(scene.as_ref()) {
+                    roots.insert(document.path.clone());
+                }
+                scenes.insert(document.path.clone(), scene);
+                continue;
+            }
             let actual = document::validate_bytes(&document.path, bytes)?;
             check_identity(&actual, &document.document_id, &document.path)?;
             if let Some(other) = identities.insert(actual, document.path.clone()) {
@@ -316,7 +380,6 @@ pub(super) fn validate_overlay_with_assets(
                     json!({"path":document.path,"other_path":other}),
                 ));
             }
-            let kind = document::kind(&document.path)?;
             if kind == DocumentKind::AssetRecipe {
                 continue;
             }
@@ -349,14 +412,6 @@ pub(super) fn validate_overlay_with_assets(
                 })?;
                 continue;
             }
-            let loaded = load_scene(bytes.clone())?;
-            // Import preparation resolves its proposed immutable blob from an
-            // in-memory override. The same resolver checks prefab dependencies.
-            validate_assets(&loaded.model)?;
-            if crate::world::has_world(&loaded.model) {
-                roots.insert(document.path.clone());
-            }
-            scenes.insert(document.path.clone(), loaded.model);
         }
     }
     let mut reports = Vec::new();
@@ -377,11 +432,11 @@ pub(super) fn validate_overlay_with_assets(
 /// Pure graph assembly shared by publication and pinned runtime experiments.
 /// No application registry or plugin validator runs here. Publication validates
 /// the assembled bundle; experiments do so inside their bounded worker.
-pub(super) fn world_bundle(
+pub(super) fn world_bundle<S: Borrow<Scene>>(
     root: &str,
-    scenes: &BTreeMap<String, Scene>,
+    scenes: &BTreeMap<String, S>,
 ) -> Result<WorldBundle, CliError> {
-    let scene = scenes.get(root).ok_or_else(|| {
+    let scene = scenes.get(root).map(Borrow::borrow).ok_or_else(|| {
         CliError::new(
             "read_set_incomplete",
             "World root must exist in the final guarded read set",
@@ -402,7 +457,7 @@ pub(super) fn world_bundle(
     }
     let mut members = BTreeMap::new();
     for (id, entry) in &definition.scenes {
-        let member = scenes.get(&entry.path).ok_or_else(|| {
+        let member = scenes.get(&entry.path).map(Borrow::borrow).ok_or_else(|| {
             CliError::new(
                 "read_set_incomplete",
                 "Every final world dependency must be a present guarded scene",
