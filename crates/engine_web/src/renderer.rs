@@ -737,7 +737,12 @@ impl ArenaRenderer {
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation.visual_entities(alpha).map_err(error)?;
         self.validate_and_extract_effects(engine.world())?;
-        self.stage_sprite_batches(simulation.sprite_batches_shared(alpha).map_err(error)?)?;
+        self.stage_sprite_batches_bracket(
+            simulation
+                .presentation
+                .sprite_batches_bracket(engine, alpha)
+                .map_err(error)?,
+        )?;
         self.renderer.draw_entities_with_trails(
             &entities,
             &self.particle_scratch,
@@ -769,6 +774,27 @@ impl ArenaRenderer {
     ) -> Result<(), JsValue> {
         match batches {
             Some(batches) => self.renderer.set_sprite_batches_shared(batches),
+            None => {
+                self.renderer.clear_sprite_batches();
+                Ok(())
+            }
+        }
+    }
+    fn stage_sprite_batches_bracket(
+        &mut self,
+        bracket: Option<engine_runtime::presentation::SpriteBatchesBracket>,
+    ) -> Result<(), JsValue> {
+        match bracket {
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
+                self.renderer.set_sprite_batches_shared(batches)
+            }
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
+                previous,
+                current,
+                alpha,
+            }) => self
+                .renderer
+                .set_interpolated_sprite_batches_shared(previous, current, alpha),
             None => {
                 self.renderer.clear_sprite_batches();
                 Ok(())

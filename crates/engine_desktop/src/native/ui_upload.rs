@@ -90,6 +90,7 @@ pub(crate) enum UploadDecision {
 pub(crate) struct DesktopUiUpload {
     previous: Vec<u8>,
     previous_size: [u32; 2],
+    last_paint_key: Option<[u8; 32]>,
     region: Vec<u8>,
     valid: bool,
 }
@@ -98,6 +99,7 @@ pub(crate) struct DesktopUiUpload {
 impl DesktopUiUpload {
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
+        self.last_paint_key = None;
     }
 
     pub(crate) fn decide(&self, size: [u32; 2], rgba: &[u8]) -> UploadDecision {
@@ -116,13 +118,41 @@ impl DesktopUiUpload {
         }
     }
 
+    pub(crate) fn decide_keyed(
+        &self,
+        size: [u32; 2],
+        rgba: &[u8],
+        paint_key: Option<[u8; 32]>,
+    ) -> UploadDecision {
+        if self.valid
+            && self.previous_size == size
+            && self.previous.len() == rgba.len()
+            && paint_key.is_some()
+            && self.last_paint_key == paint_key
+        {
+            return UploadDecision::Skip;
+        }
+        self.decide(size, rgba)
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn upload(
         &mut self,
         renderer: &mut SceneRenderer,
         size: [u32; 2],
         rgba: &[u8],
     ) -> Result<()> {
-        let decision = self.decide(size, rgba);
+        self.upload_keyed(renderer, size, rgba, None)
+    }
+
+    pub(crate) fn upload_keyed(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        size: [u32; 2],
+        rgba: &[u8],
+        paint_key: Option<[u8; 32]>,
+    ) -> Result<()> {
+        let decision = self.decide_keyed(size, rgba, paint_key);
         match decision {
             UploadDecision::Skip => {
                 renderer.mark_ui_overlay_skipped();
@@ -134,6 +164,7 @@ impl DesktopUiUpload {
                     self.previous.clear();
                     self.previous.extend_from_slice(rgba);
                     self.previous_size = size;
+                    self.last_paint_key = paint_key;
                     self.valid = true;
                 } else {
                     self.invalidate();
@@ -147,7 +178,9 @@ impl DesktopUiUpload {
                     [rect[2], rect[3]],
                     &self.region,
                 );
-                if outcome.is_err() {
+                if outcome.is_ok() {
+                    self.last_paint_key = paint_key;
+                } else {
                     self.invalidate();
                 }
                 outcome
@@ -206,8 +239,21 @@ mod tests {
         full_change[last] = 1;
         assert_eq!(cache.decide(size, &full_change), UploadDecision::Full);
 
-        // Invalidation (e.g. device recovery) forces Full.
+        // Invalidation (e.g. device recovery) forces Full and clears cached paint_key.
+        cache.last_paint_key = Some([7u8; 32]);
+        assert_eq!(
+            cache.decide_keyed(size, &full_change, Some([7u8; 32])),
+            UploadDecision::Skip
+        );
+        assert_eq!(
+            cache.decide_keyed(size, &full_change, Some([8u8; 32])),
+            UploadDecision::Full
+        );
         cache.invalidate();
         assert_eq!(cache.decide(size, &base), UploadDecision::Full);
+        assert_eq!(
+            cache.decide_keyed(size, &base, Some([7u8; 32])),
+            UploadDecision::Full
+        );
     }
 }

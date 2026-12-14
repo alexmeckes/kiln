@@ -129,7 +129,9 @@ export class GameHostUi {
     // Track DOM writes separately from the runtime-keyed layout cache.
     this.nodeValues = new WeakMap();
     this.controlSignatures = new Map();
+    this.controlSignatureCache = new WeakMap();
     this.focusIds = new Set();
+    this.stackOrder = new Map();
     this.scrollTargets = new Map();
     this.pointers = new Map();
     this.pending = new Map();
@@ -142,6 +144,7 @@ export class GameHostUi {
     this.lastLayoutKey = null;
     this.lastGridScene = null;
     this.lastGridRevision = undefined;
+    this.lastHasUi = false;
     this.lastHasUiGrid = false;
     this.reconciledFocus = null;
     this.lastChanged = false;
@@ -249,7 +252,9 @@ export class GameHostUi {
     this.maskClips.clear();
     this.nodeValues = new WeakMap();
     this.controlSignatures.clear();
+    this.controlSignatureCache = new WeakMap();
     this.focusIds.clear();
+    this.stackOrder = new Map();
     this.scrollTargets.clear();
     this.scroll = {};
     this.report = emptyReport();
@@ -258,6 +263,7 @@ export class GameHostUi {
     this.lastLayoutKey = null;
     this.lastGridScene = null;
     this.lastGridRevision = undefined;
+    this.lastHasUi = false;
     this.lastHasUiGrid = false;
     this.reconciledFocus = null;
     this.lastChanged = false;
@@ -301,12 +307,36 @@ export class GameHostUi {
       this.reset();
     this.scene = scene;
     this.simulation = simulation;
-    this.scroll = Object.fromEntries(
-      Object.entries(this.scroll).filter(
-        ([id]) => scene.entities[id]?.components[LAYOUT]?.overflow === 'scroll',
-      ),
-    );
-    const hasUi = Object.values(scene.entities).some((entity) => entity.components[UI]);
+    if (Object.keys(this.scroll).length > 0) {
+      this.scroll = Object.fromEntries(
+        Object.entries(this.scroll).filter(
+          ([id]) => scene.entities[id]?.components[LAYOUT]?.overflow === 'scroll',
+        ),
+      );
+    }
+    const rawCacheKey =
+      typeof simulation?.ui_layout_cache_key === 'function'
+        ? simulation.ui_layout_cache_key()
+        : undefined;
+    const gridRevision = rawCacheKey ?? scene.revision;
+    if (
+      gridRevision === undefined ||
+      this.lastGridScene !== scene ||
+      this.lastGridRevision !== gridRevision
+    ) {
+      this.lastGridScene = scene;
+      this.lastGridRevision = gridRevision;
+      let foundUi = false;
+      let foundGrid = false;
+      for (const entity of Object.values(scene.entities)) {
+        if (entity.components[UI]) foundUi = true;
+        if (entity.components['engine.ui_grid@1']) foundGrid = true;
+        if (foundUi && foundGrid) break;
+      }
+      this.lastHasUi = foundUi;
+      this.lastHasUiGrid = foundGrid;
+    }
+    const hasUi = this.lastHasUi;
     if (hasUi && !simulation?.ui_layout)
       throw new Error('This runtime does not provide the Rust UI layout capability');
     const dpr = globalThis.devicePixelRatio || 1;
@@ -320,18 +350,7 @@ export class GameHostUi {
       this.deviceFacts?.surface?.[0] === surface[0] && this.deviceFacts?.surface?.[1] === surface[1]
         ? this.deviceFacts
         : null;
-    const cacheKey =
-      hasUi && typeof simulation.ui_layout_cache_key === 'function'
-        ? simulation.ui_layout_cache_key()
-        : undefined;
-    const gridRevision = cacheKey ?? scene.revision;
-    if (this.lastGridScene !== scene || this.lastGridRevision !== gridRevision) {
-      this.lastGridScene = scene;
-      this.lastGridRevision = gridRevision;
-      this.lastHasUiGrid = Object.values(scene.entities).some(
-        (e) => e.components['engine.ui_grid@1'],
-      );
-    }
+    const cacheKey = hasUi ? rawCacheKey : undefined;
     const request = JSON.stringify({
       viewport: [
         clamp(this.layer.clientWidth || 1, 1, 32768),
@@ -399,6 +418,25 @@ export class GameHostUi {
         hasUi && cacheKey !== undefined
           ? { key: cacheKey, request, projections: projectionsJson }
           : null;
+      this.focusIds = new Set(this.report.focus_order);
+      this.viewportElements = Object.entries(this.report.elements).filter(
+        ([, e]) => e.viewport && e.visible,
+      );
+      // All controls are sibling DOM nodes. Stable ranks preserve Rust's paint/hit
+      // order even when a lower UUID is spawned or its device node is recreated.
+      this.stackOrder = new Map(
+        Object.entries(this.report.elements)
+          .sort(([leftId, left], [rightId, right]) =>
+            left.z_index !== right.z_index
+              ? left.z_index - right.z_index
+              : leftId < rightId
+                ? -1
+                : leftId > rightId
+                  ? 1
+                  : 0,
+          )
+          .map(([id], index) => [id, index]),
+      );
     }
     if (
       this.dragDrainTick !== null &&
@@ -411,7 +449,6 @@ export class GameHostUi {
     this.collectionTouch.frame();
     this.flushDragPoint();
     if (this.dragState.source) this.transitionDrag({ kind: 'reconcile' });
-    this.focusIds = new Set(this.report.focus_order);
     if (
       this.hovered &&
       previousLifetimes &&
@@ -420,27 +457,15 @@ export class GameHostUi {
       this.hovered = null;
     // Resolve scope/lifetime focus before sampling tooltip activation. DOM focus
     // is reconciled again after new nodes exist below.
-    if (this.report.routing && Object.keys(this.report.popups || {}).length)
-      this.transitionFocus({ kind: 'reconcile' }, sameLayout);
+    const hasPopups = Boolean(this.report.popups && Object.keys(this.report.popups).length);
+    if (this.report.routing && hasPopups) this.transitionFocus({ kind: 'reconcile' }, sameLayout);
     this.transitionPopup();
-    this.viewportElements = Object.entries(this.report.elements).filter(
-      ([, e]) => e.viewport && e.visible,
-    );
-    // All controls are sibling DOM nodes. Stable ranks preserve Rust's paint/hit
-    // order even when a lower UUID is spawned or its device node is recreated.
-    const stackOrder = new Map(
-      Object.entries(this.report.elements)
-        .sort(([leftId, left], [rightId, right]) =>
-          left.z_index !== right.z_index
-            ? left.z_index - right.z_index
-            : leftId < rightId
-              ? -1
-              : leftId > rightId
-                ? 1
-                : 0,
-        )
-        .map(([id], index) => [id, index]),
-    );
+    if (sameLayout && hasPopups) {
+      this.viewportElements = Object.entries(this.report.elements).filter(
+        ([, e]) => e.viewport && e.visible,
+      );
+    }
+    const stackOrder = this.stackOrder;
     this.scrollTargets.clear();
     const alive = new Set();
     for (const [id, resolved] of Object.entries(this.report.elements)) {
@@ -449,7 +474,14 @@ export class GameHostUi {
       if (!ui) continue;
       alive.add(id);
       const control = entity.components[CONTROL];
-      const signature = control ? JSON.stringify(control) : null;
+      let signature = null;
+      if (control) {
+        signature = this.controlSignatureCache.get(control);
+        if (signature === undefined) {
+          signature = JSON.stringify(control);
+          this.controlSignatureCache.set(control, signature);
+        }
+      }
       if (this.controlSignatures.has(id) && this.controlSignatures.get(id) !== signature)
         this.cancelEntity(id);
       this.controlSignatures.set(id, signature);

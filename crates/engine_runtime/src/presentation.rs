@@ -378,12 +378,24 @@ impl PoseFrame {
     }
 }
 
+/// Result of querying `PresentationHistory::sprite_batches_bracket` for zero-copy staging.
+pub enum SpriteBatchesBracket {
+    /// Reuse an already-materialized batch buffer directly without cloning or interpolating.
+    Shared(Arc<SpriteBatches2d>),
+    /// Interpolate between two distinct tick snapshots directly into a renderer-owned scratch buffer.
+    Interpolate {
+        previous: Arc<SpriteBatches2d>,
+        current: Arc<SpriteBatches2d>,
+        alpha: f32,
+    },
+}
+
 #[derive(Default)]
 pub struct PresentationHistory {
     enabled: bool,
     previous: Option<PoseFrame>,
     current: Option<PoseFrame>,
-    interpolated_batches: SpriteBatches2d,
+    interpolated_batches: Arc<SpriteBatches2d>,
     captures: u64,
     snaps: u64,
     network: Option<NetworkPresentation>,
@@ -453,7 +465,9 @@ impl PresentationHistory {
     pub fn clear(&mut self) {
         self.previous = None;
         self.current = None;
-        self.interpolated_batches.batches.clear();
+        Arc::make_mut(&mut self.interpolated_batches)
+            .batches
+            .clear();
         self.network = None;
         self.snaps = self.snaps.saturating_add(1);
     }
@@ -697,6 +711,69 @@ impl PresentationHistory {
         Ok(Some(Arc::new(live.clone())))
     }
 
+    /// Return either a shared `Arc<SpriteBatches2d>` (when `alpha == 1.0`, interpolation is
+    /// disabled, or consecutive ticks are identical) or the `(previous, current, alpha)` bracket
+    /// so a renderer can interpolate directly into its own pooled `Arc` with zero allocations.
+    pub fn sprite_batches_bracket(
+        &self,
+        engine: &Engine,
+        alpha: f32,
+    ) -> Result<Option<SpriteBatchesBracket>, String> {
+        checked_alpha(alpha)?;
+        let Some(live) = engine.sprite_batches() else {
+            return Ok(None);
+        };
+        if let Some((previous, current)) = self.pair(engine, alpha)
+            && let (Some(prev_batches), Some(curr_batches)) =
+                (&previous.sprite_batches, &current.sprite_batches)
+        {
+            if alpha == 1.0 || Arc::ptr_eq(prev_batches, curr_batches) {
+                curr_batches.validate()?;
+                return Ok(Some(SpriteBatchesBracket::Shared(Arc::clone(curr_batches))));
+            }
+            return Ok(Some(SpriteBatchesBracket::Interpolate {
+                previous: Arc::clone(prev_batches),
+                current: Arc::clone(curr_batches),
+                alpha,
+            }));
+        }
+        if let Some(current) = self.current.as_ref()
+            && current.tick == engine.tick()
+            && let Some(curr_batches) = &current.sprite_batches
+            && curr_batches.as_ref() == live
+        {
+            curr_batches.validate()?;
+            return Ok(Some(SpriteBatchesBracket::Shared(Arc::clone(curr_batches))));
+        }
+        live.validate()?;
+        Ok(Some(SpriteBatchesBracket::Shared(Arc::new(live.clone()))))
+    }
+
+    /// Zero-alloc pooled variant of `sprite_batches_shared`: reuses `self.interpolated_batches`
+    /// in-place via `Arc::make_mut` when the caller drops the prior frame's `Arc` before the next
+    /// query, avoiding a fresh multi-MB `Vec<SpriteInstance2d>` allocation on interpolated frames.
+    pub fn sprite_batches_shared_pooled(
+        &mut self,
+        engine: &Engine,
+        alpha: f32,
+    ) -> Result<Option<Arc<SpriteBatches2d>>, String> {
+        match self.sprite_batches_bracket(engine, alpha)? {
+            None => Ok(None),
+            Some(SpriteBatchesBracket::Shared(shared)) => Ok(Some(shared)),
+            Some(SpriteBatchesBracket::Interpolate {
+                previous,
+                current,
+                alpha,
+            }) => {
+                let target = Arc::make_mut(&mut self.interpolated_batches);
+                engine_core::interpolate_sprite_batches_validated_into(
+                    &previous, &current, alpha, target,
+                )?;
+                Ok(Some(Arc::clone(&self.interpolated_batches)))
+            }
+        }
+    }
+
     /// Borrow interpolated sprite batches from the history's reusable scratch buffer
     /// (or directly from the active frame on `alpha == 1.0` / unchanged ticks).
     pub fn sprite_batches_cached<'a>(
@@ -723,13 +800,14 @@ impl PresentationHistory {
                     Arc::clone(curr.sprite_batches.as_ref().unwrap()),
                 )
             };
+            let target = Arc::make_mut(&mut self.interpolated_batches);
             engine_core::interpolate_sprite_batches_validated_into(
                 &prev_batches,
                 &curr_batches,
                 alpha,
-                &mut self.interpolated_batches,
+                target,
             )?;
-            return Ok(Some(&self.interpolated_batches));
+            return Ok(Some(self.interpolated_batches.as_ref()));
         }
         if let Some(current) = self.current.as_ref()
             && current.tick == engine.tick()
@@ -1949,6 +2027,66 @@ mod tests {
         let checkpoint = engine.checkpoint().unwrap();
         engine.restore(checkpoint).unwrap();
         assert_eq!(engine.sprite_batches().unwrap().total_instances(), 5000);
+    }
+
+    #[test]
+    fn sprite_batches_shared_pooled_reuses_arc_allocation_across_alphas() {
+        use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
+        use engine_model::{Scene, SpriteBatch2d, SpriteBlend, SpriteInstance2d};
+
+        fn advance(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+            let tick = (ctx.tick + 1) as f32;
+            let batches = world.sprite_batches_mut().expect("batches enabled");
+            batches.batches.clear();
+            batches.batches.push(SpriteBatch2d {
+                texture: "d".repeat(64),
+                filter: "linear".into(),
+                layer: 0,
+                blend: SpriteBlend::Alpha,
+                instances: (1..=64u32)
+                    .map(|id| SpriteInstance2d {
+                        id,
+                        position: [id as f32 + tick * 2.0, 0.0, 0.0],
+                        ..Default::default()
+                    })
+                    .collect(),
+            });
+            Ok(())
+        }
+
+        let mut builder = EngineBuilder::new();
+        builder.enable_sprite_batches().unwrap();
+        builder
+            .add_system(SystemDescriptor::new("advance"), advance)
+            .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "33000000-0000-4000-8000-00000000009a".into(),
+            label: "Pooled Arc reuse".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+
+        let first = history
+            .sprite_batches_shared_pooled(&engine, 0.25)
+            .unwrap()
+            .expect("interpolated batches");
+        let first_ptr = first.batches[0].instances.as_ptr();
+        assert!((first.batches[0].instances[0].position[0] - 3.5).abs() < 1e-4);
+        drop(first);
+
+        let second = history
+            .sprite_batches_shared_pooled(&engine, 0.75)
+            .unwrap()
+            .expect("interpolated batches");
+        assert_eq!(second.batches[0].instances.as_ptr(), first_ptr);
+        assert!((second.batches[0].instances[0].position[0] - 4.5).abs() < 1e-4);
     }
 
     #[test]
