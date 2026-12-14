@@ -364,6 +364,12 @@ struct PhysicsState {
     clean_no_mass_properties: bool,
     #[serde(skip)]
     clean_no_physics_material: bool,
+    #[serde(skip)]
+    collider_to_entity: Vec<Option<(u32, String)>>,
+    #[serde(skip)]
+    collider_index_valid: bool,
+    #[serde(skip)]
+    all_links_enabled: bool,
 }
 impl Default for PhysicsState {
     fn default() -> Self {
@@ -378,6 +384,9 @@ impl Default for PhysicsState {
             clean_no_motion_settings: true,
             clean_no_mass_properties: true,
             clean_no_physics_material: true,
+            collider_to_entity: Vec::new(),
+            collider_index_valid: true,
+            all_links_enabled: true,
         }
     }
 }
@@ -385,6 +394,7 @@ impl Clone for PhysicsState {
     fn clone(&self) -> Self {
         // The builder clones its validated initial resource when creating worlds.
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier world");
+        let empty = self.links.is_empty();
         Self {
             collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
@@ -396,8 +406,74 @@ impl Clone for PhysicsState {
             clean_no_motion_settings: false,
             clean_no_mass_properties: false,
             clean_no_physics_material: false,
+            collider_to_entity: Vec::new(),
+            collider_index_valid: empty,
+            all_links_enabled: empty,
         }
     }
+}
+impl PhysicsState {
+    fn ensure_collider_index(&mut self) {
+        if self.collider_index_valid {
+            return;
+        }
+        self.collider_to_entity.clear();
+        for (id, link) in &self.links {
+            let (idx, generation) = link.collider.into_raw_parts();
+            let idx = idx as usize;
+            if self.collider_to_entity.len() <= idx {
+                self.collider_to_entity.resize(idx + 1, None);
+            }
+            self.collider_to_entity[idx] = Some((generation, id.clone()));
+        }
+        self.collider_index_valid = true;
+    }
+
+    fn index_collider(&mut self, handle: ColliderHandle, id: &str) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        let idx = idx as usize;
+        if self.collider_to_entity.len() <= idx {
+            self.collider_to_entity.resize(idx + 1, None);
+        }
+        self.collider_to_entity[idx] = Some((generation, id.to_owned()));
+    }
+
+    fn unindex_collider(&mut self, handle: ColliderHandle) {
+        if !self.collider_index_valid {
+            return;
+        }
+        let (idx, generation) = handle.into_raw_parts();
+        if let Some(slot) = self.collider_to_entity.get_mut(idx as usize)
+            && slot.as_ref().is_some_and(|(g, _)| *g == generation)
+        {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn collider_entity(&self, handle: ColliderHandle) -> Option<&str> {
+        if self.collider_index_valid {
+            collider_entity_from_index(&self.collider_to_entity, handle)
+        } else {
+            self.links
+                .iter()
+                .find(|(_, link)| link.collider == handle)
+                .map(|(id, _)| id.as_str())
+        }
+    }
+}
+#[inline]
+fn collider_entity_from_index(
+    index: &[Option<(u32, String)>],
+    handle: ColliderHandle,
+) -> Option<&str> {
+    let (idx, generation) = handle.into_raw_parts();
+    index
+        .get(idx as usize)
+        .and_then(|slot| slot.as_ref())
+        .and_then(|(g, id)| (*g == generation).then_some(id.as_str()))
 }
 mod world_bytes {
     use super::*;
@@ -1387,10 +1463,10 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 });
             } else {
                 let link = existing.unwrap();
-                let needs_update = transform.as_ref() != &link.last_transform
-                    || config != &link.config
+                let needs_update = !same_transform_bits(transform.as_ref(), &link.last_transform)
+                    || !same_rigid_body_bits(config, &link.config)
                     || platform_policy != link.platform_policy.as_ref()
-                    || local != &link.last_local
+                    || !same_transform_bits(local, &link.last_local)
                     || parent != link.parent_matrix
                     || link.validated_shape.0.is_none();
                 if needs_update {
@@ -1426,6 +1502,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             .ok_or("Physics plugin resource missing")?;
         for id in removed {
             if let Some(link) = physics.links.remove(&id) {
+                physics.unindex_collider(link.collider);
                 physics.world.remove_body(link.body);
             }
         }
@@ -1473,6 +1550,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                         } else {
                             Vector::ZERO
                         };
+                        physics.unindex_collider(old.collider);
                         physics.world.remove_body(old.body);
                         velocity
                     } else {
@@ -1536,6 +1614,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                         compound.is_some(),
                         None,
                     );
+                    physics.index_collider(collider_handle, &id);
                     physics.links.insert(
                         id,
                         BodyLink {
@@ -1654,6 +1733,9 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
     mass_properties::reconcile(world)?;
     material::reconcile(world, legacy_material_dirty)?;
     collision_exceptions::reconcile(world)?;
+    if let Some(physics) = world.resource_mut::<PhysicsState>() {
+        physics.ensure_collider_index();
+    }
     apply_activation(world);
     joints_backend::reconcile(world)
 }
@@ -1697,80 +1779,88 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         .ok_or("Missing physics settings")?
         .gravity;
     let mut events = Vec::new();
+    let mut updates: Vec<(String, Option<Transform>, Option<RigidBody>)> = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
+        physics.ensure_collider_index();
         physics.world.gravity = Vector::from_array(gravity);
         physics.world.integration_parameters.dt = context.dt;
         joints_backend::begin_step(physics);
         kinematic_commands::step_solver(physics, &kinematics, context.dt);
         body_controls::clear_transient(physics, &forced);
         kinematic_commands::finish(physics, &mut kinematics);
-        let mut reverse: Option<std::collections::HashMap<(u32, u32), &str>> = None;
-        let mut contacts = BTreeSet::new();
-        for p in physics.world.contact_pairs() {
-            if !p.has_any_active_contact() {
-                continue;
+        {
+            let collider_index = &physics.collider_to_entity;
+            let mut current_contacts: Vec<(&str, &str)> = Vec::new();
+            for p in physics.world.contact_pairs() {
+                if !p.has_any_active_contact() {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (
+                    collider_entity_from_index(collider_index, p.collider1),
+                    collider_entity_from_index(collider_index, p.collider2),
+                ) {
+                    current_contacts.push(if a < b { (a, b) } else { (b, a) });
+                }
             }
-            let rev = reverse.get_or_insert_with(|| {
-                physics
-                    .links
-                    .iter()
-                    .map(|(id, link)| (link.collider.into_raw_parts(), id.as_str()))
-                    .collect()
-            });
-            if let (Some(&a), Some(&b)) = (
-                rev.get(&p.collider1.into_raw_parts()),
-                rev.get(&p.collider2.into_raw_parts()),
-            ) {
-                contacts.insert(if a < b {
-                    (a.to_owned(), b.to_owned())
-                } else {
-                    (b.to_owned(), a.to_owned())
-                });
+            diff_pair_set(
+                &mut physics.contacts,
+                &mut current_contacts,
+                "collision.started",
+                "collision.ended",
+                &mut events,
+            );
+            current_contacts.clear();
+            for (a, _, b, _, intersects) in physics.world.intersection_pairs() {
+                if !intersects {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (
+                    collider_entity_from_index(collider_index, a),
+                    collider_entity_from_index(collider_index, b),
+                ) {
+                    current_contacts.push(if a < b { (a, b) } else { (b, a) });
+                }
             }
+            diff_pair_set(
+                &mut physics.sensors,
+                &mut current_contacts,
+                "sensor.entered",
+                "sensor.exited",
+                &mut events,
+            );
         }
-        let mut sensors = BTreeSet::new();
-        for (a, _, b, _, intersects) in physics.world.intersection_pairs() {
-            if !intersects {
-                continue;
-            }
-            let rev = reverse.get_or_insert_with(|| {
-                physics
-                    .links
-                    .iter()
-                    .map(|(id, link)| (link.collider.into_raw_parts(), id.as_str()))
-                    .collect()
-            });
-            if let (Some(&a), Some(&b)) =
-                (rev.get(&a.into_raw_parts()), rev.get(&b.into_raw_parts()))
-            {
-                sensors.insert(if a < b {
-                    (a.to_owned(), b.to_owned())
-                } else {
-                    (b.to_owned(), a.to_owned())
-                });
-            }
-        }
-        for change in contacts.difference(&physics.contacts) {
-            events.push(("collision.started", change.clone()));
-        }
-        for change in physics.contacts.difference(&contacts) {
-            events.push(("collision.ended", change.clone()));
-        }
-        for change in sensors.difference(&physics.sensors) {
-            events.push(("sensor.entered", change.clone()));
-        }
-        for change in physics.sensors.difference(&sensors) {
-            events.push(("sensor.exited", change.clone()));
-        }
-        physics.contacts = contacts;
-        physics.sensors = sensors;
-        for link in physics.links.values_mut() {
+        for (id, link) in &mut physics.links {
             let body = &physics.world.bodies[link.body];
-            link.last_transform.translation = body.translation().to_array();
-            link.last_transform.rotation = body.rotation().to_array();
-            link.config.velocity = body.linvel().to_array();
-            link.last_local = physical_local_transform(&link.last_transform, link.parent_matrix);
+            let next_translation = body.translation().to_array();
+            let next_rotation = body.rotation().to_array();
+            let next_velocity = body.linvel().to_array();
+            let pose_unchanged = same_float_bits(link.last_transform.translation, next_translation)
+                && same_float_bits(link.last_transform.rotation, next_rotation);
+            let transform_changed = if pose_unchanged
+                && link.parent_matrix.is_none()
+                && same_transform_bits(&link.last_transform, &link.last_local)
+            {
+                false
+            } else {
+                link.last_transform.translation = next_translation;
+                link.last_transform.rotation = next_rotation;
+                let next_local = physical_local_transform(&link.last_transform, link.parent_matrix);
+                let changed = !same_transform_bits(&link.last_local, &next_local);
+                link.last_local = next_local;
+                changed
+            };
+            let body_changed = !same_float_bits(link.config.velocity, next_velocity);
+            if body_changed {
+                link.config.velocity = next_velocity;
+            }
+            if transform_changed || body_changed {
+                updates.push((
+                    id.clone(),
+                    transform_changed.then(|| link.last_local.clone()),
+                    body_changed.then(|| link.config.clone()),
+                ));
+            }
         }
     }
     if let Some(plan) = kinematics {
@@ -1781,43 +1871,6 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             .resource_mut::<engine_core::kinematic_commands::KinematicCommands<3>>()
             .unwrap() = plan.controls;
     }
-    let updates: Vec<(String, Option<Transform>, Option<RigidBody>)> = {
-        let physics = world.resource::<PhysicsState>().unwrap();
-        let mut updates = Vec::new();
-        for (id, link) in &physics.links {
-            // Fixed/sleeping bodies commonly publish exactly the previous value.
-            // Keep signed-zero bits: ordinary PartialEq would hide a solver write.
-            // Changed values still pass insertion validation before later systems;
-            // the complete world invariant check also remains in the kernel.
-            let view = world.entity_view(id);
-            let write_transform = !view.and_then(|v| v.get::<Transform>()).is_some_and(|old| {
-                same_float_bits(old.translation, link.last_local.translation)
-                    && same_float_bits(old.rotation, link.last_local.rotation)
-                    && same_float_bits(old.scale, link.last_local.scale)
-            });
-            let write_body = !view.and_then(|v| v.get::<RigidBody>()).is_some_and(|old| {
-                old.kind == link.config.kind
-                    && same_float_bits(old.velocity, link.config.velocity)
-                    && same_float_bits(
-                        [old.mass, old.restitution, old.friction, old.gravity_scale],
-                        [
-                            link.config.mass,
-                            link.config.restitution,
-                            link.config.friction,
-                            link.config.gravity_scale,
-                        ],
-                    )
-            });
-            if write_transform || write_body {
-                updates.push((
-                    id.clone(),
-                    write_transform.then(|| link.last_local.clone()),
-                    write_body.then(|| link.config.clone()),
-                ));
-            }
-        }
-        updates
-    };
     for (id, transform, config) in updates {
         if let Some(transform) = transform {
             world.insert(&id, transform)?;
@@ -1837,6 +1890,68 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
 }
 fn same_float_bits<const N: usize>(left: [f32; N], right: [f32; N]) -> bool {
     left.map(f32::to_bits) == right.map(f32::to_bits)
+}
+fn same_transform_bits(a: &Transform, b: &Transform) -> bool {
+    same_float_bits(a.translation, b.translation)
+        && same_float_bits(a.rotation, b.rotation)
+        && same_float_bits(a.scale, b.scale)
+}
+fn same_rigid_body_bits(a: &RigidBody, b: &RigidBody) -> bool {
+    a.kind == b.kind
+        && same_float_bits(a.velocity, b.velocity)
+        && same_float_bits(
+            [a.mass, a.restitution, a.friction, a.gravity_scale],
+            [b.mass, b.restitution, b.friction, b.gravity_scale],
+        )
+}
+fn diff_pair_set(
+    existing: &mut BTreeSet<(String, String)>,
+    current: &mut Vec<(&str, &str)>,
+    started_kind: &'static str,
+    ended_kind: &'static str,
+    events: &mut Vec<(&'static str, (String, String))>,
+) {
+    if current.is_empty() && existing.is_empty() {
+        return;
+    }
+    current.sort_unstable();
+    current.dedup();
+    let mut to_add: Vec<(String, String)> = Vec::new();
+    let mut to_remove: Vec<(String, String)> = Vec::new();
+    {
+        let mut old_iter = existing.iter().peekable();
+        let mut new_iter = current.iter().peekable();
+        while let (Some(&old), Some(&&new)) = (old_iter.peek(), new_iter.peek()) {
+            match (old.0.as_str(), old.1.as_str()).cmp(&new) {
+                std::cmp::Ordering::Equal => {
+                    old_iter.next();
+                    new_iter.next();
+                }
+                std::cmp::Ordering::Less => {
+                    to_remove.push(old.clone());
+                    old_iter.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    to_add.push((new.0.to_owned(), new.1.to_owned()));
+                    new_iter.next();
+                }
+            }
+        }
+        for old in old_iter {
+            to_remove.push(old.clone());
+        }
+        for &new in new_iter {
+            to_add.push((new.0.to_owned(), new.1.to_owned()));
+        }
+    }
+    for pair in to_add {
+        events.push((started_kind, pair.clone()));
+        existing.insert(pair);
+    }
+    for pair in to_remove {
+        existing.remove(&pair);
+        events.push((ended_kind, pair));
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct RayHit {
@@ -1868,20 +1983,20 @@ pub fn ray_cast(
         .query_pipeline()
         .cast_ray(&ray, max_distance, true)
         .and_then(|(handle, distance)| {
-            physics
-                .links
-                .iter()
-                .find(|(_, link)| link.collider == handle)
-                .map(|(id, _)| RayHit {
-                    entity_id: id.clone(),
-                    distance,
-                    point: (origin + ray.dir * distance).to_array(),
-                })
+            physics.collider_entity(handle).map(|id| RayHit {
+                entity_id: id.to_owned(),
+                distance,
+                point: (origin + ray.dir * distance).to_array(),
+            })
         }))
 }
 
 fn apply_activation(world: &mut EngineWorld) {
     let has_activation = world.has_activation_overrides();
+    if !has_activation && world.resource::<PhysicsState>().unwrap().all_links_enabled {
+        return;
+    }
+    let mut all_enabled = true;
     let activity: Vec<_> = {
         let state = world.resource::<PhysicsState>().unwrap();
         state
@@ -1889,6 +2004,9 @@ fn apply_activation(world: &mut EngineWorld) {
             .iter()
             .filter_map(|(id, link)| {
                 let enabled = !has_activation || world.is_entity_active(id);
+                if !enabled {
+                    all_enabled = false;
+                }
                 let differs = enabled != link.enabled
                     || state.world.bodies[link.body].is_enabled() != enabled
                     || state.world.colliders[link.collider].is_enabled() != enabled;
@@ -1897,6 +2015,8 @@ fn apply_activation(world: &mut EngineWorld) {
             .collect()
     };
     if activity.is_empty() {
+        let state = world.resource_mut::<PhysicsState>().unwrap();
+        state.all_links_enabled = all_enabled;
         return;
     }
     let state = world.resource_mut::<PhysicsState>().unwrap();
@@ -1918,6 +2038,7 @@ fn apply_activation(world: &mut EngineWorld) {
         }
         link.enabled = enabled;
     }
+    state.all_links_enabled = all_enabled;
 }
 
 #[cfg(test)]

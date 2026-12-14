@@ -257,10 +257,9 @@ pub(super) fn step(
     world: &mut EngineWorld,
     context: &TickContext,
 ) -> Result<Vec<character_motion::PendingMotion>, String> {
-    let platforms: BTreeSet<_> = world
-        .query_active::<CharacterPlatform>()
-        .into_iter()
-        .collect();
+    if !world.has_component_type::<CharacterController>() {
+        return Ok(Vec::new());
+    }
     let mut inputs = Vec::new();
     for id in world.query_active::<CharacterController>() {
         inputs.push((
@@ -275,6 +274,14 @@ pub(super) fn step(
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
+    let platforms: BTreeSet<_> = if world.has_component_type::<CharacterPlatform>() {
+        world
+            .query_active::<CharacterPlatform>()
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut updates = Vec::new();
     let mut motion_receipts = Vec::new();
     let mut push_receipts = Vec::new();

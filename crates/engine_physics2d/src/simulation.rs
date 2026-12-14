@@ -63,7 +63,6 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<CharacterPlatform2d>();
     let has_top_down = world.has_component_type::<TopDownController2d>();
     let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
-    let body_count = world.iter::<RigidBody2d>().count();
     let character_count = if has_character {
         world.iter::<CharacterController2d>().count()
     } else {
@@ -82,8 +81,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     } else {
         0
     };
-    if body_count > crate::MAX_BODIES2D
-        || character_count > crate::MAX_CHARACTERS2D
+    if character_count > crate::MAX_CHARACTERS2D
         || top_down_count > crate::MAX_TOP_DOWN_MOTORS2D
         || tile_cell_count > crate::MAX_SCENE_TILE_CELLS2D
     {
@@ -118,8 +116,13 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     let prev_state = world.resource::<PhysicsState>();
     let mut actions: Vec<ReconcileAction> = Vec::new();
+    let mut body_count = 0usize;
     let mut matched_links = 0usize;
     for (view, config) in world.iter_views_with::<RigidBody2d>() {
+        body_count += 1;
+        if body_count > crate::MAX_BODIES2D {
+            return Err("2D physics scene capacity exceeded".into());
+        }
         let id = view.id();
         let local = view
             .get::<Transform>()
@@ -327,6 +330,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         .ok_or("2D physics plugin is not installed")?;
     for id in removed {
         let old = state.links.remove(&id).unwrap();
+        state.unindex_collider(old.collider);
         state.world.remove_body(old.body);
     }
     for action in actions {
@@ -366,6 +370,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     .map(|l| *state.world.bodies[l.body].position())
                     .unwrap_or_else(|| geometry::pose(&transform));
                 if let Some(old) = state.links.remove(&id) {
+                    state.unindex_collider(old.collider);
                     state.world.remove_body(old.body);
                     // Removing a collider drops its backend contact/intersection pairs.
                     // Keep the legacy pair cache consistent at zero time as well; the
@@ -401,6 +406,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     tiles.is_some(),
                     None,
                 );
+                state.index_collider(handle, &id);
                 state.links.insert(
                     id,
                     BodyLink {
@@ -491,6 +497,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     crate::mass_properties::reconcile(world)?;
     crate::material::reconcile(world)?;
     crate::collision_exceptions::reconcile(world)?;
+    if let Some(state) = world.resource_mut::<PhysicsState>() {
+        state.ensure_collider_index();
+    }
     apply_activation(world);
     Ok(())
 }
@@ -671,21 +680,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         crate::kinematic_commands::step_solver(state, &kinematics, context.dt);
         crate::body_controls::clear_transient(state, &forced);
         crate::kinematic_commands::finish(state, &mut kinematics);
-        let (contacts, sensors) = state::pairs(state);
-        for pair in contacts.difference(&state.contacts) {
-            events.push(("physics2d.collision.started", pair.clone()));
-        }
-        for pair in state.contacts.difference(&contacts) {
-            events.push(("physics2d.collision.ended", pair.clone()));
-        }
-        for pair in sensors.difference(&state.sensors) {
-            events.push(("physics2d.sensor.entered", pair.clone()));
-        }
-        for pair in state.sensors.difference(&sensors) {
-            events.push(("physics2d.sensor.exited", pair.clone()));
-        }
-        state.contacts = contacts;
-        state.sensors = sensors;
+        state::diff_pairs(state, &mut events);
     }
     if let Some(plan) = kinematics {
         *world
@@ -821,13 +816,21 @@ pub fn apply_impulse_at_point(
 }
 
 fn apply_activation(world: &mut EngineWorld) {
+    let has_activation = world.has_activation_overrides();
+    if !has_activation && world.resource::<PhysicsState>().unwrap().all_links_enabled {
+        return;
+    }
+    let mut all_enabled = true;
     let changed: Vec<_> = {
         let state = world.resource::<PhysicsState>().unwrap();
         state
             .links
             .iter()
             .filter_map(|(id, link)| {
-                let enabled = world.is_entity_active(id);
+                let enabled = !has_activation || world.is_entity_active(id);
+                if !enabled {
+                    all_enabled = false;
+                }
                 (link.enabled != enabled
                     || state.world.bodies[link.body].is_enabled() != enabled
                     || state.world.colliders[link.collider].is_enabled() != enabled)
@@ -836,6 +839,8 @@ fn apply_activation(world: &mut EngineWorld) {
             .collect()
     };
     if changed.is_empty() {
+        let state = world.resource_mut::<PhysicsState>().unwrap();
+        state.all_links_enabled = all_enabled;
         return;
     }
     let state = world.resource_mut::<PhysicsState>().unwrap();
@@ -857,4 +862,5 @@ fn apply_activation(world: &mut EngineWorld) {
         }
         link.enabled = enabled;
     }
+    state.all_links_enabled = all_enabled;
 }

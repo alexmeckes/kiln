@@ -189,53 +189,78 @@ pub(super) fn accept_route(state: &mut NavigationAgentState, route: NavigationRo
     state.blocked_ticks = 0;
 }
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    let has_agents = world.has_component_type::<NavigationAgent>();
+    if !has_agents
+        && !world.has_component_type::<NavigationMesh>()
+        && !budgeted::enabled(world)
+        && !shared::enabled(world)
+    {
+        return Ok(());
+    }
     let bakes = mesh_bakes(world)?;
     budgeted::synchronize(world)?;
     shared::synchronize(world)?;
     budgeted::begin(world)?;
     shared::begin(world)?;
     shared::synchronize(world)?;
-    let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
-    let neighbors = world
-        .query_active::<NavigationAgent>()
-        .into_iter()
-        .map(|id| {
-            let agent = world.get::<NavigationAgent>(&id).unwrap();
-            let dimensions = profile(world, &id, agent)?;
-            let velocity = world
-                .get::<CharacterMotion>(&id)
-                .and_then(|v| v.receipt.as_ref())
-                .map_or([0.; 2], |r| {
-                    [
-                        r.applied_displacement[0] * TICK_HZ as f32,
-                        r.applied_displacement[2] * TICK_HZ as f32,
-                    ]
-                });
-            Ok((
-                id.clone(),
-                NavigationNeighbor {
-                    entity: id.clone(),
-                    foot: navigation_agent_foot(world, &id)?,
-                    radius: dimensions.radius,
-                    height: dimensions.height,
-                    velocity,
-                },
-            ))
-        })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    if !has_agents {
+        return Ok(());
+    }
     let mut followers = world.query_active::<NavigationAgent>();
+    if followers.is_empty() {
+        return Ok(());
+    }
+    let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
+    let mut agent_profiles: std::collections::HashMap<String, NavigationQueryProfile> =
+        std::collections::HashMap::with_capacity(followers.len());
+    let mut neighbors = BTreeMap::new();
+    for id in &followers {
+        let agent = world.get::<NavigationAgent>(id).unwrap();
+        let dimensions = profile(world, id, agent)?;
+        let foot = navigation_agent_foot(world, id)?;
+        let velocity = world
+            .get::<CharacterMotion>(id)
+            .and_then(|v| v.receipt.as_ref())
+            .map_or([0.; 2], |r| {
+                [
+                    r.applied_displacement[0] * TICK_HZ as f32,
+                    r.applied_displacement[2] * TICK_HZ as f32,
+                ]
+            });
+        agent_profiles.insert(id.clone(), dimensions);
+        neighbors.insert(
+            id.clone(),
+            NavigationNeighbor {
+                entity: id.clone(),
+                foot,
+                radius: dimensions.radius,
+                height: dimensions.height,
+                velocity,
+            },
+        );
+    }
     budgeted::order(world, &mut followers);
     shared::order(world, &mut followers);
+    let mut mesh_obstacles: std::collections::HashMap<String, Vec<NavigationObstacleSample>> =
+        std::collections::HashMap::new();
     for id in followers {
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
-        let profile = profile(world, &id, &agent)?;
-        let foot = navigation_agent_foot(world, &id)?;
+        let profile = agent_profiles[&id];
+        let foot = neighbors[&id].foot;
         let source = &bakes[&agent.mesh];
-        let obstacle_samples = obstacles::sample(world, &agent.mesh)?;
+        let obstacle_samples = if let Some(cached) = mesh_obstacles.get(&agent.mesh) {
+            cached.as_slice()
+        } else {
+            let sampled = obstacles::sample(world, &agent.mesh)?;
+            mesh_obstacles
+                .entry(agent.mesh.clone())
+                .or_insert(sampled)
+                .as_slice()
+        };
         let result = world
             .resource::<NavigationCache>()
             .and_then(|c| c.carved.get(&id))
-            .filter(|c| c.matches(source.bake(), profile, &obstacle_samples, &agent))
+            .filter(|c| c.matches(source.bake(), profile, obstacle_samples, &agent))
             .map(|c| c.result.clone());
         let (derived, excluded, excluded_links) = if let Some(result) = result {
             result
@@ -243,7 +268,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             let result = obstacles::effective(
                 source,
                 profile,
-                &obstacle_samples,
+                obstacle_samples,
                 &agent.excluded_regions,
                 &agent.excluded_links,
             )?;
@@ -256,7 +281,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     NavigationCarveCache {
                         source_hash: source.bake().source_hash.clone(),
                         profile,
-                        obstacles: obstacle_samples.clone(),
+                        obstacles: obstacle_samples.to_vec(),
                         excluded_regions: agent.excluded_regions.clone(),
                         excluded_links: agent.excluded_links.clone(),
                         result: result.clone(),
@@ -527,7 +552,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         }
 
         state.request.sampled_revision = state.request.revision;
-        state.obstacles = obstacle_samples;
+        state.obstacles = obstacle_samples.to_vec();
         state.settings = Some(agent.clone());
         let steering = if state.traversal.is_none() && target.is_some() {
             agent.avoidance.as_ref().and_then(|settings| {

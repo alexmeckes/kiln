@@ -280,10 +280,14 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    if world.query::<MotionWarp>().len() > 16 {
+    if !world.has_component_type::<MotionWarp>() {
+        return Ok(());
+    }
+    let ids = world.query::<MotionWarp>();
+    if ids.len() > 16 {
         return Err("At most16 motion-warp rigs per scene".into());
     }
-    for id in world.query::<MotionWarp>() {
+    for id in ids {
         sample_motion_warp(world, &id)?;
     }
     Ok(())

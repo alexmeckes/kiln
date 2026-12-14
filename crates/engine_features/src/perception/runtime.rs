@@ -189,19 +189,36 @@ pub(super) fn resolve(
     (memories, selected)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    let has_perception = world.has_component_type::<Perception>();
+    let has_any_component = has_perception
+        || world.has_component_type::<PerceptionState>()
+        || world.has_component_type::<PerceptionTarget>();
+    if !has_any_component
+        && super::budgeted::inspect_perception_budget(world).is_none()
+        && world
+            .resource::<PerceptionSounds>()
+            .is_some_and(|s| s.pending.is_empty())
+    {
+        return Ok(());
+    }
     initialize(world)?;
-    let pending = world
-        .resource::<PerceptionSounds>()
-        .ok_or("Missing perception queue")?
-        .clone();
-    validation::sounds(&pending)?;
-    let sounds: Vec<_> = pending
-        .pending
-        .iter()
-        .filter(|s| s.delivery_tick <= context.tick)
-        .cloned()
-        .collect();
-    let ids = world.query::<Perception>();
+    let sounds: Vec<_> = {
+        let pending = world
+            .resource::<PerceptionSounds>()
+            .ok_or("Missing perception queue")?;
+        validation::sounds(pending)?;
+        pending
+            .pending
+            .iter()
+            .filter(|s| s.delivery_tick <= context.tick)
+            .cloned()
+            .collect()
+    };
+    let ids = if has_perception {
+        world.query::<Perception>()
+    } else {
+        Vec::new()
+    };
     let mut targets = super::targets::capture_targets(world)?;
     let mut pass = super::budgeted::plan(world, &ids, targets.len())?;
     let mut updates = vec![];

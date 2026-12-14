@@ -482,7 +482,12 @@ pub fn set_ui_locale(
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    initialize(world)?;
+    if world.has_component_type::<UiLocale>()
+        || world.has_component_type::<UiLocaleState>()
+        || world.has_component_type::<UiLocalized>()
+    {
+        initialize(world)?;
+    }
     for message in &context.input.messages {
         if message.channel != UI_LOCALE_CHANNEL {
             continue;

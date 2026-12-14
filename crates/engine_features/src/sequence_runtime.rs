@@ -540,7 +540,13 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 }
 
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<Sequence>() {
+        return Ok(());
+    }
     let ids = world.query_active::<Sequence>();
+    if ids.is_empty() {
+        return Ok(());
+    }
     // Check the complete normal batch before any owner samples or dispatches;
     // controls earlier in this tick may already have consumed stream capacity.
     let mut pending = Vec::new();
@@ -550,7 +556,9 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             world.get::<SequenceState>(id),
         )?);
     }
-    preflight_cues(world, pending.into_iter(), 0)?;
+    if !pending.is_empty() {
+        preflight_cues(world, pending.into_iter(), 0)?;
+    }
     for id in ids {
         update_sequence(world, &id)?;
     }
