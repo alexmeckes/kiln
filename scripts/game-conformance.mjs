@@ -136,14 +136,14 @@ export function compareContinuation(
     const input = JSON.stringify(inputAt(tick, continued));
     original.action_step(1, input);
     restored.action_step(1, input);
-    continued = JSON.parse(original.state_json());
+    const origJson = original.state_json();
+    const restJson = restored.state_json();
+    continued = JSON.parse(origJson);
     assert.equal(continued.tick, before.tick + tick + 1, `${label}: tick advancement at ${tick}`);
     assert.equal(continued.fault, null, `${label}: fault in continuation at ${tick}`);
-    exactState(
-      continued,
-      JSON.parse(restored.state_json()),
-      `${label}: complete restored state at ${tick}`,
-    );
+    if (origJson !== restJson) {
+      exactState(continued, JSON.parse(restJson), `${label}: complete restored state at ${tick}`);
+    }
     const current = checkpointOf(original);
     const resumed = restored.checkpoint_json();
     exactCheckpoint(current, resumed, `${label}: checkpoint at ${tick}`);
@@ -174,7 +174,31 @@ export function replayContinuation({
   let original;
   try {
     original = new WasmSimulation(source, seed);
-    for (const frame of tape) original.action_step(1, JSON.stringify(frame));
+    let runJson = null;
+    let runTicks = 0;
+    const flush = () => {
+      if (runTicks > 0) {
+        original.action_step(runTicks, runJson);
+        runJson = null;
+        runTicks = 0;
+      }
+    };
+    for (const frame of tape) {
+      const json = JSON.stringify(frame);
+      const repeatable = !frame.messages || frame.messages.length === 0;
+      if (repeatable && runJson === json && runTicks < 3600) {
+        runTicks++;
+      } else {
+        flush();
+        if (repeatable) {
+          runJson = json;
+          runTicks = 1;
+        } else {
+          original.action_step(1, json);
+        }
+      }
+    }
+    flush();
     exactCheckpoint(checkpoint, original.checkpoint_json(), `${label}: replay checkpoint`);
     exactState(before, JSON.parse(original.state_json()), `${label}: replay state`);
     return compareContinuation(original, restored, {
@@ -264,7 +288,16 @@ export async function runSceneCheck({ format, scene, scope }, exercise) {
     tape.push(frame);
   }
   function advance(ticks, actions = {}) {
-    for (let tick = 0; tick < ticks; tick++) step(actions);
+    if (ticks <= 0) return;
+    const frame = { actions };
+    const payload = JSON.stringify(frame);
+    let remaining = ticks;
+    while (remaining > 0) {
+      const chunk = Math.min(remaining, 3600);
+      simulation.action_step(chunk, payload);
+      remaining -= chunk;
+    }
+    for (let tick = 0; tick < ticks; tick++) tape.push(frame);
   }
   function until(reader, predicate, label, limit) {
     let value;

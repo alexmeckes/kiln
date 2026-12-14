@@ -3,7 +3,7 @@ pub(crate) mod package;
 use crate::export::WebShell;
 use crate::store::{
     ApplyRequest, LoadedSceneModel, SceneStore, atomic_write_new, catalog_revision, digest,
-    read_bounded,
+    json_digest, read_bounded,
 };
 use crate::{Cli, CliError, Command, execute, wire_value};
 use engine_legacy::sample_scene;
@@ -99,12 +99,56 @@ impl Project {
         summary: bool,
         entity_ids: &[String],
     ) -> Result<Value, CliError> {
+        if source_only && summary {
+            return self.inspect_source_summary(relative, entity_ids);
+        }
         let report = if source_only {
             self.inspect_source(relative)?
         } else {
             self.inspect(relative)?
         };
         Ok(project_inspection(report, summary, entity_ids))
+    }
+
+    fn inspect_source_summary(
+        &self,
+        relative: &str,
+        entity_ids: &[String],
+    ) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch_read_only(
+            &self.root,
+            "inspect_source",
+            json!({"path":relative}),
+        ) {
+            match result {
+                Err(error) if error.code == "build_not_fresh" => {
+                    let loaded = {
+                        let _guard = self.observation_guard()?;
+                        SceneStore::open_for_observation(&self.scene_path(relative)?)?
+                            .read_source_scene_model()?
+                    };
+                    let report = json!({
+                        "path": relative,
+                        "scope": "authored_source_without_startup",
+                        "read_only": true,
+                        "document_id": loaded.document_id,
+                        "document_revision": loaded.document_revision,
+                        "scene_revision": loaded.model.revision(),
+                        "validation_catalog": null,
+                        "registry_validation": {
+                            "status": "not_performed",
+                            "reason": "build_not_fresh"
+                        },
+                    });
+                    return Ok(summarize_scene_model(report, &loaded.model, entity_ids));
+                }
+                result => return Ok(project_inspection(result?, true, entity_ids)),
+            }
+        }
+        let observed = self.observe_authoring_scene(relative)?;
+        let mut response = observed.response(relative, "authored_source_without_startup");
+        response["registry_validation"] = json!({"status": "passed"});
+        Ok(summarize_scene_model(response, &observed.model, entity_ids))
     }
 
     // Both modes recover pending authored work and validate the selected game's
@@ -203,7 +247,7 @@ impl Project {
                 Err(error) => scenes.push(json!({"path":name,"valid":false,"error":error})),
             }
         }
-        let revision = digest(&serde_json::to_vec(&scenes).expect("scene list JSON"));
+        let revision = json_digest(&scenes).expect("scene list JSON");
         let application = if crate::toolchain::has_manifest(&self.root) {
             Some(crate::toolchain::manifest(&self.root)?.1)
         } else {
@@ -261,7 +305,7 @@ impl Project {
                 Err(error) => scenes.push(json!({"path": name, "valid": false, "error": error})),
             }
         }
-        let revision = digest(&serde_json::to_vec(&scenes).expect("scene list JSON"));
+        let revision = json_digest(&scenes).expect("scene list JSON");
         let has_manifest = crate::toolchain::has_manifest(&self.root);
         let application = if has_manifest {
             Some(crate::toolchain::manifest(&self.root)?.1)
@@ -298,7 +342,7 @@ impl Project {
         } else {
             None
         };
-        let asset_count = self.assets()?.len();
+        let asset_count = self.asset_count()?;
         Ok(json!({
             "summary": true,
             "read_only": true,
@@ -588,8 +632,51 @@ impl Project {
         Ok(assets)
     }
 
+    /// Count valid content-addressed assets without allocating per-asset JSON objects.
+    fn asset_count(&self) -> Result<usize, CliError> {
+        let _guard = self.observation_guard()?;
+        let path = self.root.join("assets");
+        if !path.exists() {
+            return Ok(0);
+        }
+        let path = confined_path(&self.root, "assets", false)?;
+        let mut count = 0usize;
+        for entry in fs::read_dir(&path).map_err(|e| CliError::io(&path, e))? {
+            let entry = entry.map_err(|e| CliError::io(&path, e))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.rsplit_once('.').is_some_and(|(id, extension)| {
+                is_asset_id(id) && ASSET_EXTENSIONS.contains(&extension)
+            }) {
+                let metadata = fs::symlink_metadata(entry.path())
+                    .map_err(|e| CliError::io(&entry.path(), e))?;
+                if !metadata.is_file() {
+                    continue;
+                }
+                count += 1;
+                if count > 2048 {
+                    return Err(CliError::new(
+                        "asset_limit",
+                        "Asset listing is limited to 2048 entries",
+                        json!({}),
+                    ));
+                }
+            }
+        }
+        Ok(count)
+    }
+
     pub fn asset_bytes(&self, id: &str) -> Result<Vec<u8>, CliError> {
         let _guard = self.authored_guard()?;
+        Ok(self.read_verified_asset_locked(id)?.0)
+    }
+
+    fn read_verified_asset_locked(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<u8>, &'static str, &'static str), CliError> {
         if !is_asset_id(id) {
             return Err(CliError::new(
                 "invalid_asset_id",
@@ -619,13 +706,73 @@ impl Project {
                 json!({"asset_id":id}),
             ));
         }
-        asset_format(&bytes)?;
-        Ok(bytes)
+        let (extension, mime) = asset_format(&bytes)?;
+        Ok((bytes, extension, mime))
     }
 
     pub fn validate_assets(&self, scene: &Scene) -> Result<(), CliError> {
         let _guard = self.authored_guard()?;
-        self.validate_assets_with(scene, |id| self.asset_bytes(id))
+        let mut cache = AssetValidationCache::new();
+        self.validate_assets_cached(scene, &mut cache)
+    }
+
+    /// Validate scene assets using an operation-local verified cache while the
+    /// caller already holds a project guard, avoiding repeated disk reads,
+    /// SHA-256 digests, and GLB/JSON asset parses for shared content IDs.
+    pub(crate) fn validate_assets_cached(
+        &self,
+        scene: &Scene,
+        cache: &mut AssetValidationCache,
+    ) -> Result<(), CliError> {
+        let registry = crate::asset_references::application_registry()?;
+        let references = crate::asset_references::scene_references(&registry, scene)?;
+        let cache = std::cell::RefCell::new(cache);
+        let read_asset = |id: &str| cache.borrow_mut().read_bytes(self, id);
+        let mut kinds = BTreeMap::new();
+        for resolved in &references {
+            let reference = &resolved.reference;
+            if !kinds.contains_key(&reference.asset_id) {
+                let (bytes, format) = cache
+                    .borrow_mut()
+                    .read_bytes_and_format(self, &reference.asset_id)
+                    .map_err(|mut error| {
+                        error.details = json!({"cause":error.details,
+                            "reference":crate::asset_references::reference_details(resolved)});
+                        error
+                    })?;
+                if format == "material" {
+                    let program = crate::material::parse_program(&bytes)?;
+                    crate::material::texture_dependencies(&program, read_asset).map_err(
+                        |mut error| {
+                            error.details = json!({"cause":error.details,
+                            "reference":crate::asset_references::reference_details(resolved)});
+                            error
+                        },
+                    )?;
+                }
+                if format == "audio" {
+                    crate::audio_assets::dependencies(&bytes, read_asset)?;
+                }
+                kinds.insert(reference.asset_id.clone(), asset_kind(format));
+            }
+            if kinds[&reference.asset_id] != reference.kind.as_str() {
+                let mut details = crate::asset_references::reference_details(resolved);
+                details["actual"] = json!(kinds[&reference.asset_id]);
+                return Err(CliError::new(
+                    "asset_kind_mismatch",
+                    "Referenced content has the wrong kind for this declared field",
+                    details,
+                ));
+            }
+        }
+        crate::audio_assets::validate_impulses(scene, read_asset)?;
+        crate::character::validate_bindings_with(scene, read_asset)?;
+        crate::material::validate_bindings_with(scene, read_asset)?;
+        crate::tile_assets::validate(scene, read_asset)?;
+        crate::terrain_assets::validate(scene, read_asset)?;
+        crate::mesh_lod::validate(scene, &read_asset)?;
+        crate::instance_assets::validate(scene, &read_asset)?;
+        Ok(())
     }
 
     pub(crate) fn validate_assets_with(
@@ -782,7 +929,7 @@ impl Project {
         // Callers compile and dispatch; that must never run under the authored lock.
         let _guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
-        let initial = store.read_scene()?;
+        let initial = store.read_scene_bytes()?;
         drop(store);
         let world = if crate::world::has_world(&initial.model) {
             Some(self.resolve_world(relative)?)
@@ -836,12 +983,14 @@ impl Project {
                 json!({"path":output}),
             ));
         }
+        let mut asset_cache = AssetValidationCache::for_export();
         let mut ids = BTreeSet::new();
         for scene in &scenes {
-            self.validate_assets(scene)?;
+            self.validate_assets_cached(scene, &mut asset_cache)?;
+            let cache_cell = std::cell::RefCell::new(&mut asset_cache);
             ids.extend(crate::material::dependency_closure(
                 referenced_assets(scene)?,
-                |id| self.asset_bytes(id),
+                |id| cache_cell.borrow_mut().read_bytes(self, id),
             )?);
         }
         let world_bytes = world
@@ -870,12 +1019,13 @@ impl Project {
         if let Some(bytes) = &world_bytes {
             account_export_bytes(&mut export_bytes, bytes.len())?;
         }
-        let mut assets = Vec::new();
+        let mut assets = Vec::with_capacity(ids.len());
         for id in &ids {
-            let bytes = self.asset_bytes(id)?;
+            let (bytes, extension, mime) = asset_cache.take_asset(self, id)?;
             account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
-            assets.push((id.clone(), bytes));
+            assets.push((id.clone(), bytes, extension, mime));
         }
+        drop(asset_cache);
         let mut writer = output.begin()?;
         let mut payloads = Vec::new();
         if let Some(bytes) = platform {
@@ -916,9 +1066,8 @@ impl Project {
                 "bytes": bytes.len()
             }));
         }
-        let mut asset_index = Vec::new();
-        for (id, bytes) in &assets {
-            let (extension, mime) = asset_format(bytes)?;
+        let mut asset_index = Vec::with_capacity(assets.len());
+        for (id, bytes, extension, mime) in &assets {
             writer.asset(id, extension, bytes)?;
             asset_index.push(json!({
                 "asset_id": id,
@@ -957,7 +1106,7 @@ impl Project {
                 "runtime": "engine_runtime",
                 "component_types": component_types,
                 "catalog": runtime_catalog,
-                "catalog_revision": digest(&serde_json::to_vec(&runtime_catalog).expect("catalog JSON"))
+                "catalog_revision": json_digest(&runtime_catalog).expect("catalog JSON")
             },
             "payloads": payloads,
             "assets": ids,
@@ -990,6 +1139,67 @@ impl Project {
             &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
         )?;
         writer.finish(manifest)
+    }
+}
+
+/// Operation-local verified asset cache scoped strictly to a single locked
+/// validation or export pass; never shared across operations.
+pub(crate) struct AssetValidationCache {
+    entries: BTreeMap<String, (Vec<u8>, &'static str, &'static str)>,
+    cached_bytes: usize,
+    max_bytes: usize,
+}
+
+impl AssetValidationCache {
+    const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            cached_bytes: 0,
+            max_bytes: Self::DEFAULT_MAX_BYTES,
+        }
+    }
+
+    fn for_export() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            cached_bytes: 0,
+            max_bytes: MAX_EXPORT_BYTES,
+        }
+    }
+
+    fn read_bytes_and_format(
+        &mut self,
+        project: &Project,
+        id: &str,
+    ) -> Result<(Vec<u8>, &'static str), CliError> {
+        if let Some((bytes, format, _)) = self.entries.get(id) {
+            return Ok((bytes.clone(), *format));
+        }
+        let (bytes, format, mime) = project.read_verified_asset_locked(id)?;
+        if self.cached_bytes.saturating_add(bytes.len()) <= self.max_bytes {
+            self.cached_bytes += bytes.len();
+            self.entries
+                .insert(id.to_owned(), (bytes.clone(), format, mime));
+        }
+        Ok((bytes, format))
+    }
+
+    fn read_bytes(&mut self, project: &Project, id: &str) -> Result<Vec<u8>, CliError> {
+        Ok(self.read_bytes_and_format(project, id)?.0)
+    }
+
+    fn take_asset(
+        &mut self,
+        project: &Project,
+        id: &str,
+    ) -> Result<(Vec<u8>, &'static str, &'static str), CliError> {
+        if let Some(entry) = self.entries.remove(id) {
+            self.cached_bytes = self.cached_bytes.saturating_sub(entry.0.len());
+            return Ok(entry);
+        }
+        project.read_verified_asset_locked(id)
     }
 }
 
@@ -1293,39 +1503,33 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
         .find(|byte| !byte.is_ascii_whitespace())
         == Some(b'{')
     {
-        if serde_json::from_slice::<Value>(bytes)
-            .ok()
-            .and_then(|v| v.get("format").cloned())
-            .as_ref()
-            .and_then(Value::as_str)
-            == Some("engine-audio-stream")
-        {
-            crate::audio_assets::parse_stream(bytes)?;
-            return Ok(("audio", asset_mime("audio")));
+        #[derive(serde::Deserialize)]
+        struct FormatProbe<'a> {
+            #[serde(default, borrow)]
+            format: Option<std::borrow::Cow<'a, str>>,
         }
-        if serde_json::from_slice::<Value>(bytes)
+        let format = serde_json::from_slice::<FormatProbe<'_>>(bytes)
             .ok()
-            .and_then(|v| v.get("format").cloned())
-            .as_ref()
-            .and_then(Value::as_str)
-            == Some("engine-tile-chunk")
-        {
-            crate::tile_assets::parse(bytes)?;
-            return Ok(("tile", asset_mime("tile")));
+            .and_then(|probe| probe.format);
+        match format.as_deref() {
+            Some("engine-audio-stream") => {
+                crate::audio_assets::parse_stream(bytes)?;
+                return Ok(("audio", asset_mime("audio")));
+            }
+            Some("engine-tile-chunk") => {
+                crate::tile_assets::parse(bytes)?;
+                return Ok(("tile", asset_mime("tile")));
+            }
+            Some("engine-terrain-page") => {
+                engine_features::terrain::stream::parse_terrain_page(bytes)
+                    .map_err(|e| CliError::new("terrain_page", e, json!({})))?;
+                return Ok(("terrain", asset_mime("terrain")));
+            }
+            _ => {
+                crate::material::parse_program(bytes)?;
+                return Ok(("material", asset_mime("material")));
+            }
         }
-        if serde_json::from_slice::<Value>(bytes)
-            .ok()
-            .and_then(|v| v.get("format").cloned())
-            .as_ref()
-            .and_then(Value::as_str)
-            == Some("engine-terrain-page")
-        {
-            engine_features::terrain::stream::parse_terrain_page(bytes)
-                .map_err(|e| CliError::new("terrain_page", e, json!({})))?;
-            return Ok(("terrain", asset_mime("terrain")));
-        }
-        crate::material::parse_program(bytes)?;
-        return Ok(("material", asset_mime("material")));
     }
     if bytes.starts_with(b"glTF") {
         validate_glb(bytes)?;
@@ -1802,6 +2006,52 @@ mod payload_tests {
     }
 }
 
+fn summarize_scene_model(mut report: Value, model: &Scene, entity_ids: &[String]) -> Value {
+    let filter: Option<BTreeSet<&str>> =
+        (!entity_ids.is_empty()).then(|| entity_ids.iter().map(String::as_str).collect());
+    let total_entities = model.entities.len();
+    let missing_entity_ids: Vec<String> = filter
+        .as_ref()
+        .map(|wanted| {
+            wanted
+                .iter()
+                .filter(|id| !model.entities.contains_key(**id))
+                .map(|id| (*id).to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut summaries = Vec::with_capacity(
+        filter
+            .as_ref()
+            .map_or(total_entities, |wanted| wanted.len().min(total_entities)),
+    );
+    for (id, entity) in &model.entities {
+        if let Some(wanted) = &filter
+            && !wanted.contains(id.as_str())
+        {
+            continue;
+        }
+        let components: Vec<&str> = entity.components.keys().map(String::as_str).collect();
+        summaries.push(json!({
+            "id": id,
+            "label": entity.label,
+            "parent": entity.parent,
+            "components": components,
+        }));
+    }
+    if let Some(map) = report.as_object_mut() {
+        map.remove("scene");
+        map.insert("summary".into(), json!(true));
+        map.insert("entity_count".into(), json!(total_entities));
+        map.insert("matched_entity_count".into(), json!(summaries.len()));
+        map.insert("entities".into(), Value::Array(summaries));
+        if filter.is_some() {
+            map.insert("missing_entity_ids".into(), json!(missing_entity_ids));
+        }
+    }
+    report
+}
+
 pub(crate) fn project_inspection(mut report: Value, summary: bool, entity_ids: &[String]) -> Value {
     if !summary && entity_ids.is_empty() {
         return report;
@@ -2005,5 +2255,61 @@ mod collect_files_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn inspect_source_summary_matches_project_inspection_bit_for_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let e1 = Uuid::new_v4().to_string();
+        let e2 = Uuid::new_v4().to_string();
+        let missing = Uuid::new_v4().to_string();
+        let scene = json!({
+            "schema_version": 1,
+            "id": Uuid::new_v4().to_string(),
+            "label": "Summary Parity",
+            "entities": {
+                e1.clone(): {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 1.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        }
+                    }
+                },
+                e2.clone(): {
+                    "label": "Child",
+                    "parent": e1.clone(),
+                    "components": {}
+                }
+            }
+        });
+        fs::write(dir.path().join("main.scene.json"), scene.to_string()).unwrap();
+        let project = Project::open(dir.path()).unwrap();
+
+        let full = project.inspect_source("main.scene.json").unwrap();
+        let expected_all = project_inspection(full.clone(), true, &[]);
+        let fast_all = project
+            .inspect_filtered("main.scene.json", true, true, &[])
+            .unwrap();
+        assert_eq!(fast_all, expected_all);
+
+        let filter = vec![e2, missing];
+        let expected_filtered = project_inspection(full, true, &filter);
+        let fast_filtered = project
+            .inspect_filtered("main.scene.json", true, true, &filter)
+            .unwrap();
+        assert_eq!(fast_filtered, expected_filtered);
+
+        assert_eq!(
+            project.asset_count().unwrap(),
+            project.assets().unwrap().len()
+        );
+        let (stream_sha, stream_len) = crate::store::json_digest_and_len(&fast_all).unwrap();
+        let vec_bytes = serde_json::to_vec(&fast_all).unwrap();
+        assert_eq!(stream_len, vec_bytes.len());
+        assert_eq!(stream_sha, digest(&vec_bytes));
     }
 }

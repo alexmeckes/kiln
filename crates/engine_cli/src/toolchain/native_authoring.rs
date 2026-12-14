@@ -72,6 +72,19 @@ impl NativeAuthoringRequest {
         Ok(request)
     }
 
+    pub(crate) fn from_value(value: Value) -> Result<Self, CliError> {
+        if crate::store::json_byte_len(&value)? > MAX_REQUEST_BYTES {
+            return Err(CliError::new(
+                "invalid_request",
+                "JSON document exceeds maximum allowed size",
+                json!({}),
+            ));
+        }
+        let request: Self = serde_json::from_value(value).map_err(crate::serialization_error)?;
+        request.validate()?;
+        Ok(request)
+    }
+
     pub fn timeout_ms(&self) -> u64 {
         match self {
             Self::Discover { timeout_ms, .. }

@@ -176,9 +176,7 @@ impl ProgressRequest {
                 json!({"maximum_bytes":MAX_SAVE_BYTES}),
             ));
         }
-        let bytes = serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len();
+        let bytes = crate::store::json_byte_len(self)?;
         if bytes > MAX_REQUEST_BYTES {
             return Err(invalid(
                 "progress_limit",
@@ -217,17 +215,20 @@ fn progress_error(error: ProgressError) -> CliError {
 /// Trusted game callbacks can return arbitrary diagnostics. Keep failure evidence
 /// bounded too, preserving the original digest rather than silently dropping it.
 fn bounded_error(error: CliError) -> CliError {
-    let Ok(bytes) = serde_json::to_vec(&error) else {
+    let Ok(len) = crate::store::json_byte_len(&error) else {
         return error;
     };
-    if bytes.len() <= MAX_ERROR_BYTES {
+    if len <= MAX_ERROR_BYTES {
         return error;
     }
+    let Ok((sha, orig_len)) = crate::store::json_digest_and_len(&error) else {
+        return error;
+    };
     CliError::new(
         &error.code,
         error.message.chars().take(2048).collect::<String>(),
         json!({
-            "truncated":true,"original_bytes":bytes.len(),"original_sha256":crate::store::digest(&bytes),"maximum_bytes":MAX_ERROR_BYTES
+            "truncated":true,"original_bytes":orig_len,"original_sha256":sha,"maximum_bytes":MAX_ERROR_BYTES
         }),
     )
 }
@@ -337,9 +338,12 @@ impl Project {
                 };
                 for index in 0..ticks {
                     let input = actions.get(index as usize).cloned().unwrap_or_default();
-                    candidate
-                        .admit_pages(self)
-                        .and_then(|()| candidate.step(input))
+                    let pre = if index == 0 {
+                        candidate.admit_pages(self)
+                    } else {
+                        Ok(())
+                    };
+                    pre.and_then(|()| candidate.step(input))
                         .and_then(|()| candidate.admit_pages(self))
                         .map_err(|fault| {
                             CliError::new(
@@ -354,9 +358,7 @@ impl Project {
                 observation.response["scope"] = json!("isolated_fresh_entry_reconstruction");
             }
         }
-        let bytes = serde_json::to_vec(&observation.response)
-            .map_err(crate::serialization_error)?
-            .len();
+        let bytes = crate::store::json_byte_len(&observation.response)?;
         if bytes > MAX_REPORT_BYTES {
             return Err(CliError::new(
                 "progress_report_limit",
@@ -370,35 +372,39 @@ impl Project {
     fn observe_progress_source(&self, path: &str) -> Result<ProgressObservation, CliError> {
         let (source, documents) = {
             let _guard = self.observation_guard()?;
-            let loaded = SceneStore::open_for_observation(&self.scene_path(path)?)?.read_scene()?;
-            let mode = if crate::world::has_world(&loaded.model) {
+            let loaded =
+                SceneStore::open_for_observation(&self.scene_path(path)?)?.read_scene_model()?;
+            let is_world = crate::world::has_world(&loaded.model);
+            let mode = if is_world {
                 ScenarioMode::Session
             } else {
                 ScenarioMode::Scene
             };
-            let source = PreparedScenario::observe(
-                self,
-                ScenarioRequest {
-                    response: None,
-                    path: path.into(),
-                    mode,
-                    ticks: 0,
-                    checkpoint_at: None,
-                    playtest: None,
-                    platform: None,
-                    seed: 1,
-                    actions: vec![],
-                    device_inputs: None,
-                    ui_observations: vec![],
-                    assertions: vec![Assertion {
-                        path: "/state_hash".into(),
-                        op: Operator::Exists,
-                        value: None,
-                        other: None,
-                        numeric: None,
-                    }],
-                },
-            )?;
+            let request = ScenarioRequest {
+                response: None,
+                path: path.into(),
+                mode,
+                ticks: 0,
+                checkpoint_at: None,
+                playtest: None,
+                platform: None,
+                seed: 1,
+                actions: vec![],
+                device_inputs: None,
+                ui_observations: vec![],
+                assertions: vec![Assertion {
+                    path: "/state_hash".into(),
+                    op: Operator::Exists,
+                    value: None,
+                    other: None,
+                    numeric: None,
+                }],
+            };
+            let source = if is_world {
+                PreparedScenario::observe(self, request)?
+            } else {
+                PreparedScenario::from_observed_scene(self, request, loaded)?
+            };
             let documents = match source.source() {
                 ScenarioSource::Scene(scene) => {
                     self.validate_assets(scene)?;
@@ -484,7 +490,7 @@ fn inspect_save(save: &ProgressSave, catalog: Option<&Value>) -> Result<Value, C
     Ok(json!({
         "game_id":save_value["game_id"],"schema_version":save_value["schema_version"],"label":save_value["label"],
         "seed":save_value["seed"],"checksum":save_value["checksum"],"provenance":save_value["provenance"],
-        "data_bytes":serde_json::to_vec(&save_value["data"]).map_err(crate::serialization_error)?.len(),
+        "data_bytes":crate::store::json_byte_len(&save_value["data"])?,
         "data_hash":engine_core::canonical_hash(&save_value["data"]).map_err(crate::runtime_error)?,
         "compatibility":{"status":status,"same_game":same_game,"current_schema_version":current,"migration_validated":false,"startup_run":false}
     }))

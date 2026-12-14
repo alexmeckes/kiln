@@ -333,6 +333,36 @@ impl PreparedScenario {
         Self::load_with(project, request, true)
     }
 
+    /// Observe an already-validated request while the caller already holds
+    /// `project.observation_guard()`, avoiding duplicate 100k-frame validation
+    /// and nested guard checks across batch admissions.
+    pub(crate) fn observe_validated_locked(
+        project: &Project,
+        request: ScenarioRequest,
+    ) -> Result<Self, CliError> {
+        Self::load_validated_locked(project, request, true)
+    }
+
+    /// Wrap an already-read scene model without reopening or reparsing the file.
+    pub(crate) fn from_observed_scene(
+        project: &Project,
+        request: ScenarioRequest,
+        loaded: crate::store::LoadedSceneModel,
+    ) -> Result<Self, CliError> {
+        validate_request(&request)?;
+        let metadata = json!({
+            "document_revision": loaded.document_revision,
+            "scene_revision": loaded.model.revision(),
+        });
+        Ok(Self {
+            project: project.clone(),
+            request,
+            source: Arc::new(ScenarioSource::Scene(loaded.model)),
+            metadata,
+            validation: ValidationPolicy::Full,
+        })
+    }
+
     fn load_with(
         project: &Project,
         request: ScenarioRequest,
@@ -344,6 +374,14 @@ impl PreparedScenario {
         } else {
             project.authored_guard()?
         };
+        Self::load_validated_locked(project, request, observation_only)
+    }
+
+    fn load_validated_locked(
+        project: &Project,
+        request: ScenarioRequest,
+        observation_only: bool,
+    ) -> Result<Self, CliError> {
         let (source, metadata) = match request.mode {
             ScenarioMode::Scene => {
                 let path = project.scene_path(&request.path)?;

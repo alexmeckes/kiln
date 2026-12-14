@@ -337,8 +337,8 @@ fn state_evidence(runtime: &ScenarioRuntime) -> Result<Value, CliError> {
         ),
     };
     Ok(
-        json!({"snapshot_sha256":crate::store::digest(&serde_json::to_vec(&snapshot).map_err(crate::serialization_error)?),
-        "checkpoint_sha256":crate::store::digest(&serde_json::to_vec(&checkpoint).map_err(crate::serialization_error)?)}),
+        json!({"snapshot_sha256":crate::store::json_digest(&snapshot)?,
+        "checkpoint_sha256":crate::store::json_digest(&checkpoint)?}),
     )
 }
 

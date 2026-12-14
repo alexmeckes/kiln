@@ -3392,6 +3392,43 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Measured results after Overnight Wave 1 core hotpaths (`a5f61ec8`, 2026-12-13)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU, commit `a5f61ec8` (root-entity presentation fast-path & direct flat
+`TransformPatch` streaming, pre-resolved live component validators, single-pass
+`validate_direct_live` with cached `label_valid`, empty-cache hierarchy
+short-circuit in `get_mut` / `TypedQuery::visit`).
+
+#### Entity sprites (`engine.sprite@1`, Dec 7 `b8310c68` → prior Dec 13 → `a5f61ec8`)
+
+| Entities | Validation | Dec 7 `b8310c68` median (ms) | Prior Dec 13 median (ms) | `a5f61ec8` median (ms) | Delta vs Dec 7 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 500 | `full` | `2.942` | `0.772` | `0.233` | `-92.1%` |
+| 500 | `periodic_300` | `2.185` | `0.541` | `0.106` | `-95.1%` |
+| 2,000 | `full` | `16.147` | `4.292` | `1.177` | `-92.7%` |
+| 2,000 | `periodic_300` | `13.371` | `1.887` | `0.415` | `-96.9%` |
+| 4,000 | `full` | `37.073` | `7.718` | `2.907` | `-92.2%` (`344 Hz`) |
+| 4,000 | `periodic_300` | `29.670` | `4.489` | `1.189` | `-96.0%` (`25×` faster) |
+
+At `N = 4,000` moving sprites under `ValidationPolicy::Periodic { every: 300 }`:
+
+- **`phase.presentation`**: `27.191 ms` (Dec 7) → `2.378 ms` → **`0.399 ms`**
+  (`-98.5%`, **68× faster**), driven by the root fast-path in
+  `EngineWorld::root_presentation_transform` and direct `(entity, position)`
+  streaming in `OnDemandPresentation::try_compute_direct_flat`.
+- **`systems`**: `1.653 ms` (Dec 7) → `1.275 ms` → **`0.501 ms`** (`-69.7%`),
+  driven by hoisting `need_mark` out of `TypedQuery::visit` and short-circuiting
+  hierarchy invalidation when the hierarchy cache is empty.
+- **`component_validation`**: `0.764 ms` (Dec 7) → `0.765 ms` → **`0.259 ms`**
+  (`-66.1%`), driven by pre-resolving `LiveComponentValidation` per codec once
+  per tick instead of repeated `BTreeMap<String>` lookups per dirty entity.
+- **Periodic max spike**: `15.160 ms` (Dec 7) → `3.327 ms` → **`2.158 ms`**
+  (`-85.8%`), driven by merging eligibility and validation in single-pass
+  `validate_direct_live`, caching `label_valid`, and skipping empty hierarchy
+  validation.
+
 ### Measured results after gated modifiers, direct-live sprite validation, and `SpriteBatches2d` (2026-12-13)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`

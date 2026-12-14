@@ -401,7 +401,7 @@ fn read_stdout(mut reader: impl Read, diagnostics: &mut Vec<Value>) -> CargoArti
     let mut artifacts = CargoArtifacts::default();
     artifacts.report.messages.retained_diagnostic_bytes = diagnostics
         .iter()
-        .map(|value| serde_json::to_vec(value).map_or(0, |bytes| bytes.len()))
+        .map(|value| crate::store::json_byte_len(value).unwrap_or(0))
         .sum();
     let mut capture = CaptureBuffer::new(CAPTURE_BYTES);
     let mut lines = CargoLines::default();
@@ -487,7 +487,7 @@ fn parse_line(bytes: &[u8], artifacts: &mut CargoArtifacts, diagnostics: &mut Ve
         let stats = &mut artifacts.report.messages;
         stats.compiler_diagnostics_seen += 1;
         let diagnostic = &value["message"];
-        let bytes = serde_json::to_vec(diagnostic).map_or(0, |bytes| bytes.len());
+        let bytes = crate::store::json_byte_len(diagnostic).unwrap_or(0);
         if diagnostics.len() < MAX_DIAGNOSTICS
             && bytes <= MAX_DIAGNOSTIC_BYTES.saturating_sub(stats.retained_diagnostic_bytes)
         {

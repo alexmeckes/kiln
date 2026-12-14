@@ -625,11 +625,7 @@ fn publication(candidate_id: &str, evaluation_id: &str, receipt: Value) -> Value
 }
 
 fn require_report_bound(result: &Value) -> Result<(), CliError> {
-    if serde_json::to_vec(result)
-        .map_err(crate::serialization_error)?
-        .len()
-        > MAX_REPORT_BYTES
-    {
+    if crate::store::json_byte_len(result)? > MAX_REPORT_BYTES {
         return Err(error(
             "change_limit",
             "Change report exceeds 256 KiB; reduce the number of cases or documents",

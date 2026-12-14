@@ -23,7 +23,6 @@ use engine_platform_host::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
@@ -423,10 +422,7 @@ pub(super) fn execute(
     }
 
     let (resolved, readmitted) = resolve(request, &pass.tape)?;
-    let resolved_sha = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&resolved).map_err(serialization_error)?)
-    );
+    let resolved_sha = crate::store::json_digest(&resolved)?;
     let mut result = PreparedScenario {
         project: prepared.project.clone(),
         request: readmitted,

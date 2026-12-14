@@ -1017,9 +1017,7 @@ fn run_pinned(
     report["outside_measurements"]["report_generation_ms"] = json!(elapsed(report_start));
     report["outside_measurements"]["operation_ms_until_report_serialization"] =
         json!(elapsed(setup));
-    let bytes = serde_json::to_vec(&report)
-        .map_err(crate::serialization_error)?
-        .len();
+    let bytes = crate::store::json_byte_len(&report)?;
     if bytes > MAX_REPORT_BYTES {
         return Err(CliError::new(
             "profile_limit",

@@ -108,9 +108,7 @@ impl PlatformRequest {
             ..
         } = self
         {
-            let bytes = serde_json::to_vec(report)
-                .map_err(crate::serialization_error)?
-                .len();
+            let bytes = crate::store::json_byte_len(report)?;
             if bytes > MAX_REQUEST_BYTES {
                 return Err(CliError::new(
                     "invalid_platform_request",
@@ -119,9 +117,7 @@ impl PlatformRequest {
                 ));
             }
         }
-        let bytes = serde_json::to_vec(self)
-            .map_err(crate::serialization_error)?
-            .len();
+        let bytes = crate::store::json_byte_len(self)?;
         if bytes > MAX_REQUEST_BYTES {
             return Err(CliError::new(
                 "invalid_platform_request",
@@ -159,17 +155,20 @@ pub(crate) fn invalid(field: &str, message: impl Into<String>) -> CliError {
 
 /// Failure evidence stays within 64 KiB, keeping the original digest.
 fn bounded_error(error: CliError) -> CliError {
-    let Ok(bytes) = serde_json::to_vec(&error) else {
+    let Ok(len) = crate::store::json_byte_len(&error) else {
         return error;
     };
-    if bytes.len() <= MAX_ERROR_BYTES {
+    if len <= MAX_ERROR_BYTES {
         return error;
     }
+    let Ok((sha, orig_len)) = crate::store::json_digest_and_len(&error) else {
+        return error;
+    };
     CliError::new(
         &error.code,
         error.message.chars().take(2048).collect::<String>(),
-        json!({"truncated":true,"original_bytes":bytes.len(),
-            "original_sha256":crate::store::digest(&bytes),"maximum_bytes":MAX_ERROR_BYTES}),
+        json!({"truncated":true,"original_bytes":orig_len,
+            "original_sha256":sha,"maximum_bytes":MAX_ERROR_BYTES}),
     )
 }
 
@@ -273,9 +272,7 @@ impl Project {
                 },
             )?,
         };
-        let bytes = serde_json::to_vec(&result)
-            .map_err(crate::serialization_error)?
-            .len();
+        let bytes = crate::store::json_byte_len(&result)?;
         if bytes > MAX_RESPONSE_BYTES {
             return Err(CliError::new(
                 "platform_response_limit",

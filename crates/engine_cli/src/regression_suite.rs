@@ -177,15 +177,15 @@ pub(crate) fn observe_sources(root: &Path) -> Result<SuitePin, CliError> {
         manifest: &pin.manifest,
         scenarios: &pin.scenarios,
     };
-    let bytes = serde_json::to_vec(&identity).map_err(crate::serialization_error)?;
-    if bytes.len() > MAX_SUITE_BYTES {
+    let (suite_id, len) = crate::store::json_digest_and_len(&identity)?;
+    if len > MAX_SUITE_BYTES {
         return Err(CliError::new(
             "regression_suite_limit",
             "The complete pinned suite identity exceeds 8 MiB",
-            json!({"bytes":bytes.len(),"maximum_bytes":MAX_SUITE_BYTES}),
+            json!({"bytes":len,"maximum_bytes":MAX_SUITE_BYTES}),
         ));
     }
-    pin.suite_id = digest(&bytes);
+    pin.suite_id = suite_id;
     Ok(pin)
 }
 
