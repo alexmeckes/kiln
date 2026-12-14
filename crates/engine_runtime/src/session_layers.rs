@@ -11,12 +11,13 @@ use engine_model::EntityDef;
 /// UUIDs during every tick. It is rebuilt from validated source, never saved.
 pub(super) struct LayerCatalog {
     pub source: SceneLayers,
+    pub source_entity_id: Option<String>,
     pub origins: BTreeMap<String, SceneOrigin>,
     pub shared_clock: bool,
 }
 impl LayerCatalog {
     pub fn new(bundle: &WorldBundle) -> Result<Self, String> {
-        let source = source(bundle)?;
+        let (source, source_entity_id) = source_with_id(bundle)?;
         let mut origins = BTreeMap::new();
         for scene in source.layers.keys() {
             for local in bundle.scenes[scene].entities.keys() {
@@ -37,27 +38,38 @@ impl LayerCatalog {
         }
         Ok(Self {
             source,
+            source_entity_id,
             origins,
             shared_clock: uses_shared_clock(bundle),
         })
     }
 }
 
-pub(super) fn source(bundle: &WorldBundle) -> Result<SceneLayers, String> {
+fn source_with_id(bundle: &WorldBundle) -> Result<(SceneLayers, Option<String>), String> {
     let root = bundle
         .scenes
         .get(&bundle.root_scene)
         .ok_or("World root is missing")?;
-    let values: Vec<_> = root
-        .entities
-        .values()
-        .filter_map(|e| e.components.get(SCENE_LAYERS))
-        .collect();
-    match values.as_slice() {
-        [] => Ok(SceneLayers::default()),
-        [value] => serde_json::from_value((*value).clone()).map_err(|e| e.to_string()),
-        _ => Err("Only one root scene-layer source is permitted".into()),
+    let mut found: Option<(&String, &Value)> = None;
+    for (id, entity) in &root.entities {
+        if let Some(value) = entity.components.get(SCENE_LAYERS) {
+            if found.is_some() {
+                return Err("Only one root scene-layer source is permitted".into());
+            }
+            found = Some((id, value));
+        }
     }
+    match found {
+        None => Ok((SceneLayers::default(), None)),
+        Some((id, value)) => {
+            let parsed = SceneLayers::deserialize(value).map_err(|e| e.to_string())?;
+            Ok((parsed, Some(id.clone())))
+        }
+    }
+}
+
+pub(super) fn source(bundle: &WorldBundle) -> Result<SceneLayers, String> {
+    source_with_id(bundle).map(|(source, _)| source)
 }
 pub(super) fn validate_bundle(
     bundle: &WorldBundle,
@@ -383,37 +395,36 @@ pub(super) fn validate_live(
     } else {
         BTreeSet::new()
     };
-    if !catalog.origins.is_empty() || world.has_component_type::<SceneOrigin>() {
-        for id in world.ids() {
-            let expected = catalog.origins.get(&id);
-            let origin = world.get::<SceneOrigin>(&id);
-            if origin != expected
-                || origin.is_some_and(|origin| {
-                    !state.loaded.contains(&origin.scene) && !persistent.contains(&id)
-                })
+    if world.has_component_type::<SceneOrigin>() {
+        for (id, origin) in world.iter::<SceneOrigin>() {
+            if catalog.origins.get(id) != Some(origin)
+                || (!state.loaded.contains(&origin.scene) && !persistent.contains(id))
             {
                 return Err(format!("Invalid or unowned additive origin on {id}"));
             }
         }
     }
-    let authored = bundle.scenes[&bundle.root_scene]
-        .entities
-        .iter()
-        .find(|(_, entity)| entity.components.contains_key(SCENE_LAYERS));
-    let live = if world.has_component_type::<SceneLayers>() {
-        world.query::<SceneLayers>()
-    } else {
-        Vec::new()
-    };
-    let valid_source = if base == bundle.root_scene {
-        match authored {
-            Some((id, _)) => {
-                live.len() == 1 && &live[0] == id && world.get::<SceneLayers>(id) == Some(source)
-            }
-            None => live.is_empty(),
+    for id in catalog.origins.keys() {
+        if let Some(view) = world.entity_view(id)
+            && view.get::<SceneOrigin>().is_none()
+        {
+            return Err(format!("Invalid or unowned additive origin on {id}"));
+        }
+    }
+    let valid_source = if world.has_component_type::<SceneLayers>() {
+        let mut iter = world.iter::<SceneLayers>();
+        match (
+            base == bundle.root_scene,
+            catalog.source_entity_id.as_deref(),
+        ) {
+            (true, Some(expected_id)) => matches!(
+                (iter.next(), iter.next()),
+                (Some((id, live_source)), None) if id == expected_id && live_source == source
+            ),
+            _ => iter.next().is_none(),
         }
     } else {
-        live.is_empty()
+        !(base == bundle.root_scene && catalog.source_entity_id.is_some())
     };
     if !valid_source {
         return Err("Runtime scene-layer source differs from its pinned definition".into());

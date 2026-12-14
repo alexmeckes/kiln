@@ -44,19 +44,24 @@ fn diff(a: &Value, b: &Value, path: &mut Vec<String>, edits: &mut Vec<FrameEdit>
     }
     if let (Value::Object(a), Value::Object(b)) = (a, b) {
         for (key, value) in a {
-            path.push(key.clone());
             if let Some(next) = b.get(key) {
+                if value == next {
+                    continue;
+                }
+                path.push(key.clone());
                 if !diff(value, next, path, edits) {
                     return false;
                 }
+                path.pop();
             } else {
+                path.push(key.clone());
                 edits.push(FrameEdit {
                     path: path.clone(),
                     remove: true,
                     value: Value::Null,
                 });
+                path.pop();
             }
-            path.pop();
             if edits.len() > MAX_DELTA_EDITS {
                 return false;
             }
@@ -115,7 +120,7 @@ impl FrameUpdate {
         }
         let delta = Self::Delta {
             base: frame_revision(base)?,
-            result: frame_revision(frame)?,
+            result: engine_core::canonical_hash(frame)?,
             edits,
         };
         if crate::encoded_json_len(&delta)? < crate::encoded_json_len(&full)? {
@@ -147,11 +152,11 @@ impl FrameUpdate {
                 let mut candidate = serde_json::to_value(source).map_err(|e| e.to_string())?;
                 // Bound peak candidate growth, including untrusted repeated writes.
                 let mut additions = 0usize;
-                let mut paths = std::collections::BTreeSet::new();
+                let mut paths = std::collections::HashSet::with_capacity(edits.len());
                 for edit in edits {
                     if edit.path.is_empty()
                         || edit.path.len() > MAX_DELTA_DEPTH
-                        || !paths.insert(&edit.path)
+                        || !paths.insert(edit.path.as_slice())
                     {
                         return Err("Invalid or duplicate delta path".into());
                     }

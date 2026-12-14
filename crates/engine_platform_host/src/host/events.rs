@@ -24,6 +24,14 @@ const LIVE_OPS_MIN_BUILD: &str = "engine_min_build";
 const LIVE_OPS_RECOMMENDED_BUILD: &str = "engine_recommended_build";
 const EXPERIMENT_PREFIX: &str = "engine_exp_";
 
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+}
+
 /// D10: the store's id when it is at most 128 bytes of `[A-Za-z0-9._:-]`, otherwise `h:`
 /// plus the lowercase hex SHA-256 of the store id.
 pub fn transaction_id(store_id: &str) -> String {
@@ -33,9 +41,7 @@ pub fn transaction_id(store_id: &str) -> String {
     let digest = Sha256::digest(store_id.as_bytes());
     let mut id = String::with_capacity(66);
     id.push_str("h:");
-    for byte in digest {
-        id.push_str(&format!("{byte:02x}"));
-    }
+    push_hex(&mut id, &digest);
     id
 }
 
@@ -343,6 +349,9 @@ impl PlatformHost {
 
     /// Missing dismiss (5,000 ms after `ads.surface_cleared`) and the reward hold (J7).
     pub(super) fn drive_shows(&mut self, now: u64) {
+        if self.shows.is_empty() {
+            return;
+        }
         let mut results = Vec::new();
         for (id, show) in &mut self.shows {
             if show.phase != ShowPhase::Active {
@@ -420,21 +429,26 @@ impl PlatformHost {
 
     /// 120 s of ACTIVE time without a provider event resolves `failed{timeout}`.
     pub(super) fn drive_watchdog(&mut self) {
-        let expired: Vec<u64> = self
-            .dispatched
-            .iter()
-            .filter(|(_, request)| request.active_ms >= timing::WATCHDOG_ACTIVE_MS)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in expired {
-            self.note(format!("request {id} timed out"));
-            self.finish_request(
-                id,
-                Outcome::Failed {
-                    reason: FailReason::Timeout,
-                },
-                None,
-            );
+        if self.dispatched.is_empty() {
+            return;
+        }
+        let mut expired: Option<Vec<u64>> = None;
+        for (id, request) in &self.dispatched {
+            if request.active_ms >= timing::WATCHDOG_ACTIVE_MS {
+                expired.get_or_insert_with(Vec::new).push(*id);
+            }
+        }
+        if let Some(expired) = expired {
+            for id in expired {
+                self.note(format!("request {id} timed out"));
+                self.finish_request(
+                    id,
+                    Outcome::Failed {
+                        reason: FailReason::Timeout,
+                    },
+                    None,
+                );
+            }
         }
     }
 
@@ -635,10 +649,17 @@ impl PlatformHost {
         if self.session.is_none() || self.replay() {
             return;
         }
+        let has_finished = self.journal.entries.iter().any(|entry| entry.finished);
+        if self.revocations.is_empty() && !has_finished {
+            return;
+        }
         let Some(view) = engine_platform::view(w) else {
             return;
         };
         self.queue_revocations(&view);
+        if !has_finished {
+            return;
+        }
         let candidates: Vec<(String, FinishStatus)> = self
             .journal
             .entries
@@ -672,6 +693,9 @@ impl PlatformHost {
 
     /// Revocations the ledger has not applied yet travel again until it shows `Revoked`.
     fn queue_revocations(&mut self, view: &PlatformView<'_>) {
+        if self.revocations.is_empty() {
+            return;
+        }
         let pending: Vec<PurchasesRevoked> = self.revocations.values().cloned().collect();
         for revocation in pending {
             let id = revocation.transaction_id.clone();
@@ -850,11 +874,23 @@ fn transaction_id_of(store_id: &str) -> String {
 
 /// The first 32 hex digits of the SHA-256 of the canonical values.
 pub fn config_revision(values: &BTreeMap<String, Value>) -> String {
-    let canonical = serde_json::to_vec(values).unwrap_or_default();
-    let digest = Sha256::digest(&canonical);
-    let mut revision = String::with_capacity(32);
-    for byte in &digest[..16] {
-        revision.push_str(&format!("{byte:02x}"));
+    struct HashWriter<'a>(&'a mut Sha256);
+    impl std::io::Write for HashWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
+    let mut hasher = Sha256::new();
+    let digest = if serde_json::to_writer(&mut HashWriter(&mut hasher), values).is_ok() {
+        hasher.finalize()
+    } else {
+        Sha256::digest([])
+    };
+    let mut revision = String::with_capacity(32);
+    push_hex(&mut revision, &digest[..16]);
     revision
 }

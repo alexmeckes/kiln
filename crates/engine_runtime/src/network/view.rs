@@ -35,10 +35,7 @@ fn default_groups() -> u32 {
     1
 }
 fn valid_hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    engine_model::is_lowercase_sha256(value)
 }
 impl Default for NetworkVisibility {
     fn default() -> Self {
@@ -212,12 +209,11 @@ impl ReplicationViewPolicy {
                 return Err("Peer resource fields require a bounded peer-map pointer".into());
             }
         }
-        if self.public_assets.iter().any(|id| {
-            id.len() != 64
-                || !id
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        }) {
+        if self
+            .public_assets
+            .iter()
+            .any(|id| !engine_model::is_lowercase_sha256(id))
+        {
             return Err("Public view assets require lowercase SHA256 identifiers".into());
         }
         Ok(())
@@ -444,7 +440,7 @@ impl NetworkServer {
                 .then(|| world.world_transform(&i.anchor).ok().map(|t| t.translation))
                 .flatten()
         });
-        let mut rendered: Option<std::collections::HashMap<String, RenderEntity>> = None;
+        let rendered = simulation.engine().presentation_ref();
         let mut entities = BTreeMap::new();
         let has_visibility = world.has_component_type::<NetworkVisibility>();
         let mut candidates: Vec<(&str, &str, &NetworkVisibility, bool)> = Vec::new();
@@ -491,22 +487,24 @@ impl NetworkServer {
             {
                 continue;
             }
-            let near = interest.zip(center).is_some_and(|(i, center)| {
-                world.world_transform(id).is_ok_and(|t| {
-                    let d = t
-                        .translation
-                        .iter()
-                        .zip(center)
-                        .map(|(a, b)| {
-                            let d = *a as f64 - b as f64;
-                            d * d
-                        })
-                        .sum::<f64>();
-                    d <= (i.radius as f64 * i.radius as f64)
-                })
-            });
-            if !own && !visibility.always_relevant && !near {
-                continue;
+            if !own && !visibility.always_relevant {
+                let near = interest.zip(center).is_some_and(|(i, center)| {
+                    world.world_transform(id).is_ok_and(|t| {
+                        let d = t
+                            .translation
+                            .iter()
+                            .zip(center)
+                            .map(|(a, b)| {
+                                let d = *a as f64 - b as f64;
+                                d * d
+                            })
+                            .sum::<f64>();
+                        d <= (i.radius as f64 * i.radius as f64)
+                    })
+                });
+                if !near {
+                    continue;
+                }
             }
             let mut fields = BTreeMap::new();
             if !inherited {
@@ -523,18 +521,15 @@ impl NetworkServer {
                 }
             }
             let presentation = if visibility.presentation {
-                let map = rendered.get_or_insert_with(|| {
-                    simulation
-                        .presentation()
-                        .into_iter()
-                        .map(|r| (r.id.clone(), r))
-                        .collect()
-                });
-                map.remove(id).map(|mut r| {
-                    r.label.clear();
-                    r.role = "object".into();
-                    r
-                })
+                rendered
+                    .binary_search_by(|r| r.id.as_str().cmp(id))
+                    .ok()
+                    .map(|index| {
+                        let mut r = rendered[index].clone();
+                        r.label.clear();
+                        r.role = "object".into();
+                        r
+                    })
             } else {
                 None
             };
