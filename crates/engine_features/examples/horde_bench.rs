@@ -12,9 +12,9 @@
 //! frame pacing.
 
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, PresentationMode, SpriteBatch2d, SpriteBlend,
-    SpriteInstance2d, SystemDescriptor, TickContext, Transform, ValidationPolicy,
-    interpolate_sprite_batches,
+    EngineBuilder, EngineWorld, InputState, PresentationMode, SpriteBatch2d, SpriteBatches2d,
+    SpriteBlend, SpriteInstance2d, SystemDescriptor, TickContext, Transform, ValidationPolicy,
+    interpolate_sprite_batches_validated_into,
 };
 use engine_features::{FeaturesPlugin, SpatialHash2d};
 use engine_model::{EntityDef, MAX_2D_QUADS, MAX_ENTITIES, Scene, Sprite};
@@ -533,6 +533,7 @@ fn run_batch_case(
     let mut presentation_samples = Vec::with_capacity(capacity);
     let mut other_samples = Vec::with_capacity(capacity);
     let mut interp_samples = Vec::with_capacity(capacity);
+    let mut blended = SpriteBatches2d::default();
 
     for _ in 0..measured_ticks {
         let (result, profile) = engine.step_profiled(InputState::default(), &mut now_ms);
@@ -546,7 +547,7 @@ fn run_batch_case(
             .sprite_batches()
             .ok_or("SpriteBatches2d missing after step")?;
         let interp_start = Instant::now();
-        let blended = interpolate_sprite_batches(&prev_batches, curr_batches, 0.5);
+        interpolate_sprite_batches_validated_into(&prev_batches, curr_batches, 0.5, &mut blended)?;
         let interp_ms = interp_start.elapsed().as_secs_f64() * 1000.0;
         black_box(&blended);
         prev_batches = curr_batches.clone();

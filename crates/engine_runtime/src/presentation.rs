@@ -716,13 +716,19 @@ impl PresentationHistory {
                 )
         });
         if needs_interpolation {
-            let (prev, curr) = self.pair(engine, alpha).unwrap();
-            let sampled = interpolate_sprite_batches(
-                prev.sprite_batches.as_ref().unwrap(),
-                curr.sprite_batches.as_ref().unwrap(),
+            let (prev_batches, curr_batches) = {
+                let (prev, curr) = self.pair(engine, alpha).unwrap();
+                (
+                    Arc::clone(prev.sprite_batches.as_ref().unwrap()),
+                    Arc::clone(curr.sprite_batches.as_ref().unwrap()),
+                )
+            };
+            engine_core::interpolate_sprite_batches_validated_into(
+                &prev_batches,
+                &curr_batches,
                 alpha,
+                &mut self.interpolated_batches,
             )?;
-            self.interpolated_batches = sampled;
             return Ok(Some(&self.interpolated_batches));
         }
         if let Some(current) = self.current.as_ref()

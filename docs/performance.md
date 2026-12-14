@@ -3384,7 +3384,10 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   (`EngineBuilder::enable_sprite_batches()`), updated every tick by
   `bench.horde_move_batches` under `ValidationPolicy::Periodic { every: 300 }`,
   plus per-tick 2-tick interpolation timing via
-  `interpolate_sprite_batches(&prev, &curr, 0.5)`.
+  `interpolate_sprite_batches_validated_into(&prev, &curr, 0.5, &mut out)`.
+- **Spatial mode (`--spatial`)**: rebuilds `SpatialHash2d` over `16,000` moving
+  targets each tick and runs 64× `query_radius`, 64× swept `query_segment`, and
+  64× `raycast_nearest` queries per tick.
 - **Scope**: native CPU simulation, validation, presentation maintenance, and
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
@@ -3418,20 +3421,27 @@ quiet CPU (no concurrent builds active), commit `7c98b8ed` + Wave B modifier gat
   4,000 entities from `8.360 → 2.900 ms` (`-65.3%`) and cuts the every-300th-tick
   `Periodic { every: 300 }` validation spike from `15.160 → 3.327 ms` (`-78.1%`).
 
-#### Game-owned sprite batches (`engine.sprite_batches@1`, `Periodic { every: 300 }`)
+#### Game-owned sprite batches (`engine.sprite_batches@1`, `Periodic { every: 300 }`, zero-alloc fast-path interpolation)
 
-| Batch Sprites | Validation | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | `Interp(0.5)` median / p95 (ms) |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 500 | `periodic_300` | `0.023` / `0.041` / `0.154` | `0.013` | `0.005` / `0.134` | `0.000` | `0.024` / `0.040` |
-| 2,000 | `periodic_300` | `0.041` / `0.076` / `0.199` | `0.018` | `0.018` / `0.173` | `0.000` | `0.095` / `0.166` |
-| 4,000 | `periodic_300` | `0.073` / `0.182` / `1.658` | `0.025` | `0.040` / `0.202` | `0.000` | `0.217` / `0.570` |
-| 16,000 | `periodic_300` | `0.282` / `0.545` / `0.880` | `0.100` | `0.156` / `0.397` | `0.002` | `1.239` / `3.205` |
-| 65,000 | `periodic_300` | `1.355` / `2.075` / `3.113` | `0.630` | `0.654` / `1.714` | `0.005` | `13.660` / `18.988` |
+| Batch Sprites | Validation | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | `Interp(0.5)` before → after (ms) | `Interp(0.5)` p95 (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | `periodic_300` | `0.023` / `0.032` / `0.095` | `0.013` | `0.005` / `0.065` | `0.000` | `0.024` → `0.002` (`-91.7%`) | `0.004` |
+| 2,000 | `periodic_300` | `0.068` / `0.089` / `0.212` | `0.029` | `0.029` / `0.155` | `0.001` | `0.095` → `0.013` (`-86.3%`) | `0.019` |
+| 4,000 | `periodic_300` | `0.115` / `0.147` / `0.404` | `0.042` | `0.060` / `0.350` | `0.001` | `0.217` → `0.028` (`-87.1%`) | `0.047` |
+| 16,000 | `periodic_300` | `0.391` / `0.585` / `0.981` | `0.139` | `0.218` / `0.487` | `0.003` | `1.239` → `0.205` (`-83.5%`) | `0.356` |
+| 65,000 | `periodic_300` | `1.605` / `2.273` / `4.510` | `0.621` | `0.941` / `2.562` | `0.006` | `13.660` → `1.288` (`-90.6%`) | `2.096` |
 
-At `N = 4,000`, `SpriteBatches2d` steps in `0.073 ms` median (**61× faster**
-than 4,000 moving sprite entities), and scales past the 4,096-entity scene cap
-to `16,000` moving sprites in `0.282 ms` and `65,000` moving sprites in
-`1.355 ms` per simulation tick.
+At `N = 65,000`, the ascending-ID zero-alloc fast path in
+`interpolate_sprite_batches_validated_into` cuts 2-tick interpolation from
+`13.660 → 1.288 ms` (**10.6× faster**, `p95` `18.988 → 2.096 ms`), so a full
+65,000-sprite horde simulates (`1.605 ms`) and interpolates (`1.288 ms`) in
+`2.89 ms` total CPU per frame.
+
+#### Deterministic `SpatialHash2d` (`--spatial`, 16,000 moving horde targets)
+
+| Entries | Queries/tick | Rebuild med / p95 (ms) | `query_radius` (64×) med / p95 (ms) | `query_segment` (64×) med / p95 (ms) | `raycast_nearest` (64×) med / p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,000 | 64 | `0.480` / `0.621` | `0.287` / `0.412` | `0.439` / `0.617` | `0.261` / `0.352` |
 
 ### Historical baseline before modifier gating (2026-12-07)
 
