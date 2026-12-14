@@ -62,55 +62,75 @@ impl Widgets {
                     .is_some_and(|e| e.visible && e.interactive)
         });
         for (id, element) in &layout.elements {
-            let Some(definition) = world.get::<UiWidget>(id) else {
-                continue;
-            };
             if !element.visible || !element.interactive {
                 continue;
             }
+            let Some(definition) = world.get::<UiWidget>(id) else {
+                continue;
+            };
             let Some(lifetime) = world.entity_lifetime(id) else {
                 continue;
             };
-            let state = world
-                .get::<UiWidgetState>(id)
-                .cloned()
-                .unwrap_or_else(|| definition.initial_state());
-            let draft = self.drafts.entry(id.clone()).or_insert_with(|| Draft {
-                lifetime,
-                definition: definition.clone(),
-                revision: state.revision,
-                value: state.value.clone(),
-                cursor: match &state.value {
-                    UiValue::Text(v) => v.len(),
-                    _ => 0,
-                },
-                anchor: match &state.value {
-                    UiValue::Text(v) => v.len(),
-                    _ => 0,
-                },
-                option: 0,
-                first_row: 0,
-                pending: false,
-                size: [element.rect[2], element.rect[3]],
-                pressed_item: None,
-                pressed_button: None,
-                button_focus: None,
-            });
-            draft.definition = definition.clone();
-            draft.size = [element.rect[2], element.rect[3]];
-            if state.revision != draft.revision {
-                draft.pressed_item = None;
-                // A completed external edit wins. Never silently retarget an old
-                // pending edit to the newer revision.
-                if draft.value != state.value {
-                    draft.cursor = 0;
-                    draft.anchor = 0;
+            let size = [element.rect[2], element.rect[3]];
+            if let Some(draft) = self.drafts.get_mut(id) {
+                if draft.definition != *definition {
+                    draft.definition = definition.clone();
                 }
-                draft.value = state.value;
-                draft.revision = state.revision;
-                draft.pending = false;
+                draft.size = size;
+                if let Some(state) = world.get::<UiWidgetState>(id) {
+                    if state.revision != draft.revision {
+                        draft.pressed_item = None;
+                        // A completed external edit wins. Never silently retarget an old
+                        // pending edit to the newer revision.
+                        if draft.value != state.value {
+                            draft.cursor = 0;
+                            draft.anchor = 0;
+                        }
+                        draft.value = state.value.clone();
+                        draft.revision = state.revision;
+                        draft.pending = false;
+                    }
+                } else {
+                    let state = definition.initial_state();
+                    if state.revision != draft.revision {
+                        draft.pressed_item = None;
+                        if draft.value != state.value {
+                            draft.cursor = 0;
+                            draft.anchor = 0;
+                        }
+                        draft.value = state.value;
+                        draft.revision = state.revision;
+                        draft.pending = false;
+                    }
+                }
+                draft.reconcile_button_focus();
+            } else {
+                let state = world
+                    .get::<UiWidgetState>(id)
+                    .cloned()
+                    .unwrap_or_else(|| definition.initial_state());
+                let len = match &state.value {
+                    UiValue::Text(v) => v.len(),
+                    _ => 0,
+                };
+                let mut draft = Draft {
+                    lifetime,
+                    definition: definition.clone(),
+                    revision: state.revision,
+                    value: state.value,
+                    cursor: len,
+                    anchor: len,
+                    option: 0,
+                    first_row: 0,
+                    pending: false,
+                    size,
+                    pressed_item: None,
+                    pressed_button: None,
+                    button_focus: None,
+                };
+                draft.reconcile_button_focus();
+                self.drafts.insert(id.clone(), draft);
             }
-            draft.reconcile_button_focus();
         }
     }
     /// Hit testing and painting must observe the same uncommitted scroll draft.
@@ -262,7 +282,18 @@ impl Widgets {
             })
     }
     pub fn button_released(&self, owner: &str, item: &str, button: &str, duration: u16) -> bool {
-        self.releases.get(&(owner.into(),item.into(),button.into())).is_some_and(|(a,time)|time.elapsed().as_millis()<u128::from(duration) && self.drafts.get(owner).is_some_and(|d|matches!(&d.value,UiValue::Collection(v) if v.source==a.source && v.owner_generation==a.owner_generation)))
+        if self.releases.is_empty() {
+            return false;
+        }
+        self.releases
+            .iter()
+            .find(|((o, i, b), _)| o == owner && i == item && b == button)
+            .is_some_and(|(_, (a, time))| {
+                time.elapsed().as_millis() < u128::from(duration)
+                    && self.drafts.get(owner).is_some_and(|d| {
+                        matches!(&d.value, UiValue::Collection(v) if v.source == a.source && v.owner_generation == a.owner_generation)
+                    })
+            })
     }
     pub fn button_visual(
         &self,
@@ -444,7 +475,10 @@ impl Widgets {
             && matches!(d.definition.control, UiWidgetKind::Collection { .. })
         {
             if let Some((item, button, _)) = d.pressed_button.take()
-                && let Some((_, time)) = self.releases.get_mut(&(id.into(), item, button))
+                && let Some((_, (_, time))) = self
+                    .releases
+                    .iter_mut()
+                    .find(|((o, i, b), _)| o == id && i == &item && b == &button)
             {
                 *time = std::time::Instant::now();
             }
@@ -753,9 +787,7 @@ impl Widgets {
         let mut messages = Vec::new();
         let mut bytes = 0;
         while let Some(message) = self.activations.front() {
-            let size = serde_json::to_vec(message)
-                .map_err(|e| e.to_string())?
-                .len();
+            let size = serialized_len(message)?;
             if messages.len() == max_messages || bytes + size > max_bytes {
                 break;
             }
@@ -771,9 +803,7 @@ impl Widgets {
                 entity: id.clone(),
                 payload: serde_json::json!({"expected_revision":d.revision,"value":d.value}),
             };
-            let size = serde_json::to_vec(&message)
-                .map_err(|e| e.to_string())?
-                .len();
+            let size = serialized_len(&message)?;
             // The caller reserves transport space for ordered drag observations
             // and NativeInput's capture-reset message. Keep remaining drafts.
             if messages.len() == max_messages || bytes + size > max_bytes {
@@ -817,4 +847,42 @@ fn hit(rect: [f32; 4], point: [f32; 2]) -> bool {
         && point[1] >= rect[1]
         && point[0] < rect[0] + rect[2]
         && point[1] < rect[1] + rect[3]
+}
+
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_len<T: serde::Serialize>(value: &T) -> Result<usize, String> {
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|e| e.to_string())?;
+    Ok(counter.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_writer_matches_json_vec_len_and_empty_releases_short_circuit() {
+        let message = InputMessage {
+            channel: UI_EDIT_CHANNEL.into(),
+            entity: "widget-1".into(),
+            payload: serde_json::json!({"expected_revision": 7, "value": {"kind": "text", "value": "hello"}}),
+        };
+        assert_eq!(
+            serialized_len(&message).unwrap(),
+            serde_json::to_vec(&message).unwrap().len()
+        );
+        let widgets = Widgets::default();
+        assert!(!widgets.button_released("owner", "item", "btn", 250));
+    }
 }

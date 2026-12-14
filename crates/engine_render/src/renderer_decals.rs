@@ -7,12 +7,13 @@ pub(super) const MAX_OUTPUT: usize = 8192;
 #[path = "renderer_decal_clip.rs"]
 mod clip;
 pub(super) use clip::Scratch;
-pub(super) fn project<'a>(
+pub(super) fn project_into<'a>(
     entity: &'a RenderEntity,
     triangles: &[[Vec3; 3]],
     camera: &Camera,
     scratch: &mut Scratch,
-) -> Result<Vec<ParticleQuad<'a>>, String> {
+    output: &mut Vec<ParticleQuad<'a>>,
+) -> Result<usize, String> {
     let source = entity.decal.as_ref().ok_or("Missing decal source")?;
     source.validate()?;
     if triangles.len() > MAX_INPUT {
@@ -26,8 +27,11 @@ pub(super) fn project<'a>(
     let direction = frame.z_axis.truncate().normalize();
     let size = Vec3::from_array(source.size);
     let half = size * 0.5;
-    let forward = (camera.target - camera.eye()).normalize();
-    let mut output = Vec::new();
+    let neg_half = -half;
+    let eye = camera.eye();
+    let forward = (camera.target - eye).normalize();
+    let offset_vec = direction * source.offset;
+    let mut emitted = 0usize;
     for triangle in triangles {
         if triangle
             .iter()
@@ -41,14 +45,24 @@ pub(super) fn project<'a>(
         if normal == Vec3::ZERO || normal.dot(direction) < source.normal_cos {
             continue;
         }
-        let polygon = scratch.clip(triangle.map(|p| inverse.transform_point3(p)), half);
+        let local = [
+            inverse.transform_point3(triangle[0]),
+            inverse.transform_point3(triangle[1]),
+            inverse.transform_point3(triangle[2]),
+        ];
+        let min = local[0].min(local[1]).min(local[2]);
+        let max = local[0].max(local[1]).max(local[2]);
+        if min.cmpgt(half).any() || max.cmplt(neg_half).any() {
+            continue;
+        }
+        let polygon = scratch.clip(local, half);
         for index in 1..polygon.len().saturating_sub(1) {
-            if output.len() >= MAX_OUTPUT {
+            if emitted >= MAX_OUTPUT {
                 return Err("Decal output exceeds 8192 triangles".into());
             }
             let points = [polygon[0], polygon[index], polygon[index + 1]];
             let uv = points.map(|p| [p.x / size.x + 0.5, 0.5 - p.y / size.y]);
-            let world = points.map(|p| frame.transform_point3(p) + direction * source.offset);
+            let world = points.map(|p| frame.transform_point3(p) + offset_vec);
             let x = world[1] - world[0];
             let y = world[2] - world[0];
             if x.cross(y).length_squared() < 1e-16 {
@@ -62,7 +76,7 @@ pub(super) fn project<'a>(
             );
             let center = (world[0] + world[1] + world[2]) / 3.;
             output.push(ParticleQuad {
-                depth: (center - camera.eye()).dot(forward),
+                depth: (center - eye).dot(forward),
                 quad: sprites::Quad {
                     entity: &entity.id,
                     texture: Some(&source.texture),
@@ -72,7 +86,7 @@ pub(super) fn project<'a>(
                     linear: true,
                     layer: 0,
                     depth: center.z,
-                    index: output.len(),
+                    index: emitted,
                     instance: sprites::Instance {
                         model: model.to_cols_array_2d(),
                         uv_rect: [0., 0., 1., 1.],
@@ -84,9 +98,10 @@ pub(super) fn project<'a>(
                     },
                 },
             });
+            emitted += 1;
         }
     }
-    Ok(output)
+    Ok(emitted)
 }
 #[cfg(test)]
 mod tests {
@@ -115,5 +130,59 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn aabb_early_reject_matches_full_clip_and_appends_directly() {
+        let mut entity: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "decal-1",
+            "label": "Decal",
+            "kind": "none",
+            "translation": [0, 0, 0],
+            "rotation": [0, 0, 0, 1],
+            "scale": [1, 1, 1],
+            "color": [1, 1, 1],
+            "role": "object",
+            "active": true
+        }))
+        .unwrap();
+        entity.decal = Some(Box::new(engine_model::DecalDefinition {
+            receiver: "64000000-0000-4000-8000-000000000001".into(),
+            texture: "a".repeat(64),
+            size: [1., 1., 1.],
+            offset: 0.01,
+            color: [1., 1., 1., 1.],
+            normal_cos: 0.5,
+        }));
+        let triangles = [
+            // Completely outside +X: rejected by AABB before clip.
+            [
+                Vec3::new(2., -0.2, 0.),
+                Vec3::new(3., -0.2, 0.),
+                Vec3::new(2.5, 0.2, 0.),
+            ],
+            // Completely outside -Z: rejected by AABB before clip.
+            [
+                Vec3::new(-0.2, -0.2, -2.),
+                Vec3::new(0.2, -0.2, -2.),
+                Vec3::new(0., 0.2, -2.),
+            ],
+            // Intersects projector box with +Z normal: clipped and emitted.
+            [
+                Vec3::new(-2., -2., 0.1),
+                Vec3::new(2., -2., 0.1),
+                Vec3::new(0., 2., 0.1),
+            ],
+        ];
+        let camera = Camera::default();
+        let mut scratch = Scratch::default();
+        let mut output = Vec::new();
+        let emitted =
+            project_into(&entity, &triangles, &camera, &mut scratch, &mut output).unwrap();
+        assert_eq!(emitted, output.len());
+        assert!(emitted >= 2);
+        for (i, quad) in output.iter().enumerate() {
+            assert_eq!(quad.quad.index, i);
+        }
     }
 }
