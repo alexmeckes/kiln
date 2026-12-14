@@ -12,7 +12,7 @@ use engine_runtime::presentation::PresentationHistory;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -111,9 +111,9 @@ fn parse_script(bytes: &[u8]) -> Result<Vec<Operation>> {
                     return Err("Capture alpha requires a finite number in 0..1".into());
                 }
                 if observe_entities.len() > 16
-                    || observe_entities.iter().any(|id| {
-                        uuid::Uuid::parse_str(id).map_or(true, |parsed| parsed.to_string() != *id)
-                    })
+                    || observe_entities
+                        .iter()
+                        .any(|id| !engine_model::is_canonical_uuid(id))
                 {
                     return Err(
                         "Capture observations allow at most 16 canonical entity UUIDs".into(),
@@ -141,7 +141,11 @@ fn parse_script(bytes: &[u8]) -> Result<Vec<Operation>> {
     Ok(script)
 }
 fn admitted(runtime: &PlayerRuntime) -> Result<()> {
-    if engine_features::needs_chunk_pages(runtime.engine().world())? {
+    let world = runtime.engine().world();
+    if (world.has_component_type::<engine_features::terrain::stream::TerrainStream>()
+        || world.has_component_type::<engine_features::ChunkedLevelMap>())
+        && engine_features::needs_chunk_pages(world)?
+    {
         return Err("Offscreen capture requires admitted terrain/tile pages; page loading is not supported by this script host".into());
     }
     if matches!(runtime, PlayerRuntime::World(world) if world.status().pending.is_some()) {
@@ -278,6 +282,7 @@ pub(super) fn run(
 struct PackageAssets<'a> {
     package: &'a VerifiedPackage,
     entries: Vec<PackageAsset>,
+    index: HashMap<String, usize>,
 }
 #[derive(Deserialize)]
 struct PackageAsset {
@@ -290,7 +295,15 @@ impl<'a> PackageAssets<'a> {
     fn new(package: &'a VerifiedPackage) -> Result<Self> {
         let entries: Vec<PackageAsset> = serde_json::from_slice(package.file("assets.index.json")?)
             .map_err(|e| e.to_string())?;
-        Ok(Self { package, entries })
+        let mut index = HashMap::with_capacity(entries.len());
+        for (i, asset) in entries.iter().enumerate() {
+            index.entry(asset.asset_id.clone()).or_insert(i);
+        }
+        Ok(Self {
+            package,
+            entries,
+            index,
+        })
     }
 }
 impl CaptureAssetProvider for PackageAssets<'_> {
@@ -306,13 +319,9 @@ impl CaptureAssetProvider for PackageAssets<'_> {
             .collect())
     }
     fn read(&self, id: &str) -> Result<Vec<u8>> {
-        let asset = self
-            .entries
-            .iter()
-            .find(|asset| asset.asset_id == id)
-            .ok_or("Unknown capture asset")?;
+        let &idx = self.index.get(id).ok_or("Unknown capture asset")?;
         self.package
-            .read_payload(&asset.path)
+            .read_payload(&self.entries[idx].path)
             .map(|bytes| bytes.to_vec())
     }
 }

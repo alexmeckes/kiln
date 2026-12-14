@@ -250,6 +250,7 @@ pub struct NativeAudio {
     channels: u16,
     device: String,
     error_reported: bool,
+    mixer_has_voices: bool,
 }
 
 impl NativeAudio {
@@ -296,6 +297,7 @@ impl NativeAudio {
             channels: stream_config.channels,
             device: device.id().map_err(|e| e.to_string())?.to_string(),
             error_reported: false,
+            mixer_has_voices: false,
         })
     }
 
@@ -391,10 +393,19 @@ impl NativeAudio {
     /// Publish a previously prepared projection. Call reset before committing a
     /// restored or replaced world so old device phase cannot leak into the save.
     pub fn commit(&mut self, frame: PreparedAudio) -> Result<(), String> {
-        self.mixer
-            .lock()
-            .map_err(|_| "Native audio callback state is poisoned")?
-            .apply(frame);
+        if frame.voices.is_empty() && !self.mixer_has_voices {
+            return Ok(());
+        }
+        let retired = {
+            let mut mixer = self
+                .mixer
+                .lock()
+                .map_err(|_| "Native audio callback state is poisoned")?;
+            let retired = mixer.apply(frame);
+            self.mixer_has_voices = !mixer.is_empty();
+            retired
+        };
+        drop(retired);
         Ok(())
     }
 
@@ -468,21 +479,53 @@ impl NativeAudio {
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
-        self.mixer
-            .lock()
-            .map_err(|_| "Native audio callback state is poisoned")?
-            .clear();
+        let retired = {
+            let mut mixer = self
+                .mixer
+                .lock()
+                .map_err(|_| "Native audio callback state is poisoned")?;
+            self.mixer_has_voices = false;
+            mixer.clear()
+        };
+        drop(retired);
         Ok(())
     }
 
     pub fn stats(&self) -> NativeAudioStats {
         let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
-        let (stream_underrun_frames, (streamed_voices, buffered_segments, buffered_segment_bytes)) =
-            self.mixer.lock().map_or((0, (0, 0, 0)), |mixer| {
-                (mixer.underrun_frames, mixer.stream_stats())
-            });
+        let (
+            stream_segment_crossings,
+            stream_underrun_frames,
+            (streamed_voices, buffered_segments, buffered_segment_bytes),
+            voices,
+            reserved_bytes,
+        ) = match self.mixer.lock() {
+            Ok(mixer) => {
+                let mut resident = BTreeMap::new();
+                for clip in self.clips.values() {
+                    resident.insert(Arc::as_ptr(clip) as usize, clip.reserved_bytes);
+                }
+                for (voice, _) in mixer.positions() {
+                    resident.insert(Arc::as_ptr(&voice.clip) as usize, voice.clip.reserved_bytes);
+                    for segment in &voice.segments {
+                        resident.insert(
+                            Arc::as_ptr(&segment.clip) as usize,
+                            segment.clip.reserved_bytes,
+                        );
+                    }
+                }
+                (
+                    mixer.segment_crossings,
+                    mixer.underrun_frames,
+                    mixer.stream_stats(),
+                    mixer.len(),
+                    resident.values().sum(),
+                )
+            }
+            Err(_) => (0, 0, (0, 0, 0), 0, MAX_NATIVE_AUDIO_BYTES),
+        };
         NativeAudioStats {
-            stream_segment_crossings: self.mixer.lock().map_or(0, |mixer| mixer.segment_crossings),
+            stream_segment_crossings,
             stream_underrun_frames,
             streamed_voices,
             buffered_segments,
@@ -498,9 +541,9 @@ impl NativeAudio {
                 .lock()
                 .ok()
                 .and_then(|message| message.clone()),
-            voices: self.mixer.lock().map_or(0, |mixer| mixer.len()),
+            voices,
             cached_assets: self.clips.len(),
-            reserved_bytes: self.resident_bytes().unwrap_or(MAX_NATIVE_AUDIO_BYTES),
+            reserved_bytes,
             sample_rate: self.sample_rate,
             channels: self.channels,
             device: self.device.clone(),
@@ -585,21 +628,15 @@ fn validate_world_with(
     skips: &mut Skips,
 ) -> Result<(), String> {
     validate_tick_duration(fixed_dt)?;
-    for id in world.query::<AudioMixer>() {
-        validate_mixer(
-            clips,
-            world.get::<AudioMixer>(&id).unwrap(),
-            fixed_dt,
-            skips,
-        )?;
+    if world.has_component_type::<AudioMixer>() {
+        for (_, mixer) in world.iter::<AudioMixer>() {
+            validate_mixer(clips, mixer, fixed_dt, skips)?;
+        }
     }
-    for id in world.query::<AudioSource>() {
-        validate_source(
-            clips,
-            world.get::<AudioSource>(&id).unwrap(),
-            fixed_dt,
-            skips,
-        )?;
+    if world.has_component_type::<AudioSource>() {
+        for (_, source) in world.iter::<AudioSource>() {
+            validate_source(clips, source, fixed_dt, skips)?;
+        }
     }
     Ok(())
 }
@@ -690,8 +727,18 @@ fn prepare_with(
     output_rate: u32,
     skips: &mut Skips,
 ) -> Result<PreparedAudio, String> {
+    let has_mixer = world.has_component_type::<AudioMixer>();
+    let has_source = world.has_component_type::<AudioSource>();
+    if !has_mixer && !has_source && !world.has_component_type::<AudioListener>() {
+        validate_tick_duration(fixed_dt)?;
+        return Ok(PreparedAudio { voices: Vec::new() });
+    }
     validate_world_with(clips, world, fixed_dt, skips)?;
-    let mix = extract_audio_mix(world)?;
+    let mix = if has_mixer {
+        extract_audio_mix(world)?
+    } else {
+        None
+    };
     let listener = match mix.as_ref().and_then(|frame| frame.listener.clone()) {
         Some(listener) => listener,
         None => listener_frame(world)?,
@@ -750,67 +797,66 @@ fn prepare_with(
             });
         }
     }
-    for id in world.query::<AudioSource>() {
-        let source = world.get::<AudioSource>(&id).unwrap();
-        // A source spawned after features.audio is valid without transport until
-        // the producer's next update. Device projection must remain silent, not
-        // initialize simulation state or reject a restorable late-tick spawn.
-        let Some(state) = world.get::<AudioState>(&id) else {
-            continue;
-        };
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
+    if has_source {
+        for (view, source) in world.iter_views_with::<AudioSource>() {
+            let id = view.id();
+            // A source spawned after features.audio is valid without transport until
+            // the producer's next update. Device projection must remain silent, not
+            // initialize simulation state or reject a restorable late-tick spawn.
+            let Some(state) = view.get::<AudioState>() else {
+                continue;
+            };
+            if !state.playing || !view.is_active() {
+                continue;
+            }
+            let incarnation = view.generation();
+            let Some(clip) = skips.clip(clips, &source.asset)?.cloned() else {
+                continue;
+            };
+            let end = duration_end(
+                &clip,
+                source
+                    .duration_ticks
+                    .map(|ticks| f64::from(ticks) * fixed_dt),
+            )?;
+            let position = state.position_ticks as f64 * fixed_dt * f64::from(clip.sample_rate);
+            let spatial = source.spatial.then_some(AudioSpatial {
+                room_mask: 0,
+                physics: None,
+                occlusion_mask: 0,
+                min_distance: 1.,
+                max_distance: 10000.,
+                rolloff: AudioRolloff::Inverse,
+            });
+            voices.push(VoiceIntent {
+                music_group: None,
+                window_ready: true,
+                key: format!(
+                    "source:{id}:{incarnation}:{}:{}:{}",
+                    source.asset, state.generation, source.looped
+                ),
+                segments: streaming::segments(clips, &clip)?,
+                clip,
+                position: if source.looped {
+                    position % end
+                } else {
+                    position
+                },
+                end,
+                rate: 1.,
+                looped: source.looped,
+                paused,
+                gain: spatial_gains(
+                    source.gain,
+                    spatial.as_ref(),
+                    world.world_transform(id)?.translation,
+                    &listener,
+                ),
+                spatial: source.spatial,
+                input_gain: 1.,
+                dsp: dsp::PreparedDsp::default(),
+            });
         }
-        let incarnation = world
-            .entity_lifetime(&id)
-            .ok_or("Native audio source owner is missing")?
-            .generation;
-        let Some(clip) = skips.clip(clips, &source.asset)?.cloned() else {
-            continue;
-        };
-        let end = duration_end(
-            &clip,
-            source
-                .duration_ticks
-                .map(|ticks| f64::from(ticks) * fixed_dt),
-        )?;
-        let position = state.position_ticks as f64 * fixed_dt * f64::from(clip.sample_rate);
-        let spatial = source.spatial.then_some(AudioSpatial {
-            room_mask: 0,
-            physics: None,
-            occlusion_mask: 0,
-            min_distance: 1.,
-            max_distance: 10000.,
-            rolloff: AudioRolloff::Inverse,
-        });
-        voices.push(VoiceIntent {
-            music_group: None,
-            window_ready: true,
-            key: format!(
-                "source:{id}:{incarnation}:{}:{}:{}",
-                source.asset, state.generation, source.looped
-            ),
-            segments: streaming::segments(clips, &clip)?,
-            clip,
-            position: if source.looped {
-                position % end
-            } else {
-                position
-            },
-            end,
-            rate: 1.,
-            looped: source.looped,
-            paused,
-            gain: spatial_gains(
-                source.gain,
-                spatial.as_ref(),
-                world.world_transform(&id)?.translation,
-                &listener,
-            ),
-            spatial: source.spatial,
-            input_gain: 1.,
-            dsp: dsp::PreparedDsp::default(),
-        });
     }
     if voices.len() > MAX_NATIVE_AUDIO_VOICES {
         return Err("Native audio projection exceeds combined 64-voice device bound".into());
@@ -865,7 +911,9 @@ fn spatial_gains(
 }
 
 fn listener_frame(world: &EngineWorld) -> Result<AudioListenerFrame, String> {
-    if let Some(id) = world.query::<AudioListener>().first() {
+    if world.has_component_type::<AudioListener>()
+        && let Some((id, _)) = world.iter::<AudioListener>().next()
+    {
         let matrix = world.world_matrix(id)?;
         let forward = (-matrix.z_axis.truncate()).normalize();
         let right = forward.cross(matrix.y_axis.truncate()).normalize();
@@ -926,19 +974,7 @@ where
                         .fetch_add(1, Ordering::Relaxed);
                     return;
                 };
-                let mut nonzero = 0;
-                for output in data.chunks_mut(channels) {
-                    let stereo = mixer.next_frame(rate);
-                    for (channel, sample) in output.iter_mut().enumerate() {
-                        let value = if channels == 1 {
-                            (stereo[0] + stereo[1]) * 0.5
-                        } else {
-                            stereo[channel]
-                        };
-                        nonzero += u64::from(value != 0.);
-                        *sample = T::from_sample(value);
-                    }
-                }
+                let nonzero = mixer.render_chunk(data, channels, rate);
                 counters
                     .nonzero_samples
                     .fetch_add(nonzero, Ordering::Relaxed);

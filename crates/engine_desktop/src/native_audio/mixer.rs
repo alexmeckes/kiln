@@ -69,15 +69,22 @@ struct Voice {
 
 #[derive(Default)]
 pub(super) struct Mixer {
-    voices: BTreeMap<String, Voice>,
+    voices: Vec<Voice>,
     pub underrun_frames: u64,
     pub segment_crossings: u64,
+}
+
+/// Retired voices/intents returned by `Mixer::apply` so the caller drops them
+/// (and frees their `String`/`Vec`/`Arc`s) after releasing the real-time mutex.
+pub(super) struct RetiredAudio {
+    _voices: Vec<Voice>,
+    _intents: Vec<VoiceIntent>,
 }
 
 impl Mixer {
     pub fn positions(&self) -> impl Iterator<Item = (&VoiceIntent, f64)> {
         self.voices
-            .values()
+            .iter()
             .map(|voice| (&voice.intent, voice.position))
     }
 
@@ -85,10 +92,10 @@ impl Mixer {
         let mut clips = BTreeMap::new();
         let voices = self
             .voices
-            .values()
+            .iter()
             .filter(|voice| voice.intent.clip.stream.is_some())
             .count();
-        for voice in self.voices.values() {
+        for voice in &self.voices {
             for segment in &voice.intent.segments {
                 clips.insert(
                     Arc::as_ptr(&segment.clip) as usize,
@@ -99,42 +106,69 @@ impl Mixer {
         (voices, clips.len(), clips.values().sum())
     }
 
-    pub fn clear(&mut self) {
-        self.voices.clear();
+    pub fn clear(&mut self) -> RetiredAudio {
+        RetiredAudio {
+            _voices: std::mem::take(&mut self.voices),
+            _intents: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.voices.is_empty()
     }
 
     pub fn len(&self) -> usize {
         self.voices.len()
     }
 
-    pub fn apply(&mut self, mut frame: PreparedAudio) {
-        let pending_groups: std::collections::BTreeSet<_> = frame
+    pub fn apply(&mut self, mut frame: PreparedAudio) -> RetiredAudio {
+        if frame
             .voices
             .iter()
-            .filter_map(|intent| intent.music_group.as_ref())
-            .filter(|group| {
-                frame.voices.iter().any(|intent| {
-                    intent.music_group.as_ref() == Some(*group)
-                        && !self.voices.contains_key(&intent.key)
-                }) && frame.voices.iter().any(|intent| {
-                    intent.music_group.as_ref() == Some(*group) && !intent.window_ready
+            .any(|intent| intent.music_group.is_some())
+        {
+            let pending_groups: std::collections::BTreeSet<_> = frame
+                .voices
+                .iter()
+                .filter_map(|intent| intent.music_group.as_ref())
+                .filter(|group| {
+                    frame.voices.iter().any(|intent| {
+                        intent.music_group.as_ref() == Some(*group)
+                            && !self.voices.iter().any(|v| v.intent.key == intent.key)
+                    }) && frame.voices.iter().any(|intent| {
+                        intent.music_group.as_ref() == Some(*group) && !intent.window_ready
+                    })
                 })
-            })
-            .cloned()
-            .collect();
-        // Withheld voices remain in the pre-publication projection used by the
-        // resource owner. Admission retries at the latest logical source phase.
-        frame.voices.retain(|intent| {
-            self.voices.contains_key(&intent.key)
-                || intent
-                    .music_group
-                    .as_ref()
-                    .is_none_or(|group| !pending_groups.contains(group))
-        });
-        self.voices
-            .retain(|key, _| frame.voices.iter().any(|intent| intent.key == *key));
+                .cloned()
+                .collect();
+            if !pending_groups.is_empty() {
+                // Withheld voices remain in the pre-publication projection used by the
+                // resource owner. Admission retries at the latest logical source phase.
+                frame.voices.retain(|intent| {
+                    self.voices.iter().any(|v| v.intent.key == intent.key)
+                        || intent
+                            .music_group
+                            .as_ref()
+                            .is_none_or(|group| !pending_groups.contains(group))
+                });
+            }
+        }
+        let mut retired_voices = Vec::new();
+        let mut retired_intents = Vec::new();
+        let mut i = 0;
+        while i < self.voices.len() {
+            if frame
+                .voices
+                .iter()
+                .any(|intent| intent.key == self.voices[i].intent.key)
+            {
+                i += 1;
+            } else {
+                retired_voices.push(self.voices.swap_remove(i));
+            }
+        }
         for intent in frame.voices {
-            if let Some(voice) = self.voices.get_mut(&intent.key) {
+            if let Some(voice) = self.voices.iter_mut().find(|v| v.intent.key == intent.key) {
                 // A device may run ahead during rendering stalls. Normal tick
                 // projections retain its continuous phase. A resume or large
                 // drift seeks to the current logical source position. Save
@@ -157,27 +191,69 @@ impl Mixer {
                     voice.position = intent.position;
                     voice.ended = false;
                 }
-                voice.intent = intent;
+                retired_intents.push(std::mem::replace(&mut voice.intent, intent));
             } else {
-                self.voices.insert(
-                    intent.key.clone(),
-                    Voice {
-                        dsp: super::dsp::State::default(),
-                        position: intent.position,
-                        ended: false,
-                        last_segment: None,
-                        intent,
-                    },
-                );
+                self.voices.push(Voice {
+                    dsp: super::dsp::State::default(),
+                    position: intent.position,
+                    ended: false,
+                    last_segment: None,
+                    intent,
+                });
             }
         }
+        RetiredAudio {
+            _voices: retired_voices,
+            _intents: retired_intents,
+        }
+    }
+
+    /// Render an entire audio callback buffer directly into `data`, returning the
+    /// number of non-zero output samples. Fast-exits with a single fill when silent.
+    pub fn render_chunk<T>(&mut self, data: &mut [T], channels: usize, output_rate: u32) -> u64
+    where
+        T: cpal::SizedSample + cpal::FromSample<f32>,
+    {
+        if self.voices.is_empty()
+            || self
+                .voices
+                .iter()
+                .all(|voice| voice.intent.paused || voice.ended)
+        {
+            data.fill(T::from_sample(0.));
+            return 0;
+        }
+        let mut nonzero = 0u64;
+        if channels == 2 {
+            for output in data.as_chunks_mut::<2>().0 {
+                let stereo = self.next_frame(output_rate);
+                nonzero += u64::from(stereo[0] != 0.) + u64::from(stereo[1] != 0.);
+                output[0] = T::from_sample(stereo[0]);
+                output[1] = T::from_sample(stereo[1]);
+            }
+        } else {
+            for output in data.chunks_mut(channels) {
+                let stereo = self.next_frame(output_rate);
+                for (channel, sample) in output.iter_mut().enumerate() {
+                    let value = if channels == 1 {
+                        (stereo[0] + stereo[1]) * 0.5
+                    } else {
+                        stereo[channel]
+                    };
+                    nonzero += u64::from(value != 0.);
+                    *sample = T::from_sample(value);
+                }
+            }
+        }
+        nonzero
     }
 
     /// No allocation, decoding, file access or simulation writes in the device
     /// callback. Completed voices remain latched until their logical ID retires.
     pub fn next_frame(&mut self, output_rate: u32) -> [f32; 2] {
         let mut mixed = [0.; 2];
-        for voice in self.voices.values_mut() {
+        let inv_output_rate = 1.0 / f64::from(output_rate);
+        for voice in &mut self.voices {
             let intent = &voice.intent;
             if intent.paused || voice.ended {
                 continue;
@@ -191,7 +267,50 @@ impl Mixer {
                 }
             }
             let first = voice.position.floor() as usize;
-            if intent.clip.stream.is_some() {
+            let next = if first + 1 < intent.end.ceil() as usize {
+                first + 1
+            } else if intent.looped {
+                0
+            } else {
+                first
+            };
+            let fraction = (voice.position - first as f64) as f32;
+            let mut underrun = false;
+            let mut stereo = if intent.clip.stream.is_none() {
+                let ch = intent.clip.channels;
+                let samples = &intent.clip.samples;
+                let i0 = first * ch;
+                let i1 = next * ch;
+                if ch == 1 {
+                    match (samples.get(i0), samples.get(i1)) {
+                        (Some(&a), Some(&b)) => {
+                            let s = a + (b - a) * fraction;
+                            [s, s]
+                        }
+                        _ => {
+                            underrun = true;
+                            self.underrun_frames = self.underrun_frames.saturating_add(1);
+                            [0.; 2]
+                        }
+                    }
+                } else {
+                    match (
+                        samples.get(i0),
+                        samples.get(i1),
+                        samples.get(i0 + 1),
+                        samples.get(i1 + 1),
+                    ) {
+                        (Some(&a0), Some(&b0), Some(&a1), Some(&b1)) => {
+                            [a0 + (b0 - a0) * fraction, a1 + (b1 - a1) * fraction]
+                        }
+                        _ => {
+                            underrun = true;
+                            self.underrun_frames = self.underrun_frames.saturating_add(1);
+                            [0.; 2]
+                        }
+                    }
+                }
+            } else {
                 let segment = intent
                     .segments
                     .partition_point(|segment| segment.start <= first);
@@ -208,28 +327,19 @@ impl Mixer {
                     }
                     voice.last_segment = Some(segment.start);
                 }
-            }
-            let next = if first + 1 < intent.end.ceil() as usize {
-                first + 1
-            } else if intent.looped {
-                0
-            } else {
-                first
-            };
-            let fraction = (voice.position - first as f64) as f32;
-            let sample = |channel: usize| {
-                let channel = channel.min(intent.clip.channels - 1);
-                let a = intent.sample(first, channel)?;
-                let b = intent.sample(next, channel)?;
-                Some(a + (b - a) * fraction)
-            };
-            let mut underrun = false;
-            let mut stereo = match (sample(0), sample(1)) {
-                (Some(left), Some(right)) => [left, right],
-                _ => {
-                    underrun = true;
-                    self.underrun_frames = self.underrun_frames.saturating_add(1);
-                    [0.; 2]
+                let sample = |channel: usize| {
+                    let channel = channel.min(intent.clip.channels - 1);
+                    let a = intent.sample(first, channel)?;
+                    let b = intent.sample(next, channel)?;
+                    Some(a + (b - a) * fraction)
+                };
+                match (sample(0), sample(1)) {
+                    (Some(left), Some(right)) => [left, right],
+                    _ => {
+                        underrun = true;
+                        self.underrun_frames = self.underrun_frames.saturating_add(1);
+                        [0.; 2]
+                    }
                 }
             };
             stereo = voice
@@ -242,13 +352,11 @@ impl Mixer {
             // Missing PCM is explicit silence, even while zero-input DSP
             // advances its device histories for continuity after recovery.
             if !underrun {
-                for channel in 0..2 {
-                    mixed[channel] += stereo[channel] * intent.gain[channel];
-                }
+                mixed[0] += stereo[0] * intent.gain[0];
+                mixed[1] += stereo[1] * intent.gain[1];
             }
-            voice.position +=
-                intent.rate * f64::from(intent.clip.sample_rate) / f64::from(output_rate);
+            voice.position += intent.rate * f64::from(intent.clip.sample_rate) * inv_output_rate;
         }
-        mixed.map(|value| value.clamp(-1., 1.))
+        [mixed[0].clamp(-1., 1.), mixed[1].clamp(-1., 1.)]
     }
 }
