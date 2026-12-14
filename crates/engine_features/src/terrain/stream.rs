@@ -207,7 +207,7 @@ impl TerrainStream {
     }
     pub fn source_hash(&self) -> Result<String, String> {
         self.validate()?;
-        engine_core::canonical_hash(&json!(self))
+        engine_core::canonical_hash(self)
     }
 }
 fn select(
@@ -273,6 +273,9 @@ fn resolved(
     parse_terrain_page(bytes.as_bytes())?.resolve(s)
 }
 fn valid_state(t: &TerrainStreamState) -> Result<(), String> {
+    valid_state_bytes(t).map(|_| ())
+}
+fn valid_state_bytes(t: &TerrainStreamState) -> Result<usize, String> {
     if t.resident.iter().chain(&t.previous).any(|c| !coord(*c))
         || !hash(&t.source_hash)
         || !coord(t.requested_center)
@@ -282,24 +285,40 @@ fn valid_state(t: &TerrainStreamState) -> Result<(), String> {
         || t.pages.len() > 16
         || t.edits.len() > 128
         || t.pages.values().any(|b| b.len() > MAX_PAGE_BYTES)
-        || crate::json_byte_len(t)? > CACHE_BYTES
     {
         return Err("Terrain state exceeds bounded cache/edit capacity".into());
     }
-    Ok(())
+    let bytes = crate::json_byte_len(t)?;
+    if bytes > CACHE_BYTES {
+        return Err("Terrain state exceeds bounded cache/edit capacity".into());
+    }
+    Ok(bytes)
 }
-fn expected(s: &TerrainStream, t: &TerrainStreamState) -> Result<(), String> {
-    valid_state(t)?;
-    let required_assets = assets(s, &t.resident);
-    if t.resident
-        .iter()
-        .chain(&t.previous)
-        .any(|c| !s.pages.contains_key(&key(*c)))
-        || t.source_hash != s.source_hash()?
+type ResolvedPages = Vec<([i32; 2], TerrainDefinition)>;
+
+fn expected_with_resolved(
+    s: &TerrainStream,
+    t: &TerrainStreamState,
+) -> Result<(usize, ResolvedPages), String> {
+    let bytes = valid_state_bytes(t)?;
+    let mut required_assets = BTreeSet::new();
+    for c in t.resident.iter().chain(&t.previous) {
+        let Some(page_hash) = s.pages.get(&key(*c)) else {
+            return Err("Terrain saved source/residency mismatch".into());
+        };
+        if t.resident.contains(c) {
+            required_assets.insert(page_hash.as_str());
+        }
+    }
+    if t.source_hash != s.source_hash()?
         || (!t.ready && (!t.resident.is_empty() || !t.previous.is_empty() || !t.pages.is_empty()))
-        || t.ready && select(s, t.sampled_center, &t.previous)? != t.resident
+        || (t.ready && select(s, t.sampled_center, &t.previous)? != t.resident)
         || required_assets.len() != t.pages.len()
-        || !t.pages.keys().eq(required_assets.iter())
+        || !t
+            .pages
+            .keys()
+            .map(String::as_str)
+            .eq(required_assets.iter().copied())
     {
         return Err("Terrain saved source/residency mismatch".into());
     }
@@ -310,26 +329,32 @@ fn expected(s: &TerrainStream, t: &TerrainStreamState) -> Result<(), String> {
         }
         p.resolve(s)?;
     }
+    let mut resolved_pages = Vec::with_capacity(t.resident.len());
     for c in &t.resident {
-        resolved(s, t, *c)?;
+        resolved_pages.push((*c, resolved(s, t, *c)?));
     }
-    Ok(())
+    Ok((bytes, resolved_pages))
 }
-fn entity(
-    s: &TerrainStream,
-    t: &TerrainStreamState,
-    owner: &str,
-    c: [i32; 2],
-) -> Result<EntityDef, String> {
-    let source = resolved(s, t, c)?;
-    let transform = Transform {
+fn expected(s: &TerrainStream, t: &TerrainStreamState) -> Result<(), String> {
+    expected_with_resolved(s, t).map(|_| ())
+}
+fn chunk_transform(s: &TerrainStream, c: [i32; 2]) -> Transform {
+    Transform {
         translation: [
             s.origin[0] + c[0] as f32 * s.size[0],
             s.origin[1],
             s.origin[2] + c[1] as f32 * s.size[1],
         ],
         ..Default::default()
-    };
+    }
+}
+fn entity_from_resolved(
+    s: &TerrainStream,
+    source: TerrainDefinition,
+    owner: &str,
+    c: [i32; 2],
+) -> EntityDef {
+    let transform = chunk_transform(s, c);
     let mut components = BTreeMap::from([
         ("engine.transform3d@1".into(), json!(transform)),
         (engine_model::TERRAIN.into(), json!(source)),
@@ -348,11 +373,11 @@ fn entity(
             json!({"shape":"heightfield","sensor":false}),
         );
     }
-    Ok(EntityDef {
+    EntityDef {
         label: format!("Terrain {}", key(c)),
         parent: Some(owner.into()),
         components,
-    })
+    }
 }
 pub(crate) fn initialize(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     if !w.has_component_type::<TerrainStream>() {
@@ -404,34 +429,56 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
         let t = w
             .get::<TerrainStreamState>(owner)
             .ok_or("Terrain state missing")?;
-        expected(s, t)?;
+        let (state_bytes, resolved_pages) = expected_with_resolved(s, t)?;
         let pose = w.world_transform(owner)?;
         if pose != Transform::default() {
             return Err("Terrain manifest requires composed identity transform; use origin".into());
         }
-        total += crate::json_byte_len(t)?;
-        for c in &t.resident {
-            let id = terrain_chunk_id(owner, *c)?;
-            let e = entity(s, t, owner, *c)?;
-            if !w.contains(&id) {
+        total += state_bytes;
+        let physics_expected = s.physics.then(|| {
+            (
+                engine_core::canonical_hash(&json!({"kind":"fixed","velocity":[0,0,0],"gravity_scale":1,"mass":1,"restitution":0.2f32,"friction":0.6f32})).ok(),
+                engine_core::canonical_hash(&json!({"shape":"heightfield","sensor":false})).ok(),
+            )
+        });
+        for (c, source) in resolved_pages {
+            let id = terrain_chunk_id(owner, c)?;
+            let Some(view) = w.entity_view(&id) else {
                 return Err("Terrain chunk missing".into());
-            }
-            if w.parent(&id) != Some(owner) {
+            };
+            if view.parent() != Some(owner) {
                 return Err(
                     "Terrain chunk source/projection changed outside guarded terrain edits".into(),
                 );
             }
-            for (k, v) in &e.components {
-                let actual = w.component_json(&id, k)?;
-                let expected_hash = engine_core::canonical_hash(v).ok();
-                let actual_hash = actual
-                    .as_ref()
-                    .and_then(|value| engine_core::canonical_hash(value).ok());
-                if expected_hash != actual_hash {
-                    return Err(
-                        "Terrain chunk source/projection changed outside guarded terrain edits"
-                            .into(),
-                    );
+            let expected_transform = chunk_transform(s, c);
+            let expected_chunk = TerrainChunk {
+                owner: owner.into(),
+                coordinate: c,
+            };
+            if view.get::<Transform>() != Some(&expected_transform)
+                || view.get::<engine_core::Terrain>().map(|t| &t.0) != Some(&source)
+                || view.get::<TerrainChunk>() != Some(&expected_chunk)
+            {
+                return Err(
+                    "Terrain chunk source/projection changed outside guarded terrain edits".into(),
+                );
+            }
+            if let Some((rb_hash, col_hash)) = &physics_expected {
+                for (k, expected_hash) in [
+                    ("engine.rigid_body@1", rb_hash),
+                    ("engine.collider@1", col_hash),
+                ] {
+                    let actual = w.component_json(&id, k)?;
+                    let actual_hash = actual
+                        .as_ref()
+                        .and_then(|value| engine_core::canonical_hash(value).ok());
+                    if expected_hash != &actual_hash {
+                        return Err(
+                            "Terrain chunk source/projection changed outside guarded terrain edits"
+                                .into(),
+                        );
+                    }
                 }
             }
             children.insert(id);
@@ -440,16 +487,18 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
     if total > CACHE_BYTES {
         return Err("Complete terrain source cache/edits exceed8MiB".into());
     }
-    for id in w.ids() {
-        if w.parent(&id)
-            .is_some_and(|p| w.get::<TerrainChunk>(p).is_some())
-        {
-            return Err("Generated terrain cannot own game entities".into());
+    if w.has_component_type::<TerrainChunk>() {
+        for id in w.ids() {
+            if w.parent(&id)
+                .is_some_and(|p| w.get::<TerrainChunk>(p).is_some())
+            {
+                return Err("Generated terrain cannot own game entities".into());
+            }
         }
-    }
-    for (id, _) in w.iter::<TerrainChunk>() {
-        if !children.contains(id) {
-            return Err("Orphan terrain chunk".into());
+        for (id, _) in w.iter::<TerrainChunk>() {
+            if !children.contains(id) {
+                return Err("Orphan terrain chunk".into());
+            }
         }
     }
     Ok(())
@@ -469,7 +518,7 @@ pub fn plans(w: &EngineWorld) -> Result<Vec<TerrainPagePlan>, String> {
         if !t.ready || r != t.resident {
             plans.push(TerrainPagePlan {
                 owner: owner.to_owned(),
-                source_hash: s.source_hash()?,
+                source_hash: t.source_hash.clone(),
                 center: c,
                 previous: t.resident.clone(),
                 assets: assets(s, &r),
@@ -507,17 +556,17 @@ pub(crate) fn deliver(
                     .ok_or("Missing terrain page delivery".to_string())
             })
             .collect::<Result<_, _>>()?;
-        expected(&s, &t)?;
+        let (_, resolved_pages) = expected_with_resolved(&s, &t)?;
         let mut additions = BTreeMap::new();
-        for c in &t.resident {
-            let id = terrain_chunk_id(&p.owner, *c)?;
+        for (c, source) in resolved_pages {
+            let id = terrain_chunk_id(&p.owner, c)?;
             if w.contains(&id)
                 && w.get::<TerrainChunk>(&id)
-                    .is_none_or(|m| m.owner != p.owner || m.coordinate != *c)
+                    .is_none_or(|m| m.owner != p.owner || m.coordinate != c)
             {
                 return Err("Terrain UUID collision".into());
             }
-            additions.insert(id, entity(&s, &t, &p.owner, *c)?);
+            additions.insert(id, entity_from_resolved(&s, source, &p.owner, c));
         }
         for c in &p.previous {
             let id = terrain_chunk_id(&p.owner, *c)?;
@@ -680,13 +729,12 @@ fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> 
                 return Err("Terrain focus missing".into());
             }
             if let Some(v) = e.components.get(TERRAIN_STREAM_STATE) {
-                let t: TerrainStreamState =
-                    serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-                expected(&s, &t)?;
-                bytes += crate::json_byte_len(&t)?;
-                for c in &t.resident {
-                    let id = terrain_chunk_id(owner, *c)?;
-                    let expected = entity(&s, &t, owner, *c)?;
+                let t = TerrainStreamState::deserialize(v).map_err(|e| e.to_string())?;
+                let (state_bytes, resolved_pages) = expected_with_resolved(&s, &t)?;
+                bytes += state_bytes;
+                for (c, source) in resolved_pages {
+                    let id = terrain_chunk_id(owner, c)?;
+                    let expected = entity_from_resolved(&s, source, owner, c);
                     let actual = scene.entities.get(&id).ok_or("Terrain chunk missing")?;
                     if actual.parent != expected.parent
                         || expected.components.iter().any(|(k, v)| {

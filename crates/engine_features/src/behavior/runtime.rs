@@ -19,6 +19,29 @@ pub fn behavior_input_actions(source: &Behavior) -> BTreeSet<String> {
         })
         .collect()
 }
+fn input_action_refs(source: &Behavior) -> impl Iterator<Item = &str> {
+    source
+        .states
+        .iter()
+        .flat_map(|node| &node.transitions)
+        .filter_map(|transition| match &transition.trigger {
+            BehaviorTrigger::Input { action, .. } => Some(action.as_str()),
+            _ => None,
+        })
+}
+fn input_actions_match(source: &Behavior, previous_input: &BTreeMap<String, f32>) -> bool {
+    if previous_input.is_empty() {
+        return input_action_refs(source).next().is_none();
+    }
+    let mut expected = BTreeSet::new();
+    for action in input_action_refs(source) {
+        if !previous_input.contains_key(action) {
+            return false;
+        }
+        expected.insert(action);
+    }
+    expected.len() == previous_input.len()
+}
 pub(super) fn initial(source: &Behavior, tick: u64) -> Result<BehaviorState, String> {
     let leaf = hierarchy::leaf(source, &source.initial)?.name.clone();
     Ok(BehaviorState {
@@ -180,41 +203,42 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     let queue = world
         .resource_mut::<BehaviorSignals>()
         .ok_or("Behavior signal resource missing")?;
-    let delivered: Vec<_> = queue
-        .pending
-        .iter()
-        .filter(|signal| signal.delivery_tick == context.tick)
-        .cloned()
-        .collect();
-    queue
-        .pending
-        .retain(|signal| signal.delivery_tick > context.tick);
-    let ordinary: Vec<_> = delivered
-        .iter()
-        .filter(|s| s.region.is_none())
-        .cloned()
-        .collect();
-    let ids = world.query::<Behavior>();
-    let registry = (!ids.is_empty()).then(|| registry(world)).transpose()?;
-    for id in ids {
-        let source = world.get::<Behavior>(&id).unwrap().clone();
-        let state = inspect_behavior(world, &id)?;
-        let state = step_one(
-            world,
-            &id,
-            &source,
-            state,
-            registry.as_ref().unwrap(),
-            &ordinary,
-            context,
-            None,
-            false,
-        )?;
-        validation::validate_behavior_state(&state)?;
-        if let Some(current) = world.get_mut::<BehaviorState>(&id) {
-            *current = state;
-        } else {
-            world.insert(&id, state)?;
+    let (delivered, ordinary) = if queue.pending.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let delivered: Vec<_> = queue
+            .pending
+            .iter()
+            .filter(|signal| signal.delivery_tick == context.tick)
+            .cloned()
+            .collect();
+        queue
+            .pending
+            .retain(|signal| signal.delivery_tick > context.tick);
+        let ordinary: Vec<_> = delivered
+            .iter()
+            .filter(|s| s.region.is_none())
+            .cloned()
+            .collect();
+        (delivered, ordinary)
+    };
+    if world.has_component_type::<Behavior>() {
+        let ids = world.query::<Behavior>();
+        if !ids.is_empty() {
+            let registry = registry(world)?;
+            for id in ids {
+                let source = world.get::<Behavior>(&id).unwrap().clone();
+                let state = inspect_behavior(world, &id)?;
+                let state = step_one(
+                    world, &id, &source, state, &registry, &ordinary, context, None, false,
+                )?;
+                validation::validate_behavior_state(&state)?;
+                if let Some(current) = world.get_mut::<BehaviorState>(&id) {
+                    *current = state;
+                } else {
+                    world.insert(&id, state)?;
+                }
+            }
         }
     }
     regions::update(world, context, &delivered)?;
@@ -232,12 +256,21 @@ pub(super) fn step_one(
     region: Option<&str>,
     paused: bool,
 ) -> Result<BehaviorState, String> {
-    let previous_input = state.previous_input.clone();
-    for action in behavior_input_actions(source) {
-        state
-            .previous_input
-            .insert(action.clone(), context.input.action(&action));
-    }
+    let has_inputs = input_action_refs(source).next().is_some();
+    let previous_input = if has_inputs {
+        let prev = state.previous_input.clone();
+        for action in input_action_refs(source) {
+            let value = context.input.action(action);
+            if let Some(slot) = state.previous_input.get_mut(action) {
+                *slot = value;
+            } else {
+                state.previous_input.insert(action.to_owned(), value);
+            }
+        }
+        prev
+    } else {
+        BTreeMap::new()
+    };
     if paused || state.paused || !world.is_entity_active(id) {
         return Ok(state);
     }
@@ -435,10 +468,13 @@ pub(super) fn trigger(
             let BehaviorValue::Integer(ticks) = ticks.resolve(&state.parameters)? else {
                 return Err("Behavior timer type changed".into());
             };
-            (
-                elapsed_ticks >= ticks as u64,
-                format!("timer {elapsed_ticks}/{ticks} ticks"),
-            )
+            let matched = elapsed_ticks >= ticks as u64;
+            let reason = if matched {
+                format!("timer {elapsed_ticks}/{ticks} ticks")
+            } else {
+                format!("waiting: timer {elapsed_ticks}/{ticks} ticks")
+            };
+            (matched, reason)
         }
         BehaviorTrigger::Signal {
             name,
@@ -448,19 +484,22 @@ pub(super) fn trigger(
                 .as_deref()
                 .map(|binding| registry::resolve_target(owner, source, Some(binding)))
                 .transpose()?;
-            (
-                signals.iter().any(|signal| {
-                    signal.name == *name
-                        && signal
-                            .target
-                            .as_deref()
-                            .is_none_or(|target| target == owner)
-                        && expected
-                            .as_ref()
-                            .is_none_or(|source| source == &signal.source)
-                }),
-                format!("signal {name}"),
-            )
+            let matched = signals.iter().any(|signal| {
+                signal.name == *name
+                    && signal
+                        .target
+                        .as_deref()
+                        .is_none_or(|target| target == owner)
+                    && expected
+                        .as_ref()
+                        .is_none_or(|source| source == &signal.source)
+            });
+            let reason = if matched {
+                format!("signal {name}")
+            } else {
+                format!("waiting: signal {name}")
+            };
+            (matched, reason)
         }
         BehaviorTrigger::Input {
             action,
@@ -469,14 +508,17 @@ pub(super) fn trigger(
         } => {
             let current = context.input.action(action) > *threshold;
             let previous = previous_input.get(action).copied().unwrap_or(0.) > *threshold;
-            (
-                match edge {
-                    BehaviorInputEdge::Held => current,
-                    BehaviorInputEdge::Pressed => current && !previous,
-                    BehaviorInputEdge::Released => !current && previous,
-                },
-                format!("input {action} {edge:?}"),
-            )
+            let matched = match edge {
+                BehaviorInputEdge::Held => current,
+                BehaviorInputEdge::Pressed => current && !previous,
+                BehaviorInputEdge::Released => !current && previous,
+            };
+            let reason = if matched {
+                format!("input {action} {edge:?}")
+            } else {
+                format!("waiting: input {action} {edge:?}")
+            };
+            (matched, reason)
         }
         BehaviorTrigger::SequenceMarker {
             source: binding,
@@ -493,17 +535,15 @@ pub(super) fn trigger(
                             )
                     })
             });
-            (matched, format!("sequence {binding} marker {name}"))
+            let reason = if matched {
+                format!("sequence {binding} marker {name}")
+            } else {
+                format!("waiting: sequence {binding} marker {name}")
+            };
+            (matched, reason)
         }
     };
-    Ok((
-        matched,
-        if matched {
-            reason
-        } else {
-            format!("waiting: {reason}")
-        },
-    ))
+    Ok((matched, reason))
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let mut shared_scene = None;
@@ -551,12 +591,7 @@ pub(super) fn validate_instance(
     validation::validate_pair(source, state)?;
     if state.entered_tick > world.tick()
         || state.elapsed_ticks > world.tick().saturating_sub(state.entered_tick)
-        || state
-            .previous_input
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            != behavior_input_actions(source)
+        || !input_actions_match(source, &state.previous_input)
         || state
             .previous_input
             .values()

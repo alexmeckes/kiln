@@ -107,16 +107,46 @@ pub(crate) struct Node {
     pub(crate) rig: bool,
 }
 pub(crate) type Nodes = BTreeMap<String, Node>;
+pub(crate) fn world_nodes_for<'a>(
+    world: &EngineWorld,
+    seeds: impl IntoIterator<Item = &'a str>,
+) -> Nodes {
+    let mut nodes = Nodes::new();
+    for seed in seeds {
+        let mut current = Some(seed);
+        let mut steps = 0usize;
+        while let Some(id) = current {
+            if nodes.contains_key(id) || steps > 257 {
+                break;
+            }
+            let Some(view) = world.entity_view(id) else {
+                break;
+            };
+            let parent = view.parent();
+            let node = Node {
+                parent: parent.map(str::to_owned),
+                joint: view.get::<Joint>().cloned(),
+                transform: view.get::<Transform>().cloned(),
+                rig: view.get::<Rig>().is_some(),
+            };
+            nodes.insert(id.to_owned(), node);
+            current = parent;
+            steps += 1;
+        }
+    }
+    nodes
+}
 pub(crate) fn world_nodes(world: &EngineWorld) -> Nodes {
     world
         .ids()
         .into_iter()
         .map(|id| {
+            let view = world.entity_view(&id).expect("existing entity");
             let node = Node {
-                parent: world.parent(&id).map(str::to_owned),
-                joint: world.get::<Joint>(&id).cloned(),
-                transform: world.get::<Transform>(&id).cloned(),
-                rig: world.get::<Rig>(&id).is_some(),
+                parent: view.parent().map(str::to_owned),
+                joint: view.get::<Joint>().cloned(),
+                transform: view.get::<Transform>().cloned(),
+                rig: view.get::<Rig>().is_some(),
             };
             (id, node)
         })
@@ -232,19 +262,34 @@ fn validate_bindings(nodes: &Nodes, definitions: &[(String, TwoBoneIk)]) -> Resu
     }
     Ok(())
 }
-fn definitions(world: &EngineWorld) -> Result<Vec<(String, TwoBoneIk)>, String> {
+fn definitions_with_nodes(
+    world: &EngineWorld,
+) -> Result<(Vec<(String, TwoBoneIk)>, Nodes), String> {
     let definitions: Vec<_> = world
-        .query::<TwoBoneIk>()
-        .into_iter()
-        .map(|id| {
-            let d = world.get::<TwoBoneIk>(&id).unwrap().clone();
-            (id, d)
-        })
+        .iter::<TwoBoneIk>()
+        .map(|(id, d)| (id.to_owned(), d.clone()))
         .collect();
-    if !definitions.is_empty() {
-        validate_bindings(&world_nodes(world), &definitions)?;
+    if definitions.is_empty() {
+        return Ok((definitions, Nodes::new()));
     }
-    Ok(definitions)
+    let nodes = world_nodes_for(
+        world,
+        definitions.iter().flat_map(|(_, d)| {
+            [
+                d.rig.as_str(),
+                d.root_joint.as_str(),
+                d.middle_joint.as_str(),
+                d.tip_joint.as_str(),
+                d.target.as_str(),
+                d.pole.as_str(),
+            ]
+        }),
+    );
+    validate_bindings(&nodes, &definitions)?;
+    Ok((definitions, nodes))
+}
+fn definitions(world: &EngineWorld) -> Result<Vec<(String, TwoBoneIk)>, String> {
+    Ok(definitions_with_nodes(world)?.0)
 }
 fn same_binding(a: &TwoBoneIk, b: &TwoBoneIk) -> bool {
     a.rig == b.rig
@@ -490,12 +535,12 @@ pub(crate) fn prepare_sample(
     let mut ik = Vec::new();
     let mut feet = Vec::new();
     if has_two_bone {
-        let definitions: Vec<_> = definitions(world)?
+        let (all_definitions, nodes) = definitions_with_nodes(world)?;
+        let definitions: Vec<_> = all_definitions
             .into_iter()
             .filter(|(_, d)| d.rig == rig)
             .collect();
         if !definitions.is_empty() {
-            let nodes = world_nodes(world);
             let mut inputs = Vec::with_capacity(definitions.len());
             for (id, definition) in definitions {
                 let mut input = sample_input(world, &definition)?;
@@ -541,12 +586,12 @@ pub(crate) fn validate_sample(
         return Ok(());
     }
     if has_two_bone {
-        let definitions: Vec<_> = definitions(world)?
+        let (all_definitions, nodes) = definitions_with_nodes(world)?;
+        let definitions: Vec<_> = all_definitions
             .into_iter()
             .filter(|(_, d)| d.rig == rig)
             .collect();
         if !definitions.is_empty() {
-            let nodes = world_nodes(world);
             for (id, d) in definitions {
                 let Some(state) = world.get::<TwoBoneIkState>(&id) else {
                     continue;

@@ -210,14 +210,12 @@ fn commit(
     blend.sampled_tick = world.tick();
     let (mut poses, weights) = checked.evaluate(world, graph, &blend)?;
     blend.weights = weights;
-    let mut previous = blend.clone();
-    previous.clips = state.previous_clips.clone();
     let root = crate::root_motion::prepare_sample_for_graph(
         world,
         id,
         graph,
         &blend,
-        state.advanced.then_some(&previous),
+        state.advanced.then_some(&state.previous_clips),
         &mut poses,
     )?;
     fade::prepare(
@@ -248,10 +246,22 @@ fn commit(
     // applies if a trusted custom codec fails during the following writes.
     ik.commit(world)?;
     if let Some(output) = root {
-        world.insert(id, output)?;
+        if let Some(slot) = world.get_mut::<crate::RootMotionState>(id) {
+            *slot = output;
+        } else {
+            world.insert(id, output)?;
+        }
     }
-    world.insert(id, blend)?;
-    world.insert(id, state)?;
+    if let Some(slot) = world.get_mut::<AnimationBlendState>(id) {
+        *slot = blend;
+    } else {
+        world.insert(id, blend)?;
+    }
+    if let Some(slot) = world.get_mut::<AnimationControllerState>(id) {
+        *slot = state;
+    } else {
+        world.insert(id, state)?;
+    }
     for (name, pose) in poses {
         *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
     }
@@ -493,16 +503,22 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         blend.clips = advance_clocks(&c.states[&state.state], rig, &state.previous_clips)?;
         fade::advance(c, rig, &mut state.fade, true)?;
         commit(world, &checked, state, blend)?;
-        let state = world.get::<AnimationControllerState>(&id).unwrap();
-        let events = state.events.clone();
-        let decision = state.decision.clone();
-        if decision.taken {
-            world.emit(
-                "animation.controller.transition",
-                &id,
-                None,
-                &serde_json::to_string(&decision).map_err(|e| e.to_string())?,
-            );
+        let (transition_json, events) = {
+            let state = world.get::<AnimationControllerState>(&id).unwrap();
+            let transition_json = if state.decision.taken {
+                Some(serde_json::to_string(&state.decision).map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
+            let events = if state.events.is_empty() {
+                Vec::new()
+            } else {
+                state.events.clone()
+            };
+            (transition_json, events)
+        };
+        if let Some(payload) = transition_json {
+            world.emit("animation.controller.transition", &id, None, &payload);
         }
         for event in events {
             behavior_animation::record(
@@ -599,20 +615,18 @@ fn validate_owner_with_joints<'id>(
     {
         return Err("Controller selected state/advancement disagrees with decision".into());
     }
-    let mut prior = blend.clone();
-    prior.clips = state.previous_clips.clone();
-    crate::animation_blend::validate_clocks(graph, rig, &prior)?;
-    validate_sync_clocks(node, rig, &prior.clips)?;
-    let expected = if state.advanced {
-        advance_clocks(node, rig, &prior.clips)?
+    crate::animation_blend::validate_clip_map(graph, rig, &state.previous_clips)?;
+    validate_sync_clocks(node, rig, &state.previous_clips)?;
+    let clocks_match = if state.advanced {
+        advance_clocks(node, rig, &state.previous_clips)? == blend.clips
     } else {
-        prior.clips.clone()
+        state.previous_clips == blend.clips
     };
-    if expected != blend.clips
+    if !clocks_match
         || clock::events(
             node,
             rig,
-            &prior.clips,
+            &state.previous_clips,
             &blend.clips,
             state.advanced,
             &state.sampled_parameters,

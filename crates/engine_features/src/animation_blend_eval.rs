@@ -228,7 +228,7 @@ pub(super) fn evaluate_displacement(
 pub(super) fn evaluate(
     graph: &AnimationBlendGraph,
     rig: &Rig,
-    rest: &Pose,
+    joints: &crate::rig::RigJoints,
     state: &AnimationBlendState,
 ) -> Result<Evaluated, String> {
     // Every node is memoized. A shared leaf is sampled once, and its registered
@@ -236,7 +236,7 @@ pub(super) fn evaluate(
     struct Evaluator<'a> {
         graph: &'a AnimationBlendGraph,
         rig: &'a Rig,
-        rest: &'a Pose,
+        joints: &'a crate::rig::RigJoints,
         state: &'a AnimationBlendState,
         poses: BTreeMap<String, Pose>,
         weights: BTreeMap<String, BTreeMap<String, f32>>,
@@ -251,8 +251,8 @@ pub(super) fn evaluate(
                 self.node(child)?;
             }
             let pose = match node {
-                BlendNode::Clip { clip } => crate::rig::sample_clip_poses(
-                    self.rest,
+                BlendNode::Clip { clip } => crate::rig::sample_clip_poses_from_joints(
+                    self.joints,
                     &self.rig.clips[clip],
                     self.state.clips[id].position_ticks,
                 )?,
@@ -313,9 +313,12 @@ pub(super) fn evaluate(
                             BlendLayerMode::Override => {
                                 crate::rig::blend_pose(a, &self.poses[overlay][name], t)
                             }
-                            BlendLayerMode::Additive => {
-                                additive_pose(a, &self.poses[overlay][name], &self.rest[name], t)
-                            }
+                            BlendLayerMode::Additive => additive_pose(
+                                a,
+                                &self.poses[overlay][name],
+                                &self.joints[name].1,
+                                t,
+                            ),
                         };
                     }
                     let base_weight = match mode {
@@ -339,7 +342,7 @@ pub(super) fn evaluate(
     let mut evaluator = Evaluator {
         graph,
         rig,
-        rest,
+        joints,
         state,
         poses: BTreeMap::new(),
         weights: BTreeMap::new(),

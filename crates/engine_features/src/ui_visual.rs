@@ -228,7 +228,15 @@ impl UiVisualReport {
 }
 impl UiPaint {
     pub fn is_empty(&self) -> bool {
-        self == &Self::default()
+        self.face_image.is_none()
+            && self.face_offset.is_none()
+            && self.face_inset.is_none()
+            && self.text_outline.is_none()
+            && self.text_shadow.is_none()
+            && self.color.is_none()
+            && self.background.is_none()
+            && self.border_color.is_none()
+            && self.border_width.is_none()
     }
     pub fn has_face_geometry(&self) -> bool {
         self.face_image.is_some()
@@ -270,6 +278,20 @@ impl UiPaint {
     }
 }
 impl UiStyleRule {
+    pub fn is_empty(&self) -> bool {
+        self.release_ms.is_none()
+            && self.font_size.is_none()
+            && self.padding.is_none()
+            && self.gap.is_none()
+            && self.normal.is_empty()
+            && self.hover.is_empty()
+            && self.pressed.is_empty()
+            && self.focused.is_empty()
+            && self.disabled.is_empty()
+            && self.selected.is_empty()
+            && self.attention.is_empty()
+            && self.released.is_empty()
+    }
     pub fn release_duration(&self) -> u16 {
         self.release_ms.unwrap_or(0)
     }
@@ -560,8 +582,7 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
     };
     validate_ui_style(&style)?;
     let ui = ui.to_mut();
-    let layout = layout.to_mut();
-    let has_overrides = style.overrides != UiStyleRule::default();
+    let has_overrides = !style.overrides.is_empty();
     let rule_cow: std::borrow::Cow<'_, UiStyleRule> = if let Some(theme_id) = &style.theme {
         // Live layout borrows the shared theme; only copy when overrides apply.
         if !themes.contains_key(theme_id) {
@@ -582,22 +603,21 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
         } else {
             std::borrow::Cow::Borrowed(base)
         }
-    } else if has_overrides {
-        let mut merged = UiStyleRule::default();
-        merged.overlay(&style.overrides);
-        std::borrow::Cow::Owned(merged)
     } else {
-        std::borrow::Cow::Owned(UiStyleRule::default())
+        std::borrow::Cow::Borrowed(&style.overrides)
     };
     let rule = rule_cow.as_ref();
     if let Some(v) = rule.font_size {
         ui.font_size = v;
     }
-    if let Some(v) = rule.padding {
-        layout.padding = v;
-    }
-    if let Some(v) = rule.gap {
-        layout.gap = v;
+    if rule.padding.is_some() || rule.gap.is_some() {
+        let layout = layout.to_mut();
+        if let Some(v) = rule.padding {
+            layout.padding = v;
+        }
+        if let Some(v) = rule.gap {
+            layout.gap = v;
+        }
     }
     let mut normal = UiPaint {
         color: Some(ui.color),
@@ -606,18 +626,22 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
         border_width: Some(0.),
         ..UiPaint::default()
     };
-    normal.overlay(&rule.normal);
-    if style.attention {
+    if !rule.normal.is_empty() {
+        normal.overlay(&rule.normal);
+    }
+    if style.attention && !rule.attention.is_empty() {
         normal.overlay(&rule.attention);
     }
-    if style.selected {
+    if style.selected && !rule.selected.is_empty() {
         normal.overlay(&rule.selected);
     }
     ui.color = normal.color.unwrap();
     ui.background = normal.background.unwrap();
     let state = |p: &UiPaint| {
         let mut resolved = normal.clone();
-        resolved.overlay(p);
+        if !p.is_empty() {
+            resolved.overlay(p);
+        }
         resolved
     };
     Ok(Some(UiVisualReport {
@@ -633,11 +657,11 @@ pub(crate) fn resolve_style<'a, 'scene: 'a>(
     }))
 }
 pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
-    let mut ids = BTreeSet::new();
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
     if world.has_component_type::<UiImage>() {
         for (_, image) in world.iter::<UiImage>() {
             for (texture, _) in image.texture_declarations() {
-                ids.insert(texture.to_owned());
+                ids.insert(texture);
             }
         }
     }
@@ -651,7 +675,7 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
             {
                 for image in p.images() {
                     for (texture, _) in image.texture_declarations() {
-                        ids.insert(texture.to_owned());
+                        ids.insert(texture);
                     }
                 }
             }
@@ -662,7 +686,7 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
             for rule in theme.styles.values() {
                 for image in rule.paints().filter_map(|p| p.face_image.as_ref()) {
                     for (texture, _) in image.texture_declarations() {
-                        ids.insert(texture.to_owned());
+                        ids.insert(texture);
                     }
                 }
             }
@@ -676,17 +700,17 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
                 .filter_map(|p| p.face_image.as_ref())
             {
                 for (texture, _) in image.texture_declarations() {
-                    ids.insert(texture.to_owned());
+                    ids.insert(texture);
                 }
             }
         }
     }
     if world.has_component_type::<crate::UiBitmapFont>() {
         for (_, font) in world.iter::<crate::UiBitmapFont>() {
-            ids.insert(font.texture.clone());
+            ids.insert(font.texture.as_str());
         }
     }
-    ids.into_iter().collect()
+    ids.into_iter().map(str::to_owned).collect()
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiImage>(

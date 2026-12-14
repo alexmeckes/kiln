@@ -317,6 +317,7 @@ struct Node<'a> {
     world_anchor: Option<crate::UiWorldAnchor>,
     popup: Option<crate::UiPopup>,
     visual: Option<crate::UiVisualReport>,
+    has_face_geometry: bool,
     image: Option<crate::UiImage>,
     widget: Option<Cow<'a, UiWidget>>,
     widget_state: Option<UiWidgetState>,
@@ -714,6 +715,9 @@ impl<'a> Tree<'a> {
             } else {
                 [0.; 2]
             };
+            let has_face_geometry = visual
+                .as_ref()
+                .is_some_and(|v| v.paints().any(|p| p.has_face_geometry()));
             nodes.insert(
                 id.to_string(),
                 Node {
@@ -724,6 +728,7 @@ impl<'a> Tree<'a> {
                     popup,
                     progress,
                     visual,
+                    has_face_geometry,
                     image,
                     widget,
                     widget_state,
@@ -1476,7 +1481,7 @@ fn translated(mut rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
 }
 
 struct Resolver<'a, 'data> {
-    tree: &'a Tree<'data>,
+    tree: &'a mut Tree<'data>,
     geometry: &'a mut BTreeMap<String, Geometry>,
     request: &'a UiLayoutRequest,
     report: UiLayoutReport,
@@ -1499,15 +1504,31 @@ impl Resolver<'_, '_> {
             });
         }
     }
+    fn ancestor_face_chain<'s>(&'s self, mut parent: Option<&'s str>) -> Vec<String> {
+        let mut chain = Vec::new();
+        while let Some(ancestor_id) = parent {
+            let ancestor = &self.tree.nodes[ancestor_id];
+            if ancestor.has_face_geometry {
+                chain.push(ancestor_id.to_owned());
+            }
+            parent = ancestor.layout.parent.as_deref();
+        }
+        chain.reverse();
+        chain
+    }
     fn resolve(
         &mut self,
         id: &str,
         offset: [f32; 2],
         ancestor_clip: [f32; 4],
         ancestor_visible: bool,
+        face_chain: &mut Vec<String>,
     ) {
-        let tree = self.tree;
-        let node = &tree.nodes[id];
+        let node = self
+            .tree
+            .nodes
+            .get_mut(id)
+            .expect("Every resolved UI node exists");
         let geometry = self
             .geometry
             .get_mut(id)
@@ -1560,99 +1581,102 @@ impl Resolver<'_, '_> {
             scroll = scroll.map(|v| (v + 0.5).floor());
             scroll_max = scroll_max.map(|v| (v + 0.5).floor());
         }
-        let mut chain = Vec::new();
-        let mut parent = node.layout.parent.as_deref();
-        while let Some(id) = parent {
-            let ancestor = &tree.nodes[id];
-            if ancestor
+        let node_has_face_geometry = node.has_face_geometry;
+        let has_paint_clip = !face_chain.is_empty()
+            || node_has_face_geometry
+            || node
                 .visual
                 .as_ref()
-                .is_some_and(|v| v.paints().any(|p| p.has_face_geometry()))
-            {
-                chain.push(id.to_owned());
+                .is_some_and(|v| v.paints().any(|p| p.has_text_effects()));
+        let widget_disabled = node.widget.as_ref().is_some_and(|w| w.disabled);
+        let visual = node.visual.take().map(|mut visual| {
+            visual.disabled |= widget_disabled;
+            visual
+        });
+        let widget_state = node.widget_state.take();
+        let localization = node.localization.take();
+        let node_visible = node.visible;
+        let node_overflow = node.layout.overflow;
+        let padding = node.layout.padding;
+        let vertical_align = node.text.as_ref().map(|options| options.vertical_align);
+        let z_index = node.ui.z_index;
+        let progress = node
+            .progress
+            .as_ref()
+            .map(|p| p.resolve([rect[2], rect[3]]));
+        let image = node
+            .image
+            .as_ref()
+            .map(|image| image.resolve([rect[2], rect[3]]));
+        let geometry_overflows = geometry.overflows;
+        let content_size = geometry.content_size;
+        let text = geometry.text.take().map(|mut text| {
+            // Only surplus space aligns. Overflow retains its leading edge and
+            // the same scroll extent; measurement and automatic sizing stay unchanged.
+            let surplus = (inner[3] - text.size[1]).max(0.);
+            let alignment = match vertical_align {
+                Some(crate::UiTextAlign::Center) => surplus * 0.5,
+                Some(crate::UiTextAlign::End) => surplus,
+                _ => 0.,
+            };
+            let text_top = padding[0] + alignment - scroll[1];
+            if let Some(bitmap) = &mut text.bitmap {
+                for glyph in &mut bitmap.glyphs {
+                    glyph.position[0] += padding[3] - scroll[0];
+                    glyph.position[1] += text_top.floor();
+                }
             }
-            parent = ancestor.layout.parent.as_deref();
-        }
-        chain.reverse();
-        let has_paint_clip = !chain.is_empty()
-            || node.visual.as_ref().is_some_and(|v| {
-                v.paints()
-                    .any(|p| p.has_face_geometry() || p.has_text_effects())
-            });
+            if let Some(shaped) = &mut text.shaped {
+                for glyph in &mut shaped.glyphs {
+                    glyph.position[0] += padding[3] - scroll[0];
+                    glyph.position[1] += text_top;
+                }
+                for decoration in &mut shaped.decorations {
+                    decoration.rect[0] += padding[3] - scroll[0];
+                    decoration.rect[1] += text_top;
+                }
+            }
+            for fragment in &mut text.fragments {
+                fragment.position[0] += padding[3] - scroll[0];
+                fragment.position[1] += text_top;
+            }
+            text
+        });
+        let children = std::mem::take(&mut node.children);
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
                 clip_masks: Vec::new(),
                 viewport: None,
-                face_chain: chain,
+                face_chain: face_chain.clone(),
                 paint_clip: has_paint_clip.then_some(ancestor_clip),
                 drag_source: None,
                 drop_target: None,
-                progress: node
-                    .progress
-                    .as_ref()
-                    .map(|p| p.resolve([rect[2], rect[3]])),
+                progress,
                 visual_preview: None,
-                visual: node.visual.clone().map(|mut visual| {
-                    visual.disabled |= node.widget.as_ref().is_some_and(|w| w.disabled);
-                    visual
-                }),
-                image: node
-                    .image
-                    .as_ref()
-                    .map(|image| image.resolve([rect[2], rect[3]])),
+                visual,
+                image,
                 collection: None,
-                widget: node.widget_state.clone(),
-                localization: node.localization.clone(),
+                widget: widget_state,
+                localization,
                 // Each node is published once per observation. Move its measured
                 // report; popup placement rebuilds its own geometry before publication.
-                text: geometry.text.take().map(|mut text| {
-                    // Only surplus space aligns. Overflow retains its leading edge and
-                    // the same scroll extent; measurement and automatic sizing stay unchanged.
-                    let surplus = (inner[3] - text.size[1]).max(0.);
-                    let alignment = match node.text.as_ref().map(|options| options.vertical_align) {
-                        Some(crate::UiTextAlign::Center) => surplus * 0.5,
-                        Some(crate::UiTextAlign::End) => surplus,
-                        _ => 0.,
-                    };
-                    let text_top = node.layout.padding[0] + alignment - scroll[1];
-                    if let Some(bitmap) = &mut text.bitmap {
-                        for glyph in &mut bitmap.glyphs {
-                            glyph.position[0] += node.layout.padding[3] - scroll[0];
-                            glyph.position[1] += text_top.floor();
-                        }
-                    }
-                    if let Some(shaped) = &mut text.shaped {
-                        for glyph in &mut shaped.glyphs {
-                            glyph.position[0] += node.layout.padding[3] - scroll[0];
-                            glyph.position[1] += text_top;
-                        }
-                        for decoration in &mut shaped.decorations {
-                            decoration.rect[0] += node.layout.padding[3] - scroll[0];
-                            decoration.rect[1] += text_top;
-                        }
-                    }
-                    for fragment in &mut text.fragments {
-                        fragment.position[0] += node.layout.padding[3] - scroll[0];
-                        fragment.position[1] += text_top;
-                    }
-                    text
-                }),
+                text,
                 rect,
                 clip,
-                content_size: geometry.content_size,
+                content_size,
                 scroll,
                 scrollable,
                 scroll_max,
                 visible,
                 interactive,
-                z_index: node.ui.z_index,
+                z_index,
             },
         );
         if focusable {
             self.report.focus_order.push(id.into());
         }
-        if geometry.overflows {
+        if geometry_overflows {
             self.diagnostic(
                 "ui_overflow",
                 id,
@@ -1660,7 +1684,7 @@ impl Resolver<'_, '_> {
                 "Children exceed the inner content area",
             );
         }
-        if ancestor_visible && node.visible && (clip[2] < rect[2] || clip[3] < rect[3]) {
+        if ancestor_visible && node_visible && (clip[2] < rect[2] || clip[3] < rect[3]) {
             self.diagnostic(
                 "ui_clipped",
                 id,
@@ -1677,18 +1701,25 @@ impl Resolver<'_, '_> {
                 "Visible interactive target is smaller than44 by32 CSS pixels",
             );
         }
-        let child_clip = if node.layout.overflow == UiOverflow::Visible {
+        let child_clip = if node_overflow == UiOverflow::Visible {
             ancestor_clip
         } else {
             intersection(ancestor_clip, inner)
         };
         // Visibility and clipping are separate: a visible-overflow child can be
         // on-screen while its parent's own rectangle lies outside the viewport.
-        let child_visible = ancestor_visible && node.visible;
+        let child_visible = ancestor_visible && node_visible;
         let child_offset = [offset[0] + scroll[0], offset[1] + scroll[1]];
-        for child in &node.children {
-            self.resolve(child, child_offset, child_clip, child_visible);
+        if node_has_face_geometry {
+            face_chain.push(id.to_owned());
         }
+        for child in &children {
+            self.resolve(child, child_offset, child_clip, child_visible, face_chain);
+        }
+        if node_has_face_geometry {
+            face_chain.pop();
+        }
+        self.tree.nodes.get_mut(id).unwrap().children = children;
     }
 }
 
@@ -1778,14 +1809,17 @@ fn resolve_from_source_projected(
     let grid = crate::ui_grid::read(source)?
         .map(|grid| grid.resolve(request.viewport, request.device.as_ref()))
         .transpose()?;
-    let mut effective_request = request.clone();
-    if let Some(grid) = &grid {
-        effective_request.viewport = grid.viewport;
-    }
-    let request = &effective_request;
+    let effective_request = if let Some(grid) = &grid {
+        let mut adjusted = request.clone();
+        adjusted.viewport = grid.viewport;
+        Cow::Owned(adjusted)
+    } else {
+        Cow::Borrowed(request)
+    };
+    let request = effective_request.as_ref();
     request.validate()?;
     let ui_ids = source.ui_ids();
-    let tree = Tree::read_preview(source, &ui_ids, overrides)?;
+    let mut tree = Tree::read_preview(source, &ui_ids, overrides)?;
     if grid.is_some() {
         validate_grid_tree(&tree)?;
     }
@@ -1804,15 +1838,10 @@ fn resolve_from_source_projected(
     for id in &tree.roots {
         let node = &tree.nodes[id];
         let mut rect = if node.has_layout {
+            let root_width = dimension(node, 0, request.viewport[0], false);
             let size = [
-                dimension(node, 0, request.viewport[0], false),
-                height_at_width(
-                    &tree,
-                    node,
-                    request.viewport[1],
-                    dimension(node, 0, request.viewport[0], false),
-                    false,
-                )?,
+                root_width,
+                height_at_width(&tree, node, request.viewport[1], root_width, false)?,
             ];
             if node.popup.is_some() {
                 // Popup placement owns position. Legacy fit_viewport must not
@@ -1831,8 +1860,20 @@ fn resolve_from_source_projected(
         }
         geometry(&tree, id, rect, &mut boxes)?;
     }
+    let regular_roots: Vec<_> = tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_none())
+        .cloned()
+        .collect();
+    let popup_roots: Vec<_> = tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_some())
+        .cloned()
+        .collect();
     let mut resolver = Resolver {
-        tree: &tree,
+        tree: &mut tree,
         geometry: &mut boxes,
         request,
         report: UiLayoutReport {
@@ -1846,28 +1887,21 @@ fn resolve_from_source_projected(
             diagnostics: Vec::new(),
         },
     };
-    for id in tree
-        .roots
-        .iter()
-        .filter(|id| tree.nodes[*id].popup.is_none())
-    {
+    let mut face_chain = Vec::new();
+    for id in &regular_roots {
+        let ancestor_visible = resolver.tree.nodes[id].world_anchor.is_none()
+            || projections.get(id).is_some_and(Option::is_some);
         resolver.resolve(
             id,
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
-            tree.nodes[id].world_anchor.is_none()
-                || projections.get(id).is_some_and(Option::is_some),
+            ancestor_visible,
+            &mut face_chain,
         );
     }
     // Popup roots have logical parents but no flow/measurement edges. Resolve
     // their anchor first, then rebuild only their detached subtree at its shared
     // placed rectangle. Local overflow clips remain; ancestor clips do not.
-    let popup_roots: Vec<_> = tree
-        .roots
-        .iter()
-        .filter(|id| tree.nodes[*id].popup.is_some())
-        .cloned()
-        .collect();
     let Resolver { report, .. } = resolver;
     for id in &popup_roots {
         let node = &tree.nodes[id];
@@ -1884,16 +1918,16 @@ fn resolve_from_source_projected(
         geometry(&tree, id, rect, &mut boxes)?;
     }
     let mut resolver = Resolver {
-        tree: &tree,
+        tree: &mut tree,
         geometry: &mut boxes,
         request,
         report,
     };
     for id in &popup_roots {
-        let popup = tree.nodes[id].popup.as_ref().unwrap();
+        let popup = resolver.tree.nodes[id].popup.as_ref().unwrap();
         let anchor = &resolver.report.elements[&popup.anchor];
         let enabled = !anchor.visual.as_ref().is_some_and(|v| v.disabled)
-            && !tree.nodes[&popup.anchor]
+            && !resolver.tree.nodes[&popup.anchor]
                 .widget
                 .as_ref()
                 .is_some_and(|v| v.disabled)
@@ -1901,11 +1935,14 @@ fn resolve_from_source_projected(
                 .component::<crate::UiDragSource>(&popup.anchor, crate::UI_DRAG_SOURCE)?
                 .is_some_and(|v| v.disabled);
         let visible = anchor.visible && enabled;
+        let mut popup_chain =
+            resolver.ancestor_face_chain(resolver.tree.nodes[id].layout.parent.as_deref());
         resolver.resolve(
             id,
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
             visible,
+            &mut popup_chain,
         );
     }
     // Modal-covered controls remain painted, but cannot compete for activation.
@@ -1913,27 +1950,35 @@ fn resolve_from_source_projected(
     crate::ui_mask::apply(source, &mut resolver.report)?;
     crate::ui_viewport::apply(source, &mut resolver.report)?;
     crate::ui_focus::apply(source, &ui_ids, &mut resolver.report)?;
-    let active = resolver
-        .report
-        .elements
-        .iter()
-        .filter(|(_, element)| element.interactive)
-        .map(|(id, element)| (id.clone(), element.clip))
-        .collect::<Vec<_>>();
-    for (index, (a, a_rect)) in active.iter().enumerate() {
-        for (b, b_rect) in &active[index + 1..] {
-            let overlap = intersection(*a_rect, *b_rect);
-            if overlap[2] > 0. && overlap[3] > 0. {
-                resolver.diagnostic(
-                    "ui_interactive_overlap",
-                    a,
-                    Some(b),
-                    "Visible interactive rectangles overlap; check z-order and hit routing",
-                );
+    let overlaps = {
+        let active: Vec<(&str, [f32; 4])> = resolver
+            .report
+            .elements
+            .iter()
+            .filter(|(_, element)| element.interactive)
+            .map(|(id, element)| (id.as_str(), element.clip))
+            .collect();
+        let mut found = Vec::new();
+        for (index, (a, a_rect)) in active.iter().enumerate() {
+            for (b, b_rect) in &active[index + 1..] {
+                let overlap = intersection(*a_rect, *b_rect);
+                if overlap[2] > 0. && overlap[3] > 0. {
+                    found.push(((*a).to_owned(), (*b).to_owned()));
+                }
             }
         }
+        found
+    };
+    for (a, b) in &overlaps {
+        resolver.diagnostic(
+            "ui_interactive_overlap",
+            a,
+            Some(b),
+            "Visible interactive rectangles overlap; check z-order and hit routing",
+        );
     }
-    crate::ui_drag::apply(source, &mut resolver.report)?;
+    let Resolver { mut report, .. } = resolver;
+    crate::ui_drag::apply(source, &mut report)?;
     for id in popup_roots {
         let popup = tree.nodes[&id].popup.as_ref().unwrap();
         let mut members = Vec::new();
@@ -1947,39 +1992,30 @@ fn resolve_from_source_projected(
         let mut trigger_members = Vec::new();
         collect(&tree, &popup.anchor, &mut trigger_members);
         trigger_members.retain(|member| {
-            resolver.report.routing.eligible_controls.contains(member)
-                && resolver.report.elements[member].visible
+            report.routing.eligible_controls.contains(member) && report.elements[member].visible
         });
-        let allowed = crate::ui_focus::eligible(source, &popup.anchor, &resolver.report.routing)?;
-        let available = allowed && resolver.report.elements[&id].visible;
+        let allowed = crate::ui_focus::eligible(source, &popup.anchor, &report.routing)?;
+        let available = allowed && report.elements[&id].visible;
         let visible_members = members
             .iter()
-            .filter(|member| allowed && resolver.report.elements[*member].visible)
+            .filter(|member| allowed && report.elements[*member].visible)
             .cloned()
             .collect();
         for member in &members {
             if !allowed || popup.mode == crate::UiPopupMode::Tooltip {
-                let element = resolver.report.elements.get_mut(member).unwrap();
+                let element = report.elements.get_mut(member).unwrap();
                 element.visible = false;
                 element.interactive = false;
-                resolver.report.focus_order.retain(|id| id != member);
-                resolver
-                    .report
-                    .routing
-                    .eligible_controls
-                    .retain(|id| id != member);
-                resolver
-                    .report
-                    .routing
-                    .restorable_controls
-                    .retain(|id| id != member);
+                report.focus_order.retain(|id| id != member);
+                report.routing.eligible_controls.retain(|id| id != member);
+                report.routing.restorable_controls.retain(|id| id != member);
             }
         }
         let generation = |id: &str| match source {
             UiSource::Scene(_) => 0,
             UiSource::World(world) => world.entity_lifetime(id).map_or(0, |v| v.generation),
         };
-        resolver.report.popups.insert(
+        report.popups.insert(
             id.clone(),
             crate::UiPopupReport {
                 declaration: popup.clone(),
@@ -1992,27 +2028,24 @@ fn resolve_from_source_projected(
             },
         );
     }
-    if !resolver.report.popups.is_empty() {
-        let triggers: BTreeSet<_> = resolver
-            .report
+    if !report.popups.is_empty() {
+        let triggers: BTreeSet<_> = report
             .popups
             .values()
             .flat_map(|popup| popup.trigger_members.iter())
             .collect();
-        let tooltip_members: BTreeSet<_> = resolver
-            .report
+        let tooltip_members: BTreeSet<_> = report
             .popups
             .values()
             .filter(|popup| popup.declaration.mode == crate::UiPopupMode::Tooltip)
             .flat_map(|popup| popup.members.iter())
             .collect();
-        resolver.report.popup_hover_surfaces = resolver
-            .report
+        report.popup_hover_surfaces = report
             .elements
             .iter()
             .filter(|(id, element)| {
                 element.visible
-                    && resolver.report.routing.eligible_controls.contains(id)
+                    && report.routing.eligible_controls.contains(id)
                     && (element.interactive || triggers.contains(id))
                     && !tooltip_members.contains(id)
             })
@@ -2028,8 +2061,7 @@ fn resolve_from_source_projected(
             })
             .collect();
     }
-    let bitmap_glyphs = resolver
-        .report
+    let bitmap_glyphs = report
         .elements
         .values()
         .filter_map(|e| e.text.as_ref().and_then(|t| t.bitmap.as_ref()))
@@ -2039,7 +2071,7 @@ fn resolve_from_source_projected(
         return Err("UI bitmap labels exceed 8192 output glyphs per report".into());
     }
     let mut collection_glyphs = 0usize;
-    for (id, resolved) in &mut resolver.report.elements {
+    for (id, resolved) in &mut report.elements {
         let node = &tree.nodes[id];
         if let (
             Some(UiWidget {
@@ -2050,7 +2082,7 @@ fn resolve_from_source_projected(
                 value: crate::UiValue::Collection(value),
                 ..
             }),
-        ) = (node.widget.as_deref(), node.widget_state.as_ref())
+        ) = (node.widget.as_deref(), resolved.widget.as_ref())
         {
             let mut view = collection.view(value, [resolved.rect[2], resolved.rect[3]])?;
             crate::ui_collection_presentation::present(source, id, collection, &mut view)?;
@@ -2081,7 +2113,7 @@ fn resolve_from_source_projected(
             resolved.collection = Some(view);
         }
     }
-    Ok(resolver.report)
+    Ok(report)
 }
 
 fn length_schema() -> serde_json::Value {
