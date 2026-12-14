@@ -5,6 +5,13 @@ pub(super) struct Selection<'a, T> {
     replacements: Vec<(usize, Vec<(T, f32)>)>,
 }
 impl<'a, T> Selection<'a, T> {
+    #[allow(dead_code)]
+    pub fn borrowed(source: &'a [T]) -> Self {
+        Self {
+            source,
+            replacements: Vec::new(),
+        }
+    }
     pub fn new(source: &'a [T], mut replace: impl FnMut(&T) -> Option<Vec<(T, f32)>>) -> Self {
         let replacements = source
             .iter()

@@ -5,11 +5,11 @@ impl SceneRenderer {
     pub(super) fn append_bursts(
         &mut self,
         entities: &[RenderEntity],
+        environment: &environment::Frame<'_>,
         instances: &mut Vec<Instance>,
         batches: &mut Vec<Batch>,
     ) -> Result<(), RenderError> {
         self.burst_receipts.clear();
-        let environment = environment::frame(entities).map_err(error)?;
         let mut scene_live = 0usize;
         for e in entities {
             let Some(source) = &e.instance_burst else {
@@ -59,6 +59,8 @@ impl SceneRenderer {
                 return Err(error("Scene exceeds 1024 live analytic instances"));
             }
             if e.active && self.geometry_visible(e) {
+                let entity_mat = entity_matrix(e);
+                let selected_env = environment.select(entity_mat.transform_point3(Vec3::ZERO));
                 for (index, part) in parts {
                     let (features, material, color, roughness, metallic) =
                         self.instance_part_material(e, mesh_id, part)?;
@@ -68,20 +70,17 @@ impl SceneRenderer {
                             "Analytic bursts require opaque or cutout mesh materials",
                         ));
                     }
-                    let mut material = self.attach_environment(
-                        material,
-                        e,
-                        environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
-                    )?;
+                    let mut material = self.attach_environment(material, e, selected_env)?;
                     let start = instances.len() as u32;
                     if f32::from_bits(material.parameters[10]) >= 1024. {
                         material.parameters[11] = (start as f32).to_bits();
                     }
+                    instances.reserve(transforms.len());
                     for (t, row) in &transforms {
                         if t.scale <= 0. {
                             continue;
                         }
-                        let model = entity_matrix(e)
+                        let model = entity_mat
                             * Mat4::from_scale_rotation_translation(
                                 Vec3::splat(t.scale),
                                 glam::Quat::from_array(t.rotation),

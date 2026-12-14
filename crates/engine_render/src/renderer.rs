@@ -221,20 +221,44 @@ impl Instance {
         Self::with_model(entity_matrix(entity), color, roughness, metallic)
     }
     fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
-        let mut n = model.inverse().transpose().to_cols_array_2d();
-        n[0][3] = 0.; // Reserved presentation-only LOD dither lane.
-        n[1][3] = 0.; // Explicit instance shadow bypass.
-        n[2][3] = 0.; // Reserved palette row.
+        let (normal, negative_det) = if model.x_axis.w == 0.
+            && model.y_axis.w == 0.
+            && model.z_axis.w == 0.
+            && model.w_axis.w == 1.
+        {
+            // Fast affine 3x3 cofactor inverse-transpose: avoids a full 4x4 inverse and
+            // a redundant second determinant computation on every 3D instance.
+            let x = model.x_axis.truncate();
+            let y = model.y_axis.truncate();
+            let z = model.z_axis.truncate();
+            let c0 = y.cross(z);
+            let c1 = z.cross(x);
+            let c2 = x.cross(y);
+            let det = x.dot(c0);
+            let inv_det = 1. / det;
+            let n0 = c0 * inv_det;
+            let n1 = c1 * inv_det;
+            let n2 = c2 * inv_det;
+            (
+                [
+                    [n0.x, n0.y, n0.z, 0.],
+                    [n1.x, n1.y, n1.z, 0.],
+                    [n2.x, n2.y, n2.z, 0.],
+                ],
+                det < 0.,
+            )
+        } else {
+            let mut n = model.inverse().transpose().to_cols_array_2d();
+            n[0][3] = 0.; // Reserved presentation-only LOD dither lane.
+            n[1][3] = 0.; // Explicit instance shadow bypass.
+            n[2][3] = 0.; // Reserved palette row.
+            ([n[0], n[1], n[2]], model.determinant() < 0.)
+        };
         Self {
             model: model.to_cols_array_2d(),
-            normal: [n[0], n[1], n[2]],
+            normal,
             color: [color[0], color[1], color[2], 1.0],
-            material: [
-                roughness,
-                metallic,
-                0.,
-                if model.determinant() < 0. { 2. } else { 0. },
-            ],
+            material: [roughness, metallic, 0., if negative_det { 2. } else { 0. }],
         }
     }
 }
@@ -553,6 +577,87 @@ struct TerrainReceipt {
     triangles: u32,
 }
 
+/// Single-pass presence summary over a frame's entity slice so absent 3D/2D
+/// subsystems skip redundant full-scene scans without altering validation semantics.
+#[derive(Clone, Copy, Default)]
+struct EntityPresence {
+    mesh_lod: bool,
+    debug_draw: bool,
+    gpu_particles: bool,
+    gpu_particle_state: bool,
+    procedural_mesh: bool,
+    terrain: bool,
+    render_pipeline: bool,
+    view_texture: bool,
+    decal: bool,
+    instance_set: bool,
+    instance_burst: bool,
+    light: bool,
+    light2d: bool,
+    sprite_or_tilemap: bool,
+    environment: bool,
+    surface: bool,
+    outline: bool,
+    toon: bool,
+    pixel_snap: bool,
+    pixel_sprite: bool,
+}
+impl EntityPresence {
+    fn scan(entities: &[RenderEntity]) -> Self {
+        let mut p = Self::default();
+        for e in entities {
+            p.mesh_lod |= e.mesh_lod.is_some();
+            p.debug_draw |= e.debug_draw.is_some();
+            p.gpu_particles |= e.gpu_particle_emitter.is_some();
+            p.gpu_particle_state |= e.gpu_particle_state.is_some();
+            p.procedural_mesh |= e.procedural_mesh.is_some();
+            p.terrain |= e.terrain.is_some();
+            p.render_pipeline |= e.render_pipeline.is_some();
+            p.view_texture |= e.view_texture.is_some();
+            p.decal |= e.decal.is_some();
+            p.instance_set |= e.instance_set.is_some();
+            p.instance_burst |= e.instance_burst.is_some();
+            p.light |= e.light.is_some();
+            p.light2d |= e.light2d.is_some()
+                || e.light2d_environment.is_some()
+                || e.light2d_occluder.is_some()
+                || e.light2d_receiver.is_some();
+            p.sprite_or_tilemap |=
+                e.sprite.is_some() || e.tilemap.is_some() || e.sprite_skin.is_some();
+            p.environment |= e.environment_lighting.is_some()
+                || e.reflection_probe.is_some()
+                || e.lightmap.is_some();
+            p.surface |= e.surface.is_some();
+            if let Some(features) = &e.material_features {
+                p.outline |= features.outline.is_some();
+                p.toon |= features.toon.is_some()
+                    || features.shading == engine_model::MaterialShading::Toon;
+            }
+            p.pixel_snap |= e.pixel_snap.is_some();
+            if !p.pixel_sprite
+                && e.active
+                && e.sprite_skin.is_none()
+                && e.sprite
+                    .as_deref()
+                    .is_some_and(engine_core::Sprite::is_pixel_sprite)
+            {
+                p.pixel_sprite = true;
+            }
+        }
+        p
+    }
+}
+
+/// Deduplicates redundant pipeline, bind-group, and buffer binds within one render pass.
+#[derive(Default)]
+struct BatchPassState {
+    program: Option<Option<ProgramId>>,
+    material_slot: Option<usize>,
+    skin: Option<Option<usize>>,
+    dynamic_instances_bound: bool,
+    geometry: Option<Geometry>,
+}
+
 #[derive(Default)]
 struct ViewContainers {
     group_map: FastMap<GroupKey, usize>,
@@ -571,6 +676,7 @@ struct ViewContainers {
     post_materials: Vec<MaterialKey>,
     post_material_slots: Vec<usize>,
     lines: Vec<LineVertex>,
+    gpu_visible: Vec<&'static str>,
     hidden_emitters: Vec<&'static str>,
     effect_surfaces: Vec<(&'static str, &'static engine_model::SurfaceDefinition)>,
     xy_draws: Vec<trails::XyDraw<'static>>,
@@ -631,6 +737,9 @@ impl ViewContainers {
         }
         if self.lines.capacity() * std::mem::size_of::<LineVertex>() > staging::PER_BUFFER_LIMIT {
             self.lines = Vec::new();
+        }
+        if self.gpu_visible.capacity() * std::mem::size_of::<&str>() > staging::PER_BUFFER_LIMIT {
+            self.gpu_visible = Vec::new();
         }
         if self.hidden_emitters.capacity() * std::mem::size_of::<&str>() > staging::PER_BUFFER_LIMIT
         {
@@ -3784,90 +3893,129 @@ impl SceneRenderer {
         soft: bool,
         weighted: Option<oit::Phase>,
     ) {
-        pass.set_pipeline(if let Some(phase) = weighted {
-            self.oit.as_ref().unwrap().mesh.get(phase)
-        } else if soft {
-            &self.scene_pipelines().soft_depth
-        } else if batch.blended {
-            &self.scene_pipelines().blend
-        } else {
-            &self.scene_pipelines().opaque
-        });
-        if let Some(id) = batch.material.program {
-            let programs = self.programs.borrow();
-            let program = programs.programs.by_id(id).surface();
-            let pipelines = if self.active_hdr {
-                program.hdr.as_ref().unwrap_or(&program.ldr)
-            } else {
-                &program.ldr
-            };
-            pass.set_pipeline(if let Some(phase) = weighted {
-                program.oit.as_ref().unwrap().get(phase)
-            } else if soft {
-                &program.soft_depth
-            } else if batch.blended {
-                &pipelines.blend
-            } else {
-                &pipelines.opaque
-            });
-        }
+        let mut state = BatchPassState::default();
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_geometry_batch(pass, batch, false);
+        self.draw_mesh_batch_stateful(pass, batch, soft, weighted, &mut state);
     }
 
-    fn draw_outline_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, normals: bool) {
-        let scene = self.scene_pipelines();
-        pass.set_pipeline(if normals {
-            &scene.outline_normals
-        } else {
-            &scene.outline_depth
-        });
-        if let Some(id) = batch.material.program {
-            let programs = self.programs.borrow();
-            let surface = programs.programs.by_id(id).surface();
-            pass.set_pipeline(if normals {
-                &surface.outline_normals
+    fn draw_mesh_batch_stateful(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        soft: bool,
+        weighted: Option<oit::Phase>,
+        state: &mut BatchPassState,
+    ) {
+        if state.program != Some(batch.material.program) {
+            if let Some(id) = batch.material.program {
+                let programs = self.programs.borrow();
+                let program = programs.programs.by_id(id).surface();
+                let pipelines = if self.active_hdr {
+                    program.hdr.as_ref().unwrap_or(&program.ldr)
+                } else {
+                    &program.ldr
+                };
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    program.oit.as_ref().unwrap().get(phase)
+                } else if soft {
+                    &program.soft_depth
+                } else if batch.blended {
+                    &pipelines.blend
+                } else {
+                    &pipelines.opaque
+                });
             } else {
-                &surface.outline_depth
-            });
+                pass.set_pipeline(if let Some(phase) = weighted {
+                    self.oit.as_ref().unwrap().mesh.get(phase)
+                } else if soft {
+                    &self.scene_pipelines().soft_depth
+                } else if batch.blended {
+                    &self.scene_pipelines().blend
+                } else {
+                    &self.scene_pipelines().opaque
+                });
+            }
+            state.program = Some(batch.material.program);
         }
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_geometry_batch(pass, batch, false);
+        self.draw_geometry_batch_stateful(pass, batch, false, state);
+    }
+
+    fn draw_outline_batch_stateful(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        normals: bool,
+        state: &mut BatchPassState,
+    ) {
+        if state.program != Some(batch.material.program) {
+            if let Some(id) = batch.material.program {
+                let programs = self.programs.borrow();
+                let surface = programs.programs.by_id(id).surface();
+                pass.set_pipeline(if normals {
+                    &surface.outline_normals
+                } else {
+                    &surface.outline_depth
+                });
+            } else {
+                let scene = self.scene_pipelines();
+                pass.set_pipeline(if normals {
+                    &scene.outline_normals
+                } else {
+                    &scene.outline_depth
+                });
+            }
+            state.program = Some(batch.material.program);
+        }
+        self.draw_geometry_batch_stateful(pass, batch, false, state);
     }
 
     /// Color and all shadow passes bind the same immutable vertex sample,
     /// material and palette. A caller selects only its pipeline and camera.
-    fn draw_geometry_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, shadow: bool) {
-        if shadow {
+    fn draw_geometry_batch_stateful(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        shadow: bool,
+        state: &mut BatchPassState,
+    ) {
+        if shadow && state.program != Some(batch.material.program) {
             if let Some(id) = batch.material.program {
                 pass.set_pipeline(&self.programs.borrow().programs.by_id(id).surface().shadow);
             } else {
                 pass.set_pipeline(&self.shadow_pipeline);
             }
+            state.program = Some(batch.material.program);
         }
-        pass.set_bind_group(2, &self.materials.binding(batch.material_slot).group, &[]);
-        pass.set_bind_group(
-            3,
-            &batch
-                .skin
-                .map(|i| &self.skin_pool[i])
-                .unwrap_or(&self.identity_skin)
-                .group,
-            &[],
-        );
-        pass.set_vertex_buffer(
-            1,
-            batch
-                .static_instances
-                .as_ref()
-                .unwrap_or(&self.instance_buffer)
-                .slice(..),
-        );
+        if state.material_slot != Some(batch.material_slot) {
+            pass.set_bind_group(2, &self.materials.binding(batch.material_slot).group, &[]);
+            state.material_slot = Some(batch.material_slot);
+        }
+        if state.skin != Some(batch.skin) {
+            pass.set_bind_group(
+                3,
+                &batch
+                    .skin
+                    .map(|i| &self.skin_pool[i])
+                    .unwrap_or(&self.identity_skin)
+                    .group,
+                &[],
+            );
+            state.skin = Some(batch.skin);
+        }
+        if let Some(static_buf) = batch.static_instances.as_ref() {
+            pass.set_vertex_buffer(1, static_buf.slice(..));
+            state.dynamic_instances_bound = false;
+        } else if !state.dynamic_instances_bound {
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            state.dynamic_instances_bound = true;
+        }
         let mesh = self.geometry(&batch.geometry);
-        pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
-        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        if state.geometry != Some(batch.geometry) {
+            pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            state.geometry = Some(batch.geometry);
+        }
         pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
     }
 
@@ -4010,15 +4158,24 @@ impl SceneRenderer {
         Ok(())
     }
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
-        self.validate_environment_cached(entities, None)
+        let presence = EntityPresence::scan(entities);
+        self.validate_environment_cached(entities, presence, None)
     }
     fn validate_environment_cached(
         &self,
         entities: &[RenderEntity],
+        presence: EntityPresence,
         mut surface_cache: Option<&mut FastMap<usize, ResolvedProgram>>,
     ) -> Result<(), RenderError> {
-        environment::frame(entities).map_err(error)?;
-        outline::requirements(entities, false).map_err(error)?;
+        if presence.environment {
+            environment::frame(entities).map_err(error)?;
+        }
+        if presence.outline {
+            outline::requirements(entities, false).map_err(error)?;
+        }
+        if !presence.surface && !presence.toon && !presence.environment {
+            return Ok(());
+        }
         for e in entities {
             if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
                 return Err(error("Compute particle surface programs are unsupported"));
@@ -4883,14 +5040,33 @@ impl SceneRenderer {
         &self,
         entities: &'a [RenderEntity],
     ) -> Result<std::borrow::Cow<'a, engine_model::RenderPipeline>, RenderError> {
-        let mut authored = entities
-            .iter()
-            .filter(|entity| entity.active)
-            .filter_map(|entity| entity.render_pipeline.as_deref());
-        let selected = authored.next();
-        if authored.next().is_some() {
-            return Err(error("At most one active render pipeline is allowed"));
+        let presence = EntityPresence::scan(entities);
+        self.selected_render_config_with_presence(entities, presence)
+    }
+    fn selected_render_config_with_presence<'a>(
+        &self,
+        entities: &'a [RenderEntity],
+        presence: EntityPresence,
+    ) -> Result<std::borrow::Cow<'a, engine_model::RenderPipeline>, RenderError> {
+        if !presence.render_pipeline && !presence.view_texture {
+            let config = self.render_cache.borrow().manual.clone();
+            config.validate().map_err(error)?;
+            self.validate_post_materials(&config.post)?;
+            return Ok(std::borrow::Cow::Owned(config));
         }
+        let selected = if presence.render_pipeline {
+            let mut authored = entities
+                .iter()
+                .filter(|entity| entity.active)
+                .filter_map(|entity| entity.render_pipeline.as_deref());
+            let selected = authored.next();
+            if authored.next().is_some() {
+                return Err(error("At most one active render pipeline is allowed"));
+            }
+            selected
+        } else {
+            None
+        };
         let config = match selected {
             Some(pipeline) => std::borrow::Cow::Borrowed(pipeline),
             None => std::borrow::Cow::Owned(self.render_cache.borrow().manual.clone()),
@@ -5229,15 +5405,18 @@ impl SceneRenderer {
         if let Some(message) = self.lost_message() {
             return Err(error(message));
         }
+        let presence = EntityPresence::scan(entities);
         let mut surface_cache = std::mem::take(&mut self.surface_cache);
         surface_cache.clear();
-        if let Err(err) = self.validate_environment_cached(entities, Some(&mut surface_cache)) {
+        if let Err(err) =
+            self.validate_environment_cached(entities, presence, Some(&mut surface_cache))
+        {
             surface_cache.clear();
             self.surface_cache = surface_cache;
             return Err(err);
         }
         self.surface_cache = surface_cache;
-        let result = self.draw_entities_with_trails_inner(entities, particles, trails);
+        let result = self.draw_entities_with_trails_inner(entities, particles, trails, presence);
         self.surface_cache.clear();
         result
     }
@@ -5246,10 +5425,9 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         particles: &[engine_features::ParticleRenderInstance],
         trails: &[engine_features::TrailRenderStrip],
+        presence: EntityPresence,
     ) -> Result<(), RenderError> {
-        if (!particles.is_empty() || !trails.is_empty())
-            && entities.iter().any(|e| e.surface.is_some())
-        {
+        if (!particles.is_empty() || !trails.is_empty()) && presence.surface {
             let has_mesh_particles = particles.iter().any(|p| p.mesh.is_some());
             let has_vertex_program = {
                 let programs = self.programs.borrow();
@@ -5296,16 +5474,33 @@ impl SceneRenderer {
                 }
             }
         }
-        for e in entities {
-            if let Some(lod) = &e.mesh_lod {
-                lod.validate().map_err(error)?;
+        if presence.mesh_lod {
+            for e in entities {
+                if let Some(lod) = &e.mesh_lod {
+                    lod.validate().map_err(error)?;
+                }
             }
         }
-        let frame_debug = debug::extract(entities).map_err(error)?;
-        self.prepare_gpu_particles(entities)?;
-        self.prepare_procedural(entities)?;
-        self.prepare_terrain(entities)?;
-        let config = self.selected_render_config(entities)?;
+        let frame_debug = if presence.debug_draw {
+            debug::extract(entities).map_err(error)?
+        } else {
+            debug::Frame::default()
+        };
+        if presence.gpu_particles || presence.gpu_particle_state {
+            self.prepare_gpu_particles(entities)?;
+        } else if self.gpu_particles_population != "{}" {
+            self.gpu_particles_population.clear();
+            self.gpu_particles_population.push_str("{}");
+        }
+        if presence.procedural_mesh || !self.procedural_meshes.is_empty() {
+            self.prepare_procedural(entities)?;
+        }
+        let prepared_terrain_keys = if presence.terrain || !self.terrain_meshes.is_empty() {
+            self.prepare_terrain(entities)?
+        } else {
+            BTreeSet::new()
+        };
+        let config = self.selected_render_config_with_presence(entities, presence)?;
         let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
         let shadow_map_size = self.directional_shadow_size(
             config
@@ -5334,7 +5529,11 @@ impl SceneRenderer {
                 "Weighted transparency is not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use sorted transparency or hdr auto",
             ));
         }
-        let outline_frame = outline::Frame::new(entities).map_err(error)?;
+        let outline_frame = if presence.outline {
+            outline::Frame::new(entities).map_err(error)?
+        } else {
+            outline::Frame::default()
+        };
         let outlines =
             outline_frame.requirements(config.pixel.as_ref().is_some_and(|p| p.outlines.enabled));
         let surface_size = [self.config.width, self.config.height];
@@ -5359,7 +5558,9 @@ impl SceneRenderer {
             })?;
         self.outline_frame = outline_frame;
         self.outline_pass_count = 0;
-        self.validate_accumulation(entities, accumulation)?;
+        if presence.surface || presence.gpu_particles {
+            self.validate_accumulation(entities, accumulation)?;
+        }
         // Resolved before any draw state changes, so a missing strip fails cleanly.
         self.grade = match &config.post.lut {
             Some(lut) => {
@@ -5372,8 +5573,7 @@ impl SceneRenderer {
         // while attached for writing, and no previous-frame state enters saves.
         // Avoid cloning the entire entity slice when view-texture consumers only
         // hold mesh/primitive presentation; filter them inline in draw_view_staged.
-        let has_view_textures =
-            !prepared.views.is_empty() && entities.iter().any(|e| e.view_texture.is_some());
+        let has_view_textures = !prepared.views.is_empty() && presence.view_texture;
         // Bind groups retain TextureViews. Drop prior view bindings before replacing
         // targets, including same-name views resized or prepared for another scene.
         if has_view_textures || !self.view_textures.is_empty() {
@@ -5496,6 +5696,7 @@ impl SceneRenderer {
                     &config.post,
                     exclude_view_textures,
                     view_debug,
+                    presence,
                 )?;
                 if let Some(slot) = self.view_receipts.get_mut(view_receipt_count) {
                     if slot.id != view.id {
@@ -5553,13 +5754,24 @@ impl SceneRenderer {
             // Pixel snap applies to the orthographic primary view only; the other
             // views draw the simulation's positions.
             let snap_view = self.snap_view(config.pixel.as_ref());
-            let (primary_entities, snap) = stability::snap_entities(entities, snap_view.as_ref());
+            let (primary_entities, snap) = if presence.pixel_snap {
+                stability::snap_entities(entities, snap_view.as_ref())
+            } else {
+                (
+                    std::borrow::Cow::Borrowed(entities),
+                    stability::SnapReceipt::default(),
+                )
+            };
             self.snap_receipt = snap;
-            let (primary_entities, sprites) = self.with_pixel_sprites(
-                primary_entities,
-                snap_view.as_ref(),
-                config.pixel.as_ref().map_or(0., |p| p.pixel_world_size),
-            );
+            let (primary_entities, sprites) = if presence.pixel_sprite {
+                self.with_pixel_sprites(
+                    primary_entities,
+                    snap_view.as_ref(),
+                    config.pixel.as_ref().map_or(0., |p| p.pixel_world_size),
+                )
+            } else {
+                (primary_entities, pixel_sprites::Receipt::default())
+            };
             self.pixel_sprite_receipt = sprites;
             let primary_debug = (matches!(primary_entities, std::borrow::Cow::Borrowed(_))
                 || (frame_debug.depth.is_empty() && frame_debug.overlay.is_empty()))
@@ -5572,6 +5784,7 @@ impl SceneRenderer {
                 &config.post,
                 false,
                 primary_debug,
+                presence,
             )?;
             Ok(())
         })();
@@ -5697,11 +5910,8 @@ impl SceneRenderer {
             }
         }
         self.finish_gpu_particles();
-        if entities.iter().any(|e| e.terrain.is_some()) {
-            self.terrain_active = terrain::sources(entities)
-                .map_err(error)?
-                .into_keys()
-                .collect();
+        if presence.terrain {
+            self.terrain_active = prepared_terrain_keys;
             self.terrain_meshes
                 .retain(|key, _| self.terrain_active.contains(key));
         } else if !self.terrain_active.is_empty() || !self.terrain_meshes.is_empty() {
@@ -5752,7 +5962,10 @@ impl SceneRenderer {
             self.pixel_snap().0.ortho_height * 0.14
         }
     }
-    fn prepare_terrain(&mut self, entities: &[RenderEntity]) -> Result<(), RenderError> {
+    fn prepare_terrain(
+        &mut self,
+        entities: &[RenderEntity],
+    ) -> Result<BTreeSet<String>, RenderError> {
         let sources = terrain::sources(entities).map_err(error)?;
         // Prepare every CPU candidate before touching GPU/cache state. Preserve the
         // last admitted scene plus at most one bounded speculative candidate.
@@ -5803,7 +6016,7 @@ impl SceneRenderer {
                 .collect();
             self.terrain_meshes.insert(key, meshes);
         }
-        Ok(())
+        Ok(sources.into_keys().collect())
     }
     fn terrain_geometry(&self, entity: &RenderEntity) -> Result<Geometry, String> {
         let source = entity.terrain.as_ref().ok_or("Missing terrain source")?;
@@ -6310,6 +6523,7 @@ impl SceneRenderer {
         settings: &engine_model::PostProcessSettings,
         exclude_view_textures: bool,
         pre_debug: Option<&debug::Frame>,
+        presence: EntityPresence,
     ) -> Result<(), RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
@@ -6326,6 +6540,7 @@ impl SceneRenderer {
             settings,
             exclude_view_textures,
             pre_debug,
+            presence,
             &mut buffers,
         );
         buffers.containers.recycle();
@@ -6344,22 +6559,30 @@ impl SceneRenderer {
         settings: &engine_model::PostProcessSettings,
         exclude_view_textures: bool,
         pre_debug: Option<&debug::Frame>,
+        presence: EntityPresence,
         staging: &mut ViewScratch,
     ) -> Result<(), RenderError> {
         #[cfg(feature = "allocation-tracing")]
         let mut work = crate::allocation_probe::Scope::new();
         // Use the exact padded/snapped projection used by this view's shaders.
         // Recompute for every secondary and primary view; this is not simulation state.
-        let gpu_visible: BTreeSet<&str> = entities
-            .iter()
-            .filter(|e| e.active && !(exclude_view_textures && e.view_texture.is_some()))
-            .filter_map(|e| {
-                let source = e.gpu_particle_emitter.as_ref()?;
-                let state = e.gpu_particle_state.as_ref()?;
-                gpu_bounds::visible(source, state, entity_matrix(e), self.view_projection)
-                    .then_some(e.id.as_str())
-            })
-            .collect();
+        let mut gpu_visible: BorrowedVecLease<'_, &'static str, &'a str> =
+            BorrowedVecLease::new(&mut staging.containers.gpu_visible);
+        if presence.gpu_particles {
+            gpu_visible.extend(
+                entities
+                    .iter()
+                    .filter(|e| e.active && !(exclude_view_textures && e.view_texture.is_some()))
+                    .filter_map(|e| {
+                        let source = e.gpu_particle_emitter.as_ref()?;
+                        let state = e.gpu_particle_state.as_ref()?;
+                        gpu_bounds::visible(source, state, entity_matrix(e), self.view_projection)
+                            .then_some(e.id.as_str())
+                    }),
+            );
+            gpu_visible.sort_unstable();
+            gpu_visible.dedup();
+        }
         let has_effects = !particle_instances.is_empty() || !trail_strips.is_empty();
         let mut hidden_emitters: BorrowedVecLease<'_, &'static str, &'a str> =
             BorrowedVecLease::new(&mut staging.containers.hidden_emitters);
@@ -6409,17 +6632,25 @@ impl SceneRenderer {
             return Err(error(message));
         }
         // Validate the complete lighting candidate before writing any frame buffers.
-        let lighting2d = lighting2d::extract_if_active(entities).map_err(error)?;
+        let lighting2d = if presence.light2d {
+            lighting2d::extract_if_active(entities).map_err(error)?
+        } else {
+            None
+        };
         let sprite_batches = Arc::clone(&self.sprite_batches);
         let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
             BorrowedVecLease::new(&mut staging.containers.sprite_quads);
-        let sprite_statistics = {
+        let sprite_statistics = if presence.sprite_or_tilemap || !sprite_batches.batches.is_empty()
+        {
             #[cfg(feature = "allocation-tracing")]
             let _preparation = crate::allocation_probe::PreparationScope::new(0);
             let view_projection = self.effective_camera().matrix(self.aspect());
-            let mut statistics =
+            let mut statistics = if presence.sprite_or_tilemap {
                 sprites::extract_visible_quads_into(entities, view_projection, &mut sprite_quads)
-                    .map_err(error)?;
+                    .map_err(error)?
+            } else {
+                sprites::VisibilityStatistics::default()
+            };
             if !sprite_batches.batches.is_empty() {
                 sprites::append_validated_batch_quads(
                     &sprite_batches,
@@ -6430,6 +6661,8 @@ impl SceneRenderer {
                 .map_err(error)?;
             }
             statistics
+        } else {
+            sprites::VisibilityStatistics::default()
         };
         for batch in &sprite_batches.batches {
             if batch.instances.iter().any(|inst| inst.tint[3] > 0.)
@@ -6447,51 +6680,53 @@ impl SceneRenderer {
         let sprite_material_cache = &mut staging.containers.sprite_material_cache;
         // Camera visibility must not hide missing assets or invalid authored
         // surface parameters. Host asset discovery/retention also stays complete.
-        for entity in entities.iter().filter(|entity| entity.active) {
-            let texture = if let Some(sprite) = &entity.sprite {
-                (sprite.tint[3] > 0. || entity.surface.is_some()).then_some(&sprite.texture)
-            } else if let Some(map) = &entity.tilemap {
-                (map.tint[3] > 0. || entity.surface.is_some()).then_some(&map.texture)
-            } else {
-                None
-            };
-            if let Some(texture) = texture {
-                let missing = !self.textures.contains_key(texture);
-                if (missing || entity.surface.is_some())
-                    && (entity.sprite.is_some()
-                        || entity
-                            .tilemap
-                            .as_ref()
-                            .is_some_and(|map| map.tiles.iter().any(Option::is_some)))
-                {
-                    if missing {
-                        return Err(error(format!("Quad texture {texture} is not loaded")));
-                    }
-                    let surface = entity.surface.as_deref();
-                    let normal = entity
-                        .light2d_receiver
-                        .as_ref()
-                        .and_then(|r| r.normal_texture.as_deref());
-                    let normal_id = match normal {
-                        Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
-                            error(format!(
-                                "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
-                            ))
-                        })?),
-                        None => None,
-                    };
-                    let cache_key = (
-                        surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
-                        normal_id,
-                    );
-                    if let std::collections::hash_map::Entry::Vacant(slot) =
-                        sprite_material_cache.entry(cache_key)
+        if presence.sprite_or_tilemap {
+            for entity in entities.iter().filter(|entity| entity.active) {
+                let texture = if let Some(sprite) = &entity.sprite {
+                    (sprite.tint[3] > 0. || entity.surface.is_some()).then_some(&sprite.texture)
+                } else if let Some(map) = &entity.tilemap {
+                    (map.tint[3] > 0. || entity.surface.is_some()).then_some(&map.texture)
+                } else {
+                    None
+                };
+                if let Some(texture) = texture {
+                    let missing = !self.textures.contains_key(texture);
+                    if (missing || entity.surface.is_some())
+                        && (entity.sprite.is_some()
+                            || entity
+                                .tilemap
+                                .as_ref()
+                                .is_some_and(|map| map.tiles.iter().any(Option::is_some)))
                     {
-                        let key = self.sprite_material(surface, normal)?;
-                        let idx = sprite_materials.len();
-                        sprite_materials.push(key);
-                        sprite_material_used.push(false);
-                        slot.insert(idx);
+                        if missing {
+                            return Err(error(format!("Quad texture {texture} is not loaded")));
+                        }
+                        let surface = entity.surface.as_deref();
+                        let normal = entity
+                            .light2d_receiver
+                            .as_ref()
+                            .and_then(|r| r.normal_texture.as_deref());
+                        let normal_id = match normal {
+                            Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
+                                error(format!(
+                                    "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
+                                ))
+                            })?),
+                            None => None,
+                        };
+                        let cache_key = (
+                            surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
+                            normal_id,
+                        );
+                        if let std::collections::hash_map::Entry::Vacant(slot) =
+                            sprite_material_cache.entry(cache_key)
+                        {
+                            let key = self.sprite_material(surface, normal)?;
+                            let idx = sprite_materials.len();
+                            sprite_materials.push(key);
+                            sprite_material_used.push(false);
+                            slot.insert(idx);
+                        }
                     }
                 }
             }
@@ -6501,7 +6736,7 @@ impl SceneRenderer {
             (&'static str, &'static engine_model::SurfaceDefinition),
             (&'a str, &'a engine_model::SurfaceDefinition),
         > = BorrowedVecLease::new(&mut staging.containers.effect_surfaces);
-        if has_effects {
+        if has_effects && presence.surface {
             effect_surfaces.extend(
                 entities
                     .iter()
@@ -6525,87 +6760,91 @@ impl SceneRenderer {
         self.decal_receiver_visits = 0;
         let mut decal_input = 0usize;
         let mut decal_output = 0usize;
-        let receivers = decal_receivers::Receivers::collect(entities).map_err(error)?;
-        self.decal_receiver_visits = receivers.visited;
-        // Scratch is view-local: rejected draws cannot retain stale geometry.
-        // Lazily initialize clipping buffers only when a visible decal needs them.
-        let mut clip_scratch = None;
-        let mut source = Vec::new();
-        for owner in &receivers.owners {
-            let decal = owner.decal.as_ref().unwrap();
-            decal.validate().map_err(error)?;
-            if !self.textures.contains_key(&decal.texture) {
-                return Err(error("Decal texture is not loaded"));
-            }
-            let receiver = receivers
-                .get(&decal.receiver)
-                .ok_or_else(|| error("Decal receiver is missing"))?;
-            if receiver.skin.is_some()
-                || receiver.morph_weights.is_some()
-                || receiver.decal.is_some()
-            {
-                return Err(error("Decals require a nondeformed receiver"));
-            }
-            if !owner.active || !receiver.active || !self.geometry_visible(receiver) {
-                continue;
-            }
-            source.clear();
-            let mut append = |mesh: &Mesh, model: Mat4| -> Result<(), RenderError> {
-                decal_input += mesh.triangles.len() / 3;
-                if decal_input > decals::MAX_INPUT {
-                    return Err(error("Decal view exceeds 131072 receiver triangles"));
+        if presence.decal {
+            let receivers = decal_receivers::Receivers::collect(entities).map_err(error)?;
+            self.decal_receiver_visits = receivers.visited;
+            // Scratch is view-local: rejected draws cannot retain stale geometry.
+            // Lazily initialize clipping buffers only when a visible decal needs them.
+            let mut clip_scratch = None;
+            let mut source = Vec::new();
+            for owner in &receivers.owners {
+                let decal = owner.decal.as_ref().unwrap();
+                decal.validate().map_err(error)?;
+                if !self.textures.contains_key(&decal.texture) {
+                    return Err(error("Decal texture is not loaded"));
                 }
-                for tri in mesh.triangles.as_chunks::<3>().0 {
-                    source.push(std::array::from_fn(|i| {
-                        model.transform_point3(Vec3::from_array(
-                            mesh.cpu_vertices[tri[i] as usize].position,
-                        ))
-                    }));
+                let receiver = receivers
+                    .get(&decal.receiver)
+                    .ok_or_else(|| error("Decal receiver is missing"))?;
+                if receiver.skin.is_some()
+                    || receiver.morph_weights.is_some()
+                    || receiver.decal.is_some()
+                {
+                    return Err(error("Decals require a nondeformed receiver"));
                 }
-                Ok(())
-            };
-            if let Some(id) = &receiver.mesh_id {
-                let asset = self
-                    .assets
-                    .get(id)
-                    .ok_or_else(|| error("Decal receiver mesh is not loaded"))?;
-                for part in asset.parts.iter().filter(|p| {
-                    receiver
-                        .mesh_node
-                        .is_none_or(|n| p.node == Some(n as usize))
-                }) {
-                    if !part.morph_targets.is_empty() {
-                        return Err(error("Decals do not support morphed receiver assets"));
+                if !owner.active || !receiver.active || !self.geometry_visible(receiver) {
+                    continue;
+                }
+                source.clear();
+                let mut append = |mesh: &Mesh, model: Mat4| -> Result<(), RenderError> {
+                    decal_input += mesh.triangles.len() / 3;
+                    if decal_input > decals::MAX_INPUT {
+                        return Err(error("Decal view exceeds 131072 receiver triangles"));
                     }
-                    append(part, self.part_model(receiver, part))?;
-                }
-            } else {
-                let geometry = if receiver.terrain.is_some() {
-                    self.terrain_geometry(receiver)?
-                } else {
-                    match receiver.kind.as_str() {
-                        "box" => Geometry::Cube,
-                        "sphere" => Geometry::Sphere,
-                        _ => match CurvedKind::parse(&receiver.kind) {
-                            Some(kind) => Geometry::Curved(kind),
-                            None => return Err(error("Decal receiver has no supported geometry")),
-                        },
+                    for tri in mesh.triangles.as_chunks::<3>().0 {
+                        source.push(std::array::from_fn(|i| {
+                            model.transform_point3(Vec3::from_array(
+                                mesh.cpu_vertices[tri[i] as usize].position,
+                            ))
+                        }));
                     }
+                    Ok(())
                 };
-                append(self.geometry(&geometry), entity_matrix(receiver))?;
+                if let Some(id) = &receiver.mesh_id {
+                    let asset = self
+                        .assets
+                        .get(id)
+                        .ok_or_else(|| error("Decal receiver mesh is not loaded"))?;
+                    for part in asset.parts.iter().filter(|p| {
+                        receiver
+                            .mesh_node
+                            .is_none_or(|n| p.node == Some(n as usize))
+                    }) {
+                        if !part.morph_targets.is_empty() {
+                            return Err(error("Decals do not support morphed receiver assets"));
+                        }
+                        append(part, self.part_model(receiver, part))?;
+                    }
+                } else {
+                    let geometry = if receiver.terrain.is_some() {
+                        self.terrain_geometry(receiver)?
+                    } else {
+                        match receiver.kind.as_str() {
+                            "box" => Geometry::Cube,
+                            "sphere" => Geometry::Sphere,
+                            _ => match CurvedKind::parse(&receiver.kind) {
+                                Some(kind) => Geometry::Curved(kind),
+                                None => {
+                                    return Err(error("Decal receiver has no supported geometry"));
+                                }
+                            },
+                        }
+                    };
+                    append(self.geometry(&geometry), entity_matrix(receiver))?;
+                }
+                let quads = decals::project(
+                    owner,
+                    &source,
+                    &self.effective_camera(),
+                    clip_scratch.get_or_insert_with(decals::Scratch::default),
+                )
+                .map_err(error)?;
+                decal_output += quads.len();
+                if decal_output > decals::MAX_OUTPUT {
+                    return Err(error("Decal view exceeds 8192 output triangles"));
+                }
+                particle_frame.billboards.extend(quads);
             }
-            let quads = decals::project(
-                owner,
-                &source,
-                &self.effective_camera(),
-                clip_scratch.get_or_insert_with(decals::Scratch::default),
-            )
-            .map_err(error)?;
-            decal_output += quads.len();
-            if decal_output > decals::MAX_OUTPUT {
-                return Err(error("Decal view exceeds 8192 output triangles"));
-            }
-            particle_frame.billboards.extend(quads);
         }
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
         let trail_frame = if trail_strips.is_empty() {
@@ -6767,18 +7006,26 @@ impl SceneRenderer {
         self.mesh_lod_receipts.clear();
         self.terrain_receipts.clear();
         self.environment_receipts.begin_view();
-        let environment = environment::frame(entities).map_err(error)?;
+        let environment = if presence.environment {
+            environment::frame(entities).map_err(error)?
+        } else {
+            environment::Frame::default()
+        };
         #[cfg(feature = "allocation-tracing")]
         work.stage(1);
         // Ordinary entities are already complete projections. Only mesh LOD
         // needs owned per-view substitutions; keep those alive through encoding
         // so borrowed material/entity identities cannot outlive their source.
-        let selected_meshes = selection::Selection::new(entities, |e| {
-            (e.active
-                && !(exclude_view_textures && e.view_texture.is_some())
-                && e.mesh_lod.is_some())
-            .then(|| self.mesh_level_selection(e))
-        });
+        let selected_meshes = if presence.mesh_lod {
+            selection::Selection::new(entities, |e| {
+                (e.active
+                    && !(exclude_view_textures && e.view_texture.is_some())
+                    && e.mesh_lod.is_some())
+                .then(|| self.mesh_level_selection(e))
+            })
+        } else {
+            selection::Selection::borrowed(entities)
+        };
         let mut transparent: BorrowedVecLease<
             '_,
             TransparentPending<'static>,
@@ -7174,8 +7421,17 @@ impl SceneRenderer {
                 end: instances.len() as u32,
             });
         }
-        let static_count = self.append_instance_sets(entities, batches)?;
-        self.append_bursts(entities, instances, batches)?;
+        let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
+            self.append_instance_sets(entities, &environment, batches)?
+        } else {
+            self.instance_set_receipts.clear();
+            0
+        };
+        if presence.instance_burst {
+            self.append_bursts(entities, &environment, instances, batches)?;
+        } else {
+            self.burst_receipts.clear();
+        }
         #[cfg(feature = "allocation-tracing")]
         work.stage(4);
         let mut transparent_order: BorrowedVecLease<
@@ -7273,6 +7529,24 @@ impl SceneRenderer {
         }
         let weighted = target.oit.is_some();
         if weighted {
+            let gpu_triangles: u64 = if gpu_visible.is_empty() {
+                0
+            } else {
+                entities
+                    .iter()
+                    .filter(|e| gpu_visible.binary_search(&e.id.as_str()).is_ok())
+                    .filter_map(|e| {
+                        e.gpu_particle_emitter.as_ref().map(|source| {
+                            u64::from(
+                                e.gpu_particle_state
+                                    .as_ref()
+                                    .and_then(|s| s.stream.as_ref())
+                                    .map_or(source.count, |s| s.live_count()),
+                            ) * 2
+                        })
+                    })
+                    .sum()
+            };
             let triangles: u64 = transparent_draws
                 .iter()
                 .map(|draw| match draw {
@@ -7285,20 +7559,7 @@ impl SceneRenderer {
                     TransparentDraw::Trail(batch) => u64::from(batch.end - batch.start) / 3,
                 })
                 .sum::<u64>()
-                + entities
-                    .iter()
-                    .filter(|e| gpu_visible.contains(e.id.as_str()))
-                    .filter_map(|e| {
-                        e.gpu_particle_emitter.as_ref().map(|source| {
-                            u64::from(
-                                e.gpu_particle_state
-                                    .as_ref()
-                                    .and_then(|s| s.stream.as_ref())
-                                    .map_or(source.count, |s| s.live_count()),
-                            ) * 2
-                        })
-                    })
-                    .sum::<u64>();
+                + gpu_triangles;
             if triangles > 4096 {
                 return Err(error(
                     "Weighted transparency exceeds 4096 transparent triangles per view",
@@ -7426,8 +7687,19 @@ impl SceneRenderer {
             self.queue
                 .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
         }
-        let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
-        let local_plan = local_shadows::plan(entities, &mut lights).map_err(error)?;
+        let (mut lights, light_count) = if presence.light {
+            lighting::extract(entities).map_err(error)?
+        } else {
+            ([lighting::LightUniform::default(); lighting::MAX_LIGHTS], 0)
+        };
+        let local_plan = if light_count > 0 {
+            local_shadows::plan(entities, &mut lights).map_err(error)?
+        } else {
+            local_shadows::Plan {
+                projections: [Mat4::IDENTITY.to_cols_array_2d(); local_shadows::MAX_FACES],
+                faces: 0,
+            }
+        };
         self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
         // The shadow maps exist from the first frame that samples them.
         let directional_size = self.directional_shadow_size(self.shadow_settings.as_ref());
@@ -7564,14 +7836,13 @@ impl SceneRenderer {
                 ..Default::default()
             });
             if casters {
-                pass.set_pipeline(&self.shadow_pipeline);
+                let mut state = BatchPassState::default();
                 pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 for batch in batches
                     .iter()
                     .filter(|batch| !batch.blended && batch.casts_shadow)
                 {
-                    self.draw_geometry_batch(&mut pass, batch, true);
+                    self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
                 }
                 self.shadow_depth_dirty = true;
             } else {
@@ -7635,8 +7906,7 @@ impl SceneRenderer {
                 ..Default::default()
             });
             if casters {
-                pass.set_pipeline(&self.shadow_pipeline);
-                pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+                let mut state = BatchPassState::default();
                 let size = (self.shadow_size / local_shadows::ATLAS_COLUMNS) as f32;
                 for (index, (_, group)) in self
                     .local_shadow_uniforms
@@ -7657,7 +7927,7 @@ impl SceneRenderer {
                         .iter()
                         .filter(|batch| !batch.blended && batch.casts_shadow)
                     {
-                        self.draw_geometry_batch(&mut pass, batch, true);
+                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
                     }
                 }
                 self.local_shadow_depth_dirty = true;
@@ -7719,26 +7989,34 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, target.size);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            let mut state = BatchPassState::default();
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_outline_batch(&mut pass, batch, outlines.normals.is_some());
+                self.draw_outline_batch_stateful(
+                    &mut pass,
+                    batch,
+                    outlines.normals.is_some(),
+                    &mut state,
+                );
             }
             self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
             || trail_frame.needs_soft_depth
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
-            || entities.iter().any(|e| {
-                gpu_visible.contains(e.id.as_str())
-                    && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
-                        source.soft_distance > 0.
-                            && e.gpu_particle_state
-                                .as_ref()
-                                .and_then(|s| s.stream.as_ref())
-                                .map_or(source.count, |s| s.live_count())
-                                > 0
-                    })
-            })
+            || (!gpu_visible.is_empty()
+                && entities.iter().any(|e| {
+                    gpu_visible.binary_search(&e.id.as_str()).is_ok()
+                        && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
+                            source.soft_distance > 0.
+                                && e.gpu_particle_state
+                                    .as_ref()
+                                    .and_then(|s| s.stream.as_ref())
+                                    .map_or(source.count, |s| s.live_count())
+                                    > 0
+                        })
+                }))
         {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
@@ -7766,9 +8044,9 @@ impl SceneRenderer {
             self.set_world_viewport(&mut pass, target.size);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            let mut state = BatchPassState::default();
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_mesh_batch(&mut pass, batch, true, None);
+                self.draw_mesh_batch_stateful(&mut pass, batch, true, None, &mut state);
             }
         }
         {
@@ -7807,12 +8085,13 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..grid_count, 0..1);
             }
-            pass.set_pipeline(&self.scene_pipelines().opaque);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_bind_group(1, &self.shadow_group, &[]);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_mesh_batch(&mut pass, batch, false, None);
+            if batches.iter().any(|batch| !batch.blended) {
+                pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_bind_group(1, &self.shadow_group, &[]);
+                let mut state = BatchPassState::default();
+                for batch in batches.iter().filter(|batch| !batch.blended) {
+                    self.draw_mesh_batch_stateful(&mut pass, batch, false, None, &mut state);
+                }
             }
             self.draw_cutout_color(
                 &mut pass,
@@ -7848,7 +8127,11 @@ impl SceneRenderer {
             self.outline_params = Some(params);
             self.outline_pass_count += 1;
         }
-        self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
+        if presence.gpu_particles {
+            self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
+        } else {
+            self.gpu_particle_receipts.clear();
+        }
         if let Some(targets) = &target.oit {
             // WebGL lacks independent MRT blending. Separate passes implement
             // exactly the same equations without requiring that downlevel flag.
@@ -7923,7 +8206,12 @@ impl SceneRenderer {
                 .unwrap()
                 .resolve(&self.device, &mut encoder, target, self.active_hdr);
         }
-        {
+        let has_sorted_pass_draws = !xy_draws.is_empty()
+            || !gpu_visible.is_empty()
+            || transparent_draws
+                .iter()
+                .any(|draw| !weighted || draw.additive());
+        if has_sorted_pass_draws {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Sorted or additive transparency and XY overlays"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -8062,7 +8350,10 @@ impl SceneRenderer {
             self.active_hdr,
             self.grade.as_ref(),
         );
-        {
+        let has_overlay_lines = debug_depth_end > editor_count
+            || editor_count > grid_count
+            || (lines.len() as u32) > debug_depth_end;
+        if has_overlay_lines {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Editor overlays after tone mapping"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -8170,6 +8461,9 @@ impl SceneRenderer {
             }
         }
         let grid_count = lines.len() as u32;
+        if self.selected.is_empty() {
+            return grid_count;
+        }
         if let Some(entity) = entities.iter().find(|e| {
             e.id == self.selected
                 && e.active
@@ -9126,5 +9420,46 @@ mod capabilities_parity_tests {
             renderer.sprite_batches().batches[0].instances.as_ptr(),
             pooled_ptr
         );
+    }
+
+    #[test]
+    fn instance_with_model_affine_cofactor_matches_full_inverse_transpose() {
+        let shear = Mat4::from_cols_array(&[
+            1.5, 0.3, -0.2, 0.0, //
+            -0.4, 2.0, 0.5, 0.0, //
+            0.1, -0.6, 0.75, 0.0, //
+            4.0, -7.0, 2.5, 1.0,
+        ]);
+        let cases = [
+            Mat4::IDENTITY,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(2.0, 0.5, 3.0),
+                glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, -0.4, 1.1),
+                Vec3::new(-5.0, 3.0, 12.0),
+            ),
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(-1.5, 2.5, 0.8),
+                glam::Quat::from_rotation_x(0.9),
+                Vec3::new(1.0, -2.0, 4.0),
+            ),
+            shear,
+        ];
+        for model in cases {
+            let instance = Instance::with_model(model, [0.4, 0.5, 0.6], 0.3, 0.8);
+            let expected_n = model.inverse().transpose().to_cols_array_2d();
+            for (col, (got_col, exp_col)) in
+                instance.normal.iter().zip(&expected_n[..3]).enumerate()
+            {
+                for (row, (&got, &exp)) in got_col[..3].iter().zip(&exp_col[..3]).enumerate() {
+                    assert!(
+                        (got - exp).abs() < 1e-5,
+                        "mismatch at [{col}][{row}]: got {got} expected {exp}",
+                    );
+                }
+                assert_eq!(got_col[3], 0.0);
+            }
+            let expected_neg = if model.determinant() < 0. { 2. } else { 0. };
+            assert_eq!(instance.material[3], expected_neg);
+        }
     }
 }

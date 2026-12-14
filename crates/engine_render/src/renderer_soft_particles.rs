@@ -37,11 +37,14 @@ pub(super) fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor::default())
 }
 
+use std::{cell::Cell, rc::Rc};
+
 /// Persistent per-target soft-depth uniform buffer and bind group, updated via `queue.write_buffer`.
 #[derive(Clone)]
 pub(super) struct Binding {
     buffer: wgpu::Buffer,
     pub group: wgpu::BindGroup,
+    last_values: Rc<Cell<Option<[u32; 24]>>>,
 }
 
 impl Binding {
@@ -75,7 +78,11 @@ impl Binding {
                 },
             ],
         });
-        Self { buffer, group }
+        Self {
+            buffer,
+            group,
+            last_values: Rc::new(Cell::new(None)),
+        }
     }
 
     pub(super) fn update(
@@ -94,6 +101,11 @@ impl Binding {
                 .to_array(),
         );
         values[20..24].copy_from_slice(&[size[0] as f32, size[1] as f32, 0., 0.]);
+        let bits: [u32; 24] = bytemuck::cast(values);
+        if self.last_values.get() == Some(bits) {
+            return;
+        }
+        self.last_values.set(Some(bits));
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&values));
     }
 }

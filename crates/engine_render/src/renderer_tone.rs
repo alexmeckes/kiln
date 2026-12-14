@@ -14,6 +14,7 @@ use super::post::{
 use super::program_shader;
 use bytemuck::{Pod, Zeroable};
 use engine_model::{PostProcessSettings, ToneMapping};
+use std::{cell::Cell, rc::Rc};
 
 /// Mirrors `ToneSettings` in `tone.wgsl`.
 #[repr(C)]
@@ -74,6 +75,7 @@ struct Stage {
 #[derive(Clone)]
 pub(super) struct Bindings {
     settings: wgpu::Buffer,
+    last_settings: Rc<Cell<Option<[u32; 20]>>>,
     bloom: [Stage; 3],
     tone: Stage,
     /// Tone mapping into `antialiased`, for a frame with a grade.
@@ -161,6 +163,7 @@ impl Tone {
             lut: stage(textures.antialiased, textures.antialiased, textures.tone),
             fxaa: stage(textures.tone, textures.tone, textures.antialiased),
             settings,
+            last_settings: Rc::new(Cell::new(None)),
         }
     }
 
@@ -177,11 +180,12 @@ impl Tone {
         hdr: bool,
         grade: Option<&Grade>,
     ) -> usize {
-        queue.write_buffer(
-            &bindings.settings,
-            0,
-            bytemuck::bytes_of(&ToneSettings::new(post, exposure, hdr, grade)),
-        );
+        let settings_value = ToneSettings::new(post, exposure, hdr, grade);
+        let settings_bits: [u32; 20] = bytemuck::cast(settings_value);
+        if bindings.last_settings.get() != Some(settings_bits) {
+            bindings.last_settings.set(Some(settings_bits));
+            queue.write_buffer(&bindings.settings, 0, bytemuck::bytes_of(&settings_value));
+        }
         let mut count = 1;
         if post.bloom.enabled && hdr {
             let pipelines = self

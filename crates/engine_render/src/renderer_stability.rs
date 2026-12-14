@@ -81,19 +81,31 @@ pub(super) fn snap_entities<'a>(
     entities: &'a [RenderEntity],
     view: Option<&SnapView>,
 ) -> (Cow<'a, [RenderEntity]>, SnapReceipt) {
+    let mut declared = 0usize;
+    let mut has_groups = false;
+    for entity in entities {
+        if let Some(snap) = &entity.pixel_snap {
+            declared += 1;
+            has_groups |= snap.group.is_some();
+        }
+    }
     let mut receipt = SnapReceipt {
-        declared: entities.iter().filter(|e| e.pixel_snap.is_some()).count(),
+        declared,
         ..SnapReceipt::default()
     };
     let Some(view) = view.filter(|_| receipt.declared > 0) else {
         return (Cow::Borrowed(entities), receipt);
     };
     receipt.active = true;
-    let by_id: BTreeMap<&str, &RenderEntity> =
-        entities.iter().map(|e| (e.id.as_str(), e)).collect();
-    let mut groups = BTreeSet::new();
-    let mut missing = BTreeSet::new();
-    let mut deltas = Vec::new();
+    let by_id: FastMap<&str, &RenderEntity> = if has_groups {
+        entities.iter().map(|e| (e.id.as_str(), e)).collect()
+    } else {
+        FastMap::default()
+    };
+    let mut groups = FastSet::default();
+    let mut missing = FastSet::default();
+    let mut deltas = Vec::with_capacity(declared);
+    let mut uuid_buf = [0u8; 45];
     for (index, entity) in entities.iter().enumerate() {
         let Some(snap) = &entity.pixel_snap else {
             continue;
@@ -101,8 +113,8 @@ pub(super) fn snap_entities<'a>(
         let source = match snap.group {
             None => entity,
             Some(group) => {
-                let id = group.to_string();
-                match by_id.get(id.as_str()) {
+                let id = group.hyphenated().encode_lower(&mut uuid_buf);
+                match by_id.get(&*id) {
                     Some(root) => {
                         groups.insert(group);
                         root

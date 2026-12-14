@@ -16,6 +16,7 @@ use super::post::{
 use super::program_shader;
 use bytemuck::{Pod, Zeroable};
 use engine_model::{PixelSettings, RenderPipeline, RenderView};
+use std::{cell::Cell, rc::Rc};
 
 /// Mirrors `ComposeSettings` in `compose.wgsl`.
 #[repr(C)]
@@ -79,15 +80,25 @@ pub(super) struct Compose {
 #[derive(Clone)]
 struct Source {
     settings: wgpu::Buffer,
+    last_settings: Rc<Cell<Option<[u32; 20]>>>,
     tone: wgpu::BindGroup,
     antialiased: wgpu::BindGroup,
+}
+impl Source {
+    fn write_settings(&self, queue: &wgpu::Queue, value: &ComposeSettings) {
+        let bits: [u32; 20] = bytemuck::cast(*value);
+        if self.last_settings.get() != Some(bits) {
+            self.last_settings.set(Some(bits));
+            queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(value));
+        }
+    }
 }
 /// The full-surface target the views blend into and the display pass binding.
 /// Pixel mode has neither.
 #[derive(Clone)]
 struct Composition {
     target: wgpu::TextureView,
-    display: (wgpu::Buffer, wgpu::BindGroup),
+    display: (wgpu::Buffer, wgpu::BindGroup, Rc<Cell<Option<[u32; 20]>>>),
 }
 /// Per-prepared-targets composition state: one source per view (primary first,
 /// then the configuration's views in order) and, outside pixel mode, the composition
@@ -222,7 +233,7 @@ impl Compose {
             let group = self.group(device, &target, &display);
             Composition {
                 target,
-                display: (display, group),
+                display: (display, group, Rc::new(Cell::new(None))),
             }
         });
         Bindings {
@@ -234,6 +245,7 @@ impl Compose {
                         tone: self.group(device, tone, &settings),
                         antialiased: self.group(device, antialiased, &settings),
                         settings,
+                        last_settings: Rc::new(Cell::new(None)),
                     }
                 })
                 .collect(),
@@ -268,75 +280,52 @@ impl Compose {
             width as f32 / size[0] as f32,
             height as f32 / size[1] as f32,
         ];
-        let mut order = vec![("primary", 0, primary_rect, 1., i32::MIN)];
-        order.extend(config.views.iter().enumerate().filter_map(|(index, view)| {
-            Some((
-                view.id.as_str(),
-                index + 1,
-                view.rect?,
-                view.opacity,
-                view.order,
-            ))
-        }));
-        order.sort_by_key(|(name, _, _, _, order)| (*order, *name));
-        for (_, slot, _, opacity, _) in &order {
-            queue.write_buffer(
-                &bindings.sources[*slot].settings,
-                0,
-                bytemuck::bytes_of(&ComposeSettings {
-                    crop: if *slot == 0 {
-                        [
-                            (resolved.overscan as f32 + compensation[0])
-                                / resolved.target[0] as f32,
-                            (resolved.overscan as f32 + compensation[1])
-                                / resolved.target[1] as f32,
-                            resolved.internal[0] as f32 / resolved.target[0] as f32,
-                            resolved.internal[1] as f32 / resolved.target[1] as f32,
-                        ]
-                    } else {
-                        [0., 0., 1., 1.]
-                    },
-                    output: [
-                        *opacity,
-                        0.,
-                        if *slot == 0 && resolved.filter == engine_model::ResolutionFilter::Nearest
-                        {
-                            1.
-                        } else {
-                            0.
-                        },
-                        0.,
-                    ],
-                    ..Default::default()
-                }),
-            );
-        }
-        let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Named view composition"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &composition.target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: srgb_to_linear(resolved.backdrop[0]),
-                        g: srgb_to_linear(resolved.backdrop[1]),
-                        b: srgb_to_linear(resolved.backdrop[2]),
-                        a: 1.,
-                    }),
-                    store: wgpu::StoreOp::Store,
+        let primary_settings = ComposeSettings {
+            crop: [
+                (resolved.overscan as f32 + compensation[0]) / resolved.target[0] as f32,
+                (resolved.overscan as f32 + compensation[1]) / resolved.target[1] as f32,
+                resolved.internal[0] as f32 / resolved.target[0] as f32,
+                resolved.internal[1] as f32 / resolved.target[1] as f32,
+            ],
+            output: [
+                1.,
+                0.,
+                if resolved.filter == engine_model::ResolutionFilter::Nearest {
+                    1.
+                } else {
+                    0.
                 },
-            })],
+                0.,
+            ],
             ..Default::default()
-        });
-        composition_pass.set_pipeline(&self.blend);
-        for (_, slot, rect, _, _) in &order {
-            let source = &bindings.sources[*slot];
+        };
+        if config.views.is_empty() {
+            bindings.sources[0].write_settings(queue, &primary_settings);
+            let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Named view composition"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &composition.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: srgb_to_linear(resolved.backdrop[0]),
+                            g: srgb_to_linear(resolved.backdrop[1]),
+                            b: srgb_to_linear(resolved.backdrop[2]),
+                            a: 1.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            composition_pass.set_pipeline(&self.blend);
+            let source = &bindings.sources[0];
             composition_pass.set_viewport(
-                rect[0] * size[0] as f32,
-                rect[1] * size[1] as f32,
-                rect[2] * size[0] as f32,
-                rect[3] * size[1] as f32,
+                primary_rect[0] * size[0] as f32,
+                primary_rect[1] * size[1] as f32,
+                primary_rect[2] * size[0] as f32,
+                primary_rect[3] * size[1] as f32,
                 0.,
                 1.,
             );
@@ -350,14 +339,75 @@ impl Compose {
                 &[],
             );
             composition_pass.draw(0..3, 0..1);
+        } else {
+            let mut order = Vec::with_capacity(config.views.len() + 1);
+            order.push(("primary", 0, primary_rect, 1., i32::MIN));
+            order.extend(config.views.iter().enumerate().filter_map(|(index, view)| {
+                Some((
+                    view.id.as_str(),
+                    index + 1,
+                    view.rect?,
+                    view.opacity,
+                    view.order,
+                ))
+            }));
+            order.sort_by_key(|(name, _, _, _, order)| (*order, *name));
+            for &(_, slot, _, opacity, _) in &order {
+                if slot == 0 {
+                    bindings.sources[0].write_settings(queue, &primary_settings);
+                } else {
+                    bindings.sources[slot]
+                        .write_settings(queue, &ComposeSettings::view(opacity, false));
+                }
+            }
+            let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Named view composition"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &composition.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: srgb_to_linear(resolved.backdrop[0]),
+                            g: srgb_to_linear(resolved.backdrop[1]),
+                            b: srgb_to_linear(resolved.backdrop[2]),
+                            a: 1.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            composition_pass.set_pipeline(&self.blend);
+            for (_, slot, rect, _, _) in &order {
+                let source = &bindings.sources[*slot];
+                composition_pass.set_viewport(
+                    rect[0] * size[0] as f32,
+                    rect[1] * size[1] as f32,
+                    rect[2] * size[0] as f32,
+                    rect[3] * size[1] as f32,
+                    0.,
+                    1.,
+                );
+                composition_pass.set_bind_group(
+                    0,
+                    if fxaa {
+                        &source.antialiased
+                    } else {
+                        &source.tone
+                    },
+                    &[],
+                );
+                composition_pass.draw(0..3, 0..1);
+            }
         }
-        drop(composition_pass);
-        let (settings, group) = &composition.display;
-        queue.write_buffer(
-            settings,
-            0,
-            bytemuck::bytes_of(&ComposeSettings::view(1., self.encode_surface)),
-        );
+        let (settings, group, last_display) = &composition.display;
+        let display_settings = ComposeSettings::view(1., self.encode_surface);
+        let display_bits: [u32; 20] = bytemuck::cast(display_settings);
+        if last_display.get() != Some(display_bits) {
+            last_display.set(Some(display_bits));
+            queue.write_buffer(settings, 0, bytemuck::bytes_of(&display_settings));
+        }
         fullscreen_pass(
             encoder,
             &self.display,
@@ -384,51 +434,48 @@ impl Compose {
     ) {
         let PixelDraw { settings, fit, .. } = pixel;
         let m = pixel.fit.overscan;
-        let pixel_views = ordered(config, |view| view.pixel_rect);
-        for (slot, rect, opacity) in &pixel_views {
-            let mut view = ComposeSettings::view(*opacity, false);
-            view.placement = [(rect[0] + m) as f32, (rect[1] + m) as f32, 0., 0.];
-            queue.write_buffer(
-                &bindings.sources[*slot].settings,
-                0,
-                bytemuck::bytes_of(&view),
-            );
-        }
-        if !pixel_views.is_empty() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Pixel views into the internal image"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: pixel.primary,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.texel);
-            for (slot, rect, _) in &pixel_views {
-                pass.set_viewport(
-                    (rect[0] + m) as f32,
-                    (rect[1] + m) as f32,
-                    rect[2] as f32,
-                    rect[3] as f32,
-                    0.,
-                    1.,
-                );
-                pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
-                pass.draw(0..3, 0..1);
+        if !config.views.is_empty() {
+            let pixel_views = ordered(config, |view| view.pixel_rect);
+            for (slot, rect, opacity) in &pixel_views {
+                let mut view = ComposeSettings::view(*opacity, false);
+                view.placement = [(rect[0] + m) as f32, (rect[1] + m) as f32, 0., 0.];
+                bindings.sources[*slot].write_settings(queue, &view);
+            }
+            if !pixel_views.is_empty() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Pixel views into the internal image"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: pixel.primary,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.texel);
+                for (slot, rect, _) in &pixel_views {
+                    pass.set_viewport(
+                        (rect[0] + m) as f32,
+                        (rect[1] + m) as f32,
+                        rect[2] as f32,
+                        rect[3] as f32,
+                        0.,
+                        1.,
+                    );
+                    pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
         }
 
         let origin = fit.exact_origin(size);
         let backdrop = settings.backdrop.map(|channel| channel as f32);
-        queue.write_buffer(
-            &bindings.sources[0].settings,
-            0,
-            bytemuck::bytes_of(&ComposeSettings {
+        bindings.sources[0].write_settings(
+            queue,
+            &ComposeSettings {
                 output: [1., if self.encode_surface { 1. } else { 0. }, 0., 0.],
                 placement: [
                     origin[0] as f32,
@@ -439,7 +486,7 @@ impl Compose {
                 visible: [fit.internal[0] as f32, fit.internal[1] as f32, 0., 0.],
                 backdrop: [backdrop[0], backdrop[1], backdrop[2], 0.],
                 crop: [pixel.compensation[0], pixel.compensation[1], 1., 1.],
-            }),
+            },
         );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -464,6 +511,9 @@ impl Compose {
             pass.draw(0..3, 0..1);
         }
 
+        if config.views.is_empty() {
+            return;
+        }
         let rect_views = ordered(config, |view| view.rect);
         if rect_views.is_empty() {
             return;
@@ -472,11 +522,7 @@ impl Compose {
         // surface with no sRGB view) the shader does, and the mix is of encoded values.
         let encode = self.linear.is_none() && self.encode_surface;
         for (slot, _, opacity) in &rect_views {
-            queue.write_buffer(
-                &bindings.sources[*slot].settings,
-                0,
-                bytemuck::bytes_of(&ComposeSettings::view(*opacity, encode)),
-            );
+            bindings.sources[*slot].write_settings(queue, &ComposeSettings::view(*opacity, encode));
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Rect views over the pixel surface"),

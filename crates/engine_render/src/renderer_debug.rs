@@ -21,6 +21,9 @@ pub(super) fn extract(entities: &[RenderEntity]) -> Result<Frame, String> {
             }
         }
     }
+    if segments == 0 {
+        return Ok(Frame::default());
+    }
     let mut frame = Frame::default();
     for entity in entities.iter().filter(|entity| entity.active) {
         let Some(draw) = &entity.debug_draw else {
