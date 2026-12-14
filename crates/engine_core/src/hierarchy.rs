@@ -103,6 +103,10 @@ impl EngineWorld {
     pub(crate) fn subtree_ids(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
         self.hierarchy.lock().unwrap().subtree(roots)
     }
+    pub(crate) fn has_children(&self, id: &str) -> bool {
+        let cache = self.hierarchy.lock().unwrap();
+        !cache.children.is_empty() && cache.children.contains_key(id)
+    }
     pub(crate) fn rebuild_hierarchy(&mut self) {
         let cache = self.hierarchy.get_mut().unwrap();
         cache.children.clear();
@@ -161,6 +165,23 @@ impl EngineWorld {
             }
         }
     }
+    /// Remove old edges for a single entity without allocating a collection.
+    pub(crate) fn detach_hierarchy_one(&mut self, id: &str) {
+        let cache = self.hierarchy.get_mut().unwrap();
+        if let Some(meta) = self.entities.get(id) {
+            if let Some(parent) = meta.parent.as_ref()
+                && let Some(children) = cache.children.get_mut(parent)
+            {
+                children.remove(id);
+                if children.is_empty() {
+                    cache.children.remove(parent);
+                }
+            }
+            cache.parents.remove(&meta.entity);
+            cache.matrices.remove(&meta.entity);
+            cache.active.remove(&meta.entity);
+        }
+    }
     /// Remove old edges before committed metadata is replaced. Callers only use
     /// this after every fallible preparation has succeeded.
     pub(crate) fn detach_hierarchy(&mut self, ids: impl IntoIterator<Item = String>) {
@@ -201,6 +222,18 @@ impl EngineWorld {
                     cache.parents.insert(meta.entity, None);
                 }
             }
+        }
+        if cache.matrices.is_empty() && cache.active.is_empty() {
+            return;
+        }
+        if cache.children.is_empty() {
+            for id in &ids {
+                if let Some(meta) = self.entities.get(id) {
+                    cache.matrices.remove(&meta.entity);
+                    cache.active.remove(&meta.entity);
+                }
+            }
+            return;
         }
         for id in cache.subtree(&ids) {
             if let Some(meta) = self.entities.get(&id) {

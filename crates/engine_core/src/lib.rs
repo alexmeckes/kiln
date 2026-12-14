@@ -544,6 +544,7 @@ struct ComponentBinding {
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
     read_ref: for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world dyn Any>,
     runtime_eligible: Option<RuntimeComponentBinding>,
+    trusted_decode: bool,
 }
 
 #[inline]
@@ -645,6 +646,8 @@ pub(crate) struct RuntimeResourceHash {
     pub(crate) writer: canonical_hash::state::ResourceWriter,
 }
 
+type ResourceCheckedEncoder = fn(&dyn Any, &str) -> Result<Value, String>;
+
 #[derive(Clone)]
 pub(crate) struct ResourceBinding {
     ty: TypeId,
@@ -654,12 +657,16 @@ pub(crate) struct ResourceBinding {
     clone: fn(&dyn Any) -> Box<dyn Any + Send + Sync>,
     decode: fn(&Value) -> Result<Box<dyn Any + Send + Sync>, String>,
     encode: fn(&dyn Any) -> Result<Value, String>,
+    encode_checked: Option<ResourceCheckedEncoder>,
     validate: ResourceValidator,
     pub(crate) hash: Option<RuntimeResourceHash>,
 }
 
 impl ResourceBinding {
     pub(crate) fn encode_checked(&self, name: &str, resource: &dyn Any) -> Result<Value, String> {
+        if let Some(fast) = self.encode_checked {
+            return fast(resource, name);
+        }
         let value = (self.encode)(resource)?;
         validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
         // Reject non-roundtrippable serde output, such as an unguarded NaN
@@ -769,6 +776,11 @@ impl EngineBuilder {
             entity_lifecycle::EntityLifecycle::validate,
         )
         .expect("builtin lifecycle state");
+        out.registry
+            .resources
+            .get_mut(ENTITY_LIFECYCLE)
+            .unwrap()
+            .encode_checked = Some(encode_entity_lifecycle_checked);
         out.enable_runtime_resource_hash::<entity_lifecycle::EntityLifecycle>(
             ENTITY_LIFECYCLE,
             |v| v.validate().is_ok(),
@@ -932,6 +944,11 @@ impl EngineBuilder {
         }
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.registry
+            .components
+            .get_mut("engine.tilemap@1")
+            .unwrap()
+            .encode_checked = encode_tilemap_checked;
+        out.registry
             .model
             .replace_live_component_validator::<Tilemap>(
                 "engine.tilemap@1",
@@ -947,6 +964,11 @@ impl EngineBuilder {
         out.enable_runtime_component_hash::<Tilemap>("engine.tilemap@1")
             .expect("builtin tilemap digest");
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
+        out.registry
+            .components
+            .get_mut("engine.camera2d@1")
+            .unwrap()
+            .encode_checked = encode_camera2d_checked;
         out.registry
             .model
             .replace_live_component_validator::<Camera2d>(
@@ -1026,6 +1048,9 @@ impl EngineBuilder {
                 Some(&["engine.tilemap@1", sprite_skin2d::SPRITE_SKIN2D]),
             )
             .expect("sprite skin scene reads");
+        for binding in out.registry.components.values_mut() {
+            binding.trusted_decode = true;
+        }
         out
     }
     fn bind_component<T: Component<Mutability = Mutable> + Clone + Serialize + DeserializeOwned>(
@@ -1086,6 +1111,7 @@ impl EngineBuilder {
                     }
                     Ok(())
                 },
+                trusted_decode: false,
             },
         );
         self.registry
@@ -1214,10 +1240,11 @@ impl EngineBuilder {
         if binding.ty != TypeId::of::<T>() {
             return Err(format!("Component {name} has a different Rust type"));
         }
-        if !T::matches_serde_hash()
-            && let Some(adapter) = &mut binding.runtime_eligible
-        {
-            adapter.hash = None;
+        if !T::matches_serde_hash() {
+            binding.trusted_decode = false;
+            if let Some(adapter) = &mut binding.runtime_eligible {
+                adapter.hash = None;
+            }
         }
         binding.encode_checked = |world, entity, comp_name| {
             world
@@ -1340,6 +1367,7 @@ impl EngineBuilder {
                     serde_json::to_value(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                         .map_err(|e| e.to_string())
                 },
+                encode_checked: None,
                 validate: Arc::new(move |v| {
                     validator(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
                 }),
@@ -1404,6 +1432,11 @@ impl EngineBuilder {
             PreviousActions::default(),
             validate_previous_actions,
         )?;
+        self.registry
+            .resources
+            .get_mut(PREVIOUS_ACTIONS)
+            .unwrap()
+            .encode_checked = Some(encode_previous_actions_checked);
         self.enable_runtime_resource_hash::<PreviousActions>(
             PREVIOUS_ACTIONS,
             previous_actions_hash_eligible,
@@ -1417,6 +1450,11 @@ impl EngineBuilder {
             SpriteBatches2d::default(),
             SpriteBatches2d::validate,
         )?;
+        self.registry
+            .resources
+            .get_mut(SPRITE_BATCHES2D)
+            .unwrap()
+            .encode_checked = Some(encode_sprite_batches_checked);
         self.enable_runtime_resource_hash::<SpriteBatches2d>(
             SPRITE_BATCHES2D,
             sprite_batches_hash_eligible,
@@ -2702,12 +2740,34 @@ impl EngineWorld {
         if entities.keys().any(|id| self.entities.contains_key(id)) {
             return Err("Entity ID already exists".into());
         }
-        let mut candidate = self.scene()?;
-        candidate.entities.extend(entities.clone());
-        let errors = candidate.validate_with_registry(&self.registry.model);
-        if !errors.is_empty() {
-            return Err(serde_json::to_string(&errors).unwrap());
-        }
+        let entities = if self.validate_spawn_candidate(&entities)? {
+            entities
+        } else {
+            let live_names = self.overlay_live_components(entities.values());
+            let (mut candidate, live) = self.project_untouched_entities(
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                live_names.as_ref(),
+            )?;
+            let incoming_ids: Vec<String> = entities.keys().cloned().collect();
+            candidate.entities.extend(entities);
+            let errors = if live.is_empty() {
+                candidate.validate_with_registry(&self.registry.model)
+            } else {
+                candidate.validate_runtime_projection(&self.registry.model, &live)
+            };
+            if !errors.is_empty() {
+                return Err(serde_json::to_string(&errors).unwrap());
+            }
+            let mut recovered = BTreeMap::new();
+            for id in incoming_ids {
+                recovered.insert(
+                    id.clone(),
+                    candidate.entities.remove(&id).expect("Incoming entity"),
+                );
+            }
+            recovered
+        };
         let generation = if entities.is_empty() {
             None
         } else {
@@ -2737,10 +2797,235 @@ impl EngineWorld {
         }
         Ok(())
     }
+    /// Validate incoming spawn definitions against the live world without cloning
+    /// or JSON-serializing untouched entities when possible.
+    pub(crate) fn validate_spawn_definitions(
+        &self,
+        incoming: &BTreeMap<String, EntityDef>,
+    ) -> Result<(), String> {
+        if self.validate_spawn_candidate(incoming)? {
+            return Ok(());
+        }
+        let live_names = self.overlay_live_components(incoming.values());
+        let (mut scene, live) = self.project_untouched_entities(
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            live_names.as_ref(),
+        )?;
+        scene.entities.extend(incoming.clone());
+        let errors = if live.is_empty() {
+            scene.validate_with_registry(&self.registry.model)
+        } else {
+            scene.validate_runtime_projection(&self.registry.model, &live)
+        };
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        Ok(())
+    }
+    /// Zero-`Scene` fast path for validating a spawn batch when no scene validators
+    /// are active and all present existing components are live-validated. Returns
+    /// `Ok(false)` on any diagnostic, active scene validator, or ineligible value
+    /// so the caller falls back to the full projection with exact error ordering.
+    fn validate_spawn_candidate(
+        &self,
+        incoming: &BTreeMap<String, EntityDef>,
+    ) -> Result<bool, String> {
+        if self.entities.len() + incoming.len() > engine_model::MAX_ENTITIES {
+            return Ok(false);
+        }
+        let (present_codecs, mut present) = self.present_codecs_and_names();
+        for def in incoming.values() {
+            present.extend(def.components.keys().map(String::as_str));
+        }
+        let live_names = self.registry.model.runtime_validation_components(&present);
+        let Some(direct_codecs) = self.direct_live_codecs(&present_codecs, &present, &live_names)
+        else {
+            return Ok(false);
+        };
+        let mut any_incoming_parent = false;
+        for (id, def) in incoming {
+            if !engine_model::is_canonical_uuid(id)
+                || id == &self.scene_id
+                || !is_valid_label(&def.label)
+                || def.components.len() > engine_model::MAX_COMPONENTS_PER_ENTITY
+            {
+                return Ok(false);
+            }
+            if let Some(parent) = &def.parent {
+                any_incoming_parent = true;
+                if !engine_model::is_canonical_uuid(parent)
+                    || (!self.entities.contains_key(parent) && !incoming.contains_key(parent))
+                {
+                    return Ok(false);
+                }
+            }
+            let mut asset_components = 0usize;
+            for (comp_name, value) in &def.components {
+                if self
+                    .registry
+                    .model
+                    .component_has_asset_references(comp_name)
+                {
+                    asset_components += 1;
+                    if asset_components >= 2 {
+                        return Ok(false);
+                    }
+                }
+                if !self
+                    .registry
+                    .model
+                    .validate_component(comp_name, value)
+                    .is_empty()
+                {
+                    return Ok(false);
+                }
+                if self
+                    .registry
+                    .model
+                    .component_requires(comp_name)
+                    .iter()
+                    .any(|req| !def.components.contains_key(req))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        if any_incoming_parent {
+            let mut seen = Vec::new();
+            for (start, def) in incoming {
+                if def.parent.is_none() {
+                    continue;
+                }
+                seen.clear();
+                let mut current = Some(start.as_str());
+                while let Some(id) = current {
+                    if seen.contains(&id) {
+                        return Ok(false);
+                    }
+                    seen.push(id);
+                    // Once we leave `incoming` into `self.entities`, a cycle cannot
+                    // re-enter `incoming` because `validate_direct_live_filtered`
+                    // verifies no existing entity has a dangling parent outside `self.entities`.
+                    current = incoming.get(id).and_then(|e| e.parent.as_deref());
+                }
+            }
+        }
+        Ok(self
+            .validate_direct_live_filtered(&direct_codecs, |_| false, None, true)?
+            .is_some())
+    }
+    /// Checked in-place despawn fast path for closed subtrees with no replacements
+    /// (e.g., `return_entity_pool`). Skips cloning the entire `EcsWorld` when no
+    /// scene validator is active and surviving entities pass direct live validation.
+    pub(crate) fn try_despawn_checked_in_place(
+        &mut self,
+        removed: &BTreeSet<String>,
+    ) -> Result<bool, String> {
+        let relationship_deletion = self.prepare_relationship_deletion(removed)?;
+        let (present_codecs, present) = self.present_codecs_and_names();
+        let live_names = self.registry.model.runtime_validation_components(&present);
+        let Some(direct_codecs) = self.direct_live_codecs(&present_codecs, &present, &live_names)
+        else {
+            return Ok(false);
+        };
+        if self
+            .validate_direct_live_filtered(&direct_codecs, |id| removed.contains(id), None, true)?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        self.check_surviving_references_in_place(removed, &present_codecs)?;
+        for id in removed {
+            self.record_entity_removed(id);
+        }
+        self.detach_hierarchy(removed.iter().cloned());
+        self.record_despawn(removed);
+        for id in removed {
+            let meta = self.entities.remove(id).unwrap();
+            self.ecs.despawn(meta.entity);
+        }
+        self.commit_relationship_deletion(relationship_deletion);
+        self.mark_presentation_structure_change(removed.iter().cloned());
+        Ok(true)
+    }
+    fn check_surviving_references_in_place(
+        &self,
+        removed: &BTreeSet<String>,
+        present_codecs: &[(bevy_ecs::component::ComponentId, &String, &ComponentBinding)],
+    ) -> Result<(), String> {
+        let ref_codecs: Vec<_> = present_codecs
+            .iter()
+            .copied()
+            .filter(|(_, name, _)| self.registry.model.component_has_entity_references(name))
+            .collect();
+        if ref_codecs.is_empty() {
+            return Ok(());
+        }
+        let mut arch_ranges: Vec<Option<(usize, usize)>> = vec![None; self.ecs.archetypes().len()];
+        let mut arch_codecs = Vec::with_capacity(ref_codecs.len());
+        let mut refs = Vec::new();
+        for (owner, meta) in &self.entities {
+            if removed.contains(owner) {
+                continue;
+            }
+            let entity_ref = self.ecs.entity(meta.entity);
+            let archetype = entity_ref.archetype();
+            let (start, end) = *arch_ranges[archetype.id().index()].get_or_insert_with(|| {
+                let s = arch_codecs.len();
+                for (idx, &(comp_id, _, _)) in ref_codecs.iter().enumerate() {
+                    if archetype.contains(comp_id) {
+                        arch_codecs.push(idx);
+                    }
+                }
+                (s, arch_codecs.len())
+            });
+            if start == end {
+                continue;
+            }
+            refs.clear();
+            let mut budget = 65536usize;
+            for &idx in &arch_codecs[start..end] {
+                let (_, name, binding) = ref_codecs[idx];
+                if let Some(value) = (binding.encode_checked)(&self.ecs, meta.entity, name)? {
+                    self.registry
+                        .model
+                        .component_entity_references_into(name, &value, &mut refs, &mut budget)
+                        .map_err(|e| serde_json::to_string(&e).unwrap())?;
+                }
+            }
+            for reference in &refs {
+                if removed.contains(&reference.entity_id)
+                    && !self
+                        .registry
+                        .model
+                        .retain_entity_reference_on_delete(reference)
+                {
+                    return Err(format!(
+                        "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
+                        reference.component, reference.pointer, reference.entity_id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
     /// Despawn a complete subtree, returning IDs in stable order.
     pub fn despawn(&mut self, id: &str) -> Result<Vec<String>, String> {
         if !self.contains(id) {
             return Err("Unknown entity".into());
+        }
+        if !self.has_children(id) {
+            let relationship_deletion = self.prepare_relationship_deletion_one(id)?;
+            self.record_entity_removed(id);
+            self.detach_hierarchy_one(id);
+            self.record_despawn_one(id);
+            let meta = self.entities.remove(id).unwrap();
+            self.ecs.despawn(meta.entity);
+            self.commit_relationship_deletion(relationship_deletion);
+            let owned = id.to_owned();
+            self.mark_presentation_structure_change([owned.clone()]);
+            return Ok(vec![owned]);
         }
         let removed = self.subtree_ids(&BTreeSet::from([id.to_owned()]));
         let relationship_deletion = self.prepare_relationship_deletion(&removed)?;
@@ -2760,18 +3045,49 @@ impl EngineWorld {
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
     pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), String> {
-        let mut candidate = self.scene()?;
-        candidate
-            .entities
-            .get_mut(id)
-            .ok_or("Unknown entity")?
-            .parent = parent.map(str::to_owned);
-        let errors = candidate.validate_with_registry(&self.registry.model);
-        if !errors.is_empty() {
-            return Err(serde_json::to_string(&errors).unwrap());
+        if !self.entities.contains_key(id) {
+            return Err("Unknown entity".into());
+        }
+        let fast_valid = {
+            let (present_codecs, present) = self.present_codecs_and_names();
+            let live_names = self.registry.model.runtime_validation_components(&present);
+            if let Some(direct_codecs) =
+                self.direct_live_codecs(&present_codecs, &present, &live_names)
+            {
+                self.validate_direct_live_filtered(
+                    &direct_codecs,
+                    |_| false,
+                    Some((id, parent)),
+                    true,
+                )?
+                .is_some()
+            } else {
+                false
+            }
+        };
+        if !fast_valid {
+            let live_names = self.overlay_live_components(std::iter::empty());
+            let (mut candidate, live) = self.project_untouched_entities(
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                live_names.as_ref(),
+            )?;
+            candidate
+                .entities
+                .get_mut(id)
+                .ok_or("Unknown entity")?
+                .parent = parent.map(str::to_owned);
+            let errors = if live.is_empty() {
+                candidate.validate_with_registry(&self.registry.model)
+            } else {
+                candidate.validate_runtime_projection(&self.registry.model, &live)
+            };
+            if !errors.is_empty() {
+                return Err(serde_json::to_string(&errors).unwrap());
+            }
         }
         if self.parent(id) != parent {
-            self.detach_hierarchy([id.to_owned()]);
+            self.detach_hierarchy_one(id);
             self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
             self.attach_hierarchy([id.to_owned()]);
             self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
@@ -2910,12 +3226,28 @@ impl EngineWorld {
             live,
         ))
     }
-    fn validate_world_hierarchy(&self, diagnostics: &mut Vec<engine_model::Diagnostic>) {
+    fn validate_world_hierarchy_filtered(
+        &self,
+        diagnostics: &mut Vec<engine_model::Diagnostic>,
+        skip: &impl Fn(&str) -> bool,
+        reparent: Option<(&str, Option<&str>)>,
+    ) {
+        let effective_parent = |id: &str| -> Option<&str> {
+            if let Some((target, new_parent)) = reparent
+                && id == target
+            {
+                return new_parent.filter(|parent| !skip(parent));
+            }
+            self.entities
+                .get(id)
+                .and_then(|entity| entity.parent.as_deref())
+                .filter(|parent| !skip(parent))
+        };
         let mut finished = std::collections::HashSet::<&str>::new();
         let mut chain_vec = Vec::<&str>::new();
         let mut chain_set = std::collections::HashSet::<&str>::new();
-        for (start, meta) in &self.entities {
-            if meta.parent.is_none() {
+        for start in self.entities.keys() {
+            if skip(start) || effective_parent(start).is_none() {
                 continue;
             }
             chain_vec.clear();
@@ -2949,10 +3281,7 @@ impl EngineWorld {
                     ));
                     break;
                 }
-                current = self
-                    .entities
-                    .get(id)
-                    .and_then(|entity| entity.parent.as_deref());
+                current = effective_parent(id);
             }
             if use_set {
                 finished.extend(chain_set.drain());
@@ -2975,6 +3304,20 @@ impl EngineWorld {
             &ComponentBinding,
             &RuntimeComponentBinding,
         )],
+    ) -> Result<Option<()>, String> {
+        self.validate_direct_live_filtered(codecs, |_| false, None, false)
+    }
+    fn validate_direct_live_filtered(
+        &self,
+        codecs: &[(
+            bevy_ecs::component::ComponentId,
+            &String,
+            &ComponentBinding,
+            &RuntimeComponentBinding,
+        )],
+        skip: impl Fn(&str) -> bool,
+        reparent: Option<(&str, Option<&str>)>,
+        bail_on_error: bool,
     ) -> Result<Option<()>, String> {
         if self.entities.len() > engine_model::MAX_ENTITIES {
             return Ok(None);
@@ -3017,6 +3360,9 @@ impl EngineWorld {
         let mut diagnostics = Vec::new();
         engine_model::validate_id(&self.scene_id, "/id", &mut diagnostics);
         engine_model::validate_label(&self.scene_label, "/label", &mut diagnostics);
+        if bail_on_error && !diagnostics.is_empty() {
+            return Ok(None);
+        }
         // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
         // per-entity and per-component string formatting on valid frames.
         let mut path = String::new();
@@ -3033,6 +3379,9 @@ impl EngineWorld {
         let mut any_parent = false;
         let mut last_valid_texture: Option<&str> = None;
         for (id, meta) in &self.entities {
+            if skip(id) {
+                continue;
+            }
             path.clear();
             if !meta.canonical_uuid {
                 ensure_entity_path(&mut path, id, false);
@@ -3056,11 +3405,18 @@ impl EngineWorld {
                     }
                 }
             }
-            if let Some(parent) = &meta.parent {
+            let effective_parent = if let Some((target, new_parent)) = reparent
+                && id == target
+            {
+                new_parent
+            } else {
+                meta.parent.as_deref()
+            };
+            if let Some(parent) = effective_parent {
                 any_parent = true;
                 let before_parent = diagnostics.len();
                 engine_model::validate_id(parent, "", &mut diagnostics);
-                let missing_parent = !self.entities.contains_key(parent);
+                let missing_parent = !self.entities.contains_key(parent) || skip(parent);
                 if diagnostics.len() > before_parent || missing_parent {
                     ensure_entity_path(&mut path, id, meta.canonical_uuid);
                     let parent_path = format!("{path}/parent");
@@ -3075,6 +3431,9 @@ impl EngineWorld {
                         ));
                     }
                 }
+            }
+            if bail_on_error && !diagnostics.is_empty() {
+                return Ok(None);
             }
             let entity = self.ecs.entity(meta.entity);
             let archetype = entity.archetype();
@@ -3218,14 +3577,104 @@ impl EngineWorld {
             if let Some(error) = asset_error {
                 diagnostics.push(error);
             }
+            if bail_on_error && !diagnostics.is_empty() {
+                return Ok(None);
+            }
         }
         if any_parent {
-            self.validate_world_hierarchy(&mut diagnostics);
+            self.validate_world_hierarchy_filtered(&mut diagnostics, &skip, reparent);
         }
         if !diagnostics.is_empty() {
+            if bail_on_error {
+                return Ok(None);
+            }
             return Err(serde_json::to_string(&diagnostics).unwrap());
         }
         Ok(Some(()))
+    }
+    pub(crate) fn present_codecs_and_names(
+        &self,
+    ) -> (
+        Vec<(bevy_ecs::component::ComponentId, &String, &ComponentBinding)>,
+        BTreeSet<&str>,
+    ) {
+        let non_empty: Vec<_> = self
+            .ecs
+            .archetypes()
+            .iter()
+            .filter(|archetype| !archetype.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return (Vec::new(), BTreeSet::new());
+        }
+        let components = self.ecs.components();
+        let mut present_codecs = Vec::new();
+        let mut present = BTreeSet::new();
+        for (name, binding) in &self.registry.components {
+            let Some(id) = components.get_id(binding.ty) else {
+                continue;
+            };
+            if non_empty.iter().any(|archetype| archetype.contains(id)) {
+                present.insert(name.as_str());
+                present_codecs.push((id, name, binding));
+            }
+        }
+        (present_codecs, present)
+    }
+    fn direct_live_codecs<'a>(
+        &'a self,
+        present_codecs: &[(
+            bevy_ecs::component::ComponentId,
+            &'a String,
+            &'a ComponentBinding,
+        )],
+        present: &BTreeSet<&str>,
+        live_names: &BTreeSet<String>,
+    ) -> Option<
+        Vec<(
+            bevy_ecs::component::ComponentId,
+            &'a String,
+            &'a ComponentBinding,
+            &'a RuntimeComponentBinding,
+        )>,
+    > {
+        if self.registry.model.has_active_scene_validators(present)
+            || live_names.len() < present_codecs.len()
+        {
+            return None;
+        }
+        let mut direct_codecs = Vec::with_capacity(present_codecs.len());
+        for &(id, name, binding) in present_codecs {
+            if live_names.contains(name)
+                && let Some(adapter) = &binding.runtime_eligible
+                && (!self.registry.model.component_has_asset_references(name)
+                    || self.registry.model.component_has_live_asset_refs(name))
+                && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                && self
+                    .registry
+                    .model
+                    .runtime_component_registration_matches(name, &adapter.registration)
+            {
+                direct_codecs.push((id, name, binding, adapter));
+            } else {
+                return None;
+            }
+        }
+        Some(direct_codecs)
+    }
+    fn validate_world_invariants(&self) -> Result<(), String> {
+        self.validate_lifecycle()?;
+        jobs::validate_world(self)?;
+        spatial_overlaps::validate_world(self)?;
+        swept_triggers::validate_world(self)?;
+        self.validate_relationships()?;
+        self.validate_change_tracking()
+    }
+    fn all_present_components_trusted_decode(&self) -> bool {
+        let (present_codecs, _) = self.present_codecs_and_names();
+        present_codecs
+            .iter()
+            .all(|(_, _, binding)| binding.trusted_decode)
     }
     /// Visit resources in canonical key order. Digest readers can release each
     /// encoded value before allocating the next one.
@@ -3258,56 +3707,11 @@ impl EngineWorld {
         use profiling::observe_world_stage;
         let need_scene = matches!(output, ValidationOutput::Complete);
         observe_world_stage(&mut profiler, "invariants", || {
-            self.validate_lifecycle()?;
-            jobs::validate_world(self)?;
-            spatial_overlaps::validate_world(self)?;
-            swept_triggers::validate_world(self)?;
-            self.validate_relationships()?;
-            self.validate_change_tracking()
+            self.validate_world_invariants()
         })?;
-        let mut present_codecs = Vec::new();
-        let mut present = BTreeSet::new();
-        for (name, binding) in &self.registry.components {
-            let Some(id) = self.ecs.components().get_id(binding.ty) else {
-                continue;
-            };
-            if self
-                .ecs
-                .archetypes()
-                .iter()
-                .any(|archetype| !archetype.is_empty() && archetype.contains(id))
-            {
-                present.insert(name.as_str());
-                present_codecs.push((id, name, binding));
-            }
-        }
+        let (present_codecs, present) = self.present_codecs_and_names();
         let live_names = self.registry.model.runtime_validation_components(&present);
-        let mut direct_codecs_opt = None;
-        if !self.registry.model.has_active_scene_validators(&present)
-            && live_names.len() == present.len()
-        {
-            let mut direct_codecs = Vec::with_capacity(present_codecs.len());
-            let mut all_live = true;
-            for &(id, name, binding) in &present_codecs {
-                if let Some(adapter) = &binding.runtime_eligible
-                    && (!self.registry.model.component_has_asset_references(name)
-                        || self.registry.model.component_has_live_asset_refs(name))
-                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
-                    && self
-                        .registry
-                        .model
-                        .runtime_component_registration_matches(name, &adapter.registration)
-                {
-                    direct_codecs.push((id, name, binding, adapter));
-                } else {
-                    all_live = false;
-                    break;
-                }
-            }
-            if all_live {
-                direct_codecs_opt = Some(direct_codecs);
-            }
-        }
+        let direct_codecs_opt = self.direct_live_codecs(&present_codecs, &present, &live_names);
         let live_components = (!live_names.is_empty()).then_some(&live_names);
         let projected = observe_world_stage(&mut profiler, "projection", || {
             if direct_codecs_opt.is_some() {
@@ -4352,7 +4756,7 @@ impl Engine {
             events: self.world.events.clone(),
             checksum: String::new(),
         };
-        cp.checksum = cp.digest()?;
+        cp.checksum = canonical_hash::state::checkpoint_hash(self, &cp.scene, &cp.resources)?;
         Ok(cp)
     }
     pub fn restore(&mut self, cp: Checkpoint) -> Result<(), String> {
@@ -4392,7 +4796,14 @@ impl Engine {
             (b.validate)(resource.as_ref())?;
             candidate.resources.insert(name, resource);
         }
-        candidate.validate()?;
+        // `from_scene` already validated `cp.scene` against the model registry and
+        // every resource was validated above; skip redundant full-scene re-validation
+        // when all present components use trusted built-in decoders.
+        if candidate.all_present_components_trusted_decode() {
+            candidate.validate_world_invariants()?;
+        } else {
+            candidate.validate()?;
+        }
         for validate in &self.restore_validators {
             validate(&candidate)?;
         }
@@ -4945,6 +5356,225 @@ fn encode_sprite_checked(
     Ok(Some(Value::Object(map)))
 }
 
+fn encode_tilemap_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(t) = world.get::<Tilemap>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("texture".into(), Value::String(t.texture.clone()));
+    map.insert(
+        "tile_size".into(),
+        Value::Array(vec![
+            f32_to_json_checked(t.tile_size[0], name)?,
+            f32_to_json_checked(t.tile_size[1], name)?,
+        ]),
+    );
+    map.insert(
+        "atlas_columns".into(),
+        Value::Number(t.atlas_columns.into()),
+    );
+    map.insert("atlas_rows".into(), Value::Number(t.atlas_rows.into()));
+    map.insert("columns".into(), Value::Number(t.columns.into()));
+    let mut tiles = Vec::with_capacity(t.tiles.len());
+    for &cell in &t.tiles {
+        tiles.push(match cell {
+            Some(index) => Value::Number(index.into()),
+            None => Value::Null,
+        });
+    }
+    map.insert("tiles".into(), Value::Array(tiles));
+    map.insert(
+        "tint".into(),
+        Value::Array(vec![
+            f32_to_json_checked(t.tint[0], name)?,
+            f32_to_json_checked(t.tint[1], name)?,
+            f32_to_json_checked(t.tint[2], name)?,
+            f32_to_json_checked(t.tint[3], name)?,
+        ]),
+    );
+    map.insert("layer".into(), Value::Number(t.layer.into()));
+    map.insert("filter".into(), Value::String(t.filter.clone()));
+    Ok(Some(Value::Object(map)))
+}
+
+fn encode_camera2d_checked(
+    world: &EcsWorld,
+    entity: Entity,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let Some(c) = world.get::<Camera2d>(entity) else {
+        return Ok(None);
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("height".into(), f32_to_json_checked(c.height, name)?);
+    map.insert(
+        "minimum_width".into(),
+        f32_to_json_checked(c.minimum_width, name)?,
+    );
+    map.insert(
+        "viewport_insets".into(),
+        Value::Array(vec![
+            f32_to_json_checked(c.viewport_insets[0], name)?,
+            f32_to_json_checked(c.viewport_insets[1], name)?,
+            f32_to_json_checked(c.viewport_insets[2], name)?,
+            f32_to_json_checked(c.viewport_insets[3], name)?,
+        ]),
+    );
+    if c.offset[0] != 0. || c.offset[1] != 0. {
+        map.insert(
+            "offset".into(),
+            Value::Array(vec![
+                f32_to_json_checked(c.offset[0], name)?,
+                f32_to_json_checked(c.offset[1], name)?,
+            ]),
+        );
+    }
+    Ok(Some(Value::Object(map)))
+}
+
+#[inline]
+fn resource_f32_to_json_checked(v: f32, name: &str) -> Result<Value, String> {
+    let f = f64::from(v);
+    let Some(n) = serde_json::Number::from_f64(f) else {
+        return Err(format!("Resource {name}: non-finite floating-point value"));
+    };
+    if f.abs() > 9_007_199_254_740_991.0 {
+        return Err(format!(
+            "Resource {name}: Integer exceeds JavaScript safe range; use a decimal-string serde adapter"
+        ));
+    }
+    Ok(Value::Number(n))
+}
+
+#[inline]
+fn resource_u64_to_json_checked(v: u64, name: &str) -> Result<Value, String> {
+    if v > 9_007_199_254_740_991 {
+        return Err(format!(
+            "Resource {name}: Integer exceeds JavaScript safe range; use a decimal-string serde adapter"
+        ));
+    }
+    Ok(Value::Number(v.into()))
+}
+
+fn encode_entity_lifecycle_checked(resource: &dyn Any, name: &str) -> Result<Value, String> {
+    let lifecycle = resource
+        .downcast_ref::<entity_lifecycle::EntityLifecycle>()
+        .ok_or("Resource type mismatch")?;
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "serial".into(),
+        resource_u64_to_json_checked(lifecycle.serial, name)?,
+    );
+    let mut gens = serde_json::Map::new();
+    for (id, &generation) in &lifecycle.generations {
+        gens.insert(id.clone(), resource_u64_to_json_checked(generation, name)?);
+    }
+    map.insert("generations".into(), Value::Object(gens));
+    Ok(Value::Object(map))
+}
+
+fn encode_previous_actions_checked(resource: &dyn Any, name: &str) -> Result<Value, String> {
+    let prev = resource
+        .downcast_ref::<PreviousActions>()
+        .ok_or("Resource type mismatch")?;
+    let mut map = serde_json::Map::new();
+    if !prev.actions.is_empty() {
+        let mut actions = serde_json::Map::new();
+        for (action, &value) in &prev.actions {
+            actions.insert(action.clone(), resource_f32_to_json_checked(value, name)?);
+        }
+        map.insert("actions".into(), Value::Object(actions));
+    }
+    Ok(Value::Object(map))
+}
+
+fn encode_sprite_batches_checked(resource: &dyn Any, name: &str) -> Result<Value, String> {
+    let batches = resource
+        .downcast_ref::<SpriteBatches2d>()
+        .ok_or("Resource type mismatch")?;
+    let mut root = serde_json::Map::new();
+    if !batches.batches.is_empty() {
+        let mut out_batches = Vec::with_capacity(batches.batches.len());
+        for batch in &batches.batches {
+            let mut bmap = serde_json::Map::new();
+            bmap.insert("texture".into(), Value::String(batch.texture.clone()));
+            bmap.insert("filter".into(), Value::String(batch.filter.clone()));
+            bmap.insert("layer".into(), Value::Number(batch.layer.into()));
+            if !batch.blend.is_default() {
+                bmap.insert("blend".into(), Value::String("additive".into()));
+            }
+            let mut out_instances = Vec::with_capacity(batch.instances.len());
+            for inst in &batch.instances {
+                let mut imap = serde_json::Map::new();
+                if inst.id != 0 {
+                    imap.insert("id".into(), Value::Number(inst.id.into()));
+                }
+                imap.insert(
+                    "position".into(),
+                    Value::Array(vec![
+                        resource_f32_to_json_checked(inst.position[0], name)?,
+                        resource_f32_to_json_checked(inst.position[1], name)?,
+                        resource_f32_to_json_checked(inst.position[2], name)?,
+                    ]),
+                );
+                if inst.rotation != 0. {
+                    imap.insert(
+                        "rotation".into(),
+                        resource_f32_to_json_checked(inst.rotation, name)?,
+                    );
+                }
+                imap.insert(
+                    "size".into(),
+                    Value::Array(vec![
+                        resource_f32_to_json_checked(inst.size[0], name)?,
+                        resource_f32_to_json_checked(inst.size[1], name)?,
+                    ]),
+                );
+                imap.insert(
+                    "anchor".into(),
+                    Value::Array(vec![
+                        resource_f32_to_json_checked(inst.anchor[0], name)?,
+                        resource_f32_to_json_checked(inst.anchor[1], name)?,
+                    ]),
+                );
+                imap.insert(
+                    "uv_rect".into(),
+                    Value::Array(vec![
+                        resource_f32_to_json_checked(inst.uv_rect[0], name)?,
+                        resource_f32_to_json_checked(inst.uv_rect[1], name)?,
+                        resource_f32_to_json_checked(inst.uv_rect[2], name)?,
+                        resource_f32_to_json_checked(inst.uv_rect[3], name)?,
+                    ]),
+                );
+                imap.insert(
+                    "tint".into(),
+                    Value::Array(vec![
+                        resource_f32_to_json_checked(inst.tint[0], name)?,
+                        resource_f32_to_json_checked(inst.tint[1], name)?,
+                        resource_f32_to_json_checked(inst.tint[2], name)?,
+                        resource_f32_to_json_checked(inst.tint[3], name)?,
+                    ]),
+                );
+                if inst.flip_x {
+                    imap.insert("flip_x".into(), Value::Bool(true));
+                }
+                if inst.flip_y {
+                    imap.insert("flip_y".into(), Value::Bool(true));
+                }
+                out_instances.push(Value::Object(imap));
+            }
+            bmap.insert("instances".into(), Value::Array(out_instances));
+            out_batches.push(Value::Object(bmap));
+        }
+        root.insert("batches".into(), Value::Array(out_batches));
+    }
+    Ok(Value::Object(root))
+}
+
 #[cfg(test)]
 mod wire_numbers_tests;
 
@@ -5438,5 +6068,114 @@ mod sprite_live_validation_tests {
             canonical_hash(&populated).unwrap(),
             canonical_hash(&populated_json).unwrap()
         );
+    }
+
+    #[test]
+    fn fast_checked_component_and_resource_encoders_match_serde() {
+        let mut ecs = EcsWorld::new();
+        let hash64 = "c".repeat(64);
+        let tilemap = Tilemap {
+            texture: hash64.clone(),
+            tile_size: [1.5, 2.0],
+            atlas_columns: 4,
+            atlas_rows: 2,
+            columns: 3,
+            tiles: vec![Some(0), None, Some(7)],
+            tint: [1.0, 0.5, 0.25, 0.75],
+            layer: -3,
+            filter: "linear".into(),
+        };
+        let cam_default = Camera2d {
+            height: 12.0,
+            minimum_width: 8.0,
+            viewport_insets: [1.0, 2.0, 3.0, 4.0],
+            offset: [0.0, 0.0],
+        };
+        let cam_offset = Camera2d {
+            offset: [0.25, -0.5],
+            ..cam_default.clone()
+        };
+        let e1 = ecs.spawn((tilemap.clone(), cam_default.clone())).id();
+        let e2 = ecs.spawn(cam_offset.clone()).id();
+        assert_eq!(
+            encode_tilemap_checked(&ecs, e1, "engine.tilemap@1")
+                .unwrap()
+                .unwrap(),
+            serde_json::to_value(&tilemap).unwrap()
+        );
+        assert_eq!(
+            encode_camera2d_checked(&ecs, e1, "engine.camera2d@1")
+                .unwrap()
+                .unwrap(),
+            serde_json::to_value(&cam_default).unwrap()
+        );
+        assert_eq!(
+            encode_camera2d_checked(&ecs, e2, "engine.camera2d@1")
+                .unwrap()
+                .unwrap(),
+            serde_json::to_value(&cam_offset).unwrap()
+        );
+
+        let lifecycle = entity_lifecycle::EntityLifecycle {
+            serial: 7,
+            generations: BTreeMap::from([("00000000-0000-4000-8000-000000000001".into(), 3)]),
+        };
+        assert_eq!(
+            encode_entity_lifecycle_checked(&lifecycle, ENTITY_LIFECYCLE).unwrap(),
+            serde_json::to_value(&lifecycle).unwrap()
+        );
+
+        let prev_empty = PreviousActions::default();
+        assert_eq!(
+            encode_previous_actions_checked(&prev_empty, PREVIOUS_ACTIONS).unwrap(),
+            serde_json::to_value(&prev_empty).unwrap()
+        );
+        let prev_nonempty = PreviousActions {
+            actions: BTreeMap::from([("jump".into(), 1.0_f32), ("move_x".into(), -0.5_f32)]),
+        };
+        assert_eq!(
+            encode_previous_actions_checked(&prev_nonempty, PREVIOUS_ACTIONS).unwrap(),
+            serde_json::to_value(&prev_nonempty).unwrap()
+        );
+
+        let batches_empty = SpriteBatches2d::default();
+        assert_eq!(
+            encode_sprite_batches_checked(&batches_empty, SPRITE_BATCHES2D).unwrap(),
+            serde_json::to_value(&batches_empty).unwrap()
+        );
+        let mut batches = SpriteBatches2d::default();
+        batches.push_instance(
+            &hash64,
+            "nearest",
+            2,
+            engine_model::SpriteBlend::Alpha,
+            engine_model::SpriteInstance2d::default(),
+        );
+        batches.push_instance(
+            &hash64,
+            "linear",
+            -1,
+            engine_model::SpriteBlend::Additive,
+            engine_model::SpriteInstance2d {
+                id: 42,
+                position: [1.0, 2.0, 3.0],
+                rotation: 0.5,
+                size: [2.0, 4.0],
+                anchor: [0.25, 0.75],
+                uv_rect: [0.0, 0.0, 0.5, 0.5],
+                tint: [1.0, 0.5, 0.25, 0.5],
+                flip_x: true,
+                flip_y: true,
+            },
+        );
+        assert_eq!(
+            encode_sprite_batches_checked(&batches, SPRITE_BATCHES2D).unwrap(),
+            serde_json::to_value(&batches).unwrap()
+        );
+
+        let bad_prev = PreviousActions {
+            actions: BTreeMap::from([("nan".into(), f32::NAN)]),
+        };
+        assert!(encode_previous_actions_checked(&bad_prev, PREVIOUS_ACTIONS).is_err());
     }
 }

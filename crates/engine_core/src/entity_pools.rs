@@ -4,7 +4,7 @@ use crate::{
     EngineBuilder, EngineWorld, EntityBatch, EntityMeta, MAX_TICK, Plugin,
     deferred_commands::EntityLifetime, entity_lifecycle, typed_queries,
 };
-use bevy_ecs::world::World as EcsWorld;
+use bevy_ecs::{entity::Entity, world::World as EcsWorld};
 use engine_model::{EntityDef, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,35 +53,48 @@ struct Slot {
     #[serde(skip)]
     warmed: Arc<OnceLock<PreparedSlot>>,
 }
+struct PreparedMember {
+    id: String,
+    source: Entity,
+    label: String,
+    parent: Option<String>,
+    canonical_uuid: bool,
+    label_valid: bool,
+    copies: Vec<fn(&EcsWorld, Entity, &mut EcsWorld, Entity)>,
+}
+
 struct PreparedSlot {
     ecs: EcsWorld,
-    entities: BTreeMap<String, EntityMeta>,
+    members: Vec<PreparedMember>,
 }
 impl PreparedSlot {
     /// Called only after the complete candidate scene passes admission. Registered
     /// component clones are trusted and infallible; publication preserves UUID order.
-    fn insert_members(&self, world: &mut EngineWorld, scene: &mut Scene, ids: &[String]) {
-        for id in ids {
-            let definition = scene.entities.remove(id).unwrap();
+    fn insert_members(&self, world: &mut EngineWorld) -> Vec<String> {
+        let mut ids = Vec::with_capacity(self.members.len());
+        for member in &self.members {
             let entity = world
                 .ecs
-                .spawn(typed_queries::RuntimeEntityId(Arc::from(id.as_str())))
+                .spawn(typed_queries::RuntimeEntityId(Arc::from(
+                    member.id.as_str(),
+                )))
                 .id();
-            let source = self.entities[id].entity;
-            for name in definition.components.keys() {
-                (world.registry.components[name].copy)(&self.ecs, source, &mut world.ecs, entity);
+            for &copy in &member.copies {
+                copy(&self.ecs, member.source, &mut world.ecs, entity);
             }
             world.entities.insert(
-                id.clone(),
+                member.id.clone(),
                 EntityMeta {
                     entity,
-                    label: definition.label,
-                    parent: definition.parent,
-                    canonical_uuid: self.entities[id].canonical_uuid,
-                    label_valid: self.entities[id].label_valid,
+                    label: member.label.clone(),
+                    parent: member.parent.clone(),
+                    canonical_uuid: member.canonical_uuid,
+                    label_valid: member.label_valid,
                 },
             );
+            ids.push(member.id.clone());
         }
+        ids
     }
 }
 
@@ -240,18 +253,12 @@ impl EngineWorld {
             return Err("Entity pool slot identity is already live".into());
         }
         let warmed = slot.warmed.clone();
-        let ids: Vec<_> = slot.reset.keys().cloned().collect();
-        let mut scene = self.scene()?;
-        scene.entities.extend(slot.reset.clone());
-        let generation = self.next_generation()?;
         // Keep complete current-scene admission. Only runtime component decoding
         // is reused; registry validators and foreign-ID checks are never skipped.
-        let errors = scene.validate_with_registry(&self.registry.model);
-        if !errors.is_empty() {
-            return Err(serde_json::to_string(&errors).unwrap());
-        }
+        self.validate_spawn_definitions(&slot.reset)?;
+        let generation = self.next_generation()?;
         let prepared = warmed.get().unwrap();
-        prepared.insert_members(self, &mut scene, &ids);
+        let ids = prepared.insert_members(self);
         self.attach_hierarchy(ids.iter().cloned());
         self.record_spawn(&ids, generation);
         for id in &ids {
@@ -280,11 +287,20 @@ impl EngineWorld {
         repairs: BTreeMap<String, EntityDef>,
     ) -> Result<(), String> {
         let live = returnable_members(self, receipt)?;
-        self.apply_entity_batch(EntityBatch {
-            despawn: live,
-            replace: repairs,
-            ..Default::default()
-        })?;
+        if repairs.is_empty() {
+            if !live.is_empty() && !self.try_despawn_checked_in_place(&live)? {
+                self.apply_entity_batch(EntityBatch {
+                    despawn: live,
+                    ..Default::default()
+                })?;
+            }
+        } else {
+            self.apply_entity_batch(EntityBatch {
+                despawn: live,
+                replace: repairs,
+                ..Default::default()
+            })?;
+        }
         self.resource_mut::<Pools>()
             .unwrap()
             .pools

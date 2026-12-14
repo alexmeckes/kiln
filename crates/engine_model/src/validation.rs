@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 // Each component Value has a distinct, stable address while this immutable
@@ -183,9 +183,9 @@ impl<'world> RuntimeValidationValues<'world> {
 /// interior mutability. Raw validators retain their independent decoding behavior.
 pub struct ValidationContext<'scene> {
     scene: &'scene Scene,
-    decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
+    decoded: RefCell<HashMap<DecodeKey, Decoded>>,
     component_names: Vec<&'scene str>,
-    shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
+    shared: RefCell<HashMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
     live: Option<&'scene RuntimeValidationValues<'scene>>,
     live_hint: Cell<usize>,
     checked_registry: Option<&'scene ComponentRegistry>,
@@ -231,11 +231,11 @@ impl<'scene> ValidationContext<'scene> {
                 })
                 .collect()
         } else {
-            BTreeMap::new()
+            HashMap::new()
         };
         Self {
             scene,
-            decoded: RefCell::new(BTreeMap::new()),
+            decoded: RefCell::new(HashMap::new()),
             shared: RefCell::new(shared),
             component_names: Vec::new(),
             live,

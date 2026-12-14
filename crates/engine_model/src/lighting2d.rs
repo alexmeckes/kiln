@@ -1,10 +1,10 @@
 //! Opt-in flat XY illumination. These declarations never grant physics authority.
-use crate::{ComponentRegistry, Diagnostic, Scene, TRANSFORM};
+use crate::{ComponentRegistry, Diagnostic, Scene, TRANSFORM, ValidationContext};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 pub const LIGHT2D: &str = "engine.light2d@1";
 pub const LIGHT2D_ENVIRONMENT: &str = "engine.light2d_environment@1";
@@ -151,12 +151,11 @@ impl Default for Light2dReceiver {
 
 impl Light2dReceiver {
     pub fn validate(&self) -> Result<(), String> {
-        if self.normal_texture.as_ref().is_some_and(|id| {
-            id.len() != 64
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
+        if self
+            .normal_texture
+            .as_ref()
+            .is_some_and(|id| !crate::is_lowercase_sha256(id))
+        {
             return Err("2D normal texture requires a lowercase SHA256 asset ID".into());
         }
         Ok(())
@@ -267,11 +266,37 @@ struct Transform {
     rotation: [f32; 4],
     scale: [f32; 3],
 }
-fn world_matrix(
-    scene: &Scene,
-    id: &str,
-    cache: &mut BTreeMap<String, Mat4>,
+fn decode_local_matrix(entity: &crate::EntityDef) -> Result<Mat4, String> {
+    let Some(value) = entity.components.get(TRANSFORM) else {
+        return Ok(Mat4::IDENTITY);
+    };
+    let t = Transform::deserialize(value).map_err(|e| e.to_string())?;
+    let rotation = Quat::from_array(t.rotation);
+    // Match the shared authored quaternion tolerance; casting its f64
+    // JSON channels to f32 may add a few ULPs before composition.
+    if !rotation.is_finite() || (rotation.length_squared() - 1.).abs() > 0.001 + 4. * f32::EPSILON {
+        return Err("Invalid lighting ancestor rotation".into());
+    }
+    Ok(Mat4::from_scale_rotation_translation(
+        Vec3::from(t.scale),
+        rotation,
+        Vec3::from(t.translation),
+    ))
+}
+
+fn world_matrix<'scene>(
+    scene: &'scene Scene,
+    id: &'scene str,
+    cache: &mut HashMap<&'scene str, Mat4>,
 ) -> Result<Mat4, String> {
+    if let Some(&cached) = cache.get(id) {
+        return Ok(cached);
+    }
+    let start_entity = scene.entities.get(id).ok_or("Missing lighting ancestor")?;
+    // Root fast path: avoid Vec/BTreeSet allocations for entities with no parent.
+    if start_entity.parent.is_none() {
+        return decode_local_matrix(start_entity);
+    }
     // Iterative composition also handles the maximum-depth authored hierarchy
     // without using one native/Wasm call-stack frame per ancestor.
     let mut chain = Vec::new();
@@ -279,8 +304,8 @@ fn world_matrix(
     let mut cursor = Some(id);
     let mut matrix = Mat4::IDENTITY;
     while let Some(current) = cursor {
-        if let Some(cached) = cache.get(current) {
-            matrix = *cached;
+        if let Some(&cached) = cache.get(current) {
+            matrix = cached;
             break;
         }
         if !visiting.insert(current) {
@@ -290,30 +315,13 @@ fn world_matrix(
             .entities
             .get(current)
             .ok_or("Missing lighting ancestor")?;
-        let local = if let Some(value) = entity.components.get(TRANSFORM) {
-            let t = Transform::deserialize(value).map_err(|e| e.to_string())?;
-            let rotation = Quat::from_array(t.rotation);
-            // Match the shared authored quaternion tolerance; casting its f64
-            // JSON channels to f32 may add a few ULPs before composition.
-            if !rotation.is_finite()
-                || (rotation.length_squared() - 1.).abs() > 0.001 + 4. * f32::EPSILON
-            {
-                return Err("Invalid lighting ancestor rotation".into());
-            }
-            Mat4::from_scale_rotation_translation(
-                Vec3::from(t.scale),
-                rotation,
-                Vec3::from(t.translation),
-            )
-        } else {
-            Mat4::IDENTITY
-        };
+        let local = decode_local_matrix(entity)?;
         chain.push((current, local));
         cursor = entity.parent.as_deref();
     }
     for (current, local) in chain.into_iter().rev() {
         matrix *= local;
-        cache.insert(current.into(), matrix);
+        cache.insert(current, matrix);
     }
     Ok(matrix)
 }
@@ -325,28 +333,31 @@ pub fn lighting2d_occluder_vertices(
 ) -> Result<Vec<[f32; 2]>, String> {
     occluder.validate()?;
     validate_lighting2d_matrix(matrix)?;
-    let matrix = Mat4::from_cols_array_2d(&matrix);
-    let points = occluder
-        .vertices
-        .iter()
-        .map(|p| matrix.transform_point3(Vec3::new(p[0], p[1], 0.)))
-        .collect::<Vec<_>>();
-    if points
-        .iter()
-        .any(|p| !p.is_finite() || p.abs().max_element() > 1_000_000.)
-    {
-        return Err("2D occluder world vertices exceed +/-1000000".into());
+    lighting2d_occluder_vertices_prevalidated(occluder, Mat4::from_cols_array_2d(&matrix))
+}
+
+fn lighting2d_occluder_vertices_prevalidated(
+    occluder: &Light2dOccluder,
+    matrix: Mat4,
+) -> Result<Vec<[f32; 2]>, String> {
+    let mut vertices = Vec::with_capacity(occluder.vertices.len());
+    for p in &occluder.vertices {
+        let world = matrix.transform_point3(Vec3::new(p[0], p[1], 0.));
+        if !world.is_finite() || world.abs().max_element() > 1_000_000. {
+            return Err("2D occluder world vertices exceed +/-1000000".into());
+        }
+        vertices.push([world.x, world.y]);
     }
-    for (a, b) in points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .take(points.len())
-    {
-        if a.distance_squared(*b) < 0.0000000001 {
+    let n = vertices.len();
+    for i in 0..n {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % n];
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        if dx * dx + dy * dy < 0.0000000001 {
             return Err("2D occluder composed transform collapses an edge".into());
         }
     }
-    let vertices: Vec<_> = points.into_iter().map(|p| [p.x, p.y]).collect();
     // A nonsingular affine matrix preserves topology in exact arithmetic, but
     // f32 upload coordinates can become collinear or intersect after rounding.
     // Recheck the actual world polygon without applying the local area floor
@@ -393,19 +404,42 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         )
         .expect("unique 2D occluder");
     registry
-        .register_scene_validator("engine.lighting2d@1", validate_lighting2d_scene)
+        .register_context_scene_validator("engine.lighting2d@1", validate_lighting2d_context)
         .expect("unique 2D lighting validator");
 }
 
+fn validate_lighting2d_context(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    if !context.has_component(LIGHT2D)
+        && !context.has_component(LIGHT2D_OCCLUDER)
+        && !context.has_component(LIGHT2D_RECEIVER)
+        && !context.has_component(LIGHT2D_ENVIRONMENT)
+    {
+        return Vec::new();
+    }
+    validate_lighting2d_inner(context.scene(), Some(context))
+}
+
 pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
+    validate_lighting2d_inner(scene, None)
+}
+
+fn validate_lighting2d_inner(
+    scene: &Scene,
+    context: Option<&ValidationContext<'_>>,
+) -> Vec<Diagnostic> {
     let mut diagnostics = vec![];
     let (mut lights, mut occluders, mut edges, mut environments) = (0, 0, 0, 0);
-    let mut cache = BTreeMap::new();
+    let mut cache = HashMap::new();
     for (id, entity) in &scene.entities {
         let c = &entity.components;
-        if c.contains_key(LIGHT2D_RECEIVER)
-            && !c.contains_key("engine.sprite@1")
-            && !c.contains_key("engine.tilemap@1")
+        let has_receiver = c.contains_key(LIGHT2D_RECEIVER);
+        let has_light = c.contains_key(LIGHT2D);
+        let has_occluder = c.contains_key(LIGHT2D_OCCLUDER);
+        let has_env = c.contains_key(LIGHT2D_ENVIRONMENT);
+        if !has_receiver && !has_light && !has_occluder && !has_env {
+            continue;
+        }
+        if has_receiver && !c.contains_key("engine.sprite@1") && !c.contains_key("engine.tilemap@1")
         {
             diagnostics.push(Diagnostic::new(
                 "lighting2d_receiver_geometry",
@@ -413,17 +447,25 @@ pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
                 "A 2D lighting receiver requires a sprite or tilemap on the same entity",
             ));
         }
-        if [LIGHT2D, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER]
-            .iter()
-            .any(|name| c.contains_key(*name))
-        {
+        let decoded_occluder = if has_occluder {
+            if let Some(ctx) = context {
+                ctx.decode::<Light2dOccluder>(id, LIGHT2D_OCCLUDER)
+                    .ok()
+                    .flatten()
+            } else {
+                c.get(LIGHT2D_OCCLUDER)
+                    .and_then(|v| Light2dOccluder::deserialize(v).ok())
+                    .map(std::rc::Rc::new)
+            }
+        } else {
+            None
+        };
+        if has_light || has_occluder || has_receiver {
             let result = world_matrix(scene, id, &mut cache).and_then(|m| {
                 validate_lighting2d_matrix(m.to_cols_array_2d())?;
-                if let Some(occluder) = c
-                    .get(LIGHT2D_OCCLUDER)
-                    .and_then(|v| Light2dOccluder::deserialize(v).ok())
-                {
-                    lighting2d_occluder_vertices(&occluder, m.to_cols_array_2d())?;
+                if let Some(occluder) = decoded_occluder.as_deref() {
+                    occluder.validate()?;
+                    lighting2d_occluder_vertices_prevalidated(occluder, m)?;
                 }
                 Ok(())
             });
@@ -441,16 +483,20 @@ pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
         {
             continue;
         }
-        environments += usize::from(c.contains_key(LIGHT2D_ENVIRONMENT));
-        if let Some(light) = c
-            .get(LIGHT2D)
-            .and_then(|v| Light2dDefinition::deserialize(v).ok())
-        {
-            lights += usize::from(light.enabled);
+        environments += usize::from(has_env);
+        if has_light {
+            let decoded_light = if let Some(ctx) = context {
+                ctx.decode::<Light2dDefinition>(id, LIGHT2D).ok().flatten()
+            } else {
+                c.get(LIGHT2D)
+                    .and_then(|v| Light2dDefinition::deserialize(v).ok())
+                    .map(std::rc::Rc::new)
+            };
+            if let Some(light) = decoded_light {
+                lights += usize::from(light.enabled);
+            }
         }
-        if let Some(occluder) = c
-            .get(LIGHT2D_OCCLUDER)
-            .and_then(|v| Light2dOccluder::deserialize(v).ok())
+        if let Some(occluder) = decoded_occluder.as_deref()
             && occluder.enabled
         {
             occluders += 1;
@@ -518,7 +564,7 @@ mod tests {
         let matrix = world_matrix(
             &source,
             "64000000-0000-4000-8000-000000000003",
-            &mut BTreeMap::new(),
+            &mut HashMap::new(),
         )
         .unwrap();
         assert!(
@@ -665,7 +711,7 @@ mod tests {
             world_matrix(
                 &source,
                 "64000000-0000-4000-8000-000000001999",
-                &mut BTreeMap::new()
+                &mut HashMap::new()
             )
             .is_ok()
         );

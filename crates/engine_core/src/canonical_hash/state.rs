@@ -3,13 +3,14 @@
 //! and canonical order, streaming straight into SHA-256 without buffering maps.
 use super::{CanonicalEncoder, CanonicalError, CanonicalSerializer};
 use crate::{
-    Body, Component, Engine, EngineWorld, Presentation, Projection, SceneCodecs, Shape, Sprite,
-    Transform, scene_projection,
+    Body, CORE_VERSION, Component, Engine, EngineWorld, Presentation, Projection, Scene,
+    SceneCodecs, Shape, Sprite, Transform, scene_projection,
 };
 use engine_model::{SpriteAlpha, SpriteBlend, SpriteDepth, SpriteOrientation};
 use serde::ser::{Serialize, SerializeTuple, Serializer};
 use serde_json::Value;
 use std::any::Any;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ComponentWriter(
@@ -199,6 +200,92 @@ pub(crate) fn hash(engine: &Engine) -> Result<String, String> {
     let mut encoder = CanonicalEncoder::new();
     write_state(&mut encoder, engine).map_err(|error| error.0)?;
     encoder.finish()
+}
+
+/// Exact `Checkpoint::digest()` streamed directly from live ECS for eligible
+/// built-in components/resources, falling back to already-encoded `scene`/
+/// `resources` values so nothing is encoded twice.
+pub(crate) fn checkpoint_hash(
+    engine: &Engine,
+    scene: &Scene,
+    resources: &BTreeMap<String, Value>,
+) -> Result<String, String> {
+    let mut encoder = CanonicalEncoder::new();
+    write_checkpoint(&mut encoder, engine, scene, resources).map_err(|error| error.0)?;
+    encoder.finish()
+}
+
+fn write_checkpoint(
+    encoder: &mut CanonicalEncoder,
+    engine: &Engine,
+    scene: &Scene,
+    encoded_resources: &BTreeMap<String, Value>,
+) -> Result<(), CanonicalError> {
+    let mut tuple = CanonicalSerializer { encoder }.serialize_tuple(9)?;
+    tuple.serialize_element(&1u32)?;
+    tuple.serialize_element(CORE_VERSION)?;
+    tuple.serialize_element(&engine.fingerprint)?;
+    tuple.serialize_element(&engine.source_revision)?;
+    tuple.serialize_element(&engine.tick())?;
+    tuple.serialize_element(&engine.seed())?;
+    write_scene_with_fallback(tuple.encoder, engine.world(), scene)?;
+    let resources = &engine.world().registry.resources;
+    tuple.encoder.write_object_header(resources.len());
+    for (name, binding) in resources {
+        let resource = engine.world().resources[name].as_ref();
+        if let Some(fast) = &binding.hash
+            && (fast.eligible)(resource)
+        {
+            (fast.writer.0)(tuple.encoder, name, resource)?;
+        } else {
+            tuple.encoder.field(name, &encoded_resources[name])?;
+        }
+    }
+    let events = engine.world().events();
+    tuple.encoder.write_bytes(b"a");
+    tuple.encoder.write_len(events.len());
+    for event in events {
+        event.serialize(CanonicalSerializer {
+            encoder: tuple.encoder,
+        })?;
+    }
+    tuple.end()
+}
+
+fn write_scene_with_fallback(
+    encoder: &mut CanonicalEncoder,
+    world: &EngineWorld,
+    scene: &Scene,
+) -> Result<(), CanonicalError> {
+    let mut codecs = SceneCodecs::new(world, Projection::Digest);
+    encoder.write_object_header(4);
+    encoder.write_key("entities");
+    encoder.write_object_header(world.entities.len());
+    for (id, meta) in &world.entities {
+        encoder.write_key(id);
+        encoder.write_object_header(3);
+        encoder.write_key("components");
+        let slots = codecs.for_entity(meta.entity);
+        let fallback_components = &scene.entities[id].components;
+        encoder.write_object_header(slots.len());
+        for slot in slots {
+            let name = slot.name;
+            if let Some((adapter, borrowed)) = slot.live {
+                let writer = adapter
+                    .hash
+                    .expect("Digest projection requires an exact writer");
+                (writer.0)(encoder, name, borrowed)?;
+            } else {
+                encoder.field(name, &fallback_components[name])?;
+            }
+        }
+        encoder.write_str_field("label", &meta.label);
+        encoder.write_optional_str_field("parent", meta.parent.as_deref());
+    }
+    encoder.write_str_field("id", &world.scene_id);
+    encoder.write_str_field("label", &world.scene_label);
+    encoder.write_u32_field("schema_version", scene_projection::SCHEMA_VERSION);
+    Ok(())
 }
 
 // Exactly Engine::hash_snapshot_state's six-tuple. Keep snapshot independent
