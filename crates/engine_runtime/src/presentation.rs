@@ -26,14 +26,95 @@ struct LocalPose {
     transform: Transform,
 }
 
-#[derive(Clone)]
+/// Compact sorted pose table replacing per-tick `BTreeMap` node allocations.
+/// Reuses its `Vec` allocation across ticks via `PoseFrame::capture_into`.
+#[derive(Clone, Default)]
+struct SortedPoses(Vec<(String, LocalPose)>);
+
+impl SortedPoses {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
+    }
+    fn push(&mut self, id: String, pose: LocalPose) {
+        self.0.push((id, pose));
+    }
+    fn ensure_sorted(&mut self) {
+        if !self.0.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            self.0.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        }
+    }
+    fn get(&self, id: &str) -> Option<&LocalPose> {
+        self.0
+            .binary_search_by(|(key, _)| key.as_str().cmp(id))
+            .ok()
+            .map(|idx| &self.0[idx].1)
+    }
+    fn get_mut(&mut self, id: &str) -> Option<&mut LocalPose> {
+        self.0
+            .binary_search_by(|(key, _)| key.as_str().cmp(id))
+            .ok()
+            .map(|idx| &mut self.0[idx].1)
+    }
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().map(|(id, _)| id)
+    }
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+    #[cfg(test)]
+    fn as_ptr(&self) -> *const (String, LocalPose) {
+        self.0.as_ptr()
+    }
+    #[cfg(test)]
+    fn remove(&mut self, id: &str) -> Option<LocalPose> {
+        self.0
+            .binary_search_by(|(key, _)| key.as_str().cmp(id))
+            .ok()
+            .map(|idx| self.0.remove(idx).1)
+    }
+}
+
+impl std::ops::Index<&str> for SortedPoses {
+    type Output = LocalPose;
+    fn index(&self, id: &str) -> &Self::Output {
+        self.get(id).expect("pose key present")
+    }
+}
+
+impl<'a> IntoIterator for &'a mut SortedPoses {
+    type Item = (&'a String, &'a mut LocalPose);
+    type IntoIter = std::iter::Map<
+        std::slice::IterMut<'a, (String, LocalPose)>,
+        fn(&'a mut (String, LocalPose)) -> (&'a String, &'a mut LocalPose),
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut().map(|(id, pose)| (&*id, pose))
+    }
+}
+
+impl FromIterator<(String, LocalPose)> for SortedPoses {
+    fn from_iter<T: IntoIterator<Item = (String, LocalPose)>>(iter: T) -> Self {
+        let mut table = Self(iter.into_iter().collect());
+        table.ensure_sorted();
+        table
+    }
+}
+
+#[derive(Clone, Default)]
 struct PoseFrame {
     tick: u64,
     epoch: u64,
     reset_epoch: u64,
     joint_owners: BTreeMap<String, Joint>,
     camera_target: Option<String>,
-    poses: BTreeMap<String, LocalPose>,
+    poses: SortedPoses,
     joints: BTreeMap<String, Vec<String>>,
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
     sprite_batches: Option<Arc<SpriteBatches2d>>,
@@ -47,85 +128,80 @@ struct PoseFrame {
 
 impl PoseFrame {
     fn capture(engine: &Engine, previous_batches: Option<&Arc<SpriteBatches2d>>) -> Self {
+        let mut frame = Self::default();
+        frame.capture_into(engine, previous_batches);
+        frame
+    }
+
+    fn capture_into(&mut self, engine: &Engine, previous_batches: Option<&Arc<SpriteBatches2d>>) {
         let world = engine.world();
-        let poses = world
-            .ids()
-            .into_iter()
-            .map(|id| {
-                let pose = LocalPose {
-                    generation: world.entity_generation(&id).unwrap_or(0),
-                    transform_present: world.get::<Transform>(&id).is_some(),
-                    version: world.presentation_entity_version(&id).unwrap_or(0),
-                    parent: world.parent(&id).map(str::to_owned),
-                    transform: world.get::<Transform>(&id).cloned().unwrap_or_default(),
-                };
-                (id, pose)
-            })
-            .collect();
-        let joints = world
-            .query::<Skin>()
-            .into_iter()
-            .map(|id| {
-                let values = world.get::<Skin>(&id).unwrap().joints.clone();
-                (id, values)
-            })
-            .collect();
-        let camera_id = world.query::<FollowCamera>().into_iter().find(|id| {
-            world
-                .get::<FollowCamera>(id)
-                .is_some_and(|camera| camera.enabled)
-        });
-        Self {
-            tick: engine.tick(),
-            epoch: world.presentation_epoch(),
-            reset_epoch: world.presentation_reset_epoch(),
-            joint_owners: world
-                .query::<Joint>()
-                .into_iter()
-                .map(|id| {
-                    let joint = world.get::<Joint>(&id).unwrap().clone();
-                    (id, joint)
-                })
-                .collect(),
-            camera_target: camera_id
-                .as_ref()
-                .and_then(|id| world.get::<FollowCamera>(id))
-                .map(|c| c.target.clone()),
-            poses,
-            joints,
-            sprite_skins: world
-                .query::<SpriteSkin2d>()
-                .into_iter()
-                .map(|id| {
-                    let skin = world.get::<SpriteSkin2d>(&id).unwrap().clone();
-                    (id, skin)
-                })
-                .collect(),
-            sprite_batches: world.sprite_batches().map(|live| {
-                if let Some(prev) = previous_batches
-                    && prev.as_ref() == live
-                {
-                    Arc::clone(prev)
-                } else {
-                    Arc::new(live.clone())
-                }
-            }),
-            owners: world
-                .query::<NetworkOwner>()
-                .into_iter()
-                .map(|id| {
-                    let peer = world.get::<NetworkOwner>(&id).unwrap().peer.clone();
-                    (id, peer)
-                })
-                .collect(),
-            camera_id,
-            camera_override: engine_features::camera_composition_observation(world).is_some_and(
-                |state| state.output.is_some() && (state.active.is_some() || state.blend.is_some()),
-            ),
-            camera_cut: engine_features::camera_composition_cut(world),
-            camera_protected: engine_features::camera_composition_obstruction_active(world),
-            camera: follow_camera_view(world).ok().flatten(),
+        let ids = world.ids();
+        self.poses.clear();
+        self.poses.reserve(ids.len());
+        for id in ids {
+            let pose = LocalPose {
+                generation: world.entity_generation(&id).unwrap_or(0),
+                transform_present: world.get::<Transform>(&id).is_some(),
+                version: world.presentation_entity_version(&id).unwrap_or(0),
+                parent: world.parent(&id).map(str::to_owned),
+                transform: world.get::<Transform>(&id).cloned().unwrap_or_default(),
+            };
+            self.poses.push(id, pose);
         }
+        self.poses.ensure_sorted();
+
+        self.joints.clear();
+        for (id, skin) in world.iter::<Skin>() {
+            self.joints.insert(id.to_owned(), skin.joints.clone());
+        }
+
+        let camera_id = world
+            .iter::<FollowCamera>()
+            .find(|(_, camera)| camera.enabled)
+            .map(|(id, _)| id.to_owned());
+
+        self.tick = engine.tick();
+        self.epoch = world.presentation_epoch();
+        self.reset_epoch = world.presentation_reset_epoch();
+
+        self.joint_owners.clear();
+        for (id, joint) in world.iter::<Joint>() {
+            self.joint_owners.insert(id.to_owned(), joint.clone());
+        }
+
+        self.camera_target = camera_id
+            .as_ref()
+            .and_then(|id| world.get::<FollowCamera>(id))
+            .map(|c| c.target.clone());
+
+        self.sprite_skins.clear();
+        for (id, skin) in world.iter::<SpriteSkin2d>() {
+            self.sprite_skins.insert(id.to_owned(), skin.clone());
+        }
+
+        self.sprite_batches = world.sprite_batches().map(|live| {
+            if let Some(prev) = previous_batches
+                && prev.as_ref() == live
+            {
+                Arc::clone(prev)
+            } else {
+                Arc::new(live.clone())
+            }
+        });
+
+        self.owners.clear();
+        for (id, owner) in world.iter::<NetworkOwner>() {
+            self.owners.insert(id.to_owned(), owner.peer.clone());
+        }
+
+        self.camera_id = camera_id;
+        self.camera_override =
+            engine_features::camera_composition_observation(world).is_some_and(|state| {
+                state.output.is_some() && (state.active.is_some() || state.blend.is_some())
+            });
+        self.camera_cut = engine_features::camera_composition_cut(world);
+        self.camera_protected = engine_features::camera_composition_obstruction_active(world);
+        self.camera = follow_camera_view(world).ok().flatten();
     }
 
     /// Override views carry their own cut generation because overrides may have
@@ -307,6 +383,7 @@ pub struct PresentationHistory {
     enabled: bool,
     previous: Option<PoseFrame>,
     current: Option<PoseFrame>,
+    interpolated_batches: SpriteBatches2d,
     captures: u64,
     snaps: u64,
     network: Option<NetworkPresentation>,
@@ -338,12 +415,16 @@ impl PresentationHistory {
     }
 
     pub fn snap(&mut self, engine: &Engine) {
-        let prev = self
-            .current
-            .as_ref()
-            .and_then(|f| f.sprite_batches.as_ref());
-        let captured = self.enabled.then(|| PoseFrame::capture(engine, prev));
-        self.previous = None;
+        let mut recycled = self.previous.take();
+        let captured = self.enabled.then(|| {
+            let prev = self
+                .current
+                .as_ref()
+                .and_then(|f| f.sprite_batches.as_ref());
+            let mut frame = recycled.take().unwrap_or_default();
+            frame.capture_into(engine, prev);
+            frame
+        });
         self.current = captured;
         self.snaps = self.snaps.saturating_add(1);
         if let Some(network) = &mut self.network {
@@ -372,6 +453,7 @@ impl PresentationHistory {
     pub fn clear(&mut self) {
         self.previous = None;
         self.current = None;
+        self.interpolated_batches.batches.clear();
         self.network = None;
         self.snaps = self.snaps.saturating_add(1);
     }
@@ -380,12 +462,13 @@ impl PresentationHistory {
         if !self.enabled {
             return;
         }
-        let next = PoseFrame::capture(
-            engine,
-            self.current
-                .as_ref()
-                .and_then(|f| f.sprite_batches.as_ref()),
-        );
+        // Reuse the overwritten `previous` frame's allocated `Vec` capacity across ticks.
+        let mut next = self.previous.take().unwrap_or_default();
+        let prev_batches = self
+            .current
+            .as_ref()
+            .and_then(|f| f.sprite_batches.as_ref());
+        next.capture_into(engine, prev_batches);
         self.captures = self.captures.saturating_add(1);
         self.previous = self.current.take().filter(|prior| prior.compatible(&next));
         if self.previous.is_none() {
@@ -612,6 +695,46 @@ impl PresentationHistory {
         }
         live.validate()?;
         Ok(Some(Arc::new(live.clone())))
+    }
+
+    /// Borrow interpolated sprite batches from the history's reusable scratch buffer
+    /// (or directly from the active frame on `alpha == 1.0` / unchanged ticks).
+    pub fn sprite_batches_cached<'a>(
+        &'a mut self,
+        engine: &'a Engine,
+        alpha: f32,
+    ) -> Result<Option<&'a SpriteBatches2d>, String> {
+        checked_alpha(alpha)?;
+        let Some(live) = engine.sprite_batches() else {
+            return Ok(None);
+        };
+        let needs_interpolation = self.pair(engine, alpha).is_some_and(|(prev, curr)| {
+            alpha < 1.0
+                && matches!(
+                    (&prev.sprite_batches, &curr.sprite_batches),
+                    (Some(p), Some(c)) if !Arc::ptr_eq(p, c)
+                )
+        });
+        if needs_interpolation {
+            let (prev, curr) = self.pair(engine, alpha).unwrap();
+            let sampled = interpolate_sprite_batches(
+                prev.sprite_batches.as_ref().unwrap(),
+                curr.sprite_batches.as_ref().unwrap(),
+                alpha,
+            )?;
+            self.interpolated_batches = sampled;
+            return Ok(Some(&self.interpolated_batches));
+        }
+        if let Some(current) = self.current.as_ref()
+            && current.tick == engine.tick()
+            && let Some(curr_batches) = &current.sprite_batches
+            && curr_batches.as_ref() == live
+        {
+            curr_batches.validate()?;
+            return Ok(Some(curr_batches.as_ref()));
+        }
+        live.validate()?;
+        Ok(Some(live))
     }
 
     pub fn camera(&self, engine: &Engine, alpha: f32) -> Result<Option<FollowCameraView>, String> {
@@ -1882,5 +2005,63 @@ mod tests {
             .unwrap()
             .expect("batches present");
         assert!(Arc::ptr_eq(&first, &unchanged_mid));
+
+        let cached = history
+            .sprite_batches_cached(&engine, 0.5)
+            .unwrap()
+            .expect("cached batches present");
+        assert_eq!(cached, first.as_ref());
+    }
+
+    #[test]
+    fn observe_reuses_pose_frame_vec_allocation_in_steady_state() {
+        use engine_core::{EngineBuilder, InputState};
+        use engine_model::{EntityDef, Scene};
+
+        let mut entities = BTreeMap::new();
+        for i in 0..32u32 {
+            let id = format!("44000000-0000-4000-8000-{i:012}");
+            entities.insert(
+                id,
+                EntityDef {
+                    label: format!("e{i}"),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        "engine.transform3d@1".into(),
+                        serde_json::to_value(Transform::default()).unwrap(),
+                    )]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "44000000-0000-4000-8000-0000000000ff".into(),
+            label: "PoseFrame steady-state reuse".into(),
+            entities,
+        };
+        let mut engine = EngineBuilder::new().build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let ptr_a = history.previous.as_ref().unwrap().poses.as_ptr();
+        let ptr_b = history.current.as_ref().unwrap().poses.as_ptr();
+        let cap_a = history.previous.as_ref().unwrap().poses.capacity();
+        let cap_b = history.current.as_ref().unwrap().poses.capacity();
+        assert_ne!(ptr_a, ptr_b);
+        assert!(cap_a >= 32 && cap_b >= 32);
+
+        // Next tick recycles `previous` (ptr_a) into `current` and shifts `ptr_b` into `previous`.
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_eq!(history.previous.as_ref().unwrap().poses.as_ptr(), ptr_b);
+        assert_eq!(history.current.as_ref().unwrap().poses.as_ptr(), ptr_a);
+
+        // Following tick ping-pongs back to the exact same two Vec buffers with zero reallocs.
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_eq!(history.previous.as_ref().unwrap().poses.as_ptr(), ptr_a);
+        assert_eq!(history.current.as_ref().unwrap().poses.as_ptr(), ptr_b);
     }
 }

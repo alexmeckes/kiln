@@ -542,4 +542,169 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn native_capture_renders_interpolated_sprite_batches_end_to_end() {
+        use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
+        use engine_model::{Scene, SpriteBatch2d, SpriteBlend, SpriteInstance2d};
+        use sha2::{Digest, Sha256};
+
+        fn green_texture() -> (String, Vec<u8>) {
+            let png = CapturedFrame {
+                width: 2,
+                height: 2,
+                rgba: vec![
+                    0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+                ],
+            }
+            .png_bytes()
+            .expect("green png");
+            let id = format!("{:x}", Sha256::digest(&png));
+            (id, png)
+        }
+        fn move_batch_sprite(
+            world: &mut EngineWorld,
+            ctx: &TickContext,
+        ) -> std::result::Result<(), String> {
+            let (tex_id, _) = green_texture();
+            let x = if ctx.tick == 0 { -1.0 } else { 1.0 };
+            let batches = world.sprite_batches_mut().expect("batches enabled");
+            batches.batches.clear();
+            batches.batches.push(SpriteBatch2d {
+                texture: tex_id,
+                filter: "nearest".into(),
+                layer: 0,
+                blend: SpriteBlend::Alpha,
+                instances: vec![SpriteInstance2d {
+                    id: 1,
+                    position: [x, 0.0, 0.0],
+                    size: [0.8, 0.8],
+                    anchor: [0.5, 0.5],
+                    ..Default::default()
+                }],
+            });
+            Ok(())
+        }
+        let (tex_id, green_png) = green_texture();
+
+        struct MemoryProvider {
+            asset_id: String,
+            bytes: Vec<u8>,
+        }
+        impl CaptureAssetProvider for MemoryProvider {
+            fn assets(&self) -> Result<Vec<CaptureAsset>> {
+                Ok(vec![CaptureAsset {
+                    asset_id: self.asset_id.clone(),
+                    kind: "texture".into(),
+                    bytes: self.bytes.len() as u64,
+                }])
+            }
+            fn read(&self, asset_id: &str) -> Result<Vec<u8>> {
+                if asset_id == self.asset_id {
+                    Ok(self.bytes.clone())
+                } else {
+                    Err(format!("Unknown asset {asset_id}"))
+                }
+            }
+        }
+
+        let mut builder = EngineBuilder::new();
+        builder.enable_sprite_batches().expect("enable batches");
+        builder
+            .add_system(
+                SystemDescriptor::new("move_batch_sprite"),
+                move_batch_sprite,
+            )
+            .expect("add system");
+
+        let scene = Scene {
+            schema_version: 1,
+            id: "cb000000-0000-4000-8000-000000000099".into(),
+            label: "NativeCapture interpolated SpriteBatches2d".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = builder.build(scene, 1).expect("build engine");
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+
+        engine.step(InputState::default()).expect("tick 1");
+        history.observe(&engine);
+        engine.step(InputState::default()).expect("tick 2");
+        history.observe(&engine);
+
+        let provider = MemoryProvider {
+            asset_id: tex_id,
+            bytes: green_png,
+        };
+        let mut capture = NativeCapture::new([128, 128]).expect("native capture");
+        let camera = json!({
+            "projection": "2d",
+            "target": [0.0, 0.0, 0.0],
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "distance": 10.0,
+            "ortho_height": 4.0
+        });
+        let pixel = |frame: &CapturedFrame, x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[idx],
+                frame.rgba[idx + 1],
+                frame.rgba[idx + 2],
+                frame.rgba[idx + 3],
+            ]
+        };
+
+        // Alpha = 0.5 renders the sprite at the midpoint x = 0.0 (screen center x = 64).
+        let mid = capture
+            .capture_with_history(
+                &engine,
+                &provider,
+                &CaptureRequest {
+                    size: [128, 128],
+                    alpha: 0.5,
+                    camera: Some(camera.clone()),
+                    ..Default::default()
+                },
+                &history,
+            )
+            .expect("capture alpha=0.5");
+        let mid_left = pixel(&mid.frame, 32, 64);
+        let mid_center = pixel(&mid.frame, 64, 64);
+        let mid_right = pixel(&mid.frame, 96, 64);
+        assert!(
+            mid_center[1] > 180 && mid_center[0] < 60 && mid_center[2] < 60,
+            "expected green interpolated sprite at center: {mid_center:?}"
+        );
+        assert!(mid_left[1] < 80, "left should be background: {mid_left:?}");
+        assert!(
+            mid_right[1] < 80,
+            "right should be background: {mid_right:?}"
+        );
+
+        // Alpha = 1.0 renders the sprite at tick 2's x = +1.0 (screen x = 96).
+        let end = capture
+            .capture_with_history(
+                &engine,
+                &provider,
+                &CaptureRequest {
+                    size: [128, 128],
+                    alpha: 1.0,
+                    camera: Some(camera),
+                    ..Default::default()
+                },
+                &history,
+            )
+            .expect("capture alpha=1.0");
+        let end_center = pixel(&end.frame, 64, 64);
+        let end_right = pixel(&end.frame, 96, 64);
+        assert!(
+            end_right[1] > 180 && end_right[0] < 60 && end_right[2] < 60,
+            "expected green sprite at x=+1.0: {end_right:?}"
+        );
+        assert!(
+            end_center[1] < 80,
+            "center should be background at alpha=1.0: {end_center:?}"
+        );
+    }
 }

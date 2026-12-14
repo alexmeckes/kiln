@@ -560,6 +560,7 @@ struct ViewContainers {
     xy_draws: Vec<trails::XyDraw<'static>>,
     cutout_batches: Vec<sprites::QuadBatch<'static>>,
     sprite_quads: Vec<sprites::Quad<'static>>,
+    sprite_sort_order: Vec<u32>,
     transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
@@ -595,6 +596,7 @@ impl ViewContainers {
         self.post_materials.clear();
         self.post_material_slots.clear();
         self.lines.clear();
+        self.sprite_sort_order.clear();
         // Bound oversized retained capacities to the same per-lane limit as CPU staging.
         if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
             self.batches = Vec::new();
@@ -630,10 +632,15 @@ impl ViewContainers {
         {
             self.transparent_order = Vec::new();
         }
-        if self.sprite_quads.capacity() * std::mem::size_of::<sprites::Quad<'static>>()
+        // Retain sprite_quads up to 2x MAX_2D_QUADS so 16k-65k sprite + particle frames
+        // never drop and reallocate their quad buffer every frame.
+        if self.sprite_quads.capacity() > engine_model::MAX_2D_QUADS * 2 {
+            self.sprite_quads = Vec::new();
+        }
+        if self.sprite_sort_order.capacity() * std::mem::size_of::<u32>()
             > staging::PER_BUFFER_LIMIT
         {
-            self.sprite_quads = Vec::new();
+            self.sprite_sort_order = Vec::new();
         }
         if self.transparent_draws.capacity() * std::mem::size_of::<TransparentDraw<'static>>()
             > staging::PER_BUFFER_LIMIT
@@ -6570,7 +6577,10 @@ impl SceneRenderer {
         self.particle_culled = particle_frame.culled;
         self.particle_hidden = particle_frame.hidden;
         sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
-        sprites::sort_quads(&mut sprite_quads);
+        sprites::sort_quads_with_scratch(
+            &mut sprite_quads,
+            &mut staging.containers.sprite_sort_order,
+        );
         // Cutout pixel sprites leave the transparent painter list for the opaque pass.
         // The stable sort keeps painter order inside each group, and the cutout group
         // follows the blend group so one instance buffer serves both.
@@ -6629,19 +6639,43 @@ impl SceneRenderer {
             .filter(|draw| matches!(draw, trails::XyDraw::Quads(_)))
             .count() as u32;
         if sprite_quads.len() > self.sprite_capacity {
-            self.sprite_capacity = sprite_quads.len().next_power_of_two();
+            self.sprite_capacity = sprite_quads
+                .len()
+                .next_power_of_two()
+                .max(self.sprite_capacity.saturating_mul(2));
             self.sprite_buffer = sprites_gpu::instance_buffer(&self.device, self.sprite_capacity);
         }
         if !sprite_quads.is_empty() {
-            staging
-                .uploads
-                .sprites
-                .extend(sprite_quads.iter().map(|q| q.instance));
-            self.queue.write_buffer(
-                &self.sprite_buffer,
-                0,
-                bytemuck::cast_slice(&staging.uploads.sprites),
-            );
+            // Keep CPU staging within PER_BUFFER_LIMIT so 16k-65k sprite frames upload in
+            // bounded chunks without triggering a 10+ MiB trim/reallocation every frame.
+            let max_chunk =
+                (staging::PER_BUFFER_LIMIT / std::mem::size_of::<sprites::Instance>()).max(1);
+            if sprite_quads.len() <= max_chunk {
+                staging
+                    .uploads
+                    .sprites
+                    .extend(sprite_quads.iter().map(|q| q.instance));
+                self.queue.write_buffer(
+                    &self.sprite_buffer,
+                    0,
+                    bytemuck::cast_slice(&staging.uploads.sprites),
+                );
+            } else {
+                let stride = std::mem::size_of::<sprites::Instance>() as u64;
+                for (chunk_idx, chunk) in sprite_quads.chunks(max_chunk).enumerate() {
+                    staging.uploads.sprites.clear();
+                    staging
+                        .uploads
+                        .sprites
+                        .extend(chunk.iter().map(|q| q.instance));
+                    let byte_offset = (chunk_idx * max_chunk) as u64 * stride;
+                    self.queue.write_buffer(
+                        &self.sprite_buffer,
+                        byte_offset,
+                        bytemuck::cast_slice(&staging.uploads.sprites),
+                    );
+                }
+            }
         }
         let group_map = &mut staging.containers.group_map;
         let group_keys = &mut staging.containers.group_keys;
@@ -8692,6 +8726,275 @@ mod capabilities_parity_tests {
                 .unwrap()
                 .iter()
                 .any(|v| v.as_str() == Some(tex_id.as_str()))
+        );
+    }
+
+    #[test]
+    fn sprite_batches_end_to_end_rendering_blend_hdr_flip_rotation_and_buffer_reuse() {
+        use sha2::{Digest, Sha256};
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+            .expect("native offscreen renderer");
+        renderer.set_grid(false);
+        renderer.set_gizmos(false);
+        renderer.set_camera_2d(0.0, 0.0, 4.0).expect("2d camera");
+
+        // 2x2 asymmetric RGBA texture: TL=Red, TR=Green, BL=Blue, BR=White.
+        let quad_png = CapturedFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, // top row: Red, Green
+                0, 0, 255, 255, 255, 255, 255, 255, // bottom row: Blue, White
+            ],
+        }
+        .png_bytes()
+        .expect("quad png");
+        let quad_tex = format!("{:x}", Sha256::digest(&quad_png));
+        renderer
+            .import_texture(&quad_tex, &quad_png)
+            .expect("import quad texture");
+
+        let white_png = CapturedFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 2 * 2 * 4],
+        }
+        .png_bytes()
+        .expect("white png");
+        let white_tex = format!("{:x}", Sha256::digest(&white_png));
+        renderer
+            .import_texture(&white_tex, &white_png)
+            .expect("import white texture");
+
+        let pixel = |frame: &CapturedFrame, x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[idx],
+                frame.rgba[idx + 1],
+                frame.rgba[idx + 2],
+                frame.rgba[idx + 3],
+            ]
+        };
+        let draw_single =
+            |renderer: &mut SceneRenderer, inst: engine_model::SpriteInstance2d| -> CapturedFrame {
+                renderer
+                    .set_sprite_batches_shared(std::sync::Arc::new(engine_model::SpriteBatches2d {
+                        batches: vec![engine_model::SpriteBatch2d {
+                            texture: quad_tex.clone(),
+                            filter: "nearest".into(),
+                            layer: 0,
+                            blend: engine_model::SpriteBlend::Alpha,
+                            instances: vec![inst],
+                        }],
+                    }))
+                    .expect("stage single batch");
+                renderer
+                    .draw_entities_with_trails(&[], &[], &[])
+                    .expect("draw single batch");
+                renderer.capture_rgba().expect("capture")
+            };
+
+        // 1) Unflipped 2x2 world-unit quad centered at (0, 0) covers pixels [32..96, 32..96].
+        let base_inst = engine_model::SpriteInstance2d {
+            id: 1,
+            position: [0.0, 0.0, 0.0],
+            size: [2.0, 2.0],
+            anchor: [0.5, 0.5],
+            ..Default::default()
+        };
+        let normal = draw_single(&mut renderer, base_inst.clone());
+        let tl = pixel(&normal, 48, 48);
+        let tr = pixel(&normal, 80, 48);
+        let bl = pixel(&normal, 48, 80);
+        let br = pixel(&normal, 80, 80);
+        assert!(tl[0] > 180 && tl[1] < 60 && tl[2] < 60, "TL red: {tl:?}");
+        assert!(tr[1] > 180 && tr[0] < 60 && tr[2] < 60, "TR green: {tr:?}");
+        assert!(bl[2] > 180 && bl[0] < 60 && bl[1] < 60, "BL blue: {bl:?}");
+        assert!(
+            br[0] > 180 && br[1] > 180 && br[2] > 180,
+            "BR white: {br:?}"
+        );
+
+        // 2) flip_x swaps left and right quadrants.
+        let flipped_x = draw_single(
+            &mut renderer,
+            engine_model::SpriteInstance2d {
+                flip_x: true,
+                ..base_inst.clone()
+            },
+        );
+        let fx_tl = pixel(&flipped_x, 48, 48);
+        let fx_tr = pixel(&flipped_x, 80, 48);
+        assert!(
+            fx_tl[1] > 180 && fx_tl[0] < 60,
+            "flip_x TL green: {fx_tl:?}"
+        );
+        assert!(fx_tr[0] > 180 && fx_tr[1] < 60, "flip_x TR red: {fx_tr:?}");
+
+        // 3) flip_y swaps top and bottom quadrants.
+        let flipped_y = draw_single(
+            &mut renderer,
+            engine_model::SpriteInstance2d {
+                flip_y: true,
+                ..base_inst.clone()
+            },
+        );
+        let fy_tl = pixel(&flipped_y, 48, 48);
+        let fy_bl = pixel(&flipped_y, 48, 80);
+        assert!(fy_tl[2] > 180 && fy_tl[0] < 60, "flip_y TL blue: {fy_tl:?}");
+        assert!(fy_bl[0] > 180 && fy_bl[2] < 60, "flip_y BL red: {fy_bl:?}");
+
+        // 4) 90-degree CCW rotation moves TR (Green) -> TL and TL (Red) -> BL.
+        let rotated = draw_single(
+            &mut renderer,
+            engine_model::SpriteInstance2d {
+                rotation: std::f32::consts::FRAC_PI_2,
+                ..base_inst
+            },
+        );
+        let rot_tl = pixel(&rotated, 48, 48);
+        let rot_bl = pixel(&rotated, 48, 80);
+        assert!(
+            rot_tl[1] > 180 && rot_tl[0] < 60,
+            "rot90 TL green: {rot_tl:?}"
+        );
+        assert!(
+            rot_bl[0] > 180 && rot_bl[1] < 60,
+            "rot90 BL red: {rot_bl:?}"
+        );
+
+        // 5) Additive blend + HDR tint (> 1.0) accumulates brighter than a single low-intensity sprite.
+        let additive_one = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: white_tex.clone(),
+                filter: "nearest".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Additive,
+                instances: vec![engine_model::SpriteInstance2d {
+                    id: 1,
+                    position: [0.0, 0.0, 0.0],
+                    size: [2.0, 2.0],
+                    anchor: [0.5, 0.5],
+                    tint: [0.25, 0.25, 0.05, 1.0],
+                    ..Default::default()
+                }],
+            }],
+        };
+        renderer
+            .set_sprite_batches_shared(std::sync::Arc::new(additive_one))
+            .expect("stage single additive");
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("draw single additive");
+        let single_center = pixel(&renderer.capture_rgba().expect("capture"), 64, 64);
+
+        let additive_hdr = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: white_tex.clone(),
+                filter: "nearest".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Additive,
+                instances: vec![
+                    engine_model::SpriteInstance2d {
+                        id: 1,
+                        position: [0.0, 0.0, 0.0],
+                        size: [2.0, 2.0],
+                        anchor: [0.5, 0.5],
+                        tint: [1.8, 0.1, 0.05, 1.0],
+                        ..Default::default()
+                    },
+                    engine_model::SpriteInstance2d {
+                        id: 2,
+                        position: [0.0, 0.0, 0.0],
+                        size: [2.0, 2.0],
+                        anchor: [0.5, 0.5],
+                        tint: [0.1, 1.8, 0.05, 1.0],
+                        ..Default::default()
+                    },
+                ],
+            }],
+        };
+        renderer
+            .set_sprite_batches_shared(std::sync::Arc::new(additive_hdr))
+            .expect("stage additive hdr");
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("draw additive hdr");
+        let hdr_center = pixel(&renderer.capture_rgba().expect("capture"), 64, 64);
+        assert!(
+            hdr_center[0] > single_center[0].saturating_add(40)
+                && hdr_center[1] > single_center[1].saturating_add(40),
+            "expected additive HDR brighter than single: single={single_center:?} hdr={hdr_center:?}"
+        );
+
+        // 6) Large >2MiB sprite upload (14,000 sprites) grows GPU buffer geometrically, reuses it
+        // across count fluctuations, and avoids cpu_staging trims via chunked uploads.
+        let make_many = |count: u32| {
+            std::sync::Arc::new(engine_model::SpriteBatches2d {
+                batches: vec![engine_model::SpriteBatch2d {
+                    texture: white_tex.clone(),
+                    filter: "nearest".into(),
+                    layer: 0,
+                    blend: engine_model::SpriteBlend::Alpha,
+                    instances: (0..count)
+                        .map(|i| engine_model::SpriteInstance2d {
+                            id: i + 1,
+                            position: [
+                                ((i % 100) as f32) * 0.02 - 1.0,
+                                ((i / 100) as f32) * 0.01 - 0.7,
+                                0.0,
+                            ],
+                            size: [0.02, 0.02],
+                            ..Default::default()
+                        })
+                        .collect(),
+                }],
+            })
+        };
+        let batch_14k = make_many(14_000);
+        renderer
+            .set_sprite_batches_shared(std::sync::Arc::clone(&batch_14k))
+            .expect("stage 14k");
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("draw 14k #1");
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("draw 14k #2");
+        let stats_14k = renderer.frame_stats();
+        assert_eq!(stats_14k.sprite_quads, 14_000);
+        assert_eq!(stats_14k.sprite_batches, 1);
+        let caps_14k: serde_json::Value =
+            serde_json::from_str(&renderer.capabilities_json()).expect("caps 14k");
+        let expected_min_bytes = 16_384 * std::mem::size_of::<sprites::Instance>();
+        let buf_bytes_14k = caps_14k["sprites"]["instance_buffer_bytes"]
+            .as_u64()
+            .unwrap() as usize;
+        assert!(
+            buf_bytes_14k >= expected_min_bytes,
+            "expected power-of-two GPU buffer >= {expected_min_bytes}, got {buf_bytes_14k}"
+        );
+        assert_eq!(
+            caps_14k["cpu_staging"]["trims"],
+            serde_json::json!([0, 0, 0])
+        );
+
+        // Fluctuating down to 10,000 sprites retains the same GPU buffer without shrinking.
+        renderer
+            .set_sprite_batches_shared(make_many(10_000))
+            .expect("stage 10k");
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("draw 10k");
+        let caps_10k: serde_json::Value =
+            serde_json::from_str(&renderer.capabilities_json()).expect("caps 10k");
+        assert_eq!(
+            caps_10k["sprites"]["instance_buffer_bytes"],
+            caps_14k["sprites"]["instance_buffer_bytes"]
+        );
+        assert_eq!(
+            caps_10k["cpu_staging"]["trims"],
+            serde_json::json!([0, 0, 0])
         );
     }
 }
