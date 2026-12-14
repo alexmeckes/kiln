@@ -161,9 +161,7 @@ impl Records {
                 "Request receipt has invalid identities or result shape",
             ));
         }
-        if record.sha256
-            != digest(&serde_json::to_vec(&record.payload).map_err(crate::serialization_error)?)
-        {
+        if record.sha256 != crate::store::json_digest(&record.payload)? {
             return Err(error("change_corrupt", "Request receipt checksum differs"));
         }
         if record.payload.request_digest != request_digest {
@@ -224,18 +222,21 @@ impl Records {
     }
 
     pub fn pin_executable(&self, executable: &Path) -> Result<(PathBuf, String), CliError> {
-        let bytes = crate::store::read_bounded(executable, 512 * 1024 * 1024)?;
-        let hash = digest(&bytes);
+        let (hash, size) = crate::store::bounded_file_digest(executable, 512 * 1024 * 1024)?;
         let path = self.root.join("bin").join(&hash);
         if history_file_exists(&path)? {
-            if digest(&read_history_file(&path, 512 * 1024 * 1024)?) != hash {
+            if crate::store::bounded_file_digest(&path, 512 * 1024 * 1024)?.0 != hash {
                 return Err(error(
                     "change_corrupt",
                     "Pinned executable checksum differs",
                 ));
             }
         } else {
-            self.reserve(bytes.len() as u64)?;
+            let bytes = crate::store::read_bounded(executable, 512 * 1024 * 1024)?;
+            if digest(&bytes) != hash {
+                return Err(error("change_corrupt", "Executable changed while pinning"));
+            }
+            self.reserve(size)?;
             atomic_write_new(&path, &bytes)?;
         }
         // Retry also finishes permission publication if a prior process died
@@ -288,7 +289,7 @@ impl Records {
 
 fn receipt_bytes(request_digest: &str, result: &Value) -> Result<Vec<u8>, CliError> {
     let payload = json!({"request_digest":request_digest,"result":result});
-    let sha256 = digest(&serde_json::to_vec(&payload).map_err(crate::serialization_error)?);
+    let sha256 = crate::store::json_digest(&payload)?;
     let bytes = serde_json::to_vec(&json!({"payload":payload,"sha256":sha256}))
         .map_err(crate::serialization_error)?;
     if bytes.len() > 512 * 1024 {

@@ -322,8 +322,9 @@ fn launch_or_record_failure(
     candidate: &Candidate,
 ) {
     let launch = (|| {
-        let bytes = crate::store::read_bounded(&candidate.build.executable, 512 * 1024 * 1024)?;
-        if digest(&bytes) != candidate.build.executable_hash {
+        let (hash, _) =
+            crate::store::bounded_file_digest(&candidate.build.executable, 512 * 1024 * 1024)?;
+        if hash != candidate.build.executable_hash {
             return Err(error("change_corrupt", "Pinned job executable changed"));
         }
         let mut child = Command::new(&candidate.build.executable)

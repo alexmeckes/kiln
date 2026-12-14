@@ -1,8 +1,8 @@
 //! Bound serialized projections before copying selected values. Pagination never
 //! skips a row: an oversized next row retains its offset for an explicit error.
 use super::{
-    Address, MAX_REPORT_BYTES, ProjectObservation, QueryCursor, coverage, error, limit_error,
-    limits, ownership,
+    Address, EntityPointer, MAX_REPORT_BYTES, ProjectObservation, QueryCursor, coverage, error,
+    limit_error, limits, ownership::OwnershipCache, resolve_entity_pointer,
 };
 use crate::{CliError, asset_pipeline::graph::AssetGraph};
 use serde::Serialize;
@@ -51,12 +51,17 @@ fn size(value: &impl Serialize, maximum: usize) -> Result<Option<usize>, CliErro
     Ok(Some(writer.bytes))
 }
 
-fn row(graph: &AssetGraph, address: &Address<'_>, fields: &[String]) -> Result<Value, CliError> {
+fn row<'a>(
+    graph: &'a AssetGraph,
+    ownership_cache: &mut OwnershipCache<'a>,
+    address: &Address<'a>,
+    fields: &[String],
+) -> Result<(Value, usize), CliError> {
     let mut result = json!({"path":address.path,"document_kind":address.document_kind.as_str(),
         "document_id":address.scene.id,"document_revision":graph.read_set[address.path].revision,
         "entity_id":address.entity_id,"label":address.entity.label,"parent":address.entity.parent,
         "component_types":address.entity.components.keys().collect::<Vec<_>>(),"fields":[],
-        "ownership":ownership::describe(graph,address.path,address.scene,address.document_kind,address.entity_id)?});
+        "ownership":ownership_cache.describe(graph,address.path,address.scene,address.document_kind,address.entity_id)?});
     if let Some(dependency) = address.dependency {
         result["asset_id"] = json!(dependency.asset_id);
         result["component"] = json!(dependency.component);
@@ -67,12 +72,27 @@ fn row(graph: &AssetGraph, address: &Address<'_>, fields: &[String]) -> Result<V
         return Err(row_limit(address));
     };
     if !fields.is_empty() {
-        // One entity copy is bounded by the source document limit. Each selected
-        // value is counted through borrowed serialization before any extra copy.
-        let entity = serde_json::to_value(address.entity).map_err(crate::serialization_error)?;
+        // Resolve /components/<name>/..., /label, and /parent directly against
+        // EntityDef without materializing a full entity Value DOM unless needed.
+        let mut materialized: Option<Value> = None;
         let selected = result["fields"].as_array_mut().expect("query field array");
         for path in fields {
-            let value = entity.pointer(path);
+            let resolved = resolve_entity_pointer(address.entity, path);
+            let value = match &resolved {
+                EntityPointer::Borrowed(opt) => *opt,
+                EntityPointer::Owned(opt) => opt.as_ref(),
+                EntityPointer::Fallback => {
+                    let entity = match &mut materialized {
+                        Some(v) => v,
+                        None => {
+                            let v = serde_json::to_value(address.entity)
+                                .map_err(crate::serialization_error)?;
+                            materialized.insert(v)
+                        }
+                    };
+                    entity.pointer(path)
+                }
+            };
             let field = Field {
                 path,
                 exists: value.is_some(),
@@ -89,7 +109,7 @@ fn row(graph: &AssetGraph, address: &Address<'_>, fields: &[String]) -> Result<V
             selected.push(serde_json::to_value(field).map_err(crate::serialization_error)?);
         }
     }
-    Ok(result)
+    Ok((result, bytes))
 }
 
 pub(super) fn envelope(
@@ -107,67 +127,74 @@ pub(super) fn envelope(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn page(
-    graph: &AssetGraph,
+pub(super) fn page<'a>(
+    graph: &'a AssetGraph,
     observation: &ProjectObservation,
     query_hash: &str,
     offset: usize,
-    matches: &[Address<'_>],
+    matches: &[Address<'a>],
     fields: &[String],
     limit: usize,
     include_metadata: bool,
 ) -> Result<Value, CliError> {
     let mut result = envelope(observation, matches.len(), include_metadata);
+    let envelope_bytes = size(&result, MAX_REPORT_BYTES)?.ok_or_else(|| {
+        limit_error("Complete query response exceeds 64 KiB; the read set cannot be truncated")
+    })?;
+    let mut ownership_cache = OwnershipCache::default();
+    let mut rows_bytes = 0usize;
     for (accepted, address) in matches.iter().skip(offset).take(limit).enumerate() {
-        let candidate = match row(graph, address, fields) {
-            Ok(row) => row,
+        let (candidate, candidate_bytes) = match row(graph, &mut ownership_cache, address, fields) {
+            Ok(pair) => pair,
             Err(error) if error.code == "query_limit" && accepted > 0 => break,
             Err(error) => return Err(error),
         };
-        result["rows"]
-            .as_array_mut()
-            .expect("query rows array")
-            .push(candidate);
-        set_cursor(
-            &mut result,
+        let next_cursor = cursor_value(
             observation,
             query_hash,
             offset + accepted + 1,
             matches.len(),
         );
-        if size(&result, MAX_REPORT_BYTES)?.is_none() {
-            result["rows"]
-                .as_array_mut()
-                .expect("query rows array")
-                .pop();
+        let cursor_bytes = size(&next_cursor, MAX_REPORT_BYTES)?.ok_or_else(|| {
+            limit_error("Complete query response exceeds 64 KiB; the read set cannot be truncated")
+        })?;
+        let next_rows_bytes = rows_bytes
+            .saturating_add(candidate_bytes)
+            .saturating_add(usize::from(accepted > 0));
+        // Empty envelope counts `[]` and `null` (4 bytes). Track exact total in O(1)
+        // per row instead of re-serializing all previously accepted rows (O(N^2)).
+        let total_bytes = envelope_bytes
+            .saturating_add(next_rows_bytes)
+            .saturating_add(cursor_bytes)
+            .saturating_sub(4);
+        if total_bytes > MAX_REPORT_BYTES {
             if accepted == 0 {
                 return Err(row_limit(address));
             }
-            set_cursor(
-                &mut result,
-                observation,
-                query_hash,
-                offset + accepted,
-                matches.len(),
-            );
             break;
         }
+        rows_bytes = next_rows_bytes;
+        result["rows"]
+            .as_array_mut()
+            .expect("query rows array")
+            .push(candidate);
     }
+    let accepted = result["rows"].as_array().expect("query rows array").len();
+    result["next_cursor"] = cursor_value(observation, query_hash, offset + accepted, matches.len());
     bounded(result)
 }
 
-fn set_cursor(
-    result: &mut Value,
+fn cursor_value(
     observation: &ProjectObservation,
     query_hash: &str,
     offset: usize,
     matched_count: usize,
-) {
-    result["next_cursor"] = json!((offset < matched_count).then(|| QueryCursor {
+) -> Value {
+    json!((offset < matched_count).then(|| QueryCursor {
         observation: observation.clone(),
         query_hash: query_hash.into(),
         offset,
-    }));
+    }))
 }
 
 pub(super) fn bounded(result: Value) -> Result<Value, CliError> {

@@ -74,19 +74,36 @@ impl Catalog {
         // any dynamic registration change invalidates immediately.
         let validation_catalog = crate::store::catalog_revision();
         let runtime = engine_runtime::application_catalog_shared().map_err(crate::runtime_error)?;
-        let runtime_catalog_revision =
-            engine_core::canonical_hash(&*runtime).map_err(crate::runtime_error)?;
-        thread_local! {
-            static CUSTOM: RefCell<Option<Arc<Catalog>>> = const { RefCell::new(None) };
+        struct CustomCache {
+            runtime_source: Arc<Value>,
+            catalog: Arc<Catalog>,
         }
+        thread_local! {
+            static CUSTOM: RefCell<Option<CustomCache>> = const { RefCell::new(None) };
+        }
+        // Fast path: when engine_runtime returns the exact same shared Arc<Value>
+        // and validation_catalog matches, skip re-hashing the full runtime catalog.
         if let Some(cached) = CUSTOM.with(|slot| {
             slot.borrow()
                 .as_ref()
                 .filter(|c| {
-                    c.validation_catalog == validation_catalog
-                        && c.runtime_catalog_revision == runtime_catalog_revision
+                    Arc::ptr_eq(&c.runtime_source, &runtime)
+                        && c.catalog.validation_catalog == validation_catalog
                 })
-                .map(Arc::clone)
+                .map(|c| Arc::clone(&c.catalog))
+        }) {
+            return Ok(cached);
+        }
+        let runtime_catalog_revision =
+            engine_core::canonical_hash(&*runtime).map_err(crate::runtime_error)?;
+        if let Some(cached) = CUSTOM.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|c| {
+                    c.catalog.validation_catalog == validation_catalog
+                        && c.catalog.runtime_catalog_revision == runtime_catalog_revision
+                })
+                .map(|c| Arc::clone(&c.catalog))
         }) {
             return Ok(cached);
         }
@@ -95,7 +112,12 @@ impl Catalog {
             runtime_catalog_revision,
             (*runtime).clone(),
         )?);
-        CUSTOM.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&built)));
+        CUSTOM.with(|slot| {
+            *slot.borrow_mut() = Some(CustomCache {
+                runtime_source: runtime,
+                catalog: Arc::clone(&built),
+            });
+        });
         Ok(built)
     }
 
