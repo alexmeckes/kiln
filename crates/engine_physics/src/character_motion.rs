@@ -154,14 +154,16 @@ fn validate_component(value: &CharacterMotion) -> Result<(), String> {
 }
 
 pub(crate) fn validate_live(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<CharacterMotion>() {
-        let motion = world.get::<CharacterMotion>(&id).unwrap();
+    if !world.has_component_type::<CharacterMotion>() {
+        return Ok(());
+    }
+    for (id, motion) in world.iter::<CharacterMotion>() {
         validate_component(motion)?;
         let config = world
-            .get::<CharacterController>(&id)
+            .get::<CharacterController>(id)
             .ok_or("Character motion requires a character controller")?;
         let motor = world
-            .get::<CharacterMotor>(&id)
+            .get::<CharacterMotor>(id)
             .ok_or("Character motion requires a character motor")?;
         if motor.desired_velocity != [0.; 2] {
             return Err(
@@ -186,7 +188,7 @@ pub(crate) fn validate_live(world: &EngineWorld) -> Result<(), String> {
                 || (r.tick.checked_add(1) != Some(world.tick())
                     && !world
                         .resource::<PhysicsState>()
-                        .and_then(|p| p.links.get(&id))
+                        .and_then(|p| p.links.get(id))
                         .is_some_and(|link| link.motion_suspended))
         }) {
             return Err("Character motion receipt must identify the last completed tick or explicitly suspended physics history".into());
@@ -249,23 +251,35 @@ pub(crate) struct PendingMotion {
 /// Read actual post-pipeline endpoints; never pretend a controller's requested
 /// target equals the final body position. Legacy bodies retain no receipt fields.
 pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> Result<(), String> {
-    let mut receipts = Vec::new();
     // Inactive bodies do not step. Retain their exact receipt in both the
     // component and physics authority until they next consume fresh intent.
-    let frozen: std::collections::BTreeSet<_> = world
-        .query::<CharacterMotion>()
-        .into_iter()
-        .filter(|id| !world.is_entity_active(id))
-        .collect();
+    let frozen: std::collections::BTreeSet<String> =
+        if world.has_component_type::<CharacterMotion>() {
+            world
+                .iter::<CharacterMotion>()
+                .filter(|(id, _)| !world.is_entity_active(id))
+                .map(|(id, _)| id.to_owned())
+                .collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
+    let mut receipts = Vec::with_capacity(pending.len());
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    for (id, link) in &mut physics.links {
-        if !frozen.contains(id) {
+    if frozen.is_empty() {
+        for link in physics.links.values_mut() {
             link.motion_receipt = None;
             link.motion_suspended = false;
-        } else {
-            link.motion_suspended = link.motion_receipt.is_some();
+        }
+    } else {
+        for (id, link) in &mut physics.links {
+            if !frozen.contains(id) {
+                link.motion_receipt = None;
+                link.motion_suspended = false;
+            } else {
+                link.motion_suspended = link.motion_receipt.is_some();
+            }
         }
     }
     for pending in pending {
@@ -309,8 +323,13 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     let physics = world
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
+    let has_motion = world.has_component_type::<CharacterMotion>();
     for (id, link) in &physics.links {
-        let component = world.get::<CharacterMotion>(id);
+        let component = if has_motion {
+            world.get::<CharacterMotion>(id)
+        } else {
+            None
+        };
         if component.and_then(|motion| motion.receipt.as_ref()) != link.motion_receipt.as_ref() {
             return Err("Character motion receipt differs from exact physics history".into());
         }

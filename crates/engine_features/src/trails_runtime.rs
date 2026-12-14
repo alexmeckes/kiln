@@ -104,9 +104,17 @@ pub fn restart_trail(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     world.insert(id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<TrailEmitter>()
+        && !world.has_component_type::<TrailState>()
+        && !world.has_component_type::<crate::ParticleEmitter>()
+    {
+        return Ok(());
+    }
     validation::validate_population(world)?;
-    for id in world.query::<TrailEmitter>() {
-        ensure_state(world, &id)?;
+    if world.has_component_type::<TrailEmitter>() {
+        for id in world.query::<TrailEmitter>() {
+            ensure_state(world, &id)?;
+        }
     }
     validate_world(world)
 }

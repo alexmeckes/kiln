@@ -2,6 +2,7 @@
 //! broad-phase rebuild or solver snapshot copy is needed to inspect geometry.
 use crate::{ConvexShape2d, geometry, state::PhysicsState, types::bounded};
 use engine_core::EngineWorld;
+use rapier2d::parry::bounding_volume::BoundingVolume;
 use rapier2d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes, contact};
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,7 @@ pub fn ray_intersects(world: &EngineWorld, query: &RayQuery2d) -> Result<bool, S
         }
         if collider
             .shape()
-            .cast_ray_and_get_normal(collider.position(), &prepared.ray, query.max_distance, true)
+            .cast_ray(collider.position(), &prepared.ray, query.max_distance, true)
             .is_some()
         {
             return Ok(true);
@@ -332,10 +333,11 @@ fn allows(
     collider: &Collider,
 ) -> bool {
     (filter.include_sensors || !collider.is_sensor())
-        && !filter
-            .excluded_entities
-            .iter()
-            .any(|excluded| excluded == id)
+        && (filter.excluded_entities.is_empty()
+            || !filter
+                .excluded_entities
+                .iter()
+                .any(|excluded| excluded == id))
         && groups.test(collider.collision_groups())
 }
 
@@ -361,7 +363,23 @@ pub fn shape_cast(
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Physics2dPlugin is not installed")?;
-    let mut nearest: Option<ShapeHit2d> = None;
+    let start_bounds = shape.compute_aabb(&pose);
+    let start_bounds_padded = start_bounds.loosened(1e-4);
+    let mut best_toi = query.max_distance;
+    let mut end_pose = pose;
+    end_pose.translation += direction * best_toi;
+    let mut swept_bounds = start_bounds
+        .merged(&shape.compute_aabb(&end_pose))
+        .loosened(1e-4);
+    struct BorrowedHit<'a> {
+        entity_id: &'a str,
+        distance: f32,
+        point: [f32; 2],
+        query_point: [f32; 2],
+        normal: [f32; 2],
+        started_overlapping: bool,
+    }
+    let mut nearest: Option<BorrowedHit<'_>> = None;
     for (id, link) in &state.links {
         if !link.enabled {
             continue;
@@ -370,21 +388,29 @@ pub fn shape_cast(
         if !allows(&query.query.filter, groups, id, collider) {
             continue;
         }
+        let collider_aabb = collider.compute_aabb();
+        if !swept_bounds.intersects(&collider_aabb) {
+            continue;
+        }
         // An explicit contact query handles starts inside geometry even when the
         // cast points outwards or has zero distance. Its witnesses are in world
         // space; cast witnesses below are local and must be transformed.
-        let initial = contact(
-            collider.position(),
-            collider.shape(),
-            &pose,
-            shape.as_ref(),
-            0.,
-        )
-        .map_err(|_| "2D initial-overlap geometry is unsupported")?
-        .filter(|hit| hit.dist <= 0.);
+        let initial = if start_bounds_padded.intersects(&collider_aabb) {
+            contact(
+                collider.position(),
+                collider.shape(),
+                &pose,
+                shape.as_ref(),
+                0.,
+            )
+            .map_err(|_| "2D initial-overlap geometry is unsupported")?
+            .filter(|hit| hit.dist <= 0.)
+        } else {
+            None
+        };
         let candidate = if let Some(hit) = initial {
-            Some(ShapeHit2d {
-                entity_id: id.clone(),
+            Some(BorrowedHit {
+                entity_id: id.as_str(),
                 distance: 0.,
                 point: hit.point1.to_array(),
                 query_point: hit.point2.to_array(),
@@ -400,7 +426,7 @@ pub fn shape_cast(
                 direction,
                 shape.as_ref(),
                 ShapeCastOptions {
-                    max_time_of_impact: query.max_distance,
+                    max_time_of_impact: best_toi,
                     target_distance: 0.,
                     stop_at_penetration: true,
                     compute_impact_geometry_on_penetration: true,
@@ -418,8 +444,8 @@ pub fn shape_cast(
                 let query_point =
                     pose.transform_point(hit.witness2) + direction * hit.time_of_impact;
                 let normal = collider.position().rotation * hit.normal1;
-                Some(ShapeHit2d {
-                    entity_id: id.clone(),
+                Some(BorrowedHit {
+                    entity_id: id.as_str(),
                     distance: hit.time_of_impact,
                     point: point.to_array(),
                     query_point: query_point.to_array(),
@@ -435,10 +461,26 @@ pub fn shape_cast(
                 .as_ref()
                 .is_none_or(|old| hit.distance < old.distance)
         {
+            best_toi = hit.distance;
             nearest = Some(hit);
+            if best_toi == 0. {
+                break;
+            }
+            end_pose = pose;
+            end_pose.translation += direction * best_toi;
+            swept_bounds = start_bounds
+                .merged(&shape.compute_aabb(&end_pose))
+                .loosened(1e-4);
         }
     }
-    Ok(nearest)
+    Ok(nearest.map(|hit| ShapeHit2d {
+        entity_id: hit.entity_id.to_owned(),
+        distance: hit.distance,
+        point: hit.point,
+        query_point: hit.query_point,
+        normal: hit.normal,
+        started_overlapping: hit.started_overlapping,
+    }))
 }
 
 /// Report touching or overlapping bodies in stable UUID order. A compound body
@@ -452,6 +494,7 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery2d) -> Result<OverlapRes
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Physics2dPlugin is not installed")?;
+    let query_bounds = shape.compute_aabb(&pose).loosened(1e-4);
     let mut entity_ids = Vec::with_capacity(query.limit.min(state.links.len()));
     let mut total_matches = 0;
     for (id, link) in &state.links {
@@ -459,7 +502,9 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery2d) -> Result<OverlapRes
             continue;
         }
         let collider = &state.world.colliders[link.collider];
-        if !allows(&query.query.filter, groups, id, collider) {
+        if !allows(&query.query.filter, groups, id, collider)
+            || !query_bounds.intersects(&collider.compute_aabb())
+        {
             continue;
         }
         let touching = contact(

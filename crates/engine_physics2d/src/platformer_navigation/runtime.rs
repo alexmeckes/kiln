@@ -116,7 +116,7 @@ fn validate_frame(f: &PlatformerFrame2d) -> Result<(), String> {
         return Err("Invalid platformer sampled profile, goal or pose".into());
     }
     let required = surfaces::required(&f.graph);
-    if f.surfaces.keys().cloned().collect::<BTreeSet<_>>() != required {
+    if f.surfaces.len() != required.len() || !f.surfaces.keys().eq(required.iter()) {
         return Err("Platformer sampled supports differ from declared graph".into());
     }
     for surface in f.surfaces.values() {

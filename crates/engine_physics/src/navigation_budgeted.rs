@@ -238,20 +238,26 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
     let Some(p) = world.resource::<Planning>() else {
         return Ok(());
     };
-    for (id, c) in p.requests.clone() {
-        let valid = world.entity_lifetime(&id).as_ref() == Some(&c.owner)
-            && world.get::<NavigationAgent>(&id) == Some(&c.settings)
-            && world.get::<CharacterController>(&id) == Some(&c.controller)
-            && world
-                .resource::<NavigationCache>()
-                .and_then(|cache| cache.meshes.get(&c.settings.mesh))
-                .is_some_and(|(_, p)| p.bake().source_hash == c.base_source_hash)
-            && world
-                .get::<NavigationAgentState>(&id)
-                .is_some_and(|s| s.request.revision == c.handle.input_revision());
-        // Current source/policy edits are resolved at the next follow boundary;
-        // zero-time edits still discard a clearly replaced producer immediately.
-        if !valid {
+    if !p.requests.is_empty() {
+        let cache = world.resource::<NavigationCache>();
+        let mut stale = Vec::new();
+        for (id, c) in &p.requests {
+            let valid = world.entity_lifetime(id).as_ref() == Some(&c.owner)
+                && world.get::<NavigationAgent>(id) == Some(&c.settings)
+                && world.get::<CharacterController>(id) == Some(&c.controller)
+                && cache
+                    .and_then(|cache| cache.meshes.get(&c.settings.mesh))
+                    .is_some_and(|(_, p)| p.bake().source_hash == c.base_source_hash)
+                && world
+                    .get::<NavigationAgentState>(id)
+                    .is_some_and(|s| s.request.revision == c.handle.input_revision());
+            // Current source/policy edits are resolved at the next follow boundary;
+            // zero-time edits still discard a clearly replaced producer immediately.
+            if !valid {
+                stale.push(id.clone());
+            }
+        }
+        for id in stale {
             cancel(world, &id)?;
             if let Some(s) = world.get_mut::<NavigationAgentState>(&id)
                 && s.status == NavigationStatus::Pending
@@ -261,16 +267,18 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
             }
         }
     }
-    for id in world.query::<NavigationAgentState>() {
-        let state = world.get::<NavigationAgentState>(&id).unwrap();
-        if state.status == NavigationStatus::Pending
-            && matches!(state.reason.as_str(), PLANNING | "completion_budget")
-            && !world
-                .resource::<Planning>()
-                .unwrap()
-                .requests
-                .contains_key(&id)
-        {
+    if world.has_component_type::<NavigationAgentState>() {
+        let requests = &world.resource::<Planning>().unwrap().requests;
+        let orphaned: Vec<String> = world
+            .iter::<NavigationAgentState>()
+            .filter(|&(id, state)| {
+                state.status == NavigationStatus::Pending
+                    && matches!(state.reason.as_str(), PLANNING | "completion_budget")
+                    && !requests.contains_key(id)
+            })
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        for id in orphaned {
             world.get_mut::<NavigationAgentState>(&id).unwrap().reason = "source_changed".into();
         }
     }

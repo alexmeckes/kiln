@@ -52,11 +52,15 @@ pub(crate) fn relevant_neighbor(
     neighbor: &NavigationNeighbor,
     settings: &NavigationAvoidance,
 ) -> bool {
-    neighbor.foot[1] < owner.foot[1] + owner.height
-        && owner.foot[1] < neighbor.foot[1] + neighbor.height
-        && (Vec2::new(neighbor.foot[0], neighbor.foot[2]) - Vec2::new(owner.foot[0], owner.foot[2]))
-            .length()
-            <= settings.neighbor_distance
+    if neighbor.foot[1] >= owner.foot[1] + owner.height
+        || owner.foot[1] >= neighbor.foot[1] + neighbor.height
+    {
+        return false;
+    }
+    let diff =
+        Vec2::new(neighbor.foot[0], neighbor.foot[2]) - Vec2::new(owner.foot[0], owner.foot[2]);
+    let limit = settings.neighbor_distance;
+    diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
 }
 
 pub(crate) fn steer(
@@ -98,22 +102,29 @@ pub(crate) fn steer(
     {
         return Err("Avoidance corridor is invalid".into());
     }
+    let mut corridor_edges = [(Vec2::ZERO, Vec2::ZERO, 0.0_f32); 16];
+    let edge_count = sample.corridor.vertices.len();
+    for (i, a) in sample.corridor.vertices.iter().enumerate() {
+        let b = sample.corridor.vertices[(i + 1) % edge_count];
+        let a_xz = Vec2::new(a[0], a[2]);
+        let edge = Vec2::new(b[0] - a[0], b[2] - a[2]);
+        corridor_edges[i] = (a_xz, edge, 0.0001 * edge.length());
+    }
+    let corridor_edges = &corridor_edges[..edge_count];
     let inside = |p: Vec2| {
-        sample.corridor.vertices.iter().enumerate().all(|(i, a)| {
-            let b = sample.corridor.vertices[(i + 1) % sample.corridor.vertices.len()];
-            let edge = Vec2::new(b[0] - a[0], b[2] - a[2]);
-            edge.perp_dot(p - Vec2::new(a[0], a[2])) <= 0.0001 * edge.length()
-        })
+        corridor_edges
+            .iter()
+            .all(|&(a_xz, edge, tol)| edge.perp_dot(p - a_xz) <= tol)
     };
     let velocity = Vec2::new(preferred[0], preferred[2]) * engine_core::TICK_HZ as f32;
     let mut candidates = [Vec2::ZERO; 17];
     // Fixed relative-angle order gives head-on agents the same passing convention.
     // Frozen UUID-sorted observations remove agent iteration order as an input.
-    for (index, angle) in [0f32, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, std::f32::consts::PI]
-        .into_iter()
-        .enumerate()
-    {
-        let axis = Vec2::from_angle(angle);
+    static STEERING_AXES: std::sync::OnceLock<[Vec2; 8]> = std::sync::OnceLock::new();
+    let axes = STEERING_AXES.get_or_init(|| {
+        [0f32, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, std::f32::consts::PI].map(Vec2::from_angle)
+    });
+    for (index, &axis) in axes.iter().enumerate() {
         let (sin, cos) = (axis.y, axis.x);
         let candidate = Vec2::new(
             cos * velocity.x - sin * velocity.y,
