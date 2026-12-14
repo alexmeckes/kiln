@@ -122,7 +122,11 @@ impl CheckedController<'_> {
     }
 }
 
-fn definitions<'id>(world: &EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
+fn definitions_with_joints<'id>(
+    world: &EngineWorld,
+    id: &'id str,
+    joints: crate::rig::RigJoints,
+) -> Result<CheckedController<'id>, String> {
     let c = world
         .get::<AnimationController>(id)
         .ok_or("Entity has no animation controller")?;
@@ -137,7 +141,6 @@ fn definitions<'id>(world: &EngineWorld, id: &'id str) -> Result<CheckedControll
     let params = world
         .get::<AnimationParameters>(id)
         .ok_or("Controller requires parameters")?;
-    let joints = crate::rig::joints(world, id);
     for (_, rest) in joints.values() {
         crate::rig::validate_pose(rest)?;
     }
@@ -254,28 +257,39 @@ fn commit(
     }
     Ok(())
 }
-fn ensure<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
+fn ensure_with_joints<'id>(
+    world: &mut EngineWorld,
+    id: &'id str,
+    joints: crate::rig::RigJoints,
+) -> Result<CheckedController<'id>, String> {
     match (
         world.get::<AnimationControllerState>(id),
         world.get::<AnimationBlendState>(id),
     ) {
-        (None, None) => reset(world, id),
-        (Some(_), Some(_)) => validate_owner(world, id),
+        (None, None) => reset_with_joints(world, id, joints),
+        (Some(_), Some(_)) => validate_owner_with_joints(world, id, joints),
         _ => {
             // Reset and restore validation check definitions on their own. Keep
             // the same first error for a partially initialized controller.
-            definitions(world, id)?;
+            definitions_with_joints(world, id, joints)?;
             Err("Controller and blend observation states must initialize together".into())
         }
     }
+}
+fn ensure<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
+    ensure_with_joints(world, id, crate::rig::joints(world, id))
 }
 /// Reset to the declared initial state. Discontinuities emit no markers or motion.
 pub fn reset_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     reset(world, id).map(|_| ())
 }
 
-fn reset<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
-    let checked = definitions(world, id)?;
+fn reset_with_joints<'id>(
+    world: &mut EngineWorld,
+    id: &'id str,
+    joints: crate::rig::RigJoints,
+) -> Result<CheckedController<'id>, String> {
+    let checked = definitions_with_joints(world, id, joints)?;
     let c = world.get::<AnimationController>(id).unwrap();
     let values = world.get::<AnimationParameters>(id).unwrap().clone();
     let blend = initial_blend(
@@ -301,6 +315,9 @@ fn reset<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController
     };
     commit(world, &checked, state, blend)?;
     Ok(checked)
+}
+fn reset<'id>(world: &mut EngineWorld, id: &'id str) -> Result<CheckedController<'id>, String> {
+    reset_with_joints(world, id, crate::rig::joints(world, id))
 }
 pub fn sample_animation_controller(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     let checked = ensure(world, id)?;
@@ -376,21 +393,42 @@ pub fn seek_animation_controller(
     commit(world, &checked, state, blend)
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
-    for id in world.query::<AnimationController>() {
-        ensure(world, &id)?;
+    if !world.has_component_type::<AnimationController>() {
+        return Ok(());
+    }
+    let ids = world.query::<AnimationController>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut by_rig = crate::rig::joints_by_rig(world);
+    for id in ids {
+        let joints = by_rig.remove(&id).unwrap_or_default();
+        ensure_with_joints(world, &id, joints)?;
         behavior_animation::ensure_stream(world, &id, AnimationProducer::Controller)?;
     }
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    for id in world.query::<AnimationController>() {
-        let checked = ensure(world, &id)?;
+    if !world.has_component_type::<AnimationController>() {
+        return Ok(());
+    }
+    let ids = world.query::<AnimationController>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut by_rig = crate::rig::joints_by_rig(world);
+    for id in ids {
+        let joints = by_rig.remove(&id).unwrap_or_default();
+        let checked = ensure_with_joints(world, &id, joints)?;
         behavior_animation::begin_frame(world, &id, AnimationProducer::Controller)?;
-        let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        if !blend.playing || !world.is_entity_active(&id) {
-            crate::root_motion::clear_output(world, &id)?;
-            continue;
+        {
+            let blend = world.get::<AnimationBlendState>(&id).unwrap();
+            if !blend.playing || !world.is_entity_active(&id) {
+                crate::root_motion::clear_output(world, &id)?;
+                continue;
+            }
         }
+        let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
         let c = world.get::<AnimationController>(&id).unwrap();
         let rig = world.get::<Rig>(&id).unwrap();
         let mut state = world.get::<AnimationControllerState>(&id).unwrap().clone();
@@ -492,11 +530,12 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     Ok(())
 }
-fn validate_owner<'id>(
+fn validate_owner_with_joints<'id>(
     world: &EngineWorld,
     id: &'id str,
+    joints: crate::rig::RigJoints,
 ) -> Result<CheckedController<'id>, String> {
-    let checked = definitions(world, id)?;
+    let checked = definitions_with_joints(world, id, joints)?;
     let c = world.get::<AnimationController>(id).unwrap();
     let Some(state) = world.get::<AnimationControllerState>(id) else {
         if world.get::<AnimationBlendState>(id).is_some() {
@@ -623,13 +662,27 @@ fn validate_owner<'id>(
     Ok(checked)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<AnimationControllerState>() {
-        if !owns(world, &id) {
-            return Err("Controller observation has no authored controller".into());
+    if !world.has_component_type::<AnimationControllerState>()
+        && !world.has_component_type::<AnimationController>()
+    {
+        return Ok(());
+    }
+    if world.has_component_type::<AnimationControllerState>() {
+        for (id, _) in world.iter::<AnimationControllerState>() {
+            if !owns(world, id) {
+                return Err("Controller observation has no authored controller".into());
+            }
         }
     }
-    for id in world.query::<AnimationController>() {
-        validate_owner(world, &id)?;
+    if world.has_component_type::<AnimationController>() {
+        let mut by_rig: Option<BTreeMap<String, crate::rig::RigJoints>> = None;
+        for (id, _) in world.iter::<AnimationController>() {
+            let joints = by_rig
+                .get_or_insert_with(|| crate::rig::joints_by_rig(world))
+                .remove(id)
+                .unwrap_or_default();
+            validate_owner_with_joints(world, id, joints)?;
+        }
     }
     Ok(())
 }

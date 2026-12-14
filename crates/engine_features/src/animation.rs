@@ -327,6 +327,9 @@ pub fn seek_animation(world: &mut EngineWorld, id: &str, tick: u32) -> Result<()
 /// Fresh startup and closed fragment admission initialize only missing clocks.
 /// Retained sampled output is authoritative until an explicit sample or tick.
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AnimationClip>() {
+        return Ok(());
+    }
     for id in world.query::<AnimationClip>() {
         if world.get::<AnimationState>(&id).is_none() {
             sample_animation(world, &id)?;
@@ -335,17 +338,22 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<AnimationClip>() {
+        return Ok(());
+    }
     for id in world.query::<AnimationClip>() {
         if ensure_state(world, &id)? {
             sample_animation(world, &id)?;
         }
-        let mut state = world
-            .get::<AnimationState>(&id)
-            .ok_or("Missing animation playback state")?
-            .clone();
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
+        {
+            let state = world
+                .get::<AnimationState>(&id)
+                .ok_or("Missing animation playback state")?;
+            if !state.playing || !world.is_entity_active(&id) {
+                continue;
+            }
         }
+        let mut state = world.get::<AnimationState>(&id).unwrap().clone();
         let clip = world.get::<AnimationClip>(&id).unwrap();
         let duration = clip.duration_ticks;
         let old = state.position_ticks;
@@ -364,15 +372,18 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             }
         }
         let position = state.position_ticks;
-        let crossed_markers: Vec<_> = clip
-            .markers
-            .iter()
-            .filter(|marker| {
-                (marker.tick > old && marker.tick <= next.min(duration))
-                    || (wrapped && marker.tick <= position)
-            })
-            .map(|marker| marker.name.clone())
-            .collect();
+        let crossed_markers: Vec<_> = if clip.markers.is_empty() {
+            Vec::new()
+        } else {
+            clip.markers
+                .iter()
+                .filter(|marker| {
+                    (marker.tick > old && marker.tick <= next.min(duration))
+                        || (wrapped && marker.tick <= position)
+                })
+                .map(|marker| marker.name.clone())
+                .collect()
+        };
         world.insert(&id, state)?;
         sample_animation(world, &id)?;
         for name in crossed_markers {
@@ -392,9 +403,11 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for id in world.query::<AnimationClip>() {
-        let clip = world.get::<AnimationClip>(&id).unwrap();
-        if let Some(state) = world.get::<AnimationState>(&id)
+    if !world.has_component_type::<AnimationClip>() {
+        return Ok(());
+    }
+    for (view, clip) in world.iter_views_with::<AnimationClip>() {
+        if let Some(state) = view.get::<AnimationState>()
             && state.position_ticks > clip.duration_ticks
         {
             return Err("Animation playback position exceeds clip duration".into());

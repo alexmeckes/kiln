@@ -246,19 +246,25 @@ pub(crate) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    if w.query::<Vehicle>().len() > 32 {
-        return Err("At most32 vehicles".into());
+    if !w.has_component_type::<Vehicle>() {
+        return Ok(());
     }
-    for id in w.query::<Vehicle>() {
+    let has_character = w.has_component_type::<CharacterController>();
+    let has_control = w.has_component_type::<VehicleControl>();
+    let mut count = 0usize;
+    for (view, source) in w.iter_views_with::<Vehicle>() {
+        count += 1;
+        if count > 32 {
+            return Err("At most32 vehicles".into());
+        }
         authority(
-            w.get::<Vehicle>(&id).unwrap(),
-            w.get::<RigidBody>(&id).ok_or("Missing vehicle body")?,
-            w.get::<Collider>(&id).ok_or("Missing chassis collider")?,
-            w.get::<CharacterController>(&id).is_some(),
+            source,
+            view.get::<RigidBody>().ok_or("Missing vehicle body")?,
+            view.get::<Collider>().ok_or("Missing chassis collider")?,
+            has_character && view.get::<CharacterController>().is_some(),
         )?;
-        if let Some(c) = w.get::<VehicleControl>(&id) {
+        if has_control && let Some(c) = view.get::<VehicleControl>() {
             control(c)?;
-            let source = w.get::<Vehicle>(&id).unwrap();
             if source.drivetrain.is_none() && (c.gear != 1 || c.clutch != 1.) {
                 return Err("Gears and clutch require an explicit drivetrain".into());
             }

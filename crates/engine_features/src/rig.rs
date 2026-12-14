@@ -726,6 +726,9 @@ pub fn initialize_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     behavior_animation::ensure_stream(world, id, AnimationProducer::Rig)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<Rig>() {
+        return Ok(());
+    }
     for id in world.query::<Rig>() {
         if world.get::<crate::AnimationBlendGraph>(&id).is_some()
             || crate::animation_controller::owns(world, &id)
@@ -737,29 +740,44 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let rig_ids = world.query::<Rig>();
+    if !world.has_component_type::<Rig>() {
+        return Ok(());
+    }
+    let has_blend = world.has_component_type::<crate::AnimationBlendGraph>();
+    let has_controller = world.has_component_type::<crate::AnimationController>();
+    let rig_ids: Vec<String> = world
+        .iter_views_with::<Rig>()
+        .filter_map(|(view, _)| {
+            let id = view.id();
+            if (has_blend && view.get::<crate::AnimationBlendGraph>().is_some())
+                || (has_controller && view.get::<crate::AnimationController>().is_some())
+            {
+                None
+            } else {
+                Some(id.to_owned())
+            }
+        })
+        .collect();
     if rig_ids.is_empty() {
         return Ok(());
     }
     let by_rig = joints_by_rig(world);
     let empty_joints = RigJoints::new();
     for id in rig_ids {
-        if world.get::<crate::AnimationBlendGraph>(&id).is_some()
-            || crate::animation_controller::owns(world, &id)
-        {
-            continue;
-        }
         let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
         ensure_state_with_joints(world, &id, rig_joints)?;
         behavior_animation::begin_frame(world, &id, AnimationProducer::Rig)?;
-        let mut state = world.get::<RigState>(&id).unwrap().clone();
-        // Mutable game-system edits must fail before bounded clock arithmetic,
-        // including while paused; do not accidentally heal invalid fade state.
-        validate_rig_state(&state)?;
-        validate_rig(world.get::<Rig>(&id).ok_or("Rig state requires Rig")?)?;
-        if !state.playing || !world.is_entity_active(&id) {
-            continue;
+        {
+            let state = world.get::<RigState>(&id).unwrap();
+            // Mutable game-system edits must fail before bounded clock arithmetic,
+            // including while paused; do not accidentally heal invalid fade state.
+            validate_rig_state(state)?;
+            validate_rig(world.get::<Rig>(&id).ok_or("Rig state requires Rig")?)?;
+            if !state.playing || !world.is_entity_active(&id) {
+                continue;
+            }
         }
+        let mut state = world.get::<RigState>(&id).unwrap().clone();
         let rig = world.get::<Rig>(&id).unwrap();
         let clip = rig
             .clips

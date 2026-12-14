@@ -719,6 +719,9 @@ pub fn restart_blend_clip(world: &mut EngineWorld, id: &str, node: &str) -> Resu
     commit_sample(world, id, state, None)
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<AnimationBlendGraph>() {
+        return Ok(());
+    }
     for id in world.query::<AnimationBlendGraph>() {
         ensure_state(world, &id)?;
     }
@@ -726,6 +729,9 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     crate::animation_controller::update(world, context)?;
+    if !world.has_component_type::<AnimationBlendGraph>() {
+        return Ok(());
+    }
     let graph_ids = world.query::<AnimationBlendGraph>();
     if graph_ids.is_empty() {
         return Ok(());
@@ -735,11 +741,14 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     for id in graph_ids {
         let rig_joints = by_rig.get(&id).unwrap_or(&empty_joints);
         ensure_state_with_joints(world, &id, rig_joints)?;
-        let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        if !state.playing || !world.is_entity_active(&id) {
-            crate::root_motion::clear_output(world, &id)?;
-            continue;
+        {
+            let state = world.get::<AnimationBlendState>(&id).unwrap();
+            if !state.playing || !world.is_entity_active(&id) {
+                crate::root_motion::clear_output(world, &id)?;
+                continue;
+            }
         }
+        let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
         let previous = state.clone();
         let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
         validate_clocks(world.get::<AnimationBlendGraph>(&id).unwrap(), rig, &state)?;
@@ -762,6 +771,11 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<AnimationBlendState>()
+        && !world.has_component_type::<AnimationBlendGraph>()
+    {
+        return Ok(());
+    }
     for (id, _) in world.iter::<AnimationBlendState>() {
         if world.get::<AnimationBlendGraph>(id).is_none()
             && !crate::animation_controller::owns(world, id)
