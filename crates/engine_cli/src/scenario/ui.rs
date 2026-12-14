@@ -35,15 +35,16 @@ impl UiObservation {
 
 pub(super) fn validate(request: &ScenarioRequest) -> Result<(), CliError> {
     let observations = &request.ui_observations;
+    if observations.is_empty() {
+        return Ok(());
+    }
     if observations.len() > MAX_OBSERVATIONS
         || observations
             .iter()
             .map(|o| o.assertions.len())
             .sum::<usize>()
             > MAX_ASSERTIONS
-        || super::response::encoded_bytes(
-            &serde_json::to_value(observations).map_err(crate::serialization_error)?,
-        )? > MAX_REQUEST_BYTES
+        || encoded_serialize_bytes(observations)? > MAX_REQUEST_BYTES
     {
         return Err(CliError::new(
             "ui_observation_limit",
@@ -74,6 +75,9 @@ pub(super) fn observe(
     rows: &mut Vec<Value>,
     bytes: &mut usize,
 ) -> Result<(), CliError> {
+    if request.ui_observations.is_empty() {
+        return Ok(());
+    }
     for (index, observation) in request
         .ui_observations
         .iter()
@@ -99,6 +103,22 @@ pub(super) fn observe(
         retain(rows, row, bytes)?;
     }
     Ok(())
+}
+
+fn encoded_serialize_bytes<T: Serialize + ?Sized>(value: &T) -> Result<usize, CliError> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map_err(crate::serialization_error)?;
+    Ok(counter.0)
 }
 
 fn retain(rows: &mut Vec<Value>, row: Value, bytes: &mut usize) -> Result<(), CliError> {

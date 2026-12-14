@@ -5,6 +5,23 @@ use engine_core::{EngineWorld, InputState};
 use engine_features::{InputMap, InputSample};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::json;
+use std::io::Write;
+
+fn encoded_len<T: Serialize>(value: &T) -> Result<usize, serde_json::Error> {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
 
 const MAX_FRAMES: usize = 100_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -34,18 +51,13 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(
                 "Device holds must be positive and expand to at most 100000 frames",
             ));
         }
-        validate_sample(&frame.sample).map_err(serde::de::Error::custom)?;
+        let first = validate_sample_bytes(&frame.sample).map_err(serde::de::Error::custom)?;
         let mut held = frame.sample.clone();
         // Motion and wheel are impulses, not held controls. Positions, buttons,
         // keys and gamepad axes retain their complete observed state.
         held.mouse_delta = [0.; 2];
         held.wheel = 0.;
-        let first = serde_json::to_vec(&frame.sample)
-            .map_err(serde::de::Error::custom)?
-            .len();
-        let rest = serde_json::to_vec(&held)
-            .map_err(serde::de::Error::custom)?
-            .len();
+        let rest = encoded_len(&held).map_err(serde::de::Error::custom)?;
         bytes = bytes
             .saturating_add(first)
             .saturating_add(rest.saturating_mul(frame.hold as usize - 1));
@@ -77,14 +89,14 @@ pub(super) fn serialize<S: Serializer>(
         })
         .serialize(serializer)
 }
-fn validate_sample(sample: &InputSample) -> Result<(), String> {
+fn validate_sample_bytes(sample: &InputSample) -> Result<usize, String> {
     // Share the exact mapper admission contract without inventing dummy actions.
     engine_features::map_inputs(&[], sample)?;
-    let bytes = serde_json::to_vec(sample).map_err(|e| e.to_string())?.len();
+    let bytes = encoded_len(sample).map_err(|e| e.to_string())?;
     if bytes > 64 * 1024 {
         return Err("Device input sample exceeds the native/Wasm 64 KiB limit".into());
     }
-    Ok(())
+    Ok(bytes)
 }
 pub(crate) fn validate_tape(
     samples: Option<&[InputSample]>,
@@ -103,13 +115,9 @@ pub(crate) fn validate_tape(
     }
     let mut bytes = 0usize;
     for sample in samples {
-        validate_sample(sample)
+        let sample_bytes = validate_sample_bytes(sample)
             .map_err(|message| CliError::new("invalid_device_inputs", message, json!({})))?;
-        bytes = bytes.saturating_add(
-            serde_json::to_vec(sample)
-                .map_err(crate::serialization_error)?
-                .len(),
-        );
+        bytes = bytes.saturating_add(sample_bytes);
         if bytes > MAX_BYTES {
             return Err(CliError::new(
                 "invalid_device_inputs",
@@ -129,6 +137,9 @@ pub(crate) fn input_at(
     match samples {
         Some(samples) => {
             let sample = samples.get(index).cloned().unwrap_or_default();
+            if !world.has_component_type::<InputMap>() {
+                return engine_features::map_inputs(&[], &sample).map_err(runtime_error);
+            }
             let maps: Vec<_> = world
                 .iter::<InputMap>()
                 .map(|(_, map)| map.clone())

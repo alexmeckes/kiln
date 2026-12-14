@@ -315,7 +315,61 @@ fn source_files(
     prefix: &str,
     content: bool,
 ) -> Result<(), CliError> {
-    visit_source_files(root, directory, out, prefix, content, &mut |_, _, _| {})
+    let maximum = if content {
+        64 * 1024 * 1024
+    } else {
+        MAX_SOURCE_BYTES
+    };
+    let mut paths = Vec::new();
+    walk_source_files(directory, content, &mut |path, _| {
+        check_source_count(out.len() + paths.len() + 1)?;
+        paths.push(path.to_owned());
+        Ok(())
+    })?;
+    let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    if readers == 1 || paths.len() < 32 {
+        for path in &paths {
+            let (hash, _) = crate::store::bounded_file_digest(path, maximum)?;
+            out.insert(source_file_key(root, path, prefix), hash);
+        }
+        return Ok(());
+    }
+    let chunks: Result<Vec<Vec<(String, String)>>, CliError> = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for chunk in paths.chunks(paths.len().div_ceil(readers)) {
+            let worker = std::thread::Builder::new()
+                .name("source-file-hasher".into())
+                .spawn_scoped(scope, move || {
+                    chunk
+                        .iter()
+                        .map(|path| {
+                            let (hash, _) = crate::store::bounded_file_digest(path, maximum)?;
+                            Ok((source_file_key(root, path, prefix), hash))
+                        })
+                        .collect::<Result<Vec<_>, CliError>>()
+                })
+                .map_err(|error| CliError::io(directory, error))?;
+            workers.push(worker);
+        }
+        let mut collected = Vec::with_capacity(workers.len());
+        for worker in workers {
+            let entries = worker.join().map_err(|_| {
+                CliError::new(
+                    "source_scan_failed",
+                    "Source file reader panicked",
+                    json!({"path": directory}),
+                )
+            })??;
+            collected.push(entries);
+        }
+        Ok(collected)
+    });
+    for entries in chunks? {
+        for (key, hash) in entries {
+            out.insert(key, hash);
+        }
+    }
+    Ok(())
 }
 
 /// Visit the same bytes we hash so identity analysis can avoid reopening sources.

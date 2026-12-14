@@ -144,11 +144,74 @@ pub(crate) fn evaluate(
     candidate: &Documents,
 ) -> Result<EvaluationEvidence, CliError> {
     validate_cases(cases)?;
-    let runs = cases.iter().map(|case| {
-        // Baseline faults are observations, not a veto on testing a repair.
+    let total_sides = cases.len() * 2;
+    let workers = crate::toolchain::feedback::batch_worker_count(total_sides);
+    if workers <= 1 {
+        let runs = cases.iter().map(|case| {
+            // Baseline faults are observations, not a veto on testing a repair.
+            (
+                execute_case(executable, executable_hash, case, baseline),
+                execute_case(executable, executable_hash, case, candidate),
+            )
+        });
+        return assemble_runs(cases, runs);
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    type SideOutcome = (usize, bool, RunEvidence);
+    let next = AtomicUsize::new(0);
+    let chunks: Result<Vec<Vec<SideOutcome>>, CliError> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_ref = &next;
+            let handle = std::thread::Builder::new()
+                .name("change-eval-side".into())
+                .spawn_scoped(scope, move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if slot >= total_sides {
+                            break;
+                        }
+                        let case_idx = slot / 2;
+                        let is_candidate = (slot % 2) == 1;
+                        let docs = if is_candidate { candidate } else { baseline };
+                        let run = execute_case(executable, executable_hash, &cases[case_idx], docs);
+                        local.push((case_idx, is_candidate, run));
+                    }
+                    local
+                })
+                .map_err(|e| {
+                    error(
+                        "change_worker_spawn",
+                        &format!("Could not spawn change evaluation worker thread: {e}"),
+                    )
+                })?;
+            handles.push(handle);
+        }
+        let mut collected = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let local = handle
+                .join()
+                .map_err(|_| error("change_worker_panic", "Change evaluation worker panicked"))?;
+            collected.push(local);
+        }
+        Ok(collected)
+    });
+    let mut pairs: Vec<(Option<RunEvidence>, Option<RunEvidence>)> =
+        (0..cases.len()).map(|_| (None, None)).collect();
+    for local in chunks? {
+        for (case_idx, is_candidate, run) in local {
+            if is_candidate {
+                pairs[case_idx].1 = Some(run);
+            } else {
+                pairs[case_idx].0 = Some(run);
+            }
+        }
+    }
+    let runs = pairs.into_iter().map(|(b, c)| {
         (
-            execute_case(executable, executable_hash, case, baseline),
-            execute_case(executable, executable_hash, case, candidate),
+            b.expect("baseline side evaluated"),
+            c.expect("candidate side evaluated"),
         )
     });
     assemble_runs(cases, runs)

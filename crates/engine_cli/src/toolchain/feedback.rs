@@ -952,6 +952,32 @@ fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<()
     })
 }
 
+pub(crate) fn batch_worker_count(case_count: usize) -> usize {
+    if case_count <= 1
+        || std::env::var_os("ENGINE_CLI_SERIAL_BATCH").is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get().min(8))
+        .min(case_count)
+}
+
+fn execute_single_batch_case(
+    scenario: &PreparedScenario,
+    compact_passing: bool,
+) -> Result<Value, CliError> {
+    if compact_passing {
+        match scenario.execute_compact_default() {
+            Ok(value) if value["passed"] == true => Ok(value),
+            Ok(_) => scenario.execute_selected(),
+            Err(error) => Err(error),
+        }
+    } else {
+        scenario.execute_selected()
+    }
+}
+
 #[cfg(test)]
 fn execute_cases(
     cases: &[FeedbackCase],
@@ -988,6 +1014,31 @@ fn execute_cases_observed(
     observer: &mut capture::Observer,
     progress_writer: &mut WorkerProgressWriter,
 ) -> Result<Vec<Value>, CliError> {
+    let workers = if batch && observer.is_disabled() {
+        batch_worker_count(cases.len())
+    } else {
+        1
+    };
+    execute_cases_observed_with_workers(
+        cases,
+        prepared,
+        batch,
+        compact_passing,
+        workers,
+        observer,
+        progress_writer,
+    )
+}
+
+fn execute_cases_observed_with_workers(
+    cases: &[FeedbackCase],
+    prepared: &[PreparedScenario],
+    batch: bool,
+    compact_passing: bool,
+    workers: usize,
+    observer: &mut capture::Observer,
+    progress_writer: &mut WorkerProgressWriter,
+) -> Result<Vec<Value>, CliError> {
     // The verifier owns this private, per-batch directory. Progress is advisory:
     // source rechecks and the final batch envelope still decide the result.
     let mut progress = if batch {
@@ -997,6 +1048,101 @@ fn execute_cases_observed(
     };
     let mut reports = Vec::with_capacity(cases.len());
     let mut evidence_bytes = super::test_suite::EvidenceBytes::default();
+    if workers > 1 {
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let next = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        let has_progress = progress_writer.path.is_some();
+        let progress_guard = has_progress.then(|| Mutex::new(&*progress_writer));
+        let mut ordered: Vec<Option<(Result<Value, CliError>, f64)>> =
+            (0..cases.len()).map(|_| None).collect();
+        type CaseOutcome = (usize, Result<Value, CliError>, f64);
+        let chunks: Result<Vec<Vec<CaseOutcome>>, CliError> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let next_ref = &next;
+                let completed_ref = &completed;
+                let progress_ref = &progress_guard;
+                let handle = std::thread::Builder::new()
+                    .name("feedback-batch-case".into())
+                    .spawn_scoped(scope, move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= cases.len() {
+                                break;
+                            }
+                            let started = Instant::now();
+                            let res = execute_single_batch_case(&prepared[idx], compact_passing);
+                            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+                            let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                            if let Some(guard) = progress_ref
+                                && let Ok(writer) = guard.lock()
+                            {
+                                writer.stage("executing", done);
+                            }
+                            local.push((idx, res, elapsed_ms));
+                        }
+                        local
+                    })
+                    .map_err(|e| {
+                        CliError::new(
+                            "feedback_worker_spawn",
+                            format!("Could not spawn feedback batch worker thread: {e}"),
+                            json!({}),
+                        )
+                    })?;
+                handles.push(handle);
+            }
+            let mut collected = Vec::with_capacity(handles.len());
+            for handle in handles {
+                let local = handle.join().map_err(|_| {
+                    CliError::new(
+                        "feedback_worker_panic",
+                        "Feedback batch worker thread panicked",
+                        json!({}),
+                    )
+                })?;
+                collected.push(local);
+            }
+            Ok(collected)
+        });
+        for local in chunks? {
+            for (idx, res, elapsed_ms) in local {
+                ordered[idx] = Some((res, elapsed_ms));
+            }
+        }
+        for (case, slot) in cases.iter().zip(ordered) {
+            let (result, elapsed_ms) = slot.expect("every batch case completed");
+            let report = match result {
+                Ok(result) => {
+                    json!({"id":case.id,"outcome":if result["passed"] == true {"passed"} else {"failed"},
+                    "elapsed_ms":elapsed_ms,"result":result})
+                }
+                Err(error) => {
+                    json!({"id":case.id,"outcome":"error","elapsed_ms":elapsed_ms,"error":error})
+                }
+            };
+            if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
+                return Err(CliError::new(
+                    "feedback_evidence_limit",
+                    "Batch evidence exceeds 96 MiB; select compact scenario responses",
+                    json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
+                ));
+            }
+            if let Some(directory) = &progress
+                && let Err(error) = case_progress::publish(directory, reports.len(), &report)
+            {
+                eprintln!("Could not publish live scenario progress: {error}");
+                progress = None;
+            }
+            reports.push(report);
+        }
+        return Ok(reports);
+    }
     for (case_index, (case, scenario)) in cases.iter().zip(prepared).enumerate() {
         let completed_cases = reports.len();
         let requested_ticks = case.scenario.ticks;
@@ -1839,5 +1985,79 @@ mod tests {
         assert_eq!(compacted[0]["tick"], 2);
         assert!(compacted[0].get("result").is_none());
         assert!(compacted[1]["result"].get("snapshot").is_some());
+    }
+
+    #[test]
+    fn parallel_and_serial_feedback_batches_produce_identical_results_and_ordering() {
+        let dir = tempfile::tempdir().unwrap();
+        let scene = json!({
+            "schema_version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "label": "Parallel Parity",
+            "entities": {}
+        });
+        fs::write(
+            dir.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let cases: Vec<FeedbackCase> = (0..6)
+            .map(|i| {
+                let ticks = (i as u32 + 1) * 2;
+                let expected_tick = if i == 3 { 999 } else { ticks };
+                FeedbackCase {
+                    id: format!("case_{i}"),
+                    scenario: serde_json::from_value(json!({
+                        "path": "main.scene.json",
+                        "ticks": ticks,
+                        "seed": i + 1,
+                        "checkpoint_at": ticks / 2,
+                        "assertions": [{"path": "/tick", "op": "eq", "value": expected_tick}]
+                    }))
+                    .unwrap(),
+                }
+            })
+            .collect();
+        let (prepared, _) = prepare_cases(
+            &project,
+            cases.iter().map(|c| c.scenario.clone()),
+            ValidationPolicy::Full,
+        )
+        .unwrap();
+        for compact_passing in [false, true] {
+            let mut obs_s = capture::Observer::new_disabled();
+            let mut prog_s = WorkerProgressWriter::new(None, cases.len());
+            let mut serial = execute_cases_observed_with_workers(
+                &cases,
+                &prepared,
+                true,
+                compact_passing,
+                1,
+                &mut obs_s,
+                &mut prog_s,
+            )
+            .unwrap();
+            let mut obs_p = capture::Observer::new_disabled();
+            let mut prog_p = WorkerProgressWriter::new(None, cases.len());
+            let mut parallel = execute_cases_observed_with_workers(
+                &cases,
+                &prepared,
+                true,
+                compact_passing,
+                4,
+                &mut obs_p,
+                &mut prog_p,
+            )
+            .unwrap();
+            assert_eq!(serial.len(), 6);
+            assert_eq!(parallel.len(), 6);
+            for (s, p) in serial.iter_mut().zip(parallel.iter_mut()) {
+                // Strip non-deterministic wall-clock elapsed_ms before exact comparison.
+                s.as_object_mut().unwrap().remove("elapsed_ms");
+                p.as_object_mut().unwrap().remove("elapsed_ms");
+                assert_eq!(s, p);
+            }
+        }
     }
 }
