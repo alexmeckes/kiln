@@ -129,7 +129,7 @@ verifies all packaged pages and admits initial geometry before opening the windo
 - **F9** validates and loads that slot, then leaves the game paused.
 - **Escape** cancels pending travel/save/page loading first. When paused, it resumes without dismissing an active modal. While running, an active modal consumes it and receives its `back_action` pulse; otherwise it releases UI focus first, then pauses. Pass `--game-owns-escape` (or bind `"Escape"` in the scene's `engine.input_map@1`) to opt out of host Escape pause so the game's own pause menu handles Escape while keeping UI interactive.
 - **Alt+Enter** toggles borderless fullscreen in interactive play (launch with `--fullscreen`, `--borderless`, or `--present-mode fifo|mailbox|immediate|auto`).
-- **F3** toggles the opt-in host performance overlay (FPS, frame time, tick time, entity count; or launch with `--fps-overlay`). The overlay is host-drawn presentation only and never enters simulation state.
+- **F3** toggles the opt-in host performance overlay (or launch with `--fps-overlay`): displays FPS, frame time, tick time, entity count, zero-alloc `SceneRenderer::frame_stats()` telemetry (`RenderFrameStats`: `sprite_quads`, `culled_sprites`, `sprite_batches`, `ui_upload_mode`/`ui_upload_bytes` for 64×64 dirty-rect partial UI uploads, `present_mode`, `backend`), and a rolling 60-frame color-coded frame-time sparkline graph (green `<= 16.7 ms`, yellow `<= 33.3 ms`, red `> 33.3 ms`, with a 16.7 ms 60 Hz reference line). The overlay is host-drawn presentation only and never enters simulation state.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an
@@ -192,7 +192,13 @@ checkpoint data.
 ## Verification
 
 For an independent manifest project, use
-`engine verify --project ROOT --target macos --output NEW_DIRECTORY`. It combines
+`engine verify --project ROOT --target macos --output NEW_DIRECTORY` (or run
+`engine doctor --project ROOT` to inspect `host_native` backend info — `Dx12` on
+Windows, `Metal` on macOS, `Vulkan`/XDG on Linux — alongside `wasm_bindgen`
+resolution provenance and `native_only_ready` status). To replay an already-built
+paired release across native and Wasm without rebuilding, run
+`engine replay-release --project ROOT [--output NEW_DIRECTORY] [--gzip-snapshots]`
+(also MCP `engine_replay_release` and HTTP `POST /api/replay-release`). `verify` combines
 the shared build/tests/UI/native-Wasm checks with a native export, package
 integrity, real GPU presentation and exact save/relaunch/resume. Start with
 `--mode iteration` to skip exports and devices. See

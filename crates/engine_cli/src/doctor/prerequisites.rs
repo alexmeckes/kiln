@@ -9,16 +9,20 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
     if let Err(error) = request.target.validate_host() {
         report.error("prerequisites", None, error);
     }
-    for name in ["cargo", "rustup"] {
-        require_tool(name, report);
-    }
-    // All current independent builds publish a matching Wasm artifact, even
-    // when the eventual export host is native. Probe presence without executing.
+    let cargo_ok = require_tool("cargo", report);
+    let rustup_ok = require_tool("rustup", report);
+    report
+        .observations
+        .insert("host_native".into(), host_native_info());
+    // All current paired builds publish a matching Wasm artifact, even when the
+    // eventual export host is native. Probe presence without executing.
     if crate::toolchain::has_manifest(root) {
         match crate::toolchain::manifest(root) {
             Ok((_, manifest)) => {
-                let path = crate::toolchain::prerequisites::bindgen_path(&manifest);
-                if !executable(&path) {
+                let probe = crate::toolchain::prerequisites::probe_bindgen(&manifest);
+                let found = probe["found"] == true;
+                report.observations.insert("wasm_bindgen".into(), probe);
+                if !found {
                     report.error(
                         "prerequisites",
                         None,
@@ -97,29 +101,46 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             }
         }
     }
-    match fs2::available_space(root) {
-        Ok(bytes) if bytes < 12 * 1024 * 1024 * 1024 => report.finding(
-            "prerequisites",
-            None,
-            "build_storage_low",
-            "",
-            "Less than 12 GiB free for build headroom",
-            json!({"expected_minimum_bytes":12u64*1024*1024*1024,"actual":bytes}),
-        ),
+    let disk_ok = match fs2::available_space(root) {
+        Ok(bytes) if bytes < 12 * 1024 * 1024 * 1024 => {
+            report.finding(
+                "prerequisites",
+                None,
+                "build_storage_low",
+                "",
+                "Less than 12 GiB free for build headroom",
+                json!({"expected_minimum_bytes":12u64*1024*1024*1024,"actual":bytes}),
+            );
+            false
+        }
         Ok(bytes) => {
             report
                 .observations
                 .insert("free_disk_bytes".into(), json!(bytes));
+            true
         }
-        Err(error) => report.finding(
-            "prerequisites",
-            None,
-            "disk_space_unknown",
-            "",
-            &error.to_string(),
-            json!({}),
-        ),
-    }
+        Err(error) => {
+            report.finding(
+                "prerequisites",
+                None,
+                "disk_space_unknown",
+                "",
+                &error.to_string(),
+                json!({}),
+            );
+            false
+        }
+    };
+    report.observations.insert(
+        "native_only_ready".into(),
+        json!({
+            "ready": cargo_ok && rustup_ok && disk_ok,
+            "cargo": cargo_ok,
+            "rustup": rustup_ok,
+            "disk_headroom": disk_ok,
+            "note": "Native-only iteration (`engine build --profile dev --native-only`, `engine feedback`, `engine test --rust-only`) does not require wasm-bindgen or wasm32-unknown-unknown."
+        }),
+    );
     // Read installed pinned toolchain files rather than invoking rustup (which
     // could download a toolchain). A custom RUSTUP_HOME is respected.
     let rustup = std::env::var_os("RUSTUP_HOME")
@@ -238,7 +259,46 @@ fn android_sdk_choice(
         }),
     )
 }
-fn require_tool(name: &str, report: &mut Report) {
+fn host_native_info() -> serde_json::Value {
+    let desktop_backend = if cfg!(target_os = "windows") {
+        "Dx12"
+    } else if cfg!(target_os = "macos") {
+        "Metal"
+    } else if cfg!(target_os = "linux") {
+        "Vulkan"
+    } else {
+        "unsupported"
+    };
+    let window_system = if cfg!(target_os = "windows") {
+        "Win32"
+    } else if cfg!(target_os = "macos") {
+        "Cocoa"
+    } else if cfg!(target_os = "linux") {
+        "XDG"
+    } else {
+        "unknown"
+    };
+    let mut info = json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "desktop_backend": desktop_backend,
+        "window_system": window_system,
+        "native_player_supported": cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    });
+    if cfg!(target_os = "linux") {
+        let display_env = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            "wayland"
+        } else if std::env::var_os("DISPLAY").is_some() {
+            "x11"
+        } else {
+            "unset"
+        };
+        info["display_env"] = json!(display_env);
+    }
+    info
+}
+
+fn require_tool(name: &str, report: &mut Report) -> bool {
     if !on_path(name) {
         report.finding(
             "prerequisites",
@@ -248,6 +308,9 @@ fn require_tool(name: &str, report: &mut Report) {
             "Required tool is absent from PATH",
             json!({"expected":name,"actual":"absent"}),
         );
+        false
+    } else {
+        true
     }
 }
 fn on_path(name: &str) -> bool {

@@ -101,11 +101,14 @@ the same explicit left/top/right/bottom convention.
   2–4 pixels of extruded or transparent padding around frames in linear-filtered
   atlases (or use the [atlas packer](atlas-packing.md), which adds deterministic
   edge padding automatically).
-- **2D camera offset:** `engine.camera2d@1` accepts an optional `offset: [x, y]`
-  in world units (`[-4000, 4000]`, default `[0, 0]`, omitted at default). The
-  renderer applies `offset` to the 2D camera viewport center at presentation time
-  without mutating entity transforms or hierarchy state, making it safe for
-  screen shake and lookahead.
+- **2D camera offset & deterministic shake:** `engine.camera2d@1` accepts an
+  optional `offset: [x, y]` in world units (`[-4000, 4000]`, default `[0, 0]`,
+  omitted at default). The renderer applies `offset` to the 2D camera viewport
+  center at presentation time without mutating entity transforms or hierarchy
+  state, making it safe for screen shake and lookahead. Games that want built-in
+  deterministic trauma/decay screen shake can attach `CameraShake2d`
+  (`engine.camera_shake2d@1`), which advances deterministically at fixed ticks
+  and drives `engine.camera2d@1.offset` cleanly through checkpoints and saves.
 
 ## Game-owned 2D sprite batches
 
@@ -130,6 +133,14 @@ renderer:
   `id` match by `id`; instances with `id == 0` match positionally when counts
   agree; unmatched spawns snap cleanly. `position` interpolates linearly and
   `rotation` follows the shortest angular arc.
+- **Entity-free flipbook animation & 2D spatial queries:** Use
+  `engine_features::SpriteFlipbook` (and `sample_sprite_clip_at`) to animate
+  thousands of `SpriteInstance2d` instances directly from authored
+  `SpriteAnimation` clips without creating ECS animation entities. For fast
+  proximity checks, targeting, and swept projectile hits across dense 2D
+  populations, use `engine_features::SpatialHash2d` — a deterministic,
+  allocation-reusable spatial hash grid supporting `query_radius`, `query_aabb`,
+  `nearest_k`, and swept segment / raycast queries with stable sorted IDs.
 
 ## Pixel sprites in 3D
 

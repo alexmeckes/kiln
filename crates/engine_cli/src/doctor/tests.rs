@@ -201,3 +201,43 @@ fn authored_audio_capabilities_follow_requested_target() {
         }
     }
 }
+
+#[test]
+fn doctor_reports_host_native_and_native_only_ready_observations() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = DoctorRequest::default();
+    let mut report = Report::new(&request);
+    prerequisites::check(dir.path(), &request, &mut report);
+    let host = report
+        .observations
+        .get("host_native")
+        .expect("host_native observation");
+    assert_eq!(host["os"], std::env::consts::OS);
+    assert_eq!(host["arch"], std::env::consts::ARCH);
+    let expected_backend = if cfg!(target_os = "windows") {
+        "Dx12"
+    } else if cfg!(target_os = "macos") {
+        "Metal"
+    } else if cfg!(target_os = "linux") {
+        "Vulkan"
+    } else {
+        "unsupported"
+    };
+    assert_eq!(host["desktop_backend"], expected_backend);
+    assert!(host["window_system"].is_string());
+
+    let native_ready = report
+        .observations
+        .get("native_only_ready")
+        .expect("native_only_ready observation");
+    assert!(native_ready["ready"].is_boolean());
+    assert!(native_ready["cargo"].is_boolean());
+    assert!(native_ready["rustup"].is_boolean());
+    assert!(native_ready["disk_headroom"].is_boolean());
+    assert!(
+        native_ready["note"]
+            .as_str()
+            .unwrap()
+            .contains("--native-only")
+    );
+}

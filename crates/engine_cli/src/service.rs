@@ -273,6 +273,26 @@ impl ProjectService {
                 self.project.root(),
                 &read_json(request)?,
             )?)),
+            ("POST", "/api/replay-release") => {
+                #[derive(Default, serde::Deserialize)]
+                #[serde(default, deny_unknown_fields)]
+                struct ReplayRequest {
+                    output: Option<String>,
+                    gzip_snapshots: bool,
+                }
+                let body: ReplayRequest = read_json(request)?;
+                let output = body
+                    .output
+                    .as_deref()
+                    .map(|rel| crate::resolve_replay_evidence_path(self.project.root(), rel))
+                    .transpose()?;
+                Ok(Reply::Json(crate::run_replay_release(
+                    self.project.root(),
+                    output.as_deref(),
+                    body.gzip_snapshots,
+                    "node",
+                )?))
+            }
             ("GET", "/api/prefabs") => Ok(Reply::Json(
                 self.project.prefab_operation("list", json!({}))?,
             )),

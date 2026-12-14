@@ -525,6 +525,36 @@ impl McpAdapter {
                 self.project
                     .export_with_options(&text("path")?, &self.web, &output, options)
             }
+            "engine_replay_release" => {
+                let output = args
+                    .get("output")
+                    .cloned()
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .map(|rel| crate::resolve_replay_evidence_path(self.project.root(), &rel))
+                    .transpose()?;
+                let gzip_snapshots = args
+                    .get("gzip_snapshots")
+                    .cloned()
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                let node = args
+                    .get("node")
+                    .cloned()
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or_else(|| "node".into());
+                crate::run_replay_release(
+                    self.project.root(),
+                    output.as_deref(),
+                    gzip_snapshots,
+                    &node,
+                )
+            }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }
     }
@@ -666,8 +696,8 @@ fn compact_tool_definition(tool: &Value) -> Value {
         });
         return compact;
     }
-    if matches!(name, "engine_export" | "engine_simulate")
-        && let Some(properties) = tool["inputSchema"]["properties"].as_object()
+    if let Some(properties) = tool["inputSchema"]["properties"].as_object()
+        && !properties.is_empty()
     {
         compact["inputSchema"] = json!({
             "type": "object",
@@ -1037,6 +1067,26 @@ fn build_tool_definitions() -> Vec<Value> {
             crate::export::mcp_properties(path.clone()),
             vec!["path", "output"],
             false,
+        ),
+        (
+            "engine_replay_release",
+            "Replay the selected paired release across native and Wasm without rebuilding",
+            json!({
+                "output": {
+                    "type": "string",
+                    "description": "Optional fresh project-relative path under .engine/evidence/ or test-results/"
+                },
+                "gzip_snapshots": {
+                    "type": "boolean",
+                    "default": false
+                },
+                "node": {
+                    "type": "string",
+                    "default": "node"
+                }
+            }),
+            vec![],
+            true,
         ),
     ];
     let mut tools: Vec<Value> = definitions

@@ -277,6 +277,8 @@ struct WorkerRequest {
     published: bool,
     cases: Vec<FeedbackCase>,
     batch: bool,
+    #[serde(default)]
+    compact_passing: bool,
     captures: Vec<FeedbackCapture>,
     /// Absent from a coordinator without EN-32; the worker then runs Full.
     #[serde(default)]
@@ -377,6 +379,7 @@ fn run_cases(
         cases,
         ExecutionOptions {
             batch,
+            compact_passing,
             captures,
             timeout_ms,
             validation,
@@ -392,6 +395,7 @@ fn run_cases(
 
 struct ExecutionOptions {
     batch: bool,
+    compact_passing: bool,
     captures: Vec<FeedbackCapture>,
     timeout_ms: u64,
     validation: ValidationPolicy,
@@ -406,6 +410,7 @@ fn execute_build(
 ) -> Result<Value, CliError> {
     let ExecutionOptions {
         batch,
+        compact_passing,
         captures,
         timeout_ms,
         validation,
@@ -454,6 +459,7 @@ fn execute_build(
         published: build.publication_id.is_some(),
         cases,
         batch,
+        compact_passing,
         captures,
         validation,
         progress_file: progress_file.clone(),
@@ -895,6 +901,7 @@ fn execute_request(
         &request.cases,
         &prepared,
         request.batch,
+        request.compact_passing,
         &mut captures,
         &mut progress_writer,
     )?;
@@ -951,15 +958,33 @@ fn execute_cases(
     prepared: &[PreparedScenario],
     batch: bool,
 ) -> Result<Vec<Value>, CliError> {
+    execute_cases_with_options(cases, prepared, batch, false)
+}
+
+#[cfg(test)]
+fn execute_cases_with_options(
+    cases: &[FeedbackCase],
+    prepared: &[PreparedScenario],
+    batch: bool,
+    compact_passing: bool,
+) -> Result<Vec<Value>, CliError> {
     let mut observer = capture::Observer::new_disabled();
     let mut progress_writer = WorkerProgressWriter::new(None, cases.len());
-    execute_cases_observed(cases, prepared, batch, &mut observer, &mut progress_writer)
+    execute_cases_observed(
+        cases,
+        prepared,
+        batch,
+        compact_passing,
+        &mut observer,
+        &mut progress_writer,
+    )
 }
 
 fn execute_cases_observed(
     cases: &[FeedbackCase],
     prepared: &[PreparedScenario],
     batch: bool,
+    compact_passing: bool,
     observer: &mut capture::Observer,
     progress_writer: &mut WorkerProgressWriter,
 ) -> Result<Vec<Value>, CliError> {
@@ -984,7 +1009,44 @@ fn execute_cases_observed(
             true,
         );
         let started = Instant::now();
-        let result = if observer.is_disabled() && progress_writer.path.is_none() {
+        // When `compact_passing` is set on a batch without captures, run the
+        // zero-DOM compact fast path first so passing cases skip full-snapshot
+        // and save DOM materialization. Any failing case falls back to full
+        // authored evidence so diagnostics are never truncated.
+        let use_compact_fast_path = batch && compact_passing && observer.is_disabled();
+        let result = if use_compact_fast_path {
+            match scenario.execute_compact_default() {
+                Ok(value) if value["passed"] == true => {
+                    progress_writer.tick(
+                        case_index,
+                        &case.id,
+                        completed_cases,
+                        requested_ticks,
+                        requested_ticks,
+                        false,
+                    );
+                    Ok(value)
+                }
+                Ok(_) => {
+                    if progress_writer.path.is_none() {
+                        scenario.execute_selected()
+                    } else {
+                        scenario.execute_selected_observed(&mut |boundary, _runtime| {
+                            progress_writer.tick(
+                                case_index,
+                                &case.id,
+                                completed_cases,
+                                boundary,
+                                requested_ticks,
+                                false,
+                            );
+                            Ok(())
+                        })
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        } else if observer.is_disabled() && progress_writer.path.is_none() {
             scenario.execute_selected()
         } else {
             scenario.execute_selected_observed(&mut |boundary, runtime| {
@@ -1210,6 +1272,7 @@ mod tests {
                 scenario: request(1, 1),
             }],
             batch: false,
+            compact_passing: false,
             captures: Vec::new(),
             validation: ValidationPolicy::Full,
             progress_file: None,
@@ -1708,5 +1771,73 @@ mod tests {
         assert_eq!(enriched.details["progress"]["case_id"], "horde");
         assert_eq!(enriched.details["progress"]["completed_ticks"], 145);
         assert_eq!(enriched.details["progress"]["requested_ticks"], 360);
+    }
+
+    #[test]
+    fn compact_passing_batch_skips_passing_snapshots_and_preserves_full_failure_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let scene = json!({
+            "schema_version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "label": "Batch Compact Passing",
+            "entities": {}
+        });
+        fs::write(
+            dir.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let cases = vec![
+            FeedbackCase {
+                id: "pass_case".into(),
+                scenario: serde_json::from_value(json!({
+                    "path": "main.scene.json",
+                    "ticks": 2,
+                    "assertions": [{"path": "/tick", "op": "eq", "value": 2}]
+                }))
+                .unwrap(),
+            },
+            FeedbackCase {
+                id: "fail_case".into(),
+                scenario: serde_json::from_value(json!({
+                    "path": "main.scene.json",
+                    "ticks": 2,
+                    "assertions": [{"path": "/tick", "op": "eq", "value": 99}]
+                }))
+                .unwrap(),
+            },
+        ];
+        let (prepared, _) = prepare_cases(
+            &project,
+            cases.iter().map(|c| c.scenario.clone()),
+            ValidationPolicy::Full,
+        )
+        .unwrap();
+        // Shared scene preparation reuses the same underlying source across cases.
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[0].identity(), prepared[1].identity());
+
+        let reports = execute_cases_with_options(&cases, &prepared, true, true).unwrap();
+        assert_eq!(reports.len(), 2);
+        // Passing case took the zero-DOM compact fast path (no snapshot).
+        assert_eq!(reports[0]["id"], "pass_case");
+        assert_eq!(reports[0]["outcome"], "passed");
+        assert_eq!(reports[0]["result"]["passed"], true);
+        assert_eq!(reports[0]["result"]["tick"], 2);
+        assert!(reports[0]["result"].get("snapshot").is_none());
+        // Failing case fell back to full authored evidence (retaining snapshot + assertions).
+        assert_eq!(reports[1]["id"], "fail_case");
+        assert_eq!(reports[1]["outcome"], "failed");
+        assert_eq!(reports[1]["result"]["passed"], false);
+        assert!(reports[1]["result"].get("snapshot").is_some());
+        assert_eq!(reports[1]["result"]["assertions"][0]["expected"], 99);
+        assert_eq!(reports[1]["result"]["assertions"][0]["actual"], 2);
+
+        let compacted = compact_passing_cases(&Value::Array(reports));
+        assert_eq!(compacted[0]["passed"], true);
+        assert_eq!(compacted[0]["tick"], 2);
+        assert!(compacted[0].get("result").is_none());
+        assert!(compacted[1]["result"].get("snapshot").is_some());
     }
 }
