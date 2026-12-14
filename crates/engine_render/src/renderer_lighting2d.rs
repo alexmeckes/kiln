@@ -48,6 +48,23 @@ impl Default for Uniforms {
     }
 }
 
+/// Fast-path extraction: returns `Ok(None)` without zero-initializing the 20+ KiB
+/// `Uniforms` struct when no active entity carries 2D lighting, occluder, receiver,
+/// or environment components.
+pub(super) fn extract_if_active(entities: &[RenderEntity]) -> Result<Option<Uniforms>, String> {
+    let any_active = entities.iter().any(|entity| {
+        entity.active
+            && (entity.light2d_environment.is_some()
+                || entity.light2d.is_some()
+                || entity.light2d_occluder.is_some()
+                || entity.light2d_receiver.is_some())
+    });
+    if !any_active {
+        return Ok(None);
+    }
+    extract(entities).map(Some)
+}
+
 pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
     let mut result = Uniforms::default();
     let (mut lights, mut edges, mut occluders, mut environments) = (0, 0, 0, 0);

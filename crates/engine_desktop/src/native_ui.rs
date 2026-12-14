@@ -231,8 +231,19 @@ pub enum TouchPhase {
     Cancelled,
 }
 
+#[derive(PartialEq)]
+struct SteadyRenderKey {
+    world_key: u64,
+    interaction_epoch: u64,
+    size: [u32; 2],
+    raster: (u32, RasterOptions, u64),
+    projections: engine_features::UiWorldProjections,
+}
+
 pub struct NativeUi {
     paint_epoch: u64,
+    interaction_epoch: u64,
+    steady_cache: Option<SteadyRenderKey>,
     painted_raster: Option<(u32, RasterOptions, u64)>,
     device: Option<engine_features::UiLayoutDevice>,
     bitmap_text_nonintegral: usize,
@@ -283,7 +294,10 @@ impl NativeUi {
         })
     }
     pub fn set_device(&mut self, device: Option<engine_features::UiLayoutDevice>) {
-        self.device = device;
+        if self.device != device {
+            self.device = device;
+            self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        }
     }
     fn layout_point(&self, point: [f32; 2]) -> [f32; 2] {
         self.frame.layout.grid.as_ref().map_or(point, |g| {
@@ -303,6 +317,8 @@ impl NativeUi {
     pub fn new() -> Self {
         Self {
             paint_epoch: 0,
+            interaction_epoch: 0,
+            steady_cache: None,
             painted_raster: None,
             device: None,
             bitmap_text_nonintegral: 0,
@@ -367,10 +383,8 @@ impl NativeUi {
     /// Preflight candidates before replacing the active runtime or device state.
     /// Unsupported content is rejected even when currently invisible.
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
-        for id in world.query::<UiText>() {
-            if let Some(text) = world.get::<UiText>(&id) {
-                crate::capabilities::ui_text(text).map_err(|error| format!("{error} ({id})"))?;
-            }
+        for (id, text) in world.iter::<UiText>() {
+            crate::capabilities::ui_text(text).map_err(|error| format!("{error} ({id})"))?;
         }
         crate::capabilities::embedded_fonts()?;
         Ok(())
@@ -410,6 +424,8 @@ impl NativeUi {
     }
 
     pub fn clear_input(&mut self) {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.steady_cache = None;
         self.drag = drag::Drag::default();
         self.clear_controls();
     }
@@ -417,6 +433,8 @@ impl NativeUi {
     /// Release devices in the same runtime. Unlike replacement/load, this keeps
     /// the ordered cancellation for the next fixed input boundary.
     pub fn cancel_input(&mut self) {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
+        self.steady_cache = None;
         self.drag.soft_cancel(&self.frame.layout);
         self.clear_controls();
     }
@@ -466,16 +484,44 @@ impl NativeUi {
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
     ) -> Result<&NativeUiFrame, String> {
-        self.render_frame(
+        self.render_raster(
             world,
-            width,
-            height,
+            [width, height],
+            (1., &RasterOptions::default()),
             images,
             projections,
             self.presentation_started
                 .elapsed()
                 .as_millis()
                 .min(9_007_199_254_740_991) as u64,
+            None,
+        )
+    }
+
+    /// Host steady-state entry point: supplies a monotonic `world_cache_key` that
+    /// changes whenever the runtime steps, swaps scenes, or replaces state, allowing
+    /// O(1) reuse between ticks when inputs, viewport, and projections are unchanged.
+    #[cfg(any(feature = "native", test))]
+    pub fn render_with_projected_images_cached(
+        &mut self,
+        world: &EngineWorld,
+        width: u32,
+        height: u32,
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+        world_cache_key: u64,
+    ) -> Result<&NativeUiFrame, String> {
+        self.render_raster(
+            world,
+            [width, height],
+            (1., &RasterOptions::default()),
+            images,
+            projections,
+            self.presentation_started
+                .elapsed()
+                .as_millis()
+                .min(9_007_199_254_740_991) as u64,
+            Some(world_cache_key),
         )
     }
 
@@ -501,12 +547,14 @@ impl NativeUi {
                 .elapsed()
                 .as_millis()
                 .min(9_007_199_254_740_991) as u64,
+            None,
         )
     }
 
     // Presentation time deliberately follows a monotonic device clock, never
     // simulation ticks: a paused runtime can still reveal a delayed tooltip.
     // Explicit elapsed time keeps the adapter's observation/painting tests exact.
+    #[cfg(test)]
     fn render_frame(
         &mut self,
         world: &EngineWorld,
@@ -523,9 +571,11 @@ impl NativeUi {
             images,
             projections,
             elapsed_ms,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_raster(
         &mut self,
         world: &EngineWorld,
@@ -534,8 +584,8 @@ impl NativeUi {
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
         elapsed_ms: u64,
+        world_cache_key: Option<u64>,
     ) -> Result<&NativeUiFrame, String> {
-        Self::validate(world)?;
         if !raster_scale.is_finite() || raster_scale <= 0. || raster_scale > 16. {
             return Err("Native UI raster scale must be above 0 and at most 16".into());
         }
@@ -547,6 +597,59 @@ impl NativeUi {
         {
             return Err("Native UI viewport exceeds 4096 pixels per side or 32 MiB overlay".into());
         }
+        let steady_timers_idle = self.released.is_empty()
+            && self.frame.layout.popups.is_empty()
+            && self.collection_touch.entity.is_none()
+            && self.collection_touch.pointer.is_none();
+        let [est_rw, est_rh] = [width, height].map(|points| {
+            if raster_scale == 1. {
+                points
+            } else {
+                (points as f32 * raster_scale - 1e-3).ceil().max(1.) as u32
+            }
+        });
+        let img_fp = images_fingerprint(images);
+        // Zero-UI O(1) fast path: when the world has no UI elements/text and no prior UI state
+        // or drag ghost exists, reuse the blank frame without running layout or validation.
+        if !world.has_component_type::<UiElement>()
+            && !world.has_component_type::<UiText>()
+            && self.nodes.is_empty()
+            && self.drag.feedback.is_none()
+            && self.focused.is_none()
+            && self.touches.is_empty()
+            && self.pending_controls.is_empty()
+            && self.pulses.is_empty()
+            && steady_timers_idle
+            && self.frame.width == est_rw
+            && self.frame.height == est_rh
+            && self.frame.layout.elements.is_empty()
+            && self.frame.layout.grid.is_none()
+            && self.frame.layout.viewport == [width as f32, height as f32]
+            && self
+                .painted_raster
+                .as_ref()
+                .is_some_and(|r| r.0 == raster_scale.to_bits() && r.1 == *options && r.2 == img_fp)
+        {
+            return Ok(&self.frame);
+        }
+        // Caller-keyed steady-state O(1) fast path: between simulation ticks (e.g. 120-240 Hz
+        // draw frames with identical world key, interactions, viewport, and projections), skip
+        // redundant layout resolution, widget reconciliation, and deep node comparisons.
+        if let Some(world_key) = world_cache_key
+            && steady_timers_idle
+            && self.steady_cache.as_ref().is_some_and(|cached| {
+                cached.world_key == world_key
+                    && cached.interaction_epoch == self.interaction_epoch
+                    && cached.size == [width, height]
+                    && cached.raster.0 == raster_scale.to_bits()
+                    && cached.raster.1 == *options
+                    && cached.raster.2 == img_fp
+                    && cached.projections == *projections
+            })
+        {
+            return Ok(&self.frame);
+        }
+        Self::validate(world)?;
         self.scroll.retain(|id, _| {
             world
                 .get::<UiLayout>(id)
@@ -1074,11 +1177,12 @@ impl NativeUi {
         if self.key_owner.as_ref().is_some_and(|(_, id)| !eligible(id)) {
             self.key_owner = None;
         }
+        let options_orig = options.clone();
         let options = RasterOptions {
             snap: options.snap && !grid_frame,
             ..options.clone()
         };
-        let raster = (raster_scale.to_bits(), options, images_fingerprint(images));
+        let raster = (raster_scale.to_bits(), options, img_fp);
         let changed = self.nodes != nodes
             || self.frame.width != raster_width
             || self.frame.height != raster_height
@@ -1088,7 +1192,11 @@ impl NativeUi {
         self.nodes = nodes;
         self.frame.layout = report;
         if changed {
-            let mut pixels = vec![0; raster_width as usize * raster_height as usize * 4];
+            // Reuse existing RGBA backing buffer in-place to avoid 8-15 MiB allocations per HUD change.
+            let needed = raster_width as usize * raster_height as usize * 4;
+            let mut pixels = std::mem::take(&mut self.frame.rgba);
+            pixels.resize(needed, 0);
+            pixels.fill(0);
             let mut ordered: Vec<_> = self.nodes.iter().collect();
             ordered.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
             let mut canvas = Canvas {
@@ -1371,6 +1479,13 @@ impl NativeUi {
                 paint_key(self.paint_epoch, [raster_width, raster_height], &raster);
             self.painted_raster = Some(raster);
         }
+        self.steady_cache = world_cache_key.map(|world_key| SteadyRenderKey {
+            world_key,
+            interaction_epoch: self.interaction_epoch,
+            size: [width, height],
+            raster: (raster_scale.to_bits(), options_orig, img_fp),
+            projections: projections.clone(),
+        });
         Ok(&self.frame)
     }
 
@@ -1400,6 +1515,7 @@ impl NativeUi {
     }
 
     pub fn pointer_move(&mut self, point: [f32; 2]) {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         let point = self.layout_point(point);
         if point.iter().all(|value| value.is_finite()) {
             self.widgets.pointer_move(point, &self.frame.layout);
@@ -1417,12 +1533,14 @@ impl NativeUi {
 
     /// Hover ends at the window boundary without releasing an owned drag/click.
     pub fn pointer_leave(&mut self) {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         self.popup_pointer = None;
         self.widgets.cancel_button_presses();
     }
 
     /// One primary pointer is supported. Returns whether authored UI owns it.
     pub fn pointer_button(&mut self, down: bool) -> bool {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         if down {
             if let Some(id) = self.hit(self.pointer, true) {
                 self.released.remove(&id);
@@ -1521,6 +1639,7 @@ impl NativeUi {
     /// At most ten independently captured controls. Ownership begins on touch
     /// down and never jumps to another control while a finger is held.
     pub fn touch(&mut self, finger: u64, phase: TouchPhase, point: [f32; 2]) -> bool {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         self.touch_at(
             finger,
             phase,
@@ -1742,6 +1861,7 @@ impl NativeUi {
     }
 
     pub fn text_input(&mut self, text: &str) -> bool {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         self.focused
             .as_ref()
             .is_some_and(|id| self.widgets.text(id, text))
@@ -1766,6 +1886,7 @@ impl NativeUi {
             .is_some_and(|id| self.widgets.is_text(id))
     }
     pub fn key(&mut self, code: &str, down: bool, repeat: bool, shift: bool) -> bool {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         if down && self.collection_touch.entity.is_some() {
             self.collection_touch_command(
                 &self.frame.layout.clone(),
@@ -1892,6 +2013,7 @@ impl NativeUi {
     }
 
     pub fn scroll(&mut self, delta: [f32; 2]) -> bool {
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         if self.collection_touch.entity.is_some() {
             self.collection_touch_command(
                 &self.frame.layout.clone(),
@@ -1994,6 +2116,20 @@ impl NativeUi {
         messages: usize,
         bytes: usize,
     ) -> Result<InputState, String> {
+        if !world.has_component_type::<UiElement>()
+            && self.nodes.is_empty()
+            && self.frame.layout.elements.is_empty()
+            && self.pending_controls.is_empty()
+            && self.pulses.is_empty()
+            && self.back.is_none()
+            && self.touches.is_empty()
+            && self.pointer_owner.is_none()
+            && self.key_owner.is_none()
+            && !self.drag.captured()
+        {
+            return Ok(InputState::default());
+        }
+        self.interaction_epoch = self.interaction_epoch.wrapping_add(1);
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
@@ -2284,6 +2420,13 @@ struct Canvas<'a> {
     masks: &'a [engine_features::UiResolvedMask],
     raster: Raster<'a>,
 }
+
+type OutlineScratch = (Vec<f32>, Vec<(f32, i32)>);
+
+thread_local! {
+    static OUTLINE_SCRATCH: std::cell::RefCell<OutlineScratch> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
 impl Canvas<'_> {
     fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
         let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
@@ -2551,59 +2694,76 @@ impl Canvas<'_> {
         let [min, max] = outline.bounds;
         let [x, y, end_x, end_y] =
             self.bounds([min[0], min[1], max[0] - min[0], max[1] - min[1]], clip);
-        let mut coverage = vec![0f32; (end_x - x) as usize];
-        let mut crossings = Vec::with_capacity(outline.edges.len());
-        for py in y..end_y {
-            coverage.fill(0.);
-            for sample in 0..4 {
-                let sy = py as f32 + (sample as f32 + 0.5) / 4.;
-                if sy < clip[1] || sy >= clip[1] + clip[3] {
-                    continue;
-                }
-                crossings.clear();
-                for (a, b) in &outline.edges {
-                    if (a[1] <= sy && b[1] > sy) || (b[1] <= sy && a[1] > sy) {
-                        crossings.push((
-                            a[0] + (sy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]),
-                            if b[1] > a[1] { 1i32 } else { -1 },
-                        ));
-                    }
-                }
-                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut winding = 0;
-                let mut start = 0.;
-                for (position, direction) in &crossings {
-                    let previous = winding;
-                    winding += direction;
-                    if previous == 0 && winding != 0 {
-                        start = *position;
-                    }
-                    if previous != 0 && winding == 0 {
-                        let left = start.max(clip[0]).max(x as f32);
-                        let right = position.min(clip[0] + clip[2]).min(end_x as f32);
-                        if right <= left {
-                            continue;
-                        }
-                        for px in left.floor() as u32..right.ceil() as u32 {
-                            coverage[(px - x) as usize] +=
-                                ((px as f32 + 1.).min(right) - (px as f32).max(left)).max(0.) / 4.;
-                        }
-                    }
-                }
-            }
-            for (column, coverage) in coverage.iter().enumerate() {
-                if *coverage > 0. {
-                    let coverage = coverage.min(1.);
-                    if aliased {
-                        if coverage >= 0.5 {
-                            self.pixel(x + column as u32, py, color, 1.);
-                        }
-                    } else {
-                        self.pixel(x + column as u32, py, color, coverage);
-                    }
-                }
-            }
+        let span = (end_x - x) as usize;
+        if span == 0 || end_y <= y {
+            return;
         }
+        OUTLINE_SCRATCH.with(|scratch| {
+            let mut guard = scratch.borrow_mut();
+            let (coverage, crossings) = &mut *guard;
+            coverage.resize(span, 0.);
+            if crossings.capacity() < outline.edges.len() {
+                crossings.reserve(outline.edges.len() - crossings.capacity());
+            }
+            for py in y..end_y {
+                coverage.fill(0.);
+                for sample in 0..4 {
+                    let sy = py as f32 + (sample as f32 + 0.5) / 4.;
+                    if sy < clip[1] || sy >= clip[1] + clip[3] {
+                        continue;
+                    }
+                    crossings.clear();
+                    for (a, b) in &outline.edges {
+                        if (a[1] <= sy && b[1] > sy) || (b[1] <= sy && a[1] > sy) {
+                            crossings.push((
+                                a[0] + (sy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]),
+                                if b[1] > a[1] { 1i32 } else { -1 },
+                            ));
+                        }
+                    }
+                    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut winding = 0;
+                    let mut start = 0.;
+                    for (position, direction) in crossings.iter() {
+                        let previous = winding;
+                        winding += direction;
+                        if previous == 0 && winding != 0 {
+                            start = *position;
+                        }
+                        if previous != 0 && winding == 0 {
+                            let left = start.max(clip[0]).max(x as f32);
+                            let right = position.min(clip[0] + clip[2]).min(end_x as f32);
+                            if right <= left {
+                                continue;
+                            }
+                            for px in left.floor() as u32..right.ceil() as u32 {
+                                coverage[(px - x) as usize] +=
+                                    ((px as f32 + 1.).min(right) - (px as f32).max(left)).max(0.)
+                                        / 4.;
+                            }
+                        }
+                    }
+                }
+                for (column, cov) in coverage.iter().enumerate() {
+                    if *cov > 0. {
+                        let cov = cov.min(1.);
+                        if aliased {
+                            if cov >= 0.5 {
+                                self.pixel(x + column as u32, py, color, 1.);
+                            }
+                        } else {
+                            self.pixel(x + column as u32, py, color, cov);
+                        }
+                    }
+                }
+            }
+            if coverage.capacity() > MAX_DIMENSION as usize {
+                *coverage = Vec::new();
+            }
+            if crossings.capacity() > 8192 {
+                *crossings = Vec::new();
+            }
+        });
     }
 }
 
@@ -3618,6 +3778,74 @@ mod tests {
             })
             .unwrap();
         assert!(ui.take_input(changed.world()).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn steady_state_cache_and_in_place_rgba_reuse_avoid_reallocs() {
+        let mut ui = NativeUi::new();
+        let images = NativeUiImages::default();
+        let projections = engine_features::UiWorldProjections::default();
+
+        // 1) Zero-UI scene hits the O(1) blank-frame fast path with stable RGBA backing pointer.
+        let empty_scene = engine_model::Scene {
+            schema_version: 1,
+            id: "55000000-0000-4000-8000-000000000001".into(),
+            label: "Empty UI".into(),
+            entities: BTreeMap::new(),
+        };
+        let empty_engine = engine_core::EngineBuilder::new()
+            .build(empty_scene, 1)
+            .unwrap();
+        let f0 = ui
+            .render_with_projected_images(empty_engine.world(), 120, 80, &images, &projections)
+            .unwrap();
+        let empty_ptr = f0.rgba.as_ptr();
+        let empty_key = f0.paint_key;
+        let f1 = ui
+            .render_with_projected_images(empty_engine.world(), 120, 80, &images, &projections)
+            .unwrap();
+        assert_eq!(f1.rgba.as_ptr(), empty_ptr);
+        assert_eq!(f1.paint_key, empty_key);
+        assert!(
+            ui.take_input(empty_engine.world())
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+
+        // 2) UI scene with cached world key reuses layout/frame on identical key, invalidates on
+        // key bump, and reuses the same RGBA Vec allocation in-place when text repaints.
+        let base = engine();
+        let f2 = ui
+            .render_with_projected_images_cached(base.world(), 320, 200, &images, &projections, 1)
+            .unwrap();
+        let ptr_before = f2.rgba.as_ptr();
+        let key_before = f2.paint_key;
+        let f3 = ui
+            .render_with_projected_images_cached(base.world(), 320, 200, &images, &projections, 1)
+            .unwrap();
+        assert_eq!(f3.paint_key, key_before);
+        assert_eq!(f3.rgba.as_ptr(), ptr_before);
+
+        // Mutate text + bump world_cache_key: repaints into the exact same RGBA Vec allocation!
+        let updated = base
+            .edited_candidate(|world| {
+                world.get_mut::<UiElement>(BUTTON).unwrap().text = "Changed Score 999".into();
+                Ok(())
+            })
+            .unwrap();
+        let f4 = ui
+            .render_with_projected_images_cached(
+                updated.world(),
+                320,
+                200,
+                &images,
+                &projections,
+                2,
+            )
+            .unwrap();
+        assert_ne!(f4.paint_key, key_before);
+        assert_eq!(f4.rgba.as_ptr(), ptr_before);
     }
 }
 

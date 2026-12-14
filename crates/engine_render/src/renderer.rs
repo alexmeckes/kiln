@@ -537,6 +537,22 @@ fn fill_xy_draws<'a>(
     out.extend(trails::xy_draws(quads, chunks));
 }
 
+#[derive(serde::Serialize)]
+struct MeshLodReceipt {
+    entity: String,
+    asset: Option<String>,
+    fade: f32,
+}
+
+#[derive(serde::Serialize)]
+struct TerrainReceipt {
+    entity: String,
+    source: String,
+    tier: usize,
+    blend: f32,
+    triangles: u32,
+}
+
 #[derive(Default)]
 struct ViewContainers {
     group_map: FastMap<GroupKey, usize>,
@@ -991,12 +1007,21 @@ pub struct SceneRenderer {
     white_sprite: wgpu::BindGroup,
     lighting2d_buffer: wgpu::Buffer,
     lighting2d_counts: [usize; 3],
+    lighting2d_is_default: bool,
+    #[cfg(test)]
+    lighting2d_uploads: u64,
     sprite_buffer: wgpu::Buffer,
     sprite_capacity: usize,
     sprite_count: u32,
     sprite_batch_count: u32,
     sprite_visibility: sprites::VisibilityStatistics,
     sprite_batches: Arc<engine_model::SpriteBatches2d>,
+    empty_sprite_batches: Arc<engine_model::SpriteBatches2d>,
+    interpolated_sprite_batches: Arc<engine_model::SpriteBatches2d>,
+    validated_sprite_batch_pair: Option<(
+        Arc<engine_model::SpriteBatches2d>,
+        Arc<engine_model::SpriteBatches2d>,
+    )>,
     post_passes: post::Passes,
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
@@ -1041,7 +1066,7 @@ pub struct SceneRenderer {
     mesh_instance_count: usize,
     mesh_batch_count: usize,
     lod_culled: usize,
-    mesh_lod_receipts: Vec<serde_json::Value>,
+    mesh_lod_receipts: Vec<MeshLodReceipt>,
     skin_layout: wgpu::BindGroupLayout,
     identity_skin: SkinBinding,
     skin_pool: Vec<SkinBinding>,
@@ -1092,7 +1117,7 @@ pub struct SceneRenderer {
     gpu_particle_receipts: Vec<serde_json::Value>,
     gpu_particles_population: String,
     terrain_active: BTreeSet<String>,
-    terrain_receipts: Vec<serde_json::Value>,
+    terrain_receipts: Vec<TerrainReceipt>,
     morph_pool: Vec<(usize, wgpu::Buffer)>,
     morph_uploads: usize,
     morph_vertices: usize,
@@ -1691,12 +1716,18 @@ impl SceneRenderer {
             white_sprite,
             lighting2d_buffer,
             lighting2d_counts: [0; 3],
+            lighting2d_is_default: true,
+            #[cfg(test)]
+            lighting2d_uploads: 0,
             sprite_buffer,
             sprite_capacity,
             sprite_count: 0,
             sprite_batch_count: 0,
             sprite_visibility: Default::default(),
             sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            empty_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            interpolated_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            validated_sprite_batch_pair: None,
             post_passes,
             render_cache,
             hdr_supported,
@@ -4758,22 +4789,63 @@ impl SceneRenderer {
         self.sprite_batches = batches;
         Ok(())
     }
-    /// Interpolate and install two game-owned 2D sprite batch snapshots at `alpha` in `[0, 1]`.
+    /// Interpolate and install two game-owned 2D sprite batch snapshots at `alpha` in `[0, 1]`,
+    /// reusing the renderer's pooled `Arc<SpriteBatches2d>` capacity in place.
     pub fn set_interpolated_sprite_batches(
         &mut self,
         previous: &engine_model::SpriteBatches2d,
         current: &engine_model::SpriteBatches2d,
         alpha: f32,
     ) -> Result<(), RenderError> {
-        let sampled =
-            engine_model::interpolate_sprite_batches(previous, current, alpha).map_err(error)?;
-        self.sprite_batches = Arc::new(sampled);
+        previous.validate().map_err(error)?;
+        current.validate().map_err(error)?;
+        self.sprite_batches = Arc::clone(&self.empty_sprite_batches);
+        let target = Arc::make_mut(&mut self.interpolated_sprite_batches);
+        engine_model::interpolate_sprite_batches_validated_into(previous, current, alpha, target)
+            .map_err(error)?;
+        self.sprite_batches = Arc::clone(&self.interpolated_sprite_batches);
+        Ok(())
+    }
+    /// Zero-alloc pooled interpolation for shared `PoseFrame` sprite batch brackets:
+    /// validates each `(previous, current)` `Arc` pair at most once and writes interpolated
+    /// instances directly into the renderer's reusable `Arc<SpriteBatches2d>` buffer.
+    pub fn set_interpolated_sprite_batches_shared(
+        &mut self,
+        previous: Arc<engine_model::SpriteBatches2d>,
+        current: Arc<engine_model::SpriteBatches2d>,
+        alpha: f32,
+    ) -> Result<(), RenderError> {
+        let pair_cached = self
+            .validated_sprite_batch_pair
+            .as_ref()
+            .is_some_and(|(prev, curr)| {
+                Arc::ptr_eq(prev, &previous) && Arc::ptr_eq(curr, &current)
+            });
+        if !pair_cached {
+            let prev_already_valid = self
+                .validated_sprite_batch_pair
+                .as_ref()
+                .is_some_and(|(_, curr)| Arc::ptr_eq(curr, &previous));
+            if !prev_already_valid {
+                previous.validate().map_err(error)?;
+            }
+            current.validate().map_err(error)?;
+            self.validated_sprite_batch_pair = Some((Arc::clone(&previous), Arc::clone(&current)));
+        }
+        // Release the staged Arc first so `Arc::make_mut` reuses `interpolated_sprite_batches`
+        // exclusively with zero cloning and zero heap allocations across 144+ Hz sub-frames.
+        self.sprite_batches = Arc::clone(&self.empty_sprite_batches);
+        let target = Arc::make_mut(&mut self.interpolated_sprite_batches);
+        engine_model::interpolate_sprite_batches_validated_into(&previous, &current, alpha, target)
+            .map_err(error)?;
+        self.sprite_batches = Arc::clone(&self.interpolated_sprite_batches);
         Ok(())
     }
     /// Clear any staged game-owned 2D sprite batches from subsequent draws.
     pub fn clear_sprite_batches(&mut self) {
+        self.validated_sprite_batch_pair = None;
         if !self.sprite_batches.batches.is_empty() {
-            self.sprite_batches = Arc::new(engine_model::SpriteBatches2d::default());
+            self.sprite_batches = Arc::clone(&self.empty_sprite_batches);
         }
     }
     /// Read the currently staged game-owned 2D sprite batches.
@@ -4967,7 +5039,7 @@ impl SceneRenderer {
         if !self.gpu_particles_ready(entities)
             || procedural::sources(entities).is_err()
             || debug::extract(entities).is_err()
-            || lighting2d::extract(entities).is_err()
+            || lighting2d::extract_if_active(entities).is_err()
             || sprites::validate(entities).is_err()
         {
             return false;
@@ -4995,7 +5067,7 @@ impl SceneRenderer {
         self.validate_gpu_particle_textures(entities)?;
         procedural::sources(entities).map_err(error)?;
         debug::extract(entities).map_err(error)?;
-        lighting2d::extract(entities).map_err(error)?;
+        lighting2d::extract_if_active(entities).map_err(error)?;
         sprites::validate(entities).map_err(error)?;
         terrain::sources(entities).map_err(error)?;
         self.validate_environment(entities)?;
@@ -6337,7 +6409,7 @@ impl SceneRenderer {
             return Err(error(message));
         }
         // Validate the complete lighting candidate before writing any frame buffers.
-        let lighting2d = lighting2d::extract(entities).map_err(error)?;
+        let lighting2d = lighting2d::extract_if_active(entities).map_err(error)?;
         let sprite_batches = Arc::clone(&self.sprite_batches);
         let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
             BorrowedVecLease::new(&mut staging.containers.sprite_quads);
@@ -6730,8 +6802,11 @@ impl SceneRenderer {
                 }
             };
             if e.mesh_lod.is_some() {
-                self.mesh_lod_receipts
-                    .push(serde_json::json!({"entity":e.id,"asset":e.mesh_id,"fade":fade}));
+                self.mesh_lod_receipts.push(MeshLodReceipt {
+                    entity: e.id.clone(),
+                    asset: e.mesh_id.clone(),
+                    fade,
+                });
             }
             if !self.geometry_visible(e) {
                 self.lod_culled += 1;
@@ -6976,7 +7051,19 @@ impl SceneRenderer {
                     let Geometry::Terrain(source, tier) = key else {
                         unreachable!()
                     };
-                    self.terrain_receipts.push(serde_json::json!({"entity":e.id,"source":self.terrain_meshes.key_of(source),"tier":tier,"blend":terrain.lod_sample(self.effective_camera().eye().distance(entity_matrix(e).transform_point3(Vec3::ZERO))).1,"triangles":self.geometry(&key).count/3}));
+                    self.terrain_receipts.push(TerrainReceipt {
+                        entity: e.id.clone(),
+                        source: self.terrain_meshes.key_of(source).to_owned(),
+                        tier,
+                        blend: terrain
+                            .lod_sample(
+                                self.effective_camera()
+                                    .eye()
+                                    .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
+                            )
+                            .1,
+                        triangles: self.geometry(&key).count / 3,
+                    });
                     key
                 } else {
                     match e.kind.as_str() {
@@ -7397,13 +7484,35 @@ impl SceneRenderer {
         };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
-        self.queue
-            .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(&lighting2d));
-        self.lighting2d_counts = [
-            lighting2d.ambient_count[3] as usize,
-            lighting2d.counts[1] as usize,
-            lighting2d.counts[0] as usize,
-        ];
+        if let Some(lighting2d) = lighting2d {
+            self.queue
+                .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(&lighting2d));
+            self.lighting2d_is_default = false;
+            #[cfg(test)]
+            {
+                self.lighting2d_uploads += 1;
+            }
+            self.lighting2d_counts = [
+                lighting2d.ambient_count[3] as usize,
+                lighting2d.counts[1] as usize,
+                lighting2d.counts[0] as usize,
+            ];
+        } else {
+            if !self.lighting2d_is_default {
+                let default_lighting2d = lighting2d::Uniforms::default();
+                self.queue.write_buffer(
+                    &self.lighting2d_buffer,
+                    0,
+                    bytemuck::bytes_of(&default_lighting2d),
+                );
+                self.lighting2d_is_default = true;
+                #[cfg(test)]
+                {
+                    self.lighting2d_uploads += 1;
+                }
+            }
+            self.lighting2d_counts = [0; 3];
+        }
         let lines = &mut staging.containers.lines;
         let grid_count = self.fill_editor_lines(entities, exclude_view_textures, lines);
         // This legacy bound applies only to editor grid/selection controls.
@@ -8802,7 +8911,7 @@ mod capabilities_parity_tests {
             anchor: [0.5, 0.5],
             ..Default::default()
         };
-        let normal = draw_single(&mut renderer, base_inst.clone());
+        let normal = draw_single(&mut renderer, base_inst);
         let tl = pixel(&normal, 48, 48);
         let tr = pixel(&normal, 80, 48);
         let bl = pixel(&normal, 48, 80);
@@ -8820,7 +8929,7 @@ mod capabilities_parity_tests {
             &mut renderer,
             engine_model::SpriteInstance2d {
                 flip_x: true,
-                ..base_inst.clone()
+                ..base_inst
             },
         );
         let fx_tl = pixel(&flipped_x, 48, 48);
@@ -8836,7 +8945,7 @@ mod capabilities_parity_tests {
             &mut renderer,
             engine_model::SpriteInstance2d {
                 flip_y: true,
-                ..base_inst.clone()
+                ..base_inst
             },
         );
         let fy_tl = pixel(&flipped_y, 48, 48);
@@ -8995,6 +9104,27 @@ mod capabilities_parity_tests {
         assert_eq!(
             caps_10k["cpu_staging"]["trims"],
             serde_json::json!([0, 0, 0])
+        );
+        // Non-2D-lit draws never re-upload the 20.5 KiB default lighting2d uniform buffer.
+        assert_eq!(renderer.lighting2d_uploads, 0);
+
+        // 7) Pooled Arc<SpriteBatches2d> interpolation reuses instance storage across alpha draws.
+        let prev_arc = make_many(256);
+        let curr_arc = make_many(256);
+        renderer
+            .set_interpolated_sprite_batches_shared(
+                std::sync::Arc::clone(&prev_arc),
+                std::sync::Arc::clone(&curr_arc),
+                0.25,
+            )
+            .expect("interp 0.25");
+        let pooled_ptr = renderer.sprite_batches().batches[0].instances.as_ptr();
+        renderer
+            .set_interpolated_sprite_batches_shared(prev_arc, curr_arc, 0.75)
+            .expect("interp 0.75");
+        assert_eq!(
+            renderer.sprite_batches().batches[0].instances.as_ptr(),
+            pooled_ptr
         );
     }
 }

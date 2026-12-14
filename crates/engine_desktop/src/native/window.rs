@@ -466,6 +466,8 @@ struct Player {
     present_mode: PresentModeOption,
     game_owns_escape_flag: bool,
     perf_overlay: PerfOverlay,
+    perf_overlay_scratch: Vec<u8>,
+    runtime_ui_generation: u64,
     device_recoveries: u8,
     recovery_clock_reset: bool,
     audio: NativeAudio,
@@ -985,6 +987,7 @@ impl Player {
                     }
                     PendingAdmission::Pages { candidate, .. } => {
                         self.runtime = candidate.unwrap();
+                        self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
                         // A page boundary preserves the same game and input
                         // owner. Keep held keys, queued clicks, UI focus and
                         // device voice phase; only the admitted geometry changes.
@@ -1208,6 +1211,7 @@ impl Player {
                 CameraPlacement::FrameScene
             };
         self.runtime = candidate;
+        self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
         self.host_paused = self.runtime.engine().player_controls().is_none();
         self.accept_devices(devices, camera)?;
         if record {
@@ -1414,24 +1418,51 @@ impl Player {
         }
         let engine = self.runtime.engine();
         NativeInput::validate(engine.world())?;
-        let has_anchors = !engine
+        let has_anchors = engine
             .world()
-            .query::<engine_features::UiWorldAnchor>()
-            .is_empty();
+            .has_component_type::<engine_features::UiWorldAnchor>();
         let sample = self
             .presentation
             .sample(engine, self.presentation_alpha, has_anchors)?;
         let camera = self.presentation.camera(engine, self.presentation_alpha)?;
         self.renderer.set_scene_camera(&sample.entities, camera);
-        let projections = world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?;
+        let projections = if has_anchors {
+            world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
+        } else {
+            Default::default()
+        };
         let device = ui_device(&self.window, self.pinned_surface, self.pixel_fit);
         self.ui.set_device(Some(device.clone()));
-        let frame = self.ui.render_with_projected_images(
+        let ui_world_key = {
+            let world = engine.world();
+            let status = self.presentation.status();
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for word in [
+                self.runtime_ui_generation,
+                engine.tick(),
+                status.snaps,
+                world.presentation_epoch(),
+                world.presentation_reset_epoch(),
+            ] {
+                h = (h ^ word).wrapping_mul(0x1000_0000_01b3);
+            }
+            for byte in engine
+                .scene_revision()
+                .as_bytes()
+                .iter()
+                .chain(world.scene_id().as_bytes())
+            {
+                h = (h ^ u64::from(*byte)).wrapping_mul(0x1000_0000_01b3);
+            }
+            h
+        };
+        let frame = self.ui.render_with_projected_images_cached(
             engine.world(),
             self.size[0],
             self.size[1],
             &self.resources.ui_images,
             &projections,
+            ui_world_key,
         )?;
         self.renderer
             .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
@@ -1440,20 +1471,32 @@ impl Player {
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         if self.perf_overlay.enabled {
             self.perf_overlay.observe_frame(Instant::now());
-            let mut rgba = overlay.rgba.into_owned();
+            self.perf_overlay_scratch.clear();
+            self.perf_overlay_scratch.extend_from_slice(&overlay.rgba);
             let stats = self.renderer.frame_stats();
             stamp_perf_overlay(
-                &mut rgba,
+                &mut self.perf_overlay_scratch,
                 overlay.size,
                 &self.perf_overlay,
                 engine.presentation_ref().len(),
                 Some(stats),
             );
-            self.ui_upload
-                .upload(&mut self.renderer, overlay.size, &rgba)?;
+            self.ui_upload.upload_keyed(
+                &mut self.renderer,
+                overlay.size,
+                &self.perf_overlay_scratch,
+                None,
+            )?;
         } else {
-            self.ui_upload
-                .upload(&mut self.renderer, overlay.size, &overlay.rgba)?;
+            if !self.perf_overlay_scratch.is_empty() {
+                self.perf_overlay_scratch = Vec::new();
+            }
+            self.ui_upload.upload_keyed(
+                &mut self.renderer,
+                overlay.size,
+                &overlay.rgba,
+                Some(frame.paint_key),
+            )?;
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(
@@ -1467,13 +1510,24 @@ impl Player {
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
-        if let Some(batches) = self
+        match self
             .presentation
-            .sprite_batches_shared(engine, self.presentation_alpha)?
+            .sprite_batches_bracket(engine, self.presentation_alpha)?
         {
-            self.renderer.set_sprite_batches_shared(batches)?;
-        } else {
-            self.renderer.clear_sprite_batches();
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
+                self.renderer.set_sprite_batches_shared(batches)?;
+            }
+            Some(engine_runtime::presentation::SpriteBatchesBracket::Interpolate {
+                previous,
+                current,
+                alpha,
+            }) => {
+                self.renderer
+                    .set_interpolated_sprite_batches_shared(previous, current, alpha)?;
+            }
+            None => {
+                self.renderer.clear_sprite_batches();
+            }
         }
         if !self
             .renderer
@@ -2653,6 +2707,8 @@ pub(super) fn run(
             enabled: options.fps_overlay,
             ..Default::default()
         },
+        perf_overlay_scratch: Vec::new(),
+        runtime_ui_generation: 0,
         device_recoveries: 0,
         recovery_clock_reset: false,
         audio,

@@ -252,6 +252,31 @@ impl ViewClip {
         }
     }
 
+    /// Fast-path clip-space visibility for an axis-aligned 2D quad (`rotation == 0.0`)
+    /// at `[x0..x0+sx, y0..y0+sy, z]`, avoiding `sin_cos`, 4x4 `Mat4` construction, and
+    /// 2/3 of the matrix-vector multiplies used by the general `quad_visible` path.
+    #[inline]
+    fn quad_visible_axis_aligned(&self, x0: f32, y0: f32, z: f32, sx: f32, sy: f32) -> bool {
+        let c0 =
+            self.view.x_axis * x0 + self.view.y_axis * y0 + self.view.z_axis * z + self.view.w_axis;
+        let cx = self.view.x_axis * sx;
+        let cy = self.view.y_axis * sy;
+        let points = [c0, c0 + cx, c0 + cx + cy, c0 + cy];
+        let a0 = self.abs_view.x_axis * x0.abs()
+            + self.abs_view.y_axis * y0.abs()
+            + self.abs_view.z_axis * z.abs()
+            + self.abs_view.w_axis;
+        let ax = self.abs_view.x_axis * sx.abs();
+        let ay = self.abs_view.y_axis * sy.abs();
+        let tolerance = (a0 + ax + ay).max_element().max(1_f32) * (32. * f32::EPSILON);
+        if !tolerance.is_finite() || points.iter().any(|point| !point.is_finite()) {
+            return true;
+        }
+        let distances =
+            points.map(|p| [p.x + p.w, p.w - p.x, p.y + p.w, p.w - p.y, p.z, p.w - p.z]);
+        !(0..6).any(|plane| distances.iter().all(|d| d[plane] < -tolerance))
+    }
+
     /// Exact clip-space visibility for a unit quad `[0, 1] x [0, 1]` transformed by `model`,
     /// avoiding two full 4x4 matrix multiplies per sprite by transforming only `col0`, `col1`, `col3`.
     fn quad_visible(&self, model: Mat4) -> bool {
@@ -425,25 +450,44 @@ pub(super) fn append_validated_batch_quads<'a>(
             if inst.tint[3] <= 0. {
                 continue;
             }
-            let (sin, cos) = inst.rotation.sin_cos();
-            let ox = -inst.anchor[0] * inst.size[0];
-            let oy = -inst.anchor[1] * inst.size[1];
-            let model = Mat4::from_cols(
-                glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
-                glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
-                glam::Vec4::Z,
-                glam::Vec4::new(
-                    inst.position[0] + cos * ox - sin * oy,
-                    inst.position[1] + sin * ox + cos * oy,
-                    inst.position[2],
-                    1.,
-                ),
-            );
             statistics.tested_quads += 1;
-            if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
-                statistics.culled_sprites += 1;
-                continue;
-            }
+            let model_cols = if inst.rotation == 0. {
+                let x0 = inst.position[0] - inst.anchor[0] * inst.size[0];
+                let y0 = inst.position[1] - inst.anchor[1] * inst.size[1];
+                let z = inst.position[2];
+                if view_clip.is_some_and(|clip| {
+                    !clip.quad_visible_axis_aligned(x0, y0, z, inst.size[0], inst.size[1])
+                }) {
+                    statistics.culled_sprites += 1;
+                    continue;
+                }
+                [
+                    [inst.size[0], 0., 0., 0.],
+                    [0., inst.size[1], 0., 0.],
+                    [0., 0., 1., 0.],
+                    [x0, y0, z, 1.],
+                ]
+            } else {
+                let (sin, cos) = inst.rotation.sin_cos();
+                let ox = -inst.anchor[0] * inst.size[0];
+                let oy = -inst.anchor[1] * inst.size[1];
+                let model = Mat4::from_cols(
+                    glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
+                    glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
+                    glam::Vec4::Z,
+                    glam::Vec4::new(
+                        inst.position[0] + cos * ox - sin * oy,
+                        inst.position[1] + sin * ox + cos * oy,
+                        inst.position[2],
+                        1.,
+                    ),
+                );
+                if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
+                    statistics.culled_sprites += 1;
+                    continue;
+                }
+                model.to_cols_array_2d()
+            };
             let mut uv_rect = inst.uv_rect;
             if inst.flip_x {
                 uv_rect.swap(0, 2);
@@ -462,7 +506,7 @@ pub(super) fn append_validated_batch_quads<'a>(
                 depth: inst.position[2],
                 index: current_index,
                 instance: Instance {
-                    model: model.to_cols_array_2d(),
+                    model: model_cols,
                     uv_rect,
                     tint: inst.tint,
                     lighting: [0.; 4],
@@ -565,9 +609,9 @@ fn assemble_into<'a>(
         result.reserve(reserve_target - result.len());
     }
     for (entity_index, entity) in entities.iter().enumerate().filter(|(_, e)| e.active) {
-        let world = super::transform::entity_matrix(entity);
         if let Some(sprite) = &entity.sprite {
             if sprite.tint[3] > 0. || entity.surface.is_some() {
+                let world = super::transform::entity_matrix(entity);
                 if let Some(skin) = &entity.sprite_skin {
                     let (deformed_index, points) = deformed
                         .next()
@@ -639,6 +683,7 @@ fn assemble_into<'a>(
             if map.tint[3] <= 0. && entity.surface.is_none() {
                 continue;
             }
+            let world = super::transform::entity_matrix(entity);
             let columns = map.columns as usize;
             let rows = map.tiles.len().div_ceil(columns);
             let clip = view_clip.map(|view| ClipTransform::from_view(view, world));
@@ -1011,6 +1056,25 @@ mod tests {
         for model in models {
             let expected = ClipTransform::from_view(view_clip, model).visible([0., 0.], [1., 1.]);
             assert_eq!(view_clip.quad_visible(model), expected);
+        }
+        // Verify axis-aligned fast path matches general ViewClip::quad_visible bit-for-bit.
+        for (x0, y0, z, sx, sy) in [
+            (3.0, -2.5, 0.0, 1.0, 1.0),
+            (200.0, 0.0, 0.0, 1.0, 1.0),
+            (-200.0, 0.0, 0.0, 2.0, 2.0),
+            (11.4, -2.0, 0.0, 0.5, 0.5),
+            (f32::NAN, 0.0, 0.0, 1.0, 1.0),
+        ] {
+            let model = Mat4::from_cols(
+                glam::Vec4::new(sx, 0., 0., 0.),
+                glam::Vec4::new(0., sy, 0., 0.),
+                glam::Vec4::Z,
+                glam::Vec4::new(x0, y0, z, 1.),
+            );
+            assert_eq!(
+                view_clip.quad_visible_axis_aligned(x0, y0, z, sx, sy),
+                view_clip.quad_visible(model),
+            );
         }
 
         // Exercise the >64 unsorted compact index sort + in-place cycle permutation path.
