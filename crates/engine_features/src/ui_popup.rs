@@ -69,14 +69,7 @@ impl crate::ui_source::UiComponent for UiPopup {
 }
 
 fn is_lowercase_uuid(anchor: &str) -> bool {
-    anchor.len() == 36
-        && anchor.bytes().enumerate().all(|(index, byte)| {
-            if [8, 13, 18, 23].contains(&index) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }
-        })
+    engine_model::is_canonical_uuid(anchor)
 }
 
 pub fn validate_ui_popup(popup: &UiPopup) -> Result<(), String> {
@@ -114,6 +107,11 @@ pub(crate) fn validate_source(source: UiSource<'_>, ids: &[&str]) -> Result<(), 
     if ids.len() > crate::MAX_UI_ELEMENTS {
         return Err("UI popup tree exceeds 1024 elements".into());
     }
+    if let UiSource::World(world) = source
+        && !world.has_component_type::<UiPopup>()
+    {
+        return Ok(());
+    }
     let mut popups = BTreeMap::new();
     for id in ids {
         if let Some(popup) = source.component::<UiPopup>(id, UI_POPUP)? {
@@ -122,9 +120,7 @@ pub(crate) fn validate_source(source: UiSource<'_>, ids: &[&str]) -> Result<(), 
                 || !source.has_ui(&popup.anchor)
                 || source
                     .component::<UiLayout>(id, UI_LAYOUT)?
-                    .and_then(|v| v.parent.clone())
-                    .as_ref()
-                    != Some(&popup.anchor)
+                    .is_none_or(|v| v.parent.as_deref() != Some(popup.anchor.as_str()))
                 || source
                     .component::<crate::UiWorldAnchor>(id, crate::UI_WORLD_ANCHOR)?
                     .is_some()
@@ -198,6 +194,14 @@ fn validate_popup_member(
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<UiPopup>() {
+        if world.has_component_type::<crate::UiElement>()
+            && world.iter::<crate::UiElement>().count() > crate::MAX_UI_ELEMENTS
+        {
+            return Err("UI popup tree exceeds 1024 elements".into());
+        }
+        return Ok(());
+    }
     let source = UiSource::World(world);
     validate_source(source, &source.ui_ids())
 }
@@ -291,19 +295,22 @@ impl UiPopupObservation {
 
     fn hovered_member<'a>(&'a self, sample: &'a UiPopupSample) -> Option<&'a String> {
         match sample.pointer {
-            Some(point) => self
-                .hover_surfaces
-                .iter()
-                .filter(|(_, surface)| {
-                    crate::ui_masks_contain(&surface.clip_masks, point)
-                        && point.iter().all(|v| v.is_finite())
-                        && point[0] >= surface.clip[0]
-                        && point[1] >= surface.clip[1]
-                        && point[0] < surface.clip[0] + surface.clip[2]
-                        && point[1] < surface.clip[1] + surface.clip[3]
-                })
-                .max_by(|a, b| (a.1.z_index, a.0).cmp(&(b.1.z_index, b.0)))
-                .map(|(id, _)| id),
+            Some(point) => {
+                if !point[0].is_finite() || !point[1].is_finite() {
+                    return None;
+                }
+                self.hover_surfaces
+                    .iter()
+                    .filter(|(_, surface)| {
+                        point[0] >= surface.clip[0]
+                            && point[1] >= surface.clip[1]
+                            && point[0] < surface.clip[0] + surface.clip[2]
+                            && point[1] < surface.clip[1] + surface.clip[3]
+                            && crate::ui_masks_contain(&surface.clip_masks, point)
+                    })
+                    .max_by(|a, b| (a.1.z_index, a.0).cmp(&(b.1.z_index, b.0)))
+                    .map(|(id, _)| id)
+            }
             None => sample.hovered.as_ref(),
         }
     }

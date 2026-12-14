@@ -143,7 +143,7 @@ impl UiCollectionPresentation {
 
     pub(crate) fn validate(
         &self,
-        ids: &std::collections::BTreeSet<&String>,
+        ids: &std::collections::HashMap<&str, usize>,
         row_height: f32,
     ) -> Result<usize, String> {
         crate::ui_visual::validate_rule(&self.style)?;
@@ -172,7 +172,7 @@ impl UiCollectionPresentation {
         }
         let mut bytes = crate::json_byte_len(&self.buttons)?;
         for (id, item) in &self.items {
-            if !ids.contains(id)
+            if !ids.contains_key(id.as_str())
                 || item.secondary.len() > 256
                 || item.badge.len() > 32
                 || item
@@ -219,11 +219,12 @@ impl UiCollection {
         if let Some(p) = &self.presentation {
             for image in p.images() {
                 for (texture, img_size) in image.texture_declarations() {
-                    if result
-                        .insert(texture.to_owned(), img_size)
-                        .is_some_and(|size| size != img_size)
-                    {
-                        return Err("Conflicting collection image dimensions".into());
+                    if let Some(&existing) = result.get(texture) {
+                        if existing != img_size {
+                            return Err("Conflicting collection image dimensions".into());
+                        }
+                    } else {
+                        result.insert(texture.to_owned(), img_size);
                     }
                 }
             }
@@ -280,19 +281,21 @@ pub(crate) fn present(
     options.spans.clear();
     options.wrap = UiTextWrap::None;
     let font = if let Some(shaping) = &options.shaping {
-        let packet: UiFont = match source {
-            UiSource::World(w) => w
-                .get::<UiFont>(&shaping.font)
-                .ok_or("Collection font missing")?
-                .clone(),
-            UiSource::Scene(s) => serde_json::from_value(
-                s.entities
-                    .get(&shaping.font)
-                    .and_then(|e| e.components.get(UI_FONT))
-                    .ok_or("Collection font missing")?
-                    .clone(),
-            )
-            .map_err(|e| e.to_string())?,
+        let packet: Cow<'_, UiFont> = match source {
+            UiSource::World(w) => Cow::Borrowed(
+                w.get::<UiFont>(&shaping.font)
+                    .ok_or("Collection font missing")?,
+            ),
+            UiSource::Scene(s) => Cow::Owned(
+                serde_json::from_value(
+                    s.entities
+                        .get(&shaping.font)
+                        .and_then(|e| e.components.get(UI_FONT))
+                        .ok_or("Collection font missing")?
+                        .clone(),
+                )
+                .map_err(|e| e.to_string())?,
+            ),
         };
         Some((packet.sha256.clone(), decode_font(&packet)?))
     } else {
@@ -311,62 +314,68 @@ pub(crate) fn present(
         .map(|b| crate::ui_bitmap_font::PreparedBitmapFont::read(source, &b.font))
         .transpose()?;
     let mut glyphs = 0usize;
-    let mut paint_cell = |cell: &mut UiCollectionCell,
-                          item: &UiCollectionItemPresentation,
-                          style: &UiStyleRule|
-     -> Result<(), String> {
+    let mut paint_surface = |rect: [f32; 4],
+                             buttons: &[UiCollectionButtonReport],
+                             disabled: bool,
+                             selected: bool,
+                             focused: bool,
+                             label: &str,
+                             secondary: &str,
+                             badge: &str,
+                             image_src: Option<&UiImage>,
+                             style: &UiStyleRule|
+     -> Result<UiCollectionCellPresentation, String> {
         let size = style.font_size.unwrap_or(ui.font_size);
         let padding = style.padding.unwrap_or([2., 4., 2., 4.]);
         let gap = style.gap.unwrap_or(4.);
 
         let mut paint = UiPaint {
             color: Some(ui.color),
-            background: Some(if cell.selected {
+            background: Some(if selected {
                 [0.16, 0.36, 0.52, 1.]
             } else {
                 [0.; 4]
             }),
-            border_color: Some(if cell.focused {
+            border_color: Some(if focused {
                 [0.55, 0.84, 1., 1.]
             } else {
                 [0.; 4]
             }),
-            border_width: Some(if cell.focused { 1. } else { 0. }),
+            border_width: Some(if focused { 1. } else { 0. }),
             ..UiPaint::default()
         };
         if let Some(v) = &visual {
-            paint.overlay(if cell.disabled {
+            paint.overlay(if disabled {
                 &v.disabled_paint
             } else {
-                v.paint(false, cell.selected, cell.focused)
+                v.paint(false, selected, focused)
             });
         }
         paint.overlay(&style.normal);
-        if cell.selected {
+        if selected {
             paint.overlay(if style.selected.is_empty() {
                 &style.pressed
             } else {
                 &style.selected
             });
         }
-        if cell.focused {
+        if focused {
             paint.overlay(&style.focused);
         }
-        if cell.disabled {
+        if disabled {
             paint.overlay(&style.disabled);
         }
-        let [_, _, w, h] = cell.rect;
+        let [_, _, w, h] = rect;
         let mut left = padding[3].min(w);
         let top = padding[0].min(h);
-        let right = cell
-            .buttons
+        let right = buttons
             .iter()
             .map(|b| b.rect[0] - gap)
             .fold(w - padding[1], f32::min)
             .max(left);
         let height = (h - top - padding[2]).max(0.);
         let icon_size = height.min((right - left) * 0.35);
-        let image = item.image.as_ref().map(|image| {
+        let image = image_src.map(|image| {
             let mut resolved = image.resolve([icon_size, icon_size]);
             for q in &mut resolved.quads {
                 q.rect[0] += left;
@@ -375,52 +384,50 @@ pub(crate) fn present(
             left = (left + icon_size + gap).min(right);
             resolved
         });
-        let badge_width = if item.badge.is_empty() {
+        let badge_width = if badge.is_empty() {
             0.
         } else {
             ((right - left) * 0.3).min(size * 4.)
         };
         let text_right = (right - badge_width - if badge_width > 0. { gap } else { 0. }).max(left);
-        let half = if item.secondary.is_empty() {
+        let half = if secondary.is_empty() {
             height
         } else {
             height * 0.5
         };
         let mut texts = Vec::new();
-        for (label, rect, font_size) in [
+        for (text_label, text_rect, font_size) in [
+            (label, [left, top, text_right - left, half], size),
             (
-                cell.label.as_str(),
-                [left, top, text_right - left, half],
-                size,
-            ),
-            (
-                item.secondary.as_str(),
+                secondary,
                 [left, top + half, text_right - left, height - half],
                 (size * 0.8).max(6.),
             ),
-            (
-                item.badge.as_str(),
-                [right - badge_width, top, badge_width, height],
-                size,
-            ),
+            (badge, [right - badge_width, top, badge_width, height], size),
         ] {
-            if label.is_empty() || rect[2] <= 0. || rect[3] <= 0. {
+            if text_label.is_empty() || text_rect[2] <= 0. || text_rect[3] <= 0. {
                 continue;
             }
             let report = if let Some(bitmap) = &bitmap_font {
-                bitmap.measure(&options, label, paint.color.unwrap(), rect[2])?
+                bitmap.measure(&options, text_label, paint.color.unwrap(), text_rect[2])?
             } else if let Some((hash, face)) = &font_face {
                 crate::ui_shaping::measure_shaped_with_face(
                     &options,
-                    label,
+                    text_label,
                     font_size,
                     paint.color.unwrap(),
-                    rect[2],
+                    text_rect[2],
                     face,
                     hash,
                 )?
             } else {
-                measure_ui_text(&options, label, font_size, paint.color.unwrap(), rect[2])?
+                measure_ui_text(
+                    &options,
+                    text_label,
+                    font_size,
+                    paint.color.unwrap(),
+                    text_rect[2],
+                )?
             };
             glyphs += report.shaped.as_ref().map_or_else(
                 || {
@@ -435,20 +442,33 @@ pub(crate) fn present(
             if glyphs > 32768 {
                 return Err("Collection presentation exceeds 32768 visible glyphs".into());
             }
-            texts.push(UiCollectionTextPart { rect, text: report });
+            texts.push(UiCollectionTextPart {
+                rect: text_rect,
+                text: report,
+            });
         }
-        cell.presentation = Some(UiCollectionCellPresentation {
+        Ok(UiCollectionCellPresentation {
             paint,
-            opacity: if cell.disabled { 0.45 } else { 1. },
+            opacity: if disabled { 0.45 } else { 1. },
             image,
             texts,
-        });
-        Ok(())
+        })
     };
+    let fallback = UiCollectionItemPresentation::default();
     for cell in &mut view.cells {
-        let fallback = UiCollectionItemPresentation::default();
         let item = presentation.items.get(&cell.id).unwrap_or(&fallback);
-        paint_cell(cell, item, &presentation.style)?;
+        cell.presentation = Some(paint_surface(
+            cell.rect,
+            &cell.buttons,
+            cell.disabled,
+            cell.selected,
+            cell.focused,
+            cell.label.as_str(),
+            item.secondary.as_str(),
+            item.badge.as_str(),
+            item.image.as_ref(),
+            &presentation.style,
+        )?);
         for button in &mut cell.buttons {
             let template = presentation
                 .buttons
@@ -464,27 +484,20 @@ pub(crate) fn present(
             if value.selected {
                 style.normal.overlay(&style.selected);
             }
-            let mut projected = UiCollectionCell {
-                presentation: None,
-                buttons: vec![],
-                slot: cell.slot,
-                index: cell.index,
-                id: cell.id.clone(),
-                label: value.label.clone(),
-                // Resolve the game-state base before the exclusive disabled pick.
-                disabled: false,
-                selected: false,
-                focused: false,
-                rect: button.rect,
-            };
-            let item = UiCollectionItemPresentation {
-                secondary: String::new(),
-                badge: value.badge.clone(),
-                image: value.image.clone(),
-                buttons: BTreeMap::new(),
-            };
-            paint_cell(&mut projected, &item, &style)?;
-            let paint = projected.presentation.as_ref().unwrap().paint.clone();
+            // Resolve the game-state base before the exclusive disabled pick.
+            let mut projected = paint_surface(
+                button.rect,
+                &[],
+                false,
+                false,
+                false,
+                value.label.as_str(),
+                "",
+                value.badge.as_str(),
+                value.image.as_ref(),
+                &style,
+            )?;
+            let paint = projected.paint.clone();
             let state = |p: &UiPaint| {
                 let mut result = paint.clone();
                 result.overlay(p);
@@ -522,9 +535,8 @@ pub(crate) fn present(
                     button.pressed_paint = disabled_paint.clone();
                     button.focused_paint = disabled_paint.clone();
                 }
-                let presentation = projected.presentation.as_mut().unwrap();
-                presentation.opacity = 0.45;
-                presentation.paint = disabled_paint.clone();
+                projected.opacity = 0.45;
+                projected.paint = disabled_paint.clone();
                 let recolor = |color: &mut [f32; 4]| {
                     if Some(*color) == paint.color
                         && let Some(disabled) = disabled_paint.color
@@ -532,7 +544,7 @@ pub(crate) fn present(
                         *color = disabled;
                     }
                 };
-                for part in &mut presentation.texts {
+                for part in &mut projected.texts {
                     for f in &mut part.text.fragments {
                         recolor(&mut f.color);
                     }
@@ -551,7 +563,7 @@ pub(crate) fn present(
                     }
                 }
             }
-            button.presentation = projected.presentation;
+            button.presentation = Some(projected);
         }
     }
     Ok(())

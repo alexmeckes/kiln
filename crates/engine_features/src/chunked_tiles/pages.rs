@@ -53,8 +53,22 @@ pub fn resolve_chunk_pages(
     pages: &BTreeMap<String, String>,
     resident: &BTreeSet<[i32; 2]>,
 ) -> Result<ChunkedLevelMap, String> {
+    resolve_chunk_pages_cow(source, pages, resident).map(std::borrow::Cow::into_owned)
+}
+pub(super) fn resolve_chunk_pages_cow<'a>(
+    source: &'a ChunkedLevelMap,
+    pages: &BTreeMap<String, String>,
+    resident: &BTreeSet<[i32; 2]>,
+) -> Result<std::borrow::Cow<'a, ChunkedLevelMap>, String> {
+    if source.chunk_assets.is_empty() && pages.is_empty() {
+        if !source.chunks.is_empty() {
+            validate_chunked_level_map(source)?;
+        }
+        return Ok(std::borrow::Cow::Borrowed(source));
+    }
     let required = required(source, resident);
-    if pages.keys().cloned().collect::<BTreeSet<_>>() != required
+    if pages.len() != required.len()
+        || !pages.keys().eq(required.iter())
         || pages.values().map(String::len).sum::<usize>() > MAX_PAGE_CACHE_BYTES
     {
         return Err("Chunk cache must contain exactly the required resident/terrain-halo pages within 4 MiB".into());
@@ -84,7 +98,7 @@ pub fn resolve_chunk_pages(
     if !resolved.chunks.is_empty() {
         validate_chunked_level_map(&resolved)?;
     }
-    Ok(resolved)
+    Ok(std::borrow::Cow::Owned(resolved))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,11 +139,13 @@ fn owner_plan(world: &EngineWorld, owner: &str) -> Result<ChunkPageOwnerPlan, St
 pub fn chunk_page_plan(engine: &Engine) -> Result<ChunkPagePlan, String> {
     let world = engine.world();
     let mut owners = Vec::new();
-    for owner in world.query::<ChunkedLevelMap>() {
-        let plan = owner_plan(world, &owner)?;
-        let state = world.get::<ChunkStreamState>(&owner).unwrap();
-        if !state.ready || plan.assets.iter().any(|id| !state.pages.contains_key(id)) {
-            owners.push(plan);
+    if world.has_component_type::<ChunkedLevelMap>() {
+        for (owner, _) in world.iter::<ChunkedLevelMap>() {
+            let plan = owner_plan(world, owner)?;
+            let state = world.get::<ChunkStreamState>(owner).unwrap();
+            if !state.ready || plan.assets.iter().any(|id| !state.pages.contains_key(id)) {
+                owners.push(plan);
+            }
         }
     }
     Ok(ChunkPagePlan {
@@ -154,7 +170,7 @@ pub fn prepare_chunk_pages(
         .flat_map(|p| p.assets.iter().cloned())
         .chain(plan.terrain.iter().flat_map(|p| p.assets.iter().cloned()))
         .collect();
-    if pages.keys().cloned().collect::<BTreeSet<_>>() != wanted {
+    if pages.len() != wanted.len() || !pages.keys().eq(wanted.iter()) {
         return Err("Page delivery must match the complete requested asset set".into());
     }
     if pages.values().map(String::len).sum::<usize>() > 8 * 1024 * 1024 {
@@ -186,13 +202,15 @@ pub fn needs_chunk_pages(world: &EngineWorld) -> Result<bool, String> {
     if crate::terrain::stream::needs_pages(world)? {
         return Ok(true);
     }
-    for owner in world.query::<ChunkedLevelMap>() {
-        let source = world.get::<ChunkedLevelMap>(&owner).unwrap();
+    if !world.has_component_type::<ChunkedLevelMap>() {
+        return Ok(false);
+    }
+    for (owner, source) in world.iter::<ChunkedLevelMap>() {
         if source.chunk_assets.is_empty() {
             continue;
         }
         let state = world
-            .get::<ChunkStreamState>(&owner)
+            .get::<ChunkStreamState>(owner)
             .ok_or("Missing chunk state")?;
         let selected = select_chunks(
             source,

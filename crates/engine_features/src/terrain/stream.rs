@@ -82,7 +82,7 @@ fn coord(c: [i32; 2]) -> bool {
     c.iter().all(|v| (-32768..=32767).contains(v))
 }
 fn uuid(s: &str) -> bool {
-    uuid::Uuid::parse_str(s).is_ok_and(|v| v.to_string() == s)
+    engine_model::is_canonical_uuid(s)
 }
 fn hash(s: &str) -> bool {
     s.len() == 64
@@ -282,7 +282,7 @@ fn valid_state(t: &TerrainStreamState) -> Result<(), String> {
         || t.pages.len() > 16
         || t.edits.len() > 128
         || t.pages.values().any(|b| b.len() > MAX_PAGE_BYTES)
-        || serde_json::to_vec(t).map_err(|e| e.to_string())?.len() > CACHE_BYTES
+        || crate::json_byte_len(t)? > CACHE_BYTES
     {
         return Err("Terrain state exceeds bounded cache/edit capacity".into());
     }
@@ -290,6 +290,7 @@ fn valid_state(t: &TerrainStreamState) -> Result<(), String> {
 }
 fn expected(s: &TerrainStream, t: &TerrainStreamState) -> Result<(), String> {
     valid_state(t)?;
+    let required_assets = assets(s, &t.resident);
     if t.resident
         .iter()
         .chain(&t.previous)
@@ -297,7 +298,8 @@ fn expected(s: &TerrainStream, t: &TerrainStreamState) -> Result<(), String> {
         || t.source_hash != s.source_hash()?
         || (!t.ready && (!t.resident.is_empty() || !t.previous.is_empty() || !t.pages.is_empty()))
         || t.ready && select(s, t.sampled_center, &t.previous)? != t.resident
-        || assets(s, &t.resident) != t.pages.keys().cloned().collect()
+        || required_assets.len() != t.pages.len()
+        || !t.pages.keys().eq(required_assets.iter())
     {
         return Err("Terrain saved source/residency mismatch".into());
     }
@@ -353,27 +355,32 @@ fn entity(
     })
 }
 pub(crate) fn initialize(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for owner in w.query::<TerrainStream>() {
-        if w.get::<TerrainStreamState>(&owner).is_none() {
-            let s = w.get::<TerrainStream>(&owner).unwrap();
-            if s.physics && w.resource_json("engine.physics.settings@1").is_err() {
-                return Err(
-                    "Physical terrain streaming requires PhysicsPlugin before FeaturesPlugin"
-                        .into(),
-                );
-            }
-            let t = TerrainStreamState {
-                source_hash: s.source_hash()?,
-                requested_center: s.initial_center,
-                sampled_center: s.initial_center,
-                previous: BTreeSet::new(),
-                resident: BTreeSet::new(),
-                ready: false,
-                pages: BTreeMap::new(),
-                edits: BTreeMap::new(),
-            };
-            w.insert(&owner, t)?;
+    if !w.has_component_type::<TerrainStream>() {
+        return Ok(());
+    }
+    let uninitialized: Vec<String> = w
+        .iter::<TerrainStream>()
+        .filter(|(owner, _)| w.get::<TerrainStreamState>(owner).is_none())
+        .map(|(owner, _)| owner.to_owned())
+        .collect();
+    for owner in uninitialized {
+        let s = w.get::<TerrainStream>(&owner).unwrap();
+        if s.physics && w.resource_json("engine.physics.settings@1").is_err() {
+            return Err(
+                "Physical terrain streaming requires PhysicsPlugin before FeaturesPlugin".into(),
+            );
         }
+        let t = TerrainStreamState {
+            source_hash: s.source_hash()?,
+            requested_center: s.initial_center,
+            sampled_center: s.initial_center,
+            previous: BTreeSet::new(),
+            resident: BTreeSet::new(),
+            ready: false,
+            pages: BTreeMap::new(),
+            edits: BTreeMap::new(),
+        };
+        w.insert(&owner, t)?;
     }
     Ok(())
 }
@@ -402,7 +409,7 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
         if pose != Transform::default() {
             return Err("Terrain manifest requires composed identity transform; use origin".into());
         }
-        total += serde_json::to_vec(t).map_err(|e| e.to_string())?.len();
+        total += crate::json_byte_len(t)?;
         for c in &t.resident {
             let id = terrain_chunk_id(owner, *c)?;
             let e = entity(s, t, owner, *c)?;
@@ -448,18 +455,20 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub fn plans(w: &EngineWorld) -> Result<Vec<TerrainPagePlan>, String> {
+    if !w.has_component_type::<TerrainStream>() {
+        return Ok(Vec::new());
+    }
     let mut plans = vec![];
-    for owner in w.query::<TerrainStream>() {
-        let s = w.get::<TerrainStream>(&owner).unwrap();
+    for (owner, s) in w.iter::<TerrainStream>() {
         let t = w
-            .get::<TerrainStreamState>(&owner)
+            .get::<TerrainStreamState>(owner)
             .ok_or("Terrain state missing")?;
         expected(s, t)?;
         let c = center(w, s, t)?;
         let r = select(s, c, &t.resident)?;
         if !t.ready || r != t.resident {
             plans.push(TerrainPagePlan {
-                owner,
+                owner: owner.to_owned(),
                 source_hash: s.source_hash()?,
                 center: c,
                 previous: t.resident.clone(),
@@ -556,12 +565,10 @@ pub(crate) fn record_edit(
         .clone();
     t.edits.insert(key(m.coordinate), p);
     expected(s, &t)?;
-    let mut bytes = serde_json::to_vec(&t).map_err(|e| e.to_string())?.len();
-    for owner in w.query::<TerrainStreamState>() {
+    let mut bytes = crate::json_byte_len(&t)?;
+    for (owner, state) in w.iter::<TerrainStreamState>() {
         if owner != m.owner {
-            bytes += serde_json::to_vec(w.get::<TerrainStreamState>(&owner).unwrap())
-                .map_err(|e| e.to_string())?
-                .len();
+            bytes += crate::json_byte_len(state)?;
         }
     }
     if bytes > CACHE_BYTES {
@@ -676,7 +683,7 @@ fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> 
                 let t: TerrainStreamState =
                     serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
                 expected(&s, &t)?;
-                bytes += serde_json::to_vec(&t).map_err(|e| e.to_string())?.len();
+                bytes += crate::json_byte_len(&t)?;
                 for c in &t.resident {
                     let id = terrain_chunk_id(owner, *c)?;
                     let expected = entity(&s, &t, owner, *c)?;
@@ -733,10 +740,12 @@ fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> 
 
 /// Device-frame preflight avoids serializing or rehashing resident height data.
 pub fn needs_pages(w: &EngineWorld) -> Result<bool, String> {
-    for owner in w.query::<TerrainStream>() {
-        let s = w.get::<TerrainStream>(&owner).unwrap();
+    if !w.has_component_type::<TerrainStream>() {
+        return Ok(false);
+    }
+    for (owner, s) in w.iter::<TerrainStream>() {
         let t = w
-            .get::<TerrainStreamState>(&owner)
+            .get::<TerrainStreamState>(owner)
             .ok_or("Terrain state missing")?;
         if !t.ready || select(s, center(w, s, t)?, &t.resident)? != t.resident {
             return Ok(true);

@@ -30,9 +30,9 @@ fn clean(mut polygon: Vec<Vec3>) -> Vec<Vec3> {
         let remove = (0..polygon.len()).find(|&i| {
             let a = polygon[i] - polygon[(i + polygon.len() - 1) % polygon.len()];
             let b = polygon[(i + 1) % polygon.len()] - polygon[i];
-            a.length() <= EPS
-                || b.length() <= EPS
-                || a.cross(b).length() <= EPS * (a.length() + b.length())
+            let a_len = a.length();
+            let b_len = b.length();
+            a_len <= EPS || b_len <= EPS || a.cross(b).length() <= EPS * (a_len + b_len)
         });
         if let Some(i) = remove {
             polygon.remove(i);
@@ -165,19 +165,39 @@ pub(super) fn carve_prepared(
     };
     let mut descendants = BTreeMap::new();
     for (source_id, region) in &source.regions {
-        let original: Vec<_> = region
-            .vertices
-            .iter()
-            .copied()
-            .map(Vec3::from_array)
-            .collect();
-        let mut pieces = vec![original.clone()];
+        let mut pieces = vec![
+            region
+                .vertices
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .collect::<Vec<_>>(),
+        ];
         for b in boxes {
-            let mut next = Vec::new();
+            let box_min_x = b.min[0] - profile.radius;
+            let box_max_x = b.max[0] + profile.radius;
+            let box_min_z = b.min[2] - profile.radius;
+            let box_max_z = b.max[2] + profile.radius;
+            let mut next = Vec::with_capacity(pieces.len());
             for piece in pieces {
-                let low = piece.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-                let high = piece.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-                if low + EPS < b.max[1] && high + profile.height > b.min[1] {
+                let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+                let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+                let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+                for p in &piece {
+                    min_x = min_x.min(p.x);
+                    max_x = max_x.max(p.x);
+                    low = low.min(p.y);
+                    high = high.max(p.y);
+                    min_z = min_z.min(p.z);
+                    max_z = max_z.max(p.z);
+                }
+                if low + EPS < b.max[1]
+                    && high + profile.height > b.min[1]
+                    && max_x >= box_min_x
+                    && min_x <= box_max_x
+                    && max_z >= box_min_z
+                    && min_z <= box_max_z
+                {
                     next.extend(subtract(piece, b, profile.radius));
                 } else {
                     next.push(piece);
@@ -192,7 +212,12 @@ pub(super) fn carve_prepared(
             }
             pieces = next;
         }
-        let unchanged = pieces.len() == 1 && pieces[0] == original;
+        let unchanged = pieces.len() == 1
+            && pieces[0].len() == region.vertices.len()
+            && pieces[0]
+                .iter()
+                .zip(&region.vertices)
+                .all(|(p, v)| p.to_array() == *v);
         let mut children = BTreeSet::new();
         for piece in pieces {
             let vertices: Vec<_> = piece.into_iter().map(|p| p.to_array()).collect();
@@ -246,12 +271,13 @@ pub(super) fn carve_prepared(
         }
     }
     for (portal_id, portal) in &source.portals {
+        let portal_seg = portal.endpoints.map(Vec3::from_array);
         for a in &descendants[&portal.from] {
             for b in &descendants[&portal.to] {
                 for ea in edges(&mesh.regions[a]) {
                     for eb in edges(&mesh.regions[b]) {
-                        if let Some(endpoints) = overlap(ea, eb)
-                            .and_then(|s| overlap(portal.endpoints.map(Vec3::from_array), s))
+                        if let Some(endpoints) =
+                            overlap(ea, eb).and_then(|s| overlap(portal_seg, s))
                         {
                             let result = NavigationPortal {
                                 from: a.clone(),
@@ -314,7 +340,9 @@ pub(super) fn carve_prepared(
                 removed_links.insert(link_id.clone());
             }
         }
-        bake = Some(bake_navigation(&mesh)?);
+        if !mesh.links.is_empty() {
+            bake = Some(bake_navigation(&mesh)?);
+        }
     } else {
         removed_links.extend(source.links.keys().cloned());
     }

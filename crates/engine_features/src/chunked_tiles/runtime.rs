@@ -17,7 +17,10 @@ fn initial(s: &ChunkedLevelMap) -> Result<ChunkStreamState, String> {
         playing: s.animation_autoplay,
     })
 }
-fn expected(s: &ChunkedLevelMap, state: &ChunkStreamState) -> Result<(), String> {
+fn expected<'a>(
+    s: &'a ChunkedLevelMap,
+    state: &ChunkStreamState,
+) -> Result<std::borrow::Cow<'a, ChunkedLevelMap>, String> {
     state_valid(state)?;
     if chunk_source_hash(s)? != state.source_hash
         || (state.ready
@@ -29,8 +32,7 @@ fn expected(s: &ChunkedLevelMap, state: &ChunkStreamState) -> Result<(), String>
     {
         return Err("Chunk source or deterministic residency differs from saved selection; restart explicitly after source edits".into());
     }
-    resolve_chunk_pages(s, &state.pages, &state.resident)?;
-    Ok(())
+    pages::resolve_chunk_pages_cow(s, &state.pages, &state.resident)
 }
 fn projection_equal(a: &EntityDef, b: &EntityDef) -> bool {
     engine_core::canonical_hash(&json!(a)).ok() == engine_core::canonical_hash(&json!(b)).ok()
@@ -81,8 +83,7 @@ pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 cached_bytes += state.pages.values().map(String::len).sum::<usize>();
                 source_cells +=
                     state.pages.len() * (source.chunk_size[0] * source.chunk_size[1]) as usize;
-                expected(&source, &state)?;
-                let resolved = resolve_chunk_pages(&source, &state.pages, &state.resident)?;
+                let resolved = expected(&source, &state)?;
                 for c in &state.resident {
                     let id = chunk_entity_id(owner, *c)?;
                     let projected = source::project_validated(&resolved, owner, *c)?;
@@ -178,10 +179,15 @@ pub(super) fn install(
     Ok(())
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for owner in world.query::<ChunkedLevelMap>() {
-        if world.get::<ChunkStreamState>(&owner).is_some() {
-            continue;
-        }
+    if !world.has_component_type::<ChunkedLevelMap>() {
+        return Ok(());
+    }
+    let uninitialized: Vec<String> = world
+        .iter::<ChunkedLevelMap>()
+        .filter(|(owner, _)| world.get::<ChunkStreamState>(owner).is_none())
+        .map(|(owner, _)| owner.to_owned())
+        .collect();
+    for owner in uninitialized {
         let s = world.get::<ChunkedLevelMap>(&owner).unwrap().clone();
         let state = initial(&s)?;
         install(world, &owner, &s, state, false)?;
@@ -193,11 +199,14 @@ pub(crate) fn reconcile(world: &mut EngineWorld, ctx: &TickContext) -> Result<()
     validate_world(world)
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    for owner in world.query::<ChunkedLevelMap>() {
+    if !world.has_component_type::<ChunkedLevelMap>() {
+        return Ok(());
+    }
+    for (owner, source) in world.iter::<ChunkedLevelMap>() {
         expected(
-            world.get::<ChunkedLevelMap>(&owner).unwrap(),
+            source,
             world
-                .get::<ChunkStreamState>(&owner)
+                .get::<ChunkStreamState>(owner)
                 .ok_or("Chunk source missing initialized state")?,
         )?;
     }
@@ -225,32 +234,86 @@ pub(super) fn center(
     Ok(value.map(|v| v as i32))
 }
 pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    if !world.has_component_type::<ChunkedLevelMap>() {
+        return Ok(());
+    }
     initialize(world, ctx)?;
     for owner in world.query::<ChunkedLevelMap>() {
-        let source = world.get::<ChunkedLevelMap>(&owner).unwrap().clone();
+        let (
+            available,
+            center,
+            selected,
+            required,
+            next_ticks,
+            residency_unchanged,
+            pages_unchanged,
+        ) = {
+            let source = world.get::<ChunkedLevelMap>(&owner).unwrap();
+            let state = world.get::<ChunkStreamState>(&owner).unwrap();
+            expected(source, state)?;
+            let center = center(world, source, state)?;
+            let selected = select_chunks(source, center, &state.resident)?;
+            let required = pages::required(source, &selected);
+            let available = required.iter().all(|id| state.pages.contains_key(id));
+            let next_ticks = if state.playing && !source.tileset.frame_animations.is_empty() {
+                Some(
+                    state
+                        .position_ticks
+                        .checked_add(1)
+                        .filter(|n| *n <= engine_core::MAX_TICK)
+                        .ok_or("Chunk animation clock exhausted")?,
+                )
+            } else {
+                None
+            };
+            let pages_unchanged = !available || state.pages.len() == required.len();
+            let residency_unchanged = !available
+                || (state.previous == state.resident
+                    && state.resident == selected
+                    && state.sampled_center == center
+                    && state.ready
+                    && pages_unchanged);
+            (
+                available,
+                center,
+                selected,
+                required,
+                next_ticks,
+                residency_unchanged,
+                pages_unchanged,
+            )
+        };
+        if residency_unchanged {
+            if let Some(ticks) = next_ticks {
+                world
+                    .get_mut::<ChunkStreamState>(&owner)
+                    .unwrap()
+                    .position_ticks = ticks;
+            }
+            continue;
+        }
         let mut state = world.get::<ChunkStreamState>(&owner).unwrap().clone();
-        expected(&source, &state)?;
-        let center = center(world, &source, &state)?;
-        let selected = select_chunks(&source, center, &state.resident)?;
-        let required = pages::required(&source, &selected);
-        let available = required.iter().all(|id| state.pages.contains_key(id));
+        let geometry_unchanged = state.resident == selected && pages_unchanged;
         if available {
             state.previous = state.resident.clone();
             state.resident = selected;
             state.sampled_center = center;
             state.ready = true;
-            state.pages.retain(|id, _| required.contains(id));
+            if !pages_unchanged {
+                state.pages.retain(|id, _| required.contains(id));
+            }
         }
         // Keep the complete old geometry while the host fetches missing pages.
         // Never turn missing terrain data into an empty neighbor or partial floor.
-        if state.playing && !source.tileset.frame_animations.is_empty() {
-            state.position_ticks = state
-                .position_ticks
-                .checked_add(1)
-                .filter(|n| *n <= engine_core::MAX_TICK)
-                .ok_or("Chunk animation clock exhausted")?;
+        if let Some(ticks) = next_ticks {
+            state.position_ticks = ticks;
         }
-        let resolved = resolve_chunk_pages(&source, &state.pages, &state.resident)?;
+        if geometry_unchanged {
+            world.insert(&owner, state)?;
+            continue;
+        }
+        let source = world.get::<ChunkedLevelMap>(&owner).unwrap().clone();
+        let resolved = pages::resolve_chunk_pages_cow(&source, &state.pages, &state.resident)?;
         install(world, &owner, &resolved, state, false)?;
     }
     Ok(())
