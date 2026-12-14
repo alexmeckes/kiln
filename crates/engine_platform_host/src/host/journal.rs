@@ -246,8 +246,8 @@ impl Journal {
         self.persisted = self.persisted.max(version.min(self.version));
     }
 
-    fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&FileRef {
+    fn file_ref(&self) -> FileRef<'_> {
+        FileRef {
             format: FORMAT,
             instance: self.instance,
             next_seq: self.next_seq,
@@ -257,13 +257,32 @@ impl Journal {
             rc_fetched_utc_ms: self.rc_fetched_utc_ms,
             consent: self.consent.as_ref(),
             att: self.att,
-        })
-        .unwrap_or_default()
+        }
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.file_ref()).unwrap_or_default()
     }
 
     /// Entries and serialized bytes, for the J6 bounds.
     pub fn size(&self) -> (usize, usize) {
-        (self.entries.len(), self.to_bytes().len())
+        struct ByteCounter(usize);
+        impl std::io::Write for ByteCounter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut counter = ByteCounter(0);
+        let bytes = if serde_json::to_writer(&mut counter, &self.file_ref()).is_ok() {
+            counter.0
+        } else {
+            0
+        };
+        (self.entries.len(), bytes)
     }
     pub fn over_soft_bound(&self) -> bool {
         let (entries, bytes) = self.size();
@@ -340,6 +359,13 @@ impl Journal {
             .collect();
         indices.sort_by_key(|i| self.entries[*i].seq);
         indices
+    }
+
+    /// Zero-allocation check matching `!self.injectable(threshold).is_empty()`.
+    pub fn has_injectable(&self, threshold: u64) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.seq.is_some_and(|seq| seq > threshold) && self.is_persisted(entry))
     }
 
     /// J3 and J5: apply the view of the durable progress bytes in `slot`: the ledger state

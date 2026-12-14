@@ -36,18 +36,18 @@ impl PredictedClient {
         }
         let candidate = sim.engine().restored_candidate(frame.checkpoint.clone())?;
         let client = Self {
-            authoritative: frame.clone(),
-            session: frame.session,
-            identity: frame.identity,
-            peer: frame.peer,
+            session: frame.session.clone(),
+            identity: frame.identity.clone(),
+            peer: frame.peer.clone(),
             generation: frame.generation,
             epoch: frame.ownership_epoch,
             sequence: frame.received_sequence,
             lead,
             last_tick: frame.checkpoint.tick,
-            last_checksum: frame.checkpoint.checksum,
+            last_checksum: frame.checkpoint.checksum.clone(),
             pending: BTreeMap::new(),
             corrections: 0,
+            authoritative: frame,
         };
         *sim.engine_mut() = candidate;
         Ok(client)
@@ -138,7 +138,7 @@ impl PredictedClient {
         frame: ServerFrame,
     ) -> Result<PredictionReport, String> {
         let fresh = frame.checkpoint.tick >= self.last_tick && frame.ownership_epoch >= self.epoch;
-        let report = self.receive_inner(sim, frame.clone())?;
+        let report = self.receive_inner(sim, &frame)?;
         if fresh {
             self.authoritative = frame;
         }
@@ -147,9 +147,9 @@ impl PredictedClient {
     fn receive_inner(
         &mut self,
         sim: &mut Simulation,
-        frame: ServerFrame,
+        frame: &ServerFrame,
     ) -> Result<PredictionReport, String> {
-        frame_bounds(&frame)?;
+        frame_bounds(frame)?;
         if frame.session != self.session
             || frame.peer != self.peer
             || frame.generation != self.generation
@@ -194,11 +194,11 @@ impl PredictedClient {
             step_inputs(&mut candidate, NetworkInputs { tick, peers })?;
         }
         let corrected = sim.engine().tick() == candidate.engine().tick()
-            && sim.try_checkpoint()?.checksum != candidate.try_checkpoint()?.checksum;
+            && sim.engine().state_hash()? != candidate.engine().state_hash()?;
         *sim.engine_mut() = candidate.engine;
         self.pending = pending;
         self.last_tick = frame.checkpoint.tick;
-        self.last_checksum = frame.checkpoint.checksum;
+        self.last_checksum = frame.checkpoint.checksum.clone();
         self.epoch = frame.ownership_epoch;
         if corrected {
             self.corrections = self

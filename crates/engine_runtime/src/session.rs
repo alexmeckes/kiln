@@ -116,8 +116,8 @@ impl WorldBundle {
         if definitions.len() != 1 {
             return Err("World root requires exactly one engine.world@1 component".into());
         }
-        let definition: WorldDefinition =
-            serde_json::from_value(definitions[0].clone()).map_err(|error| error.to_string())?;
+        let definition =
+            WorldDefinition::deserialize(definitions[0]).map_err(|error| error.to_string())?;
         engine_features::world::validate_world_definition(&definition)?;
         if definition.scenes.keys().ne(self.scenes.keys()) {
             return Err("Bundle scene IDs must exactly match the world graph".into());
@@ -354,6 +354,7 @@ impl PreparedScene {
 
 pub struct WorldSession {
     layers: Arc<layers::LayerCatalog>,
+    background_policy: Option<engine_features::background::WorldBackground>,
     owner: Arc<()>,
     bundle: Arc<WorldBundle>,
     definition: WorldDefinition,
@@ -528,9 +529,8 @@ impl WorldSession {
                 json!({}),
             ));
         }
-        let (definition, revision) = Self::validate_inputs(&bundle, &builder)?;
-        let background = background::initial(&bundle, &builder)
-            .map_err(|e| SessionError::new("background_admission", e, json!({})))?;
+        let (definition, revision, background_policy, background) =
+            Self::validate_inputs(&bundle, &builder)?;
         resources.insert(
             engine_features::background::BACKGROUND_STATE.into(),
             serde_json::to_value(background).expect("background state"),
@@ -575,6 +575,7 @@ impl WorldSession {
             .map_err(|e| SessionError::new("layer_catalog", e, json!({})))?;
         let session = Self {
             layers: Arc::new(layer_catalog),
+            background_policy,
             owner: Arc::new(()),
             bundle: Arc::new(bundle),
             definition,
@@ -599,7 +600,15 @@ impl WorldSession {
     fn validate_inputs(
         bundle: &WorldBundle,
         builder: &EngineBuilder,
-    ) -> Result<(WorldDefinition, String), SessionError> {
+    ) -> Result<
+        (
+            WorldDefinition,
+            String,
+            Option<engine_features::background::WorldBackground>,
+            engine_features::background::BackgroundState,
+        ),
+        SessionError,
+    > {
         let definition = bundle
             .validate_with_registry(builder.model_registry())
             .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
@@ -617,12 +626,15 @@ impl WorldSession {
                 ));
             }
         }
-        background::initial(bundle, builder)
+        let background_policy = background::policy(bundle)
             .map_err(|e| SessionError::new("background_admission", e, json!({})))?;
+        let background =
+            background::initial(&bundle.root_scene, background_policy.as_ref(), builder)
+                .map_err(|e| SessionError::new("background_admission", e, json!({})))?;
         let revision = bundle
             .revision()
             .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
-        Ok((definition, revision))
+        Ok((definition, revision, background_policy, background))
     }
 
     /// Explicit factory variant for independent plugins and isolated experiments.
@@ -631,8 +643,18 @@ impl WorldSession {
         save: SessionSave,
         builder: EngineBuilder,
     ) -> Result<Self, SessionError> {
-        let (definition, revision) = Self::validate_inputs(&bundle, &builder)?;
-        Self::restore_saved(Arc::new(bundle), definition, revision, builder, save, None)
+        let (definition, revision, background_policy, _) =
+            Self::validate_inputs(&bundle, &builder)?;
+        Self::restore_saved(
+            Arc::new(bundle),
+            definition,
+            revision,
+            background_policy,
+            None,
+            builder,
+            save,
+            None,
+        )
     }
 
     fn check_idle_request(engine: &engine_core::Engine) -> Result<(), SessionError> {
@@ -686,14 +708,14 @@ impl WorldSession {
         pages: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         if let Some(epoch) = prepared_epoch {
-            if self.status().phase != SessionPhase::Prepared || self.epoch != epoch {
+            if self.phase() != SessionPhase::Prepared || self.epoch != epoch {
                 return Err("Stale prepared-world page epoch".into());
             }
             let prepared = self.prepared.as_ref().ok_or("No prepared world")?;
             let candidate = prepared.chunk_page_candidate(plan, pages)?;
             self.prepared = Some(candidate);
         } else {
-            if self.status().phase != SessionPhase::Active {
+            if self.phase() != SessionPhase::Active {
                 return Err("Active pages require active world".into());
             }
             let candidate = self.active.chunk_page_candidate(plan, pages)?;
@@ -759,7 +781,11 @@ impl WorldSession {
         sequence: u64,
         expected_entry: Option<&str>,
     ) -> Result<(), SessionError> {
-        background::validate_live(&self.bundle, engine)?;
+        background::validate_live(
+            &self.bundle.root_scene,
+            self.background_policy.as_ref(),
+            engine,
+        )?;
         if self.layers.shared_clock && engine.tick() != self.session_tick {
             return Err(SessionError::new(
                 "composition_clock",
@@ -793,16 +819,23 @@ impl WorldSession {
                 json!({"scene":scene,"sequence":sequence}),
             ));
         }
-        let definitions = engine.world().query::<WorldDefinition>();
-        let valid_graph = if scene == self.bundle.root_scene {
-            definitions.len() == 1
-                && self.bundle.scenes[scene]
-                    .entities
-                    .get(&definitions[0])
-                    .is_some_and(|entity| entity.components.contains_key(WORLD))
-                && engine.world().get::<WorldDefinition>(&definitions[0]) == Some(&self.definition)
+        let valid_graph = if engine.world().has_component_type::<WorldDefinition>() {
+            let mut iter = engine.world().iter::<WorldDefinition>();
+            if scene == self.bundle.root_scene {
+                matches!(
+                    (iter.next(), iter.next()),
+                    (Some((id, def)), None)
+                        if def == &self.definition
+                            && self.bundle.scenes[scene]
+                                .entities
+                                .get(id)
+                                .is_some_and(|entity| entity.components.contains_key(WORLD))
+                )
+            } else {
+                iter.next().is_none()
+            }
         } else {
-            definitions.is_empty()
+            scene != self.bundle.root_scene
         };
         if !valid_graph {
             return Err(SessionError::new(
@@ -821,18 +854,23 @@ impl WorldSession {
         .map_err(|e| SessionError::new("scene_layers", e, json!({"scene":scene})))?;
         Ok(())
     }
+    #[inline]
+    fn phase(&self) -> SessionPhase {
+        if self.failure.is_some() {
+            SessionPhase::Failed
+        } else if self.pending.is_some() {
+            SessionPhase::Prepared
+        } else {
+            SessionPhase::Active
+        }
+    }
+
     /// Lightweight control observation; unlike snapshot(), this does not hash state.
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
             loaded_layers: self.loaded_layers(),
             epoch: self.epoch,
-            phase: if self.failure.is_some() {
-                SessionPhase::Failed
-            } else if self.pending.is_some() {
-                SessionPhase::Prepared
-            } else {
-                SessionPhase::Active
-            },
+            phase: self.phase(),
             pending: self.pending.clone(),
             failure: self.failure.clone(),
             world_id: self.world_id().into(),
@@ -1067,7 +1105,7 @@ impl WorldSession {
     }
 
     fn admit_step(&self) -> Result<(), SessionError> {
-        if self.status().phase != SessionPhase::Active {
+        if self.phase() != SessionPhase::Active {
             return Err(SessionError::new(
                 "session_paused",
                 "Activate or cancel the current scene transition before stepping",
@@ -1399,12 +1437,12 @@ impl WorldSession {
         &self,
         label: &str,
     ) -> crate::progress::ProgressResult<crate::progress::ProgressSave> {
-        let status = self.status();
-        if status.phase != SessionPhase::Active {
+        let phase = self.phase();
+        if phase != SessionPhase::Active {
             return Err(crate::progress::ProgressError::new(
                 "progress_session_busy",
                 "Progress capture requires an active settled world",
-                json!({"phase":status.phase}),
+                json!({"phase":phase}),
             ));
         }
         self.check_context(
@@ -1424,7 +1462,7 @@ impl WorldSession {
     }
 
     pub fn save_game(&self, label: &str) -> Result<SessionSave, SessionError> {
-        if self.status().phase != SessionPhase::Active {
+        if self.phase() != SessionPhase::Active {
             return Err(SessionError::new(
                 "session_busy",
                 "Save after activating or cancelling the pending transition",
@@ -1524,16 +1562,21 @@ impl WorldSession {
             self.bundle.clone(),
             self.definition.clone(),
             self.revision.clone(),
+            self.background_policy.clone(),
+            Some(self.layers.clone()),
             self.builder.clone(),
             save,
             Some(&self.active),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn restore_saved(
         bundle: Arc<WorldBundle>,
         definition: WorldDefinition,
         revision: String,
+        background_policy: Option<engine_features::background::WorldBackground>,
+        layers: Option<Arc<layers::LayerCatalog>>,
         builder: EngineBuilder,
         save: SessionSave,
         current: Option<&Simulation>,
@@ -1577,10 +1620,16 @@ impl WorldSession {
             .resource::<SessionContext>()
             .and_then(|context| context.entry_transition.clone());
         Self::check_idle_request(&engine)?;
-        let layer_catalog = layers::LayerCatalog::new(&bundle)
-            .map_err(|e| SessionError::new("layer_catalog", e, json!({})))?;
+        let layers = match layers {
+            Some(layers) => layers,
+            None => Arc::new(
+                layers::LayerCatalog::new(&bundle)
+                    .map_err(|e| SessionError::new("layer_catalog", e, json!({})))?,
+            ),
+        };
         let session = Self {
-            layers: Arc::new(layer_catalog),
+            layers,
+            background_policy,
             owner: Arc::new(()),
             bundle,
             definition,

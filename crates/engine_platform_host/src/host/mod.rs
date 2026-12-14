@@ -227,6 +227,7 @@ struct Dispatched {
 /// What the provider has been told, so a reconcile carries only what changed.
 #[derive(Default)]
 struct Sent {
+    desired_revision: Option<u64>,
     plan: Option<Vec<engine_platform::wire::PlanEntry>>,
     user_properties: Option<BTreeMap<String, String>>,
     ad_preload: Option<Vec<AdFormat>>,
@@ -908,10 +909,20 @@ impl PlatformHost {
 
     /// Requeue what a failed step did not deliver, drop what it delivered (J10).
     fn settle_inflight(&mut self, boundary: u64) {
-        let mut delivered = Vec::new();
+        if self.outbox.is_empty() {
+            return;
+        }
+        let mut floor_delivered = false;
+        let mut delivered_shows: Option<Vec<u64>> = None;
         self.outbox.retain_mut(|queued| match queued.carried {
             Some(carried) if boundary > carried => {
-                delivered.push(queued.tag.clone());
+                match queued.tag {
+                    Tag::Floor(_) => floor_delivered = true,
+                    Tag::ShowResult(id) => {
+                        delivered_shows.get_or_insert_with(Vec::new).push(id);
+                    }
+                    Tag::Plain | Tag::Session | Tag::Ready => {}
+                }
                 false
             }
             Some(_) => {
@@ -920,15 +931,14 @@ impl PlatformHost {
             }
             None => true,
         });
-        for tag in delivered {
-            match tag {
-                Tag::Floor(_) => self.pending_floor = None,
-                Tag::ShowResult(id) => {
-                    if let Some(show) = self.shows.get_mut(&id) {
-                        show.phase = ShowPhase::ResultQueued;
-                    }
+        if floor_delivered {
+            self.pending_floor = None;
+        }
+        if let Some(ids) = delivered_shows {
+            for id in ids {
+                if let Some(show) = self.shows.get_mut(&id) {
+                    show.phase = ShowPhase::ResultQueued;
                 }
-                Tag::Plain | Tag::Session | Tag::Ready => {}
             }
         }
     }
@@ -1114,7 +1124,7 @@ impl PlatformHost {
     fn update_hint(&mut self, view: &PlatformView<'_>) {
         let mark = view.mark(&self.instance).unwrap_or(0);
         let threshold = mark.max(self.pending_floor.unwrap_or(0));
-        let grants = self.ready_queued && !self.journal.injectable(threshold).is_empty();
+        let grants = self.ready_queued && self.journal.has_injectable(threshold);
         self.work_hint = self.session.is_some()
             && !self.replay()
             && (self

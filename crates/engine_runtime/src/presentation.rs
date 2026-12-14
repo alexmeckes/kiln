@@ -7,7 +7,9 @@ use engine_core::{Engine, RenderEntity, Skin, SpriteBatches2d, SpriteSkin2d, Tra
 use engine_features::{FollowCamera, FollowCameraView, Joint, follow_camera_view};
 use glam::{Mat4, Quat, Vec3};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 pub type PresentationMatrices = BTreeMap<String, Mat4>;
@@ -32,6 +34,7 @@ struct LocalPose {
 struct SortedPoses(Vec<(String, LocalPose)>);
 
 impl SortedPoses {
+    #[inline]
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -49,20 +52,36 @@ impl SortedPoses {
             self.0.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         }
     }
+    #[inline]
+    fn slice(&self) -> &[(String, LocalPose)] {
+        &self.0
+    }
+    #[inline]
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.0
+            .binary_search_by(|(key, _)| key.as_str().cmp(id))
+            .ok()
+    }
+    #[inline]
+    fn index_of_hinted(&self, id: &str, hint: usize) -> Option<usize> {
+        if let Some((key, _)) = self.0.get(hint)
+            && key == id
+        {
+            return Some(hint);
+        }
+        self.index_of(id)
+    }
+    #[inline]
     fn get(&self, id: &str) -> Option<&LocalPose> {
-        self.0
-            .binary_search_by(|(key, _)| key.as_str().cmp(id))
-            .ok()
-            .map(|idx| &self.0[idx].1)
+        self.index_of(id).map(|idx| &self.0[idx].1)
     }
+    #[inline]
+    fn get_hinted(&self, id: &str, hint: usize) -> Option<&LocalPose> {
+        self.index_of_hinted(id, hint).map(|idx| &self.0[idx].1)
+    }
+    #[cfg(test)]
     fn get_mut(&mut self, id: &str) -> Option<&mut LocalPose> {
-        self.0
-            .binary_search_by(|(key, _)| key.as_str().cmp(id))
-            .ok()
-            .map(|idx| &mut self.0[idx].1)
-    }
-    fn keys(&self) -> impl Iterator<Item = &String> {
-        self.0.iter().map(|(id, _)| id)
+        self.index_of(id).map(|idx| &mut self.0[idx].1)
     }
     #[cfg(test)]
     fn capacity(&self) -> usize {
@@ -74,10 +93,7 @@ impl SortedPoses {
     }
     #[cfg(test)]
     fn remove(&mut self, id: &str) -> Option<LocalPose> {
-        self.0
-            .binary_search_by(|(key, _)| key.as_str().cmp(id))
-            .ok()
-            .map(|idx| self.0.remove(idx).1)
+        self.index_of(id).map(|idx| self.0.remove(idx).1)
     }
 }
 
@@ -139,44 +155,71 @@ impl PoseFrame {
         self.poses.clear();
         self.poses.reserve(ids.len());
         for id in ids {
-            let pose = LocalPose {
-                generation: world.entity_generation(&id).unwrap_or(0),
-                transform_present: world.get::<Transform>(&id).is_some(),
-                version: world.presentation_entity_version(&id).unwrap_or(0),
-                parent: world.parent(&id).map(str::to_owned),
-                transform: world.get::<Transform>(&id).cloned().unwrap_or_default(),
+            let pose = if let Some(view) = world.entity_view(&id) {
+                let transform = view.get::<Transform>();
+                LocalPose {
+                    generation: view.generation(),
+                    transform_present: transform.is_some(),
+                    version: world.presentation_entity_version(&id).unwrap_or(0),
+                    parent: view.parent().map(str::to_owned),
+                    transform: transform.cloned().unwrap_or_default(),
+                }
+            } else {
+                LocalPose {
+                    generation: 0,
+                    transform_present: false,
+                    version: 0,
+                    parent: None,
+                    transform: Transform::default(),
+                }
             };
             self.poses.push(id, pose);
         }
         self.poses.ensure_sorted();
 
-        self.joints.clear();
-        for (id, skin) in world.iter::<Skin>() {
-            self.joints.insert(id.to_owned(), skin.joints.clone());
+        if !self.joints.is_empty() {
+            self.joints.clear();
+        }
+        if world.has_component_type::<Skin>() {
+            for (id, skin) in world.iter::<Skin>() {
+                self.joints.insert(id.to_owned(), skin.joints.clone());
+            }
         }
 
-        let camera_id = world
-            .iter::<FollowCamera>()
-            .find(|(_, camera)| camera.enabled)
-            .map(|(id, _)| id.to_owned());
+        let (camera_id, camera_target) = if world.has_component_type::<FollowCamera>() {
+            match world
+                .iter::<FollowCamera>()
+                .find(|(_, camera)| camera.enabled)
+            {
+                Some((id, camera)) => (Some(id.to_owned()), Some(camera.target.clone())),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
         self.tick = engine.tick();
         self.epoch = world.presentation_epoch();
         self.reset_epoch = world.presentation_reset_epoch();
 
-        self.joint_owners.clear();
-        for (id, joint) in world.iter::<Joint>() {
-            self.joint_owners.insert(id.to_owned(), joint.clone());
+        if !self.joint_owners.is_empty() {
+            self.joint_owners.clear();
+        }
+        if world.has_component_type::<Joint>() {
+            for (id, joint) in world.iter::<Joint>() {
+                self.joint_owners.insert(id.to_owned(), joint.clone());
+            }
         }
 
-        self.camera_target = camera_id
-            .as_ref()
-            .and_then(|id| world.get::<FollowCamera>(id))
-            .map(|c| c.target.clone());
+        self.camera_target = camera_target;
 
-        self.sprite_skins.clear();
-        for (id, skin) in world.iter::<SpriteSkin2d>() {
-            self.sprite_skins.insert(id.to_owned(), skin.clone());
+        if !self.sprite_skins.is_empty() {
+            self.sprite_skins.clear();
+        }
+        if world.has_component_type::<SpriteSkin2d>() {
+            for (id, skin) in world.iter::<SpriteSkin2d>() {
+                self.sprite_skins.insert(id.to_owned(), skin.clone());
+            }
         }
 
         self.sprite_batches = world.sprite_batches().map(|live| {
@@ -189,9 +232,13 @@ impl PoseFrame {
             }
         });
 
-        self.owners.clear();
-        for (id, owner) in world.iter::<NetworkOwner>() {
-            self.owners.insert(id.to_owned(), owner.peer.clone());
+        if !self.owners.is_empty() {
+            self.owners.clear();
+        }
+        if world.has_component_type::<NetworkOwner>() {
+            for (id, owner) in world.iter::<NetworkOwner>() {
+                self.owners.insert(id.to_owned(), owner.peer.clone());
+            }
         }
 
         self.camera_id = camera_id;
@@ -260,85 +307,154 @@ impl PoseFrame {
         }
         false
     }
-    /// Memoize ancestry decisions once; deep hierarchies must not turn each
-    /// unrelated pose check into another complete parent walk.
-    fn chain_mask(&self, other: &Self, blocked: &BTreeSet<String>) -> BTreeMap<String, bool> {
-        let mut result = BTreeMap::new();
-        for id in other.poses.keys() {
-            if result.contains_key(id) {
+    /// Memoize ancestry decisions into a flat `Vec<bool>` indexed by `other.poses`,
+    /// eliminating per-frame `BTreeMap` node allocations and `String` clones.
+    fn chain_mask_vec(&self, other: &Self, blocked: Option<&[bool]>) -> Vec<bool> {
+        let len = other.poses.len();
+        let mut state = vec![0u8; len]; // 0 = unvisited, 1 = false, 2 = true
+        let mut chain = Vec::new();
+        let check_owners = !self.owners.is_empty() || !other.owners.is_empty();
+        let check_joint_owners = !self.joint_owners.is_empty() || !other.joint_owners.is_empty();
+        let poses = other.poses.slice();
+        for start in 0..len {
+            if state[start] != 0 {
                 continue;
             }
-            let mut chain = Vec::new();
-            let mut cursor = Some(id.as_str());
-            while let Some(id) = cursor {
-                if result.contains_key(id) {
+            let (id, b) = &poses[start];
+            // Fast path for root entities (no parent walk or chain allocation).
+            if b.parent.is_none() {
+                let good = blocked.is_none_or(|blk| !blk[start])
+                    && self.poses.get_hinted(id, start).is_some_and(|a| {
+                        a.transform_present == b.transform_present
+                            && a.generation == b.generation
+                            && a.version == b.version
+                            && a.parent.is_none()
+                            && (!check_owners || self.owners.get(id) == other.owners.get(id))
+                            && (!check_joint_owners
+                                || self.joint_owners.get(id) == other.joint_owners.get(id))
+                    });
+                state[start] = if good { 2 } else { 1 };
+                continue;
+            }
+            chain.clear();
+            let mut cursor = Some(start);
+            let mut parent_missing = false;
+            while let Some(idx) = cursor {
+                if state[idx] != 0 {
                     break;
                 }
-                let Some(pose) = other.poses.get(id) else {
-                    result.insert(id.to_owned(), false);
-                    break;
-                };
-                chain.push(id);
-                if chain.len() > other.poses.len() {
-                    for id in chain.drain(..) {
-                        result.insert(id.to_owned(), false);
+                chain.push(idx);
+                if chain.len() > len {
+                    for idx in chain.drain(..) {
+                        state[idx] = 1;
                     }
                     break;
                 }
-                cursor = pose.parent.as_deref();
+                cursor = match poses[idx].1.parent.as_deref() {
+                    Some(parent) => match other.poses.index_of(parent) {
+                        Some(parent_idx) => Some(parent_idx),
+                        None => {
+                            parent_missing = true;
+                            None
+                        }
+                    },
+                    None => None,
+                };
             }
-            while let Some(id) = chain.pop() {
-                let good = match (self.poses.get(id), other.poses.get(id)) {
-                    (Some(a), Some(b)) => {
-                        !blocked.contains(id)
-                            && a.transform_present == b.transform_present
+            while let Some(idx) = chain.pop() {
+                let (id, b) = &poses[idx];
+                let parent_ok = if parent_missing {
+                    parent_missing = false;
+                    false
+                } else {
+                    match b.parent.as_deref() {
+                        Some(parent) => other
+                            .poses
+                            .index_of(parent)
+                            .is_some_and(|p_idx| state[p_idx] == 2),
+                        None => true,
+                    }
+                };
+                let good = parent_ok
+                    && blocked.is_none_or(|blk| !blk[idx])
+                    && self.poses.get_hinted(id, idx).is_some_and(|a| {
+                        a.transform_present == b.transform_present
                             && a.generation == b.generation
                             && a.version == b.version
                             && a.parent == b.parent
-                            && self.owners.get(id) == other.owners.get(id)
-                            && self.joint_owners.get(id) == other.joint_owners.get(id)
-                            && b.parent
-                                .as_ref()
-                                .is_none_or(|parent| result.get(parent) == Some(&true))
-                    }
-                    _ => false,
-                };
-                result.insert(id.to_owned(), good);
+                            && (!check_owners || self.owners.get(id) == other.owners.get(id))
+                            && (!check_joint_owners
+                                || self.joint_owners.get(id) == other.joint_owners.get(id))
+                    });
+                state[idx] = if good { 2 } else { 1 };
             }
         }
-        result
+        state.into_iter().map(|s| s == 2).collect()
     }
-    fn sampling_mask(&self, other: &Self) -> BTreeMap<String, bool> {
-        let base = self.chain_mask(other, &BTreeSet::new());
-        let mut blocked = self.blocked_rig_poses_with_mask(other, &base);
+    fn sampling_mask_vec(&self, other: &Self) -> Vec<bool> {
+        let base = self.chain_mask_vec(other, None);
+        if self.joints.is_empty()
+            && other.joints.is_empty()
+            && self.sprite_skins.is_empty()
+            && other.sprite_skins.is_empty()
+            && other.joint_owners.is_empty()
+        {
+            return base;
+        }
+        let (mut blocked, mut any_blocked) = self.blocked_rig_poses_vec(other, &base);
         for (id, joint) in &other.joint_owners {
-            if base.get(&joint.rig) != Some(&true) {
-                blocked.insert(id.clone());
+            let rig_ok = other
+                .poses
+                .index_of(&joint.rig)
+                .is_some_and(|idx| base[idx]);
+            if !rig_ok
+                && let Some(idx) = other.poses.index_of(id)
+                && !blocked[idx]
+            {
+                blocked[idx] = true;
+                any_blocked = true;
             }
         }
-        self.chain_mask(other, &blocked)
+        if !any_blocked {
+            return base;
+        }
+        self.chain_mask_vec(other, Some(&blocked))
     }
     #[cfg(test)]
     fn blocked_rig_poses(&self, other: &Self) -> BTreeSet<String> {
-        self.blocked_rig_poses_with_mask(other, &self.chain_mask(other, &BTreeSet::new()))
+        let base = self.chain_mask_vec(other, None);
+        let (blocked, _) = self.blocked_rig_poses_vec(other, &base);
+        other
+            .poses
+            .slice()
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| blocked[*idx])
+            .map(|(_, (id, _))| id.clone())
+            .collect()
     }
-    fn blocked_rig_poses_with_mask(
-        &self,
-        other: &Self,
-        mask: &BTreeMap<String, bool>,
-    ) -> BTreeSet<String> {
-        let mut blocked = BTreeSet::new();
+    fn blocked_rig_poses_vec(&self, other: &Self, mask: &[bool]) -> (Vec<bool>, bool) {
+        let mut blocked = vec![false; other.poses.len()];
+        let mut any_blocked = false;
+        let mut mark = |id: &str| {
+            if let Some(idx) = other.poses.index_of(id)
+                && !blocked[idx]
+            {
+                blocked[idx] = true;
+                any_blocked = true;
+            }
+        };
+        let mask_ok = |id: &str| other.poses.index_of(id).is_some_and(|idx| mask[idx]);
         for id in self.joints.keys().chain(other.joints.keys()) {
             let old = self.joints.get(id);
             let new = other.joints.get(id);
             if old != new
-                || mask.get(id) != Some(&true)
-                || new
-                    .is_some_and(|joints| joints.iter().any(|joint| mask.get(joint) != Some(&true)))
+                || !mask_ok(id)
+                || new.is_some_and(|joints| joints.iter().any(|joint| !mask_ok(joint)))
             {
-                blocked.insert(id.clone());
+                mark(id);
                 for joint in old.into_iter().chain(new).flatten() {
-                    blocked.insert(joint.clone());
+                    mark(joint);
                 }
             }
         }
@@ -346,22 +462,18 @@ impl PoseFrame {
             let old = self.sprite_skins.get(id);
             let new = other.sprite_skins.get(id);
             if old != new
-                || mask.get(id) != Some(&true)
-                || new.is_some_and(|skin| {
-                    skin.bones
-                        .iter()
-                        .any(|bone| mask.get(&bone.entity) != Some(&true))
-                })
+                || !mask_ok(id)
+                || new.is_some_and(|skin| skin.bones.iter().any(|bone| !mask_ok(&bone.entity)))
             {
-                blocked.insert(id.clone());
+                mark(id);
                 for skin in old.into_iter().chain(new) {
                     for bone in &skin.bones {
-                        blocked.insert(bone.entity.clone());
+                        mark(&bone.entity);
                     }
                 }
             }
         }
-        blocked
+        (blocked, any_blocked)
     }
     fn remote_owned(&self, id: &str, local_peer: &str) -> bool {
         let mut cursor = Some(id);
@@ -549,17 +661,27 @@ impl PresentationHistory {
     }
     fn sampled(&self, engine: &Engine, alpha: f32) -> Result<PoseFrame, String> {
         checked_alpha(alpha)?;
-        let mut sampled = PoseFrame::capture(
-            engine,
-            self.current
-                .as_ref()
-                .and_then(|f| f.sprite_batches.as_ref()),
-        );
+        let mut sampled = if let Some(current) = self.current.as_ref()
+            && current.tick == engine.tick()
+            && current.epoch == engine.world().presentation_epoch()
+        {
+            current.clone()
+        } else {
+            PoseFrame::capture(
+                engine,
+                self.current
+                    .as_ref()
+                    .and_then(|f| f.sprite_batches.as_ref()),
+            )
+        };
         if let Some((previous, current)) = self.pair(engine, alpha) {
-            let mask = previous.sampling_mask(current);
-            for (id, pose) in &mut sampled.poses {
-                if mask.get(id) == Some(&true)
-                    && let (Some(a), Some(b)) = (previous.poses.get(id), current.poses.get(id))
+            let mask = previous.sampling_mask_vec(current);
+            for (idx, (id, pose)) in sampled.poses.0.iter_mut().enumerate() {
+                if mask.get(idx).copied().unwrap_or(false)
+                    && let (Some(a), Some(b)) = (
+                        previous.poses.get_hinted(id, idx),
+                        current.poses.get_hinted(id, idx),
+                    )
                 {
                     pose.transform = local_transform(&a.transform, &b.transform, alpha);
                 }
@@ -575,6 +697,20 @@ impl PresentationHistory {
         engine: &Engine,
         alpha: f32,
     ) -> Result<BTreeMap<String, Mat4>, String> {
+        checked_alpha(alpha)?;
+        if self.network.is_none()
+            && let Some((previous, current)) = self.pair(engine, alpha)
+        {
+            let mask = previous.sampling_mask_vec(current);
+            let matrices = compose_matrices_vec(previous, current, Some(&mask), alpha)?;
+            return Ok(current
+                .poses
+                .slice()
+                .iter()
+                .zip(matrices)
+                .map(|((id, _), m)| (id.clone(), m))
+                .collect());
+        }
         let sampled = self.sampled(engine, alpha)?;
         interpolate_matrices(&sampled, &sampled, 0.)
     }
@@ -612,56 +748,44 @@ impl PresentationHistory {
             };
             return Ok(PresentationSample { entities, matrices });
         }
-        let sampled = self.sampled(engine, alpha)?;
-        let matrices = interpolate_matrices(&sampled, &sampled, 0.)?;
-        let current = &sampled;
-        for entity in &mut entities {
-            if let Some(matrix) = matrices.get(&entity.id) {
-                entity.world_matrix = Some(matrix.to_cols_array_2d());
-                // Inspection conveniences only. The exact composed matrix is the
-                // authority for rendering, including nonuniform-scale shear.
-                let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
-                entity.translation = translation.to_array();
-                entity.rotation = rotation.to_array();
-                entity.scale = scale.to_array();
-            }
-            if let Some(skin) = &mut entity.sprite_skin {
-                let source = current
-                    .sprite_skins
-                    .get(&entity.id)
-                    .ok_or("Missing interpolated sprite skin")?;
-                skin.bone_world = source
-                    .bones
+        // Fast path for local interpolation: compose straight from `(previous, current)`
+        // without re-capturing a 3rd `PoseFrame` or building a `BTreeMap<String, Mat4>`
+        // unless `include_matrices` is explicitly requested.
+        if self.network.is_none()
+            && let Some((previous, current)) = self.pair(engine, alpha)
+        {
+            let mask = previous.sampling_mask_vec(current);
+            let matrices = compose_matrices_vec(previous, current, Some(&mask), alpha)?;
+            apply_sampled_matrices(&mut entities, current, &matrices)?;
+            let out_matrices = include_matrices.then(|| {
+                current
+                    .poses
+                    .slice()
                     .iter()
-                    .map(|bone| {
-                        Ok(engine_core::sprite_planar_matrix(
-                            *matrices
-                                .get(&bone.entity)
-                                .ok_or("Missing interpolated sprite bone")?,
-                        )?
-                        .to_cols_array_2d())
-                    })
-                    .collect::<Result<_, String>>()?;
-            }
-            if let Some(skin) = &mut entity.skin {
-                let joints = current
-                    .joints
-                    .get(&entity.id)
-                    .ok_or("Missing interpolated skin binding")?;
-                skin.joint_world_matrices = joints
-                    .iter()
-                    .map(|id| {
-                        matrices
-                            .get(id)
-                            .map(Mat4::to_cols_array_2d)
-                            .ok_or_else(|| format!("Missing interpolated joint {id}"))
-                    })
-                    .collect::<Result<_, _>>()?;
-            }
+                    .zip(matrices)
+                    .map(|((id, _), m)| (id.clone(), m))
+                    .collect()
+            });
+            return Ok(PresentationSample {
+                entities,
+                matrices: out_matrices,
+            });
         }
+        let sampled = self.sampled(engine, alpha)?;
+        let matrices = compose_matrices_vec(&sampled, &sampled, None, 0.)?;
+        apply_sampled_matrices(&mut entities, &sampled, &matrices)?;
+        let out_matrices = include_matrices.then(|| {
+            sampled
+                .poses
+                .slice()
+                .iter()
+                .zip(matrices)
+                .map(|((id, _), m)| (id.clone(), m))
+                .collect()
+        });
         Ok(PresentationSample {
             entities,
-            matrices: include_matrices.then_some(matrices),
+            matrices: out_matrices,
         })
     }
 
@@ -879,7 +1003,18 @@ fn lerp(a: f32, b: f32, alpha: f32) -> f32 {
     a + (b - a) * alpha
 }
 fn shortest_angle(angle: f32) -> f32 {
+    if angle > -std::f32::consts::PI && angle <= std::f32::consts::PI {
+        return angle;
+    }
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+#[inline]
+fn transform_matrix(t: &Transform) -> Mat4 {
+    Mat4::from_scale_rotation_translation(
+        t.scale.into(),
+        Quat::from_array(t.rotation),
+        t.translation.into(),
+    )
 }
 fn local_transform(a: &Transform, b: &Transform, alpha: f32) -> Transform {
     if alpha == 0. {
@@ -901,12 +1036,11 @@ fn local_transform(a: &Transform, b: &Transform, alpha: f32) -> Transform {
     }
 }
 fn local_matrix(a: &Transform, b: &Transform, alpha: f32) -> Mat4 {
+    if alpha == 0. {
+        return transform_matrix(a);
+    }
     let t = local_transform(a, b, alpha);
-    Mat4::from_scale_rotation_translation(
-        t.scale.into(),
-        Quat::from_array(t.rotation),
-        t.translation.into(),
-    )
+    transform_matrix(&t)
 }
 
 /// Transient authoritative pose history, never a simulation resource or save.
@@ -962,24 +1096,180 @@ impl NetworkPresentation {
         } else {
             ((self.cursor - a.tick as f64) / (b.tick - a.tick) as f64).clamp(0., 1.) as f32
         };
-        let selected: Vec<_> = live
+        let first_mask = a.sampling_mask_vec(b);
+        let live_mask = b.sampling_mask_vec(live);
+        let remote_indices: Vec<usize> = live
             .poses
-            .keys()
-            .filter(|id| live.remote_owned(id, &self.peer))
-            .cloned()
+            .slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (id, _))| {
+                (live_mask[idx] && live.remote_owned(id, &self.peer)).then_some(idx)
+            })
             .collect();
-        let first_mask = a.sampling_mask(b);
-        let live_mask = b.sampling_mask(live);
-        for id in selected {
-            if first_mask.get(&id) == Some(&true)
-                && live_mask.get(&id) == Some(&true)
-                && let (Some(a), Some(b), Some(pose)) =
-                    (a.poses.get(&id), b.poses.get(&id), live.poses.get_mut(&id))
+        for live_idx in remote_indices {
+            let (id, pose) = &mut live.poses.0[live_idx];
+            if let Some(b_idx) = b.poses.index_of_hinted(id, live_idx)
+                && first_mask[b_idx]
+                && let Some(a_pose) = a.poses.get_hinted(id, b_idx)
             {
-                pose.transform = local_transform(&a.transform, &b.transform, alpha);
+                pose.transform =
+                    local_transform(&a_pose.transform, &b.poses.0[b_idx].1.transform, alpha);
             }
         }
     }
+}
+
+fn compose_matrices_vec(
+    previous: &PoseFrame,
+    current: &PoseFrame,
+    mask: Option<&[bool]>,
+    alpha: f32,
+) -> Result<Vec<Mat4>, String> {
+    let poses = current.poses.slice();
+    let len = poses.len();
+    let mut result = vec![Mat4::IDENTITY; len];
+    let mut computed = vec![false; len];
+    let mut chain = Vec::new();
+    let compute_local = |idx: usize| -> Result<Mat4, String> {
+        let (id, current_pose) = &poses[idx];
+        if let Some(mask) = mask {
+            if mask[idx] {
+                let prior = previous
+                    .poses
+                    .get_hinted(id, idx)
+                    .ok_or("Missing previous interpolation pose")?;
+                Ok(local_matrix(
+                    &prior.transform,
+                    &current_pose.transform,
+                    alpha,
+                ))
+            } else {
+                Ok(transform_matrix(&current_pose.transform))
+            }
+        } else if alpha == 0. && std::ptr::eq(previous, current) {
+            Ok(transform_matrix(&current_pose.transform))
+        } else {
+            let prior = previous
+                .poses
+                .get_hinted(id, idx)
+                .ok_or("Missing previous interpolation pose")?;
+            Ok(local_matrix(
+                &prior.transform,
+                &current_pose.transform,
+                alpha,
+            ))
+        }
+    };
+    for start in 0..len {
+        if computed[start] {
+            continue;
+        }
+        // Root fast path: skip chain allocation and parent index lookup.
+        if poses[start].1.parent.is_none() {
+            result[start] = compute_local(start)?;
+            computed[start] = true;
+            continue;
+        }
+        chain.clear();
+        let mut cursor = Some(start);
+        while let Some(idx) = cursor {
+            if computed[idx] {
+                break;
+            }
+            chain.push(idx);
+            if chain.len() > len {
+                return Err("Cyclic interpolation hierarchy".into());
+            }
+            cursor = match poses[idx].1.parent.as_deref() {
+                Some(parent) => Some(
+                    current
+                        .poses
+                        .index_of(parent)
+                        .ok_or("Missing interpolation parent")?,
+                ),
+                None => None,
+            };
+        }
+        while let Some(idx) = chain.pop() {
+            let local = compute_local(idx)?;
+            let parent_mat = match poses[idx].1.parent.as_deref() {
+                Some(parent) => {
+                    let parent_idx = current
+                        .poses
+                        .index_of(parent)
+                        .ok_or("Missing interpolation parent")?;
+                    result[parent_idx]
+                }
+                None => Mat4::IDENTITY,
+            };
+            result[idx] = parent_mat * local;
+            computed[idx] = true;
+        }
+    }
+    Ok(result)
+}
+
+fn apply_sampled_matrices(
+    entities: &mut [RenderEntity],
+    current: &PoseFrame,
+    matrices: &[Mat4],
+) -> Result<(), String> {
+    let poses = current.poses.slice();
+    let mut hint = 0usize;
+    for entity in entities {
+        // Advance monotonic hint across sorted `poses` (O(1) per entity in UUID order).
+        while hint < poses.len() && poses[hint].0 < entity.id {
+            hint += 1;
+        }
+        if let Some(idx) = current.poses.index_of_hinted(&entity.id, hint) {
+            let matrix = matrices[idx];
+            entity.world_matrix = Some(matrix.to_cols_array_2d());
+            // Inspection conveniences only. The exact composed matrix is the
+            // authority for rendering, including nonuniform-scale shear.
+            let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+            entity.translation = translation.to_array();
+            entity.rotation = rotation.to_array();
+            entity.scale = scale.to_array();
+            if idx == hint {
+                hint += 1;
+            }
+        }
+        if let Some(skin) = &mut entity.sprite_skin {
+            let source = current
+                .sprite_skins
+                .get(&entity.id)
+                .ok_or("Missing interpolated sprite skin")?;
+            skin.bone_world = source
+                .bones
+                .iter()
+                .map(|bone| {
+                    let idx = current
+                        .poses
+                        .index_of(&bone.entity)
+                        .ok_or("Missing interpolated sprite bone")?;
+                    Ok(engine_core::sprite_planar_matrix(matrices[idx])?.to_cols_array_2d())
+                })
+                .collect::<Result<_, String>>()?;
+        }
+        if let Some(skin) = &mut entity.skin {
+            let joints = current
+                .joints
+                .get(&entity.id)
+                .ok_or("Missing interpolated skin binding")?;
+            skin.joint_world_matrices = joints
+                .iter()
+                .map(|id| {
+                    current
+                        .poses
+                        .index_of(id)
+                        .map(|idx| matrices[idx].to_cols_array_2d())
+                        .ok_or_else(|| format!("Missing interpolated joint {id}"))
+                })
+                .collect::<Result<_, _>>()?;
+        }
+    }
+    Ok(())
 }
 
 fn interpolate_matrices(
@@ -987,42 +1277,14 @@ fn interpolate_matrices(
     current: &PoseFrame,
     alpha: f32,
 ) -> Result<BTreeMap<String, Mat4>, String> {
-    let mut result = BTreeMap::new();
-    for id in current.poses.keys() {
-        if result.contains_key(id) {
-            continue;
-        }
-        let mut chain = Vec::new();
-        let mut cursor = Some(id.as_str());
-        while let Some(id) = cursor {
-            if result.contains_key(id) {
-                break;
-            }
-            let pose = current
-                .poses
-                .get(id)
-                .ok_or("Missing interpolation parent")?;
-            chain.push(id);
-            if chain.len() > current.poses.len() {
-                return Err("Cyclic interpolation hierarchy".into());
-            }
-            cursor = pose.parent.as_deref();
-        }
-        while let Some(id) = chain.pop() {
-            let current_pose = &current.poses[id];
-            let prior = previous
-                .poses
-                .get(id)
-                .ok_or("Missing previous interpolation pose")?;
-            let local = local_matrix(&prior.transform, &current_pose.transform, alpha);
-            let parent = current_pose
-                .parent
-                .as_ref()
-                .map_or(Mat4::IDENTITY, |id| result[id]);
-            result.insert(id.to_owned(), parent * local);
-        }
-    }
-    Ok(result)
+    let matrices = compose_matrices_vec(previous, current, None, alpha)?;
+    Ok(current
+        .poses
+        .slice()
+        .iter()
+        .zip(matrices)
+        .map(|((id, _), m)| (id.clone(), m))
+        .collect())
 }
 
 #[cfg(test)]

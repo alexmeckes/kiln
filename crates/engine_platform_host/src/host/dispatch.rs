@@ -53,17 +53,27 @@ impl PlatformHost {
 
     fn dispatch_requests(&mut self, view: &PlatformView<'_>, host_ms: u64) {
         let Some(session) = self.session else { return };
-        let records: Vec<&RequestRecord> = view
-            .requests()
-            .filter(|r| r.pending() && r.session == session && !self.handled.contains(&r.id))
-            .collect();
-        for record in records {
-            if let Disposition::Handled = self.dispatch_request(view, record, host_ms) {
-                self.handled.insert(record.id);
+        if view.requests().next().is_none() {
+            self.handled.clear();
+            return;
+        }
+        let mut records: Option<Vec<&RequestRecord>> = None;
+        for r in view.requests() {
+            if r.pending() && r.session == session && !self.handled.contains(&r.id) {
+                records.get_or_insert_with(Vec::new).push(r);
             }
         }
-        let live: BTreeSet<u64> = view.requests().map(|r| r.id).collect();
-        self.handled.retain(|id| live.contains(id));
+        if let Some(records) = records {
+            for record in records {
+                if let Disposition::Handled = self.dispatch_request(view, record, host_ms) {
+                    self.handled.insert(record.id);
+                }
+            }
+        }
+        if !self.handled.is_empty() {
+            let live: BTreeSet<u64> = view.requests().map(|r| r.id).collect();
+            self.handled.retain(|id| live.contains(id));
+        }
     }
 
     fn dispatch_request(
@@ -213,7 +223,14 @@ impl PlatformHost {
         if lost {
             self.note("effect cursor lost: skipped to the oldest retained effect".to_owned());
         }
-        let entries: Vec<_> = entries.to_vec();
+        if entries.is_empty() && self.pending_paid.is_empty() {
+            return;
+        }
+        let entries: Vec<_> = if entries.is_empty() {
+            Vec::new()
+        } else {
+            entries.to_vec()
+        };
         let analytics_allowed = self
             .status
             .is_none_or(|s| s.analytics == AllowDeny::Allowed);
@@ -314,6 +331,7 @@ impl PlatformHost {
         }
         if due {
             self.sent.ad_preload = None;
+            self.sent.desired_revision = None;
         }
         self.reconcile(view, force);
     }
@@ -342,6 +360,15 @@ impl PlatformHost {
             delete_unsent: !enabled
                 && self.cfg.bindings.crash.consent == bindings::CrashConsent::Consent,
         };
+        if !force
+            && !regrant
+            && self.sent.desired_revision == Some(desired.revision)
+            && self.sent.policy == Some(policy)
+            && self.sent.mode == Some(mode)
+            && self.sent.crash == Some(crash)
+        {
+            return;
+        }
 
         let plan =
             (force || self.sent.plan.as_ref() != Some(&desired.plan)).then(|| desired.plan.clone());
@@ -361,6 +388,7 @@ impl PlatformHost {
             && mode_change.is_none()
             && crash_change.is_none()
         {
+            self.sent.desired_revision = Some(desired.revision);
             return;
         }
         if let Some(plan) = &plan {
@@ -379,6 +407,7 @@ impl PlatformHost {
             self.sent.mode = mode_change;
         }
         self.sent.crash = crash_change.or(self.sent.crash);
+        self.sent.desired_revision = Some(desired.revision);
         self.provider.reconcile(&port::Desired {
             revision: desired.revision,
             notifications: plan,
