@@ -47,6 +47,7 @@ pub(super) fn extract(
                 entity.id
             ));
         }
+        let (area_x, area_y) = area_axes(matrix, light.area_size, light.kind)?;
         lights[count] = LightUniform {
             position_range: position.extend(light.range).to_array(),
             color_intensity: [
@@ -56,12 +57,8 @@ pub(super) fn extract(
                 light.intensity,
             ],
             direction_outer: direction.extend(light.outer_cone.cos()).to_array(),
-            area_x: area_axis(matrix, Vec3::X, light.area_size[0], light.kind)?
-                .extend(0.)
-                .to_array(),
-            area_y: area_axis(matrix, Vec3::Y, light.area_size[1], light.kind)?
-                .extend(0.)
-                .to_array(),
+            area_x: area_x.extend(0.).to_array(),
+            area_y: area_y.extend(0.).to_array(),
             inner_kind: [
                 light.inner_cone.cos(),
                 match light.kind {
@@ -78,9 +75,9 @@ pub(super) fn extract(
     Ok((lights, count))
 }
 
-fn area_axis(matrix: glam::Mat4, axis: Vec3, size: f32, kind: LightKind) -> Result<Vec3, String> {
+fn area_axes(matrix: glam::Mat4, size: [f32; 2], kind: LightKind) -> Result<(Vec3, Vec3), String> {
     if kind != LightKind::Rect {
-        return Ok(Vec3::ZERO);
+        return Ok((Vec3::ZERO, Vec3::ZERO));
     }
     let x = matrix.transform_vector3(Vec3::X).normalize_or_zero();
     let y = matrix.transform_vector3(Vec3::Y).normalize_or_zero();
@@ -97,7 +94,8 @@ fn area_axis(matrix: glam::Mat4, axis: Vec3, size: f32, kind: LightKind) -> Resu
         return Err("Rect lights require a nonsheared positive composed basis".into());
     }
     // Two-point Gauss quadrature on each rectangular axis, constant area average.
-    Ok(matrix.transform_vector3(axis).normalize() * size * (0.5 / 3_f32.sqrt()))
+    let factor = 0.5 / 3_f32.sqrt();
+    Ok((x * size[0] * factor, y * size[1] * factor))
 }
 pub(super) fn area_sample(light: &LightUniform, sample: usize) -> Vec3 {
     Vec3::from_slice(&light.position_range)

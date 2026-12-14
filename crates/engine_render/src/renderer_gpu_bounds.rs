@@ -9,95 +9,149 @@ struct Bounds {
     half: DVec3,
 }
 
-fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds {
-    let extent = match source.shape {
-        ParticleShape::Box => DVec3::from_array(source.position_extent.map(f64::from)),
-        ParticleShape::Disk { outer_radius, .. } => {
-            DVec3::new(f64::from(outer_radius), f64::from(outer_radius), 0.)
+#[derive(Clone, Copy)]
+struct SourceEnvelope {
+    extent: DVec3,
+    lo: DVec3,
+    hi: DVec3,
+    lo_hi_max_abs: DVec3,
+    acceleration: DVec3,
+    acceleration_abs: DVec3,
+    size: f64,
+}
+
+impl SourceEnvelope {
+    fn new(source: &GpuParticleEmitter) -> Self {
+        let extent = match source.shape {
+            ParticleShape::Box => DVec3::from_array(source.position_extent.map(f64::from)),
+            ParticleShape::Disk { outer_radius, .. } => {
+                DVec3::new(f64::from(outer_radius), f64::from(outer_radius), 0.)
+            }
+            ParticleShape::Sphere { outer_radius, .. } => DVec3::splat(f64::from(outer_radius)),
+        };
+        let (lo, hi) = match source.velocity_shape {
+            ParticleVelocityShape::Box => (
+                DVec3::from_array(source.velocity_min.map(f64::from)),
+                DVec3::from_array(source.velocity_max.map(f64::from)),
+            ),
+            // A speed cube encloses every cone orientation, including a full sphere.
+            ParticleVelocityShape::Cone { speed, .. } => (
+                -DVec3::splat(f64::from(speed[1])),
+                DVec3::splat(f64::from(speed[1])),
+            ),
+        };
+        let acceleration = DVec3::from_array(source.acceleration.map(f64::from));
+        // Billboard size is in world units, independent of emitter scale. A full
+        // size radius encloses every rotated square, including curve extrema.
+        let size = source
+            .size_curve
+            .iter()
+            .fold(f64::from(source.size), |size, key| {
+                size.max(f64::from(key.value))
+            });
+        let size = source
+            .billboard
+            .as_ref()
+            .map_or(size, |style| f64::from(style.radius(size as f32)));
+        Self {
+            extent,
+            lo,
+            hi,
+            lo_hi_max_abs: lo.abs().max(hi.abs()),
+            acceleration,
+            acceleration_abs: acceleration.abs(),
+            size,
         }
-        ParticleShape::Sphere { outer_radius, .. } => DVec3::splat(f64::from(outer_radius)),
-    };
-    let (lo, hi) = match source.velocity_shape {
-        ParticleVelocityShape::Box => (
-            DVec3::from_array(source.velocity_min.map(f64::from)),
-            DVec3::from_array(source.velocity_max.map(f64::from)),
-        ),
-        // A speed cube encloses every cone orientation, including a full sphere.
-        ParticleVelocityShape::Cone { speed, .. } => (
-            -DVec3::splat(f64::from(speed[1])),
-            DVec3::splat(f64::from(speed[1])),
-        ),
-    };
-    let acceleration = DVec3::from_array(source.acceleration.map(f64::from));
-    let (center, half) = if let Some(ticks) = age {
-        let t = f64::from(ticks) / 60.;
-        (
-            (lo + hi) * (0.5 * t) + acceleration * (0.5 * t * t),
-            extent + (hi - lo) * (0.5 * t),
-        )
-    } else {
-        // Legacy seeded ages span the lifetime. Absolute envelopes include
-        // interior ballistic extrema, not merely the two endpoint positions.
-        let t = f64::from(source.lifetime_ticks) / 60.;
-        (
-            DVec3::ZERO,
-            extent + lo.abs().max(hi.abs()) * t + acceleration.abs() * (0.5 * t * t),
-        )
-    };
-    let m = DMat4::from_cols_array(&model.to_cols_array().map(f64::from));
-    let axes = [
-        m.x_axis.truncate().abs(),
-        m.y_axis.truncate().abs(),
-        m.z_axis.truncate().abs(),
-    ];
-    let world_center = (m * center.extend(1.)).truncate();
-    let world_half = axes[0] * half.x + axes[1] * half.y + axes[2] * half.z;
-    // Billboard size is in world units, independent of emitter scale. A full
-    // size radius encloses every rotated square, including curve extrema.
-    let size = source
-        .size_curve
-        .iter()
-        .fold(f64::from(source.size), |size, key| {
-            size.max(f64::from(key.value))
-        });
-    let size = source
-        .billboard
-        .as_ref()
-        .map_or(size, |style| f64::from(style.radius(size as f32)));
-    // GPU arithmetic may fuse operations or flush subnormals. Retain a generous
-    // roundoff envelope from absolute operands, including cancelled motion terms.
-    let t = f64::from(age.unwrap_or(source.lifetime_ticks)) / 60.;
-    let magnitude = extent + lo.abs().max(hi.abs()) * t + acceleration.abs() * (0.5 * t * t);
-    let scale = axes[0] * magnitude.x
-        + axes[1] * magnitude.y
-        + axes[2] * magnitude.z
-        + m.w_axis.truncate().abs();
-    let roundoff = (scale + DVec3::splat(size + 1.)) * (64. * f64::from(f32::EPSILON));
-    Bounds {
-        center: world_center,
-        half: world_half + DVec3::splat(size) + roundoff,
+    }
+
+    fn bounds(&self, lifetime_ticks: u32, model: Mat4, age: Option<u32>) -> Bounds {
+        let (center, half) = if let Some(ticks) = age {
+            let t = f64::from(ticks) / 60.;
+            (
+                (self.lo + self.hi) * (0.5 * t) + self.acceleration * (0.5 * t * t),
+                self.extent + (self.hi - self.lo) * (0.5 * t),
+            )
+        } else {
+            // Legacy seeded ages span the lifetime. Absolute envelopes include
+            // interior ballistic extrema, not merely the two endpoint positions.
+            let t = f64::from(lifetime_ticks) / 60.;
+            (
+                DVec3::ZERO,
+                self.extent + self.lo_hi_max_abs * t + self.acceleration_abs * (0.5 * t * t),
+            )
+        };
+        let m = DMat4::from_cols_array(&model.to_cols_array().map(f64::from));
+        let axes = [
+            m.x_axis.truncate().abs(),
+            m.y_axis.truncate().abs(),
+            m.z_axis.truncate().abs(),
+        ];
+        let world_center = (m * center.extend(1.)).truncate();
+        let world_half = axes[0] * half.x + axes[1] * half.y + axes[2] * half.z;
+        // GPU arithmetic may fuse operations or flush subnormals. Retain a generous
+        // roundoff envelope from absolute operands, including cancelled motion terms.
+        let t = f64::from(age.unwrap_or(lifetime_ticks)) / 60.;
+        let magnitude =
+            self.extent + self.lo_hi_max_abs * t + self.acceleration_abs * (0.5 * t * t);
+        let scale = axes[0] * magnitude.x
+            + axes[1] * magnitude.y
+            + axes[2] * magnitude.z
+            + m.w_axis.truncate().abs();
+        let roundoff = (scale + DVec3::splat(self.size + 1.)) * (64. * f64::from(f32::EPSILON));
+        Bounds {
+            center: world_center,
+            half: world_half + DVec3::splat(self.size) + roundoff,
+        }
     }
 }
 
-impl Bounds {
-    fn visible(self, projection: Mat4) -> bool {
-        if !self.center.is_finite() || !self.half.is_finite() || !projection.is_finite() {
-            return true; // Uncertain math must never hide an effect.
+#[cfg(test)]
+fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds {
+    SourceEnvelope::new(source).bounds(source.lifetime_ticks, model, age)
+}
+
+#[derive(Clone, Copy)]
+struct FrustumPlanes {
+    finite: bool,
+    planes: [(DVec4, DVec4); 6],
+}
+
+impl FrustumPlanes {
+    fn new(projection: Mat4) -> Self {
+        if !projection.is_finite() {
+            return Self {
+                finite: false,
+                planes: [(DVec4::ZERO, DVec4::ZERO); 6],
+            };
         }
         let m = DMat4::from_cols_array(&projection.to_cols_array().map(f64::from)).transpose();
         let rows = [m.x_axis, m.y_axis, m.z_axis, m.w_axis];
         // WebGPU homogeneous clipping: -w<=x,y<=w and 0<=z<=w.
-        for (a, b) in [
-            (rows[3], rows[0]),
-            (rows[3], -rows[0]),
-            (rows[3], rows[1]),
-            (rows[3], -rows[1]),
-            (rows[2], DVec4::ZERO),
-            (rows[3], -rows[2]),
-        ] {
+        Self {
+            finite: true,
+            planes: [
+                (rows[3], rows[0]),
+                (rows[3], -rows[0]),
+                (rows[3], rows[1]),
+                (rows[3], -rows[1]),
+                (rows[2], DVec4::ZERO),
+                (rows[3], -rows[2]),
+            ],
+        }
+    }
+}
+
+impl Bounds {
+    fn visible_in(self, frustum: &FrustumPlanes) -> bool {
+        if !self.center.is_finite() || !self.half.is_finite() || !frustum.finite {
+            return true; // Uncertain math must never hide an effect.
+        }
+        let center4 = self.center.extend(1.);
+        let abs_extent4 = (self.center.abs() + self.half).extend(1.);
+        for &(a, b) in &frustum.planes {
             let plane = a + b;
-            let maximum = plane.dot(self.center.extend(1.)) + plane.truncate().abs().dot(self.half);
-            let magnitude = (a.abs() + b.abs()).dot((self.center.abs() + self.half).extend(1.));
+            let maximum = plane.dot(center4) + plane.truncate().abs().dot(self.half);
+            let magnitude = (a.abs() + b.abs()).dot(abs_extent4);
             let margin = 64. * f64::from(f32::EPSILON) * magnitude.max(1.);
             if maximum < -margin {
                 return false;
@@ -115,20 +169,25 @@ pub(super) fn visible(
     model: Mat4,
     projection: Mat4,
 ) -> bool {
+    let envelope = SourceEnvelope::new(source);
+    let frustum = FrustumPlanes::new(projection);
     if let Some(stream) = &state.stream {
         stream.batches.iter().any(|batch| {
-            bounds(
-                source,
-                batch
-                    .birth_frame
-                    .as_ref()
-                    .map_or(model, Mat4::from_cols_array_2d),
-                Some(batch.age_ticks),
-            )
-            .visible(projection)
+            envelope
+                .bounds(
+                    source.lifetime_ticks,
+                    batch
+                        .birth_frame
+                        .as_ref()
+                        .map_or(model, Mat4::from_cols_array_2d),
+                    Some(batch.age_ticks),
+                )
+                .visible_in(&frustum)
         })
     } else {
-        bounds(source, model, None).visible(projection)
+        envelope
+            .bounds(source.lifetime_ticks, model, None)
+            .visible_in(&frustum)
     }
 }
 

@@ -15,36 +15,99 @@ pub(super) struct CachedSet {
     pub node: u32,
     pub local_bounds: (Vec3, Vec3),
     pub vertex_radius: f32,
-    pub key: String,
+    pub key: [u8; 32],
     pub parts: Vec<CachedPart>,
     pub bounds: (Vec3, Vec3),
     pub bytes: usize,
 }
-fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::InstanceSet) -> String {
-    // Toon settings live in material bindings, not these immutable transforms.
-    // In particular palette row animation must not upload the static table again.
-    let mut buffer_features = e.material_features.clone();
-    if let Some(features) = &mut buffer_features {
-        features.toon = None;
-        features.outline = None;
+struct Sha256Writer(sha2::Sha256);
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
     }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+#[derive(serde::Serialize)]
+struct BorrowedBufferFeatures<'a> {
+    shading: &'a engine_model::MaterialShading,
+    opacity: f32,
+    alpha_mode: &'a engine_model::AlphaMode,
+    alpha_cutoff: f32,
+    normal_texture: &'a Option<String>,
+    normal_scale: f32,
+    metallic_roughness_texture: &'a Option<String>,
+    emissive: &'a [f32; 3],
+    emissive_texture: &'a Option<String>,
+    double_sided: bool,
+    occlusion_texture: &'a Option<String>,
+    occlusion_strength: f32,
+    texture_transforms: &'a engine_model::MaterialTextureTransforms,
+}
+impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a> {
+    fn from(features: &'a engine_model::MaterialFeatures) -> Self {
+        let engine_model::MaterialFeatures {
+            shading,
+            toon: _,
+            outline: _,
+            opacity,
+            alpha_mode,
+            alpha_cutoff,
+            normal_texture,
+            normal_scale,
+            metallic_roughness_texture,
+            emissive,
+            emissive_texture,
+            double_sided,
+            occlusion_texture,
+            occlusion_strength,
+            texture_transforms,
+        } = features;
+        Self {
+            shading,
+            opacity: *opacity,
+            alpha_mode,
+            alpha_cutoff: *alpha_cutoff,
+            normal_texture,
+            normal_scale: *normal_scale,
+            metallic_roughness_texture,
+            emissive,
+            emissive_texture,
+            double_sided: *double_sided,
+            occlusion_texture,
+            occlusion_strength: *occlusion_strength,
+            texture_transforms,
+        }
+    }
+}
+fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::InstanceSet) -> [u8; 32] {
+    // Toon and outline settings live in material bindings, not these immutable transforms.
+    // In particular palette row animation must not upload the static table again.
     // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
-    serde_json::json!([
-        set.table,
-        set.mesh,
+    let buffer_features = e
+        .material_features
+        .as_deref()
+        .map(BorrowedBufferFeatures::from);
+    let mut writer = Sha256Writer(sha2::Sha256::new());
+    let payload = (
+        set.table.as_str(),
+        set.mesh.as_str(),
         set.mesh_node,
         entity_matrix(e).to_cols_array(),
         e.color,
         e.roughness,
         e.metallic,
         e.material_override,
-        e.color_texture,
+        e.color_texture.as_deref(),
         buffer_features,
-        e.surface,
+        e.surface.as_deref(),
         set.shadows,
-        e.dither_fade
-    ])
-    .to_string()
+        e.dither_fade,
+    );
+    serde_json::to_writer(&mut writer, &payload).expect("instance buffer key serializes");
+    writer.0.finalize().into()
 }
 
 impl SceneRenderer {
@@ -68,7 +131,7 @@ impl SceneRenderer {
         }
         let count = table.records.len();
         self.instance_tables.insert(id.into(), table);
-        self.instance_sets.retain(|_, set| !set.key.contains(id));
+        self.instance_sets.retain(|_, set| set.table != id);
         Ok(
             serde_json::json!({"kind":"instance_table","count":count,"bytes":bytes.len()})
                 .to_string(),
@@ -150,14 +213,16 @@ impl SceneRenderer {
     pub(super) fn append_instance_sets(
         &mut self,
         entities: &[RenderEntity],
+        environment: &environment::Frame<'_>,
         batches: &mut Vec<Batch>,
     ) -> Result<usize, RenderError> {
-        self.instance_sets.retain(|id, _| {
-            entities
-                .iter()
-                .any(|e| &e.id == id && e.instance_set.is_some())
-        });
-        let environment = environment::frame(entities).map_err(error)?;
+        if !self.instance_sets.is_empty() {
+            self.instance_sets.retain(|id, _| {
+                entities
+                    .iter()
+                    .any(|e| &e.id == id && e.instance_set.is_some())
+            });
+        }
         let mut total = 0usize;
         let mut sets = 0;
         self.instance_set_receipts.clear();
@@ -226,8 +291,10 @@ impl SceneRenderer {
                 if retained + bytes > 64 * 1024 * 1024 {
                     return Err(error("Explicit instance buffers exceed 64 MiB"));
                 }
-                let mut cached = Vec::new();
+                let entity_mat = entity_matrix(e);
+                let mut cached = Vec::with_capacity(parts.len());
                 let radius = self.instance_vertex_radius(e);
+                let radius_vec = Vec3::splat(radius);
                 let mut local_lo = Vec3::splat(f32::INFINITY);
                 let mut local_hi = Vec3::splat(f32::NEG_INFINITY);
                 let mut lo = Vec3::splat(f32::INFINITY);
@@ -240,6 +307,10 @@ impl SceneRenderer {
                             "Instance sets require opaque or cutout mesh materials",
                         ));
                     }
+                    let part_corners = corners(
+                        part.local_bounds.0 - radius_vec,
+                        part.local_bounds.1 + radius_vec,
+                    );
                     let mut data = Vec::with_capacity(table.records.len());
                     for record in &table.records {
                         let local = Mat4::from_scale_rotation_translation(
@@ -247,11 +318,8 @@ impl SceneRenderer {
                             glam::Quat::from_array(record.rotation),
                             Vec3::from_array(record.position),
                         );
-                        let model = entity_matrix(e) * local;
-                        for p in corners(
-                            part.local_bounds.0 - Vec3::splat(radius),
-                            part.local_bounds.1 + Vec3::splat(radius),
-                        ) {
+                        let model = entity_mat * local;
+                        for p in part_corners {
                             let local_p = local.transform_point3(p);
                             local_lo = local_lo.min(local_p);
                             local_hi = local_hi.max(local_p);
@@ -301,10 +369,7 @@ impl SceneRenderer {
             }
             let cached = &self.instance_sets[&e.id];
             let clip = self.effective_camera().matrix(self.aspect());
-            let points: Vec<_> = corners(cached.bounds.0, cached.bounds.1)
-                .into_iter()
-                .map(|p| clip * p.extend(1.))
-                .collect();
+            let points = corners(cached.bounds.0, cached.bounds.1).map(|p| clip * p.extend(1.));
             let culled = (0..6).any(|plane| {
                 points.iter().all(|p| match plane {
                     0 => p.x < -p.w,

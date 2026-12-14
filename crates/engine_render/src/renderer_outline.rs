@@ -4,14 +4,17 @@
 //! Three fullscreen draws share one pass over the opaque prepass: the flat-colour
 //! dilation, the `DstColor x strength` dilation and, in pixel mode with
 //! `pixel.outlines.enabled`, the additive crease lines from the octahedral normal target.
-use super::{camera::Camera, post};
+use super::{camera::Camera, interner::FastMap, post};
 use bytemuck::{Pod, Zeroable};
 use engine_core::RenderEntity;
 use engine_model::{AlphaMode, OutlineKernel, PixelOutlineSettings, instances::InstanceOutlineIds};
 use glam::Mat4;
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{Vec2, Vec3, Vec4};
-use std::collections::BTreeMap;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub(super) const MAX_OWNERS: usize = 512;
 const TABLE_BYTES: u64 = (MAX_OWNERS * 16) as u64;
@@ -33,7 +36,7 @@ pub(super) struct Requirements {
 
 #[derive(Default)]
 pub(super) struct Frame {
-    owners: BTreeMap<String, u32>,
+    owners: FastMap<String, u32>,
     styles: Option<Box<[[f32; 4]; MAX_OWNERS]>>,
     strengths: usize,
     creases: usize,
@@ -134,32 +137,35 @@ fn style_crease(style: [f32; 4]) -> f32 {
 }
 impl Frame {
     pub fn new(entities: &[RenderEntity]) -> Result<Self, String> {
-        let mut sources = BTreeMap::new();
+        let mut sources: Vec<(&str, &engine_model::MaterialOutline)> = Vec::new();
         for entity in entities {
             let Some(style) = eligible_style(entity)? else {
                 continue;
             };
-            if sources.insert(entity.id.clone(), style).is_some() {
-                return Err("Outlined sources require unique entity IDs".into());
-            }
+            sources.push((entity.id.as_str(), style));
             if sources.len() > MAX_OWNERS {
                 return Err(format!(
                     "Outlines exceed {MAX_OWNERS} active eligible owners"
                 ));
             }
         }
-        if sources.len() > MAX_OWNERS {
-            return Err(format!(
-                "Outlines exceed {MAX_OWNERS} active eligible owners"
-            ));
+        if sources.is_empty() {
+            return Ok(Self::default());
         }
-        let mut result = Self::default();
-        if !sources.is_empty() {
-            result.styles = Some(Box::new([[0.; 4]; MAX_OWNERS]));
+        sources.sort_unstable_by_key(|(id, _)| *id);
+        if sources.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err("Outlined sources require unique entity IDs".into());
         }
+        let mut result = Self {
+            owners: FastMap::with_capacity_and_hasher(sources.len(), Default::default()),
+            styles: Some(Box::new([[0.; 4]; MAX_OWNERS])),
+            strengths: 0,
+            creases: 0,
+        };
+        let table = result.styles.as_mut().unwrap();
         for (index, (id, style)) in sources.into_iter().enumerate() {
-            result.owners.insert(id, index as u32 + 1);
-            result.styles.as_mut().unwrap()[index] = pack_style(style);
+            result.owners.insert(id.to_owned(), index as u32 + 1);
+            table[index] = pack_style(style);
             result.strengths += usize::from(style.strength.is_some());
             result.creases += usize::from(style.crease > 0.);
         }
@@ -258,6 +264,8 @@ pub(super) struct Targets {
     pub ids: wgpu::TextureView,
     pub normals: Option<wgpu::TextureView>,
     styles: wgpu::Buffer,
+    last_styles: Rc<RefCell<Vec<[u32; 4]>>>,
+    last_params: Rc<Cell<Option<[u32; 32]>>>,
     group: wgpu::BindGroup,
     /// Binds the normals; present exactly when `normals` is.
     crease_group: Option<wgpu::BindGroup>,
@@ -408,6 +416,8 @@ impl Passes {
             ids,
             normals,
             styles,
+            last_styles: Rc::new(RefCell::new(Vec::new())),
+            last_params: Rc::new(Cell::new(None)),
             group,
             crease_group,
         }
@@ -423,18 +433,27 @@ impl Passes {
         params: &Params,
         accumulation: post::Accumulation,
     ) {
-        queue.write_buffer(
-            &target.styles,
-            0,
-            bytemuck::cast_slice(
-                frame
-                    .styles
-                    .as_ref()
-                    .expect("enabled outline frame")
-                    .as_ref(),
-            ),
-        );
-        queue.write_buffer(&target.styles, TABLE_BYTES, bytemuck::bytes_of(params));
+        let table = frame.styles.as_ref().expect("enabled outline frame");
+        let active_len = frame.count();
+        let active_bits: &[[u32; 4]] = bytemuck::cast_slice(&table[..active_len]);
+        {
+            let mut last = target.last_styles.borrow_mut();
+            if last.as_slice() != active_bits {
+                let upload_len = active_len.max(last.len());
+                queue.write_buffer(
+                    &target.styles,
+                    0,
+                    bytemuck::cast_slice(&table[..upload_len]),
+                );
+                last.clear();
+                last.extend_from_slice(active_bits);
+            }
+        }
+        let params_bits: [u32; 32] = bytemuck::cast(*params);
+        if target.last_params.get() != Some(params_bits) {
+            target.last_params.set(Some(params_bits));
+            queue.write_buffer(&target.styles, TABLE_BYTES, bytemuck::bytes_of(params));
+        }
         let pipelines = match accumulation {
             post::Accumulation::Rgba16Float => self.hdr.as_ref().unwrap_or(&self.ldr),
             post::Accumulation::Rgba8UnormSrgb => self

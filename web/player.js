@@ -267,12 +267,15 @@ host.onControlSample = (sample, repeat) => {
 };
 let pauseGamepadHeld = false;
 function pollPauseGamepad() {
-  if (!host.sampleGamepads) return;
+  if (!host.sampleGamepads || !simulation) return;
+  const pads = host.sampleGamepads(simulation);
+  if (!pads?.length) {
+    pauseGamepadHeld = false;
+    return;
+  }
   const controls = playerControls();
   if (!controls) return;
-  const mapped = JSON.parse(
-    simulation.map_input(JSON.stringify({ gamepads: host.sampleGamepads(simulation) })),
-  );
+  const mapped = JSON.parse(simulation.map_input(JSON.stringify({ gamepads: pads })));
   const held = (mapped.actions[controls.pause_action] || 0) > 0;
   if (held && !pauseGamepadHeld) controlAction(controls.pause_action, 1);
   pauseGamepadHeld = held;
@@ -450,9 +453,9 @@ function preparePendingTransition() {
       true,
     );
     owner.cancel_transition(status.epoch);
-    return;
+    return status;
   }
-  if (status.phase !== 'prepared' || transitionLoading) return;
+  if (status.phase !== 'prepared' || transitionLoading) return status;
   const token = runtimeGeneration.begin(owner);
   transitionLoading = true;
   loadingAssets = true;
@@ -497,6 +500,7 @@ function preparePendingTransition() {
       updateControls();
       if (!faulted) updateHost();
     });
+  return status;
 }
 
 async function restart() {
@@ -668,29 +672,34 @@ function draw(now) {
       return;
     }
   }
-  const started = performance.now();
+  const recordFrame = measuring || profiler.enabled;
+  const started = recordFrame ? performance.now() : 0;
   const elapsed = previous ? Math.max(0, (now - previous) / 1000) : 0;
   previous = now;
-  const frame = {
-    frame: frames,
-    tick,
-    interval_ms: elapsed * 1000,
-    simulation_ms: 0,
-    host_query_ms: 0,
-    host_update_ms: 0,
-    camera_ms: 0,
-    render_submit_ms: 0,
-    steps: 0,
-    submissions: 0,
-    dropped_seconds: 0,
-  };
+  let frameSteps = 0;
+  const frame = recordFrame
+    ? {
+        frame: frames,
+        tick,
+        interval_ms: elapsed * 1000,
+        simulation_ms: 0,
+        host_query_ms: 0,
+        host_update_ms: 0,
+        camera_ms: 0,
+        render_submit_ms: 0,
+        steps: 0,
+        submissions: 0,
+        dropped_seconds: 0,
+      }
+    : null;
   // Visible, playing time this frame admitted: what autosave counts. Paused, hidden and
   // loading frames add none.
   let activeMs = 0;
   try {
     pollPauseGamepad();
+    const isPlayingBeforeSteps = playing();
     if (
-      (playing() || simulation?.needs_paused_steps?.()) &&
+      (isPlayingBeforeSteps || simulation?.needs_paused_steps?.()) &&
       !document.hidden &&
       !loadingAssets &&
       !operationBusy
@@ -701,12 +710,13 @@ function draw(now) {
         if (accumulator + elapsed > cap) pacer.overloaded();
         admitted = Math.max(0, Math.min(elapsed, cap - accumulator));
       }
-      frame.dropped_seconds = Math.max(0, elapsed - admitted);
-      droppedSeconds += frame.dropped_seconds;
+      const frameDropped = Math.max(0, elapsed - admitted);
+      if (frame) frame.dropped_seconds = frameDropped;
+      droppedSeconds += frameDropped;
       clockAccounting.admit(elapsed, admitted);
       accumulator += admitted;
-      if (playing()) activeMs = admitted * 1000;
-      const before = performance.now();
+      if (isPlayingBeforeSteps) activeMs = admitted * 1000;
+      const before = frame ? performance.now() : 0;
       while (accumulator >= 1 / 60) {
         if (simulation.needs_chunk_pages?.()) {
           resetClock('assets');
@@ -746,7 +756,8 @@ function draw(now) {
               platform?.afterStep(simulation, hostMs);
             },
             () => {
-              frame.steps++;
+              frameSteps++;
+              if (frame) frame.steps = frameSteps;
               clockAccounting.consume(pausedSample);
               accumulator -= 1 / 60;
             },
@@ -769,52 +780,55 @@ function draw(now) {
           break;
         }
       }
-      frame.simulation_ms = performance.now() - before;
+      if (frame) frame.simulation_ms = performance.now() - before;
     } else {
       clockAccounting.exclude(elapsed);
       // PS-8: deliver queued platform facts/results to a kernel-paused world via a single
       // neutral paused step per host frame (K3: gameplay stays frozen, tick does not advance).
-      const hostMs = Math.floor(performance.now());
       if (
         !document.hidden &&
         !loadingAssets &&
         !operationBusy &&
         simulation &&
+        platform?.neutralStepDue &&
         !simulation.needs_chunk_pages?.() &&
         sessionStatus(simulation).phase === 'active' &&
-        isPlayerPaused() &&
-        platform?.neutralStepDue?.(hostMs)
+        isPlayerPaused()
       ) {
-        const before = performance.now();
-        simulation.set_profiling?.(profiler.enabled);
-        const input = { actions: {}, messages: [] };
-        const batch = platform.beforeStep(simulation, input, hostMs);
-        if (batch.length) {
-          input.messages = batch;
-          try {
-            playtest.recorder.step(simulation, input);
-          } catch (error) {
-            platform.stepFailed();
-            throw error;
+        const hostMs = Math.floor(performance.now());
+        if (platform.neutralStepDue(hostMs)) {
+          const before = frame ? performance.now() : 0;
+          simulation.set_profiling?.(profiler.enabled);
+          const input = { actions: {}, messages: [] };
+          const batch = platform.beforeStep(simulation, input, hostMs);
+          if (batch.length) {
+            input.messages = batch;
+            try {
+              playtest.recorder.step(simulation, input);
+            } catch (error) {
+              platform.stepFailed();
+              throw error;
+            }
+            platform.afterStep(simulation, hostMs);
+            frameSteps++;
+            if (frame) frame.steps = frameSteps;
           }
-          platform.afterStep(simulation, hostMs);
-          frame.steps++;
+          if (frame) frame.simulation_ms = performance.now() - before;
         }
-        frame.simulation_ms = performance.now() - before;
       }
     }
     // Between ticks: every step of this frame is done and none has begun. Autosave only
     // reads the simulation.
     persistence?.tick(activeMs);
-    preparePendingTransition();
-    const queryStart = performance.now();
+    const transitionStatus = preparePendingTransition();
+    const queryStart = frame ? performance.now() : 0;
     const hostMethod = simulation.player_host_state_json || simulation.game_host_state_json;
     const hostKey =
       typeof simulation.ui_layout_cache_key === 'function'
         ? simulation.ui_layout_cache_key()
         : undefined;
     if (
-      frame.steps > 0 ||
+      frameSteps > 0 ||
       !snapshot ||
       snapshotHostSim !== simulation ||
       snapshotHostMethod !== hostMethod ||
@@ -830,32 +844,30 @@ function draw(now) {
       snapshotHostMethod = hostMethod;
       snapshotHostKey = hostKey;
     }
-    frame.host_query_ms = performance.now() - queryStart;
+    if (frame) frame.host_query_ms = performance.now() - queryStart;
     tick = snapshot.tick;
-    frame.tick = tick;
+    if (frame) frame.tick = tick;
+    const isPlaying = playing();
     const alpha = presentationClock.sample(
       simulation,
       accumulator,
-      playing() &&
-        !document.hidden &&
-        !loadingAssets &&
-        sessionStatus(simulation).phase === 'active',
+      isPlaying && !document.hidden && !loadingAssets && transitionStatus.phase === 'active',
     );
-    const cameraStart = performance.now();
+    const cameraStart = frame ? performance.now() : 0;
     if (renderer.set_scene_camera_interpolated)
       renderer.set_scene_camera_interpolated(simulation, alpha);
     else renderer.set_scene_camera?.(simulation);
-    frame.camera_ms = performance.now() - cameraStart;
-    const hostStart = performance.now();
+    if (frame) frame.camera_ms = performance.now() - cameraStart;
+    const hostStart = frame ? performance.now() : 0;
     host.update(snapshot, {
       simulation,
       alpha,
-      running: playing() && !loadingAssets,
-      audioRunning: playing() && (!loadingAssets || transitionLoading),
+      running: isPlaying && !loadingAssets,
+      audioRunning: isPlaying && (!loadingAssets || transitionLoading),
       playing: true,
       camera: readCamera(),
     });
-    frame.host_update_ms = performance.now() - hostStart;
+    if (frame) frame.host_update_ms = performance.now() - hostStart;
     const missing =
       (renderer.has_missing_resources
         ? renderer.has_missing_resources(simulation)
@@ -893,7 +905,7 @@ function draw(now) {
           }
         });
     }
-    if (!missing && !loadingAssets && !transitionLoading) {
+    if (!missing && !loadingAssets && !transitionLoading && renderer.streaming_mesh_assets) {
       const owner = simulation;
       const targetRenderer = renderer;
       updateMeshStreaming(targetRenderer, owner, undefined, {
@@ -906,7 +918,7 @@ function draw(now) {
       });
     }
     if (!missing) {
-      const renderStart = performance.now();
+      const renderStart = frame ? performance.now() : 0;
       if (renderer.draw_interpolated) renderer.draw_interpolated(simulation, alpha);
       else renderer.draw(simulation);
       playtest.presented();
@@ -914,13 +926,15 @@ function draw(now) {
         pixelReceiptStale = false;
         host.ui.deviceFacts = pixelDeviceFacts(renderer, canvas);
       }
-      frame.submissions++;
-      frame.render_submit_ms = performance.now() - renderStart;
+      if (frame) {
+        frame.submissions++;
+        frame.render_submit_ms = performance.now() - renderStart;
+      }
       if (!marks.first_frame_submitted) {
         marks.first_frame_submitted = performance.now();
         if (loading) loading.hidden = true;
         readyResolve({
-          scene_id: sessionStatus(simulation).active_scene || scene.id,
+          scene_id: transitionStatus.active_scene || scene.id,
           build_id: manifest.application_build?.build_id || null,
           backend: JSON.parse(renderer.capabilities_json()).backend,
         });
@@ -928,13 +942,15 @@ function draw(now) {
     }
     observePacer(t, !missing ? Boolean(host.ui?.lastChanged) : undefined);
     frames++;
-    frame.total_cpu_ms = performance.now() - started;
+    if (frame) frame.total_cpu_ms = performance.now() - started;
   } catch (error) {
     if (!rendererRecovery.lost(renderer)) fail(error);
   } finally {
-    frame.total_cpu_ms = performance.now() - started;
-    profiler.record(frame);
-    if (measuring && samples.length < 7200) samples.push(frame);
+    if (frame) {
+      frame.total_cpu_ms = performance.now() - started;
+      profiler.record(frame);
+      if (measuring && samples.length < 7200) samples.push(frame);
+    }
   }
   requestAnimationFrame(draw);
 }

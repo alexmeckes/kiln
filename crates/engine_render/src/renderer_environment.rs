@@ -93,6 +93,7 @@ struct Probe<'a> {
     radius: f32,
     priority: i16,
 }
+#[derive(Default)]
 pub(super) struct Frame<'a> {
     global: Option<Selection<'a>>,
     probes: Vec<Probe<'a>>,

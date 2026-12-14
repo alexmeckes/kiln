@@ -546,7 +546,10 @@ impl SceneRenderer {
         &mut self,
         entities: &[RenderEntity],
     ) -> Result<(), RenderError> {
-        if !entities.iter().any(|e| e.gpu_particle_emitter.is_some()) {
+        if !entities
+            .iter()
+            .any(|e| e.gpu_particle_emitter.is_some() || e.gpu_particle_state.is_some())
+        {
             if self.gpu_particles_population != "{}" {
                 self.gpu_particles_population.clear();
                 self.gpu_particles_population.push_str("{}");
@@ -554,12 +557,23 @@ impl SceneRenderer {
             return Ok(());
         }
         validate(entities, self.gpu_particles_supported).map_err(error)?;
-        if !self.gpu_particles_ready(entities) {
+        let sources = population(entities);
+        if sources.is_empty() {
+            if self.gpu_particles_population != "{}" {
+                self.gpu_particles_population.clear();
+                self.gpu_particles_population.push_str("{}");
+            }
+            return Ok(());
+        }
+        let key = population_key(&sources);
+        if self.validate_gpu_particle_textures(entities).is_err()
+            || !self.gpu_particles.borrow().prepared.contains_key(&key)
+        {
             return Err(error(
                 "GPU particle population is not prepared; await prepare_scene_render_pipeline before drawing new owners/counts",
             ));
         }
-        self.gpu_particles_population = population_key(&population(entities));
+        self.gpu_particles_population = key;
         Ok(())
     }
     pub(super) fn finish_gpu_particles(&mut self) {
@@ -573,7 +587,7 @@ impl SceneRenderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         entities: &[RenderEntity],
-        visible: &BTreeSet<&str>,
+        visible: &[&str],
     ) -> Result<(), RenderError> {
         self.gpu_particle_receipts.clear();
         let cache_state = self.gpu_particles.borrow();
@@ -606,7 +620,7 @@ impl SceneRenderer {
                 .stream
                 .as_ref()
                 .map_or(source.count, |s| s.live_count());
-            let shown = visible.contains(e.id.as_str());
+            let shown = visible.binary_search(&e.id.as_str()).is_ok();
             self.gpu_particle_receipts.push(serde_json::json!({
                 "entity":e.id,"capacity":source.count,"particles":live_count,
                 "phase_tick":state.phase_tick,"workgroups":if shown {live_count.div_ceil(64)} else {0},
@@ -616,14 +630,13 @@ impl SceneRenderer {
             if !shown {
                 continue;
             }
+            let entity_cols = entity_matrix(e).to_cols_array_2d();
             let mut batches = [BirthBatch::zeroed(); MAX_GPU_PARTICLE_BATCHES];
             if let Some(stream) = &state.stream {
                 let mut start = 0;
                 for (slot, batch) in batches.iter_mut().zip(&stream.batches) {
                     *slot = BirthBatch {
-                        model: batch
-                            .birth_frame
-                            .unwrap_or_else(|| entity_matrix(e).to_cols_array_2d()),
+                        model: batch.birth_frame.unwrap_or(entity_cols),
                         range: [
                             start,
                             batch.count,
@@ -636,7 +649,7 @@ impl SceneRenderer {
                 }
             }
             let input = Input {
-                model: entity_matrix(e).to_cols_array_2d(),
+                model: entity_cols,
                 emission: [
                     u32::from(state.stream.is_some()),
                     state.stream.as_ref().map_or(0, |s| s.batches.len() as u32),
@@ -730,11 +743,14 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         entities: &[RenderEntity],
-        visible: &BTreeSet<&str>,
+        visible: &[&str],
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
         additive_only: bool,
     ) {
+        if visible.is_empty() {
+            return;
+        }
         let state = self.gpu_particles.borrow();
         let Some(cache) = state
             .prepared
@@ -743,7 +759,10 @@ impl SceneRenderer {
         else {
             return;
         };
-        for e in entities.iter().filter(|e| visible.contains(e.id.as_str())) {
+        for e in entities
+            .iter()
+            .filter(|e| visible.binary_search(&e.id.as_str()).is_ok())
+        {
             let Some(source) = &e.gpu_particle_emitter else {
                 continue;
             };
