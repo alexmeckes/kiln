@@ -264,6 +264,16 @@ fn angle_cos(angle: f32) -> f32 {
     (glam::Quat::from_rotation_z(angle) * glam::Vec3::Y).y
 }
 
+fn same_character_motor_bits(a: &CharacterMotor, b: &CharacterMotor) -> bool {
+    a == b
+        && same_float_bits(a.desired_velocity, b.desired_velocity)
+        && a.vertical_velocity.to_bits() == b.vertical_velocity.to_bits()
+        && same_float_bits(a.ground_normal, b.ground_normal)
+        && same_float_bits(a.applied_velocity, b.applied_velocity)
+        && same_float_bits(a.requested_carry, b.requested_carry)
+        && same_float_bits(a.applied_carry, b.applied_carry)
+}
+
 pub(super) fn step(
     world: &mut EngineWorld,
     context: &TickContext,
@@ -271,33 +281,55 @@ pub(super) fn step(
     if !world.has_component_type::<CharacterController>() {
         return Ok(Vec::new());
     }
+    let has_motion = world.has_component_type::<CharacterMotion>();
+    let has_frame = world.has_component_type::<CharacterFrame>();
+    let has_push = world.has_component_type::<CharacterPush>();
     let mut inputs = Vec::new();
-    for id in world.query_active::<CharacterController>() {
+    for (view, config) in world.iter_views_with::<CharacterController>() {
+        if !view.is_active() {
+            continue;
+        }
+        let id = view.id();
         inputs.push((
-            id.clone(),
-            world.get::<CharacterController>(&id).unwrap().clone(),
-            world.get::<CharacterMotor>(&id).unwrap().clone(),
-            character_motion::request_for_step(world, &id),
-            world.get::<CharacterFrame>(&id).cloned(),
-            world.get::<CharacterPush>(&id).cloned(),
+            id.to_owned(),
+            config.clone(),
+            view.get::<CharacterMotor>().unwrap().clone(),
+            if has_motion {
+                character_motion::request_for_step(world, id)
+            } else {
+                None
+            },
+            if has_frame {
+                view.get::<CharacterFrame>().cloned()
+            } else {
+                None
+            },
+            if has_push {
+                view.get::<CharacterPush>().cloned()
+            } else {
+                None
+            },
         ));
     }
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let platforms: BTreeSet<_> = if world.has_component_type::<CharacterPlatform>() {
-        world
-            .query_active::<CharacterPlatform>()
-            .into_iter()
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    let mut updates = Vec::new();
+    let platforms: std::collections::HashSet<String> =
+        if world.has_component_type::<CharacterPlatform>() {
+            world
+                .iter::<CharacterPlatform>()
+                .filter(|(id, _)| world.is_entity_active(id))
+                .map(|(id, _)| id.to_owned())
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+    let mut updates = Vec::with_capacity(inputs.len());
     let mut motion_receipts = Vec::new();
     let mut push_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
+        physics.ensure_collider_index();
         physics.world.integration_parameters.dt = context.dt;
         // Reconciliation may add/remove/teleport colliders. A separate derived query
         // BVH sees those edits without running collision_pipeline before physics_pipeline:
@@ -466,12 +498,13 @@ pub(super) fn step(
                 };
                 let mut carry = Vector::ZERO;
                 if !jumped
+                    && !platforms.is_empty()
                     && motor.vertical_velocity <= 0.
                     && let Some((support_handle, _)) = support
-                    && let Some((platform_id, platform_link)) = physics
-                        .links
-                        .iter()
-                        .find(|(id, l)| platforms.contains(*id) && l.collider == support_handle)
+                    && let Some(platform_id) = physics
+                        .collider_entity(support_handle)
+                        .filter(|id| platforms.contains(*id))
+                    && let Some(platform_link) = physics.links.get(platform_id)
                 {
                     let platform_body = &physics.world.bodies[platform_link.body];
                     let policy = platform_link
@@ -580,7 +613,7 @@ pub(super) fn step(
                     motor.applied_carry = carry.to_array();
                     motor.carry_blocked = (requested - carry).length() > 0.001;
                     if motor.carry_blocked {
-                        motor.blocked_platform = Some(platform_id.clone());
+                        motor.blocked_platform = Some(platform_id.to_owned());
                         excluded = Some(support_handle);
                     }
                     position = Pose::from_translation(carry) * position;
@@ -705,13 +738,8 @@ pub(super) fn step(
                     .to_array(),
                 None => [0.; 3],
             };
-            motor.support = normal.and_then(|(handle, _)| {
-                physics
-                    .links
-                    .iter()
-                    .find(|(_, l)| l.collider == handle)
-                    .map(|(id, _)| id.clone())
-            });
+            motor.support =
+                normal.and_then(|(handle, _)| physics.collider_entity(handle).map(str::to_owned));
             if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
                 motor.vertical_velocity = 0.;
             }
@@ -764,7 +792,13 @@ pub(super) fn step(
         world.insert(&id, state)?;
     }
     for (id, motor, jumped, landed) in updates {
-        world.insert(&id, motor)?;
+        validate_motor(&motor)?;
+        let unchanged = world
+            .get::<CharacterMotor>(&id)
+            .is_some_and(|existing| same_character_motor_bits(existing, &motor));
+        if !unchanged {
+            *world.get_mut::<CharacterMotor>(&id).unwrap() = motor;
+        }
         if jumped {
             world.emit(
                 "character.jumped",

@@ -607,10 +607,16 @@ fn initialize(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     }
     // Surviving rigs retain their exact solver velocity and captured history.
     // A zero-time scene edit admits only new groups; it is not another drive tick.
-    drive_ids(w, admitted.clone())?;
-    complete_ids(w, ctx.tick, admitted)
+    if !admitted.is_empty() {
+        drive_ids(w, &admitted)?;
+        complete_ids(w, ctx.tick, &admitted)?;
+    }
+    Ok(())
 }
 fn controls(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if !w.has_component_type::<Ragdoll>() {
+        return Ok(());
+    }
     for id in w.query::<Ragdoll>() {
         source(w, &id)?;
         let request = w
@@ -664,23 +670,31 @@ fn rigid(m: Mat4) -> Result<Transform, String> {
     })
 }
 fn drive(w: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    drive_ids(w, w.query::<Ragdoll>())
+    if !w.has_component_type::<Ragdoll>() {
+        return Ok(());
+    }
+    let ids = w.query::<Ragdoll>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    drive_ids(w, &ids)
 }
-fn drive_ids(w: &mut EngineWorld, ids: Vec<String>) -> Result<(), String> {
+fn drive_ids(w: &mut EngineWorld, ids: &[String]) -> Result<(), String> {
     for id in ids {
-        let r = source(w, &id)?;
+        let r = source(w, id)?;
         let physical = w
-            .get::<RagdollState>(&id)
+            .get::<RagdollState>(id)
             .ok_or("Missing ragdoll state")?
             .mode
             == RagdollMode::Physical;
+        let target_kind = if physical { "dynamic" } else { "kinematic" };
         for bone in &r.bones {
-            let previous = w
+            let is_dynamic = w
                 .get::<RigidBody>(&bone.body)
                 .ok_or("Missing ragdoll body")?
                 .kind
-                .clone();
-            if !physical || previous != "dynamic" {
+                == "dynamic";
+            if !physical || !is_dynamic {
                 let matrix = w.world_matrix(&bone.joint)?;
                 let mut pose = rigid(matrix * offset(bone))?;
                 pose.scale = w
@@ -690,7 +704,10 @@ fn drive_ids(w: &mut EngineWorld, ids: Vec<String>) -> Result<(), String> {
                 w.insert(&bone.body, pose)?;
             }
             let body = w.get_mut::<RigidBody>(&bone.body).unwrap();
-            body.kind = if physical { "dynamic" } else { "kinematic" }.into();
+            if body.kind != target_kind {
+                body.kind.clear();
+                body.kind.push_str(target_kind);
+            }
             if !physical {
                 body.velocity = [0.; 3];
             }
@@ -706,10 +723,10 @@ fn drive_ids(w: &mut EngineWorld, ids: Vec<String>) -> Result<(), String> {
 fn projected(w: &EngineWorld, r: &Ragdoll) -> Result<BTreeMap<String, Transform>, String> {
     // Compute every desired world pose first, then derive locals using the new
     // parent pose. This avoids UUID/order-dependent chained joint updates.
-    let mut world_poses = BTreeMap::new();
+    let mut world_poses = std::collections::HashMap::with_capacity(r.bones.len());
     for bone in &r.bones {
         let body = w.get::<Transform>(&bone.body).ok_or("Missing body pose")?;
-        world_poses.insert(bone.joint.clone(), frame(body) * offset(bone).inverse());
+        world_poses.insert(bone.joint.as_str(), frame(body) * offset(bone).inverse());
     }
     let mut result = BTreeMap::new();
     for bone in &r.bones {
@@ -724,7 +741,7 @@ fn projected(w: &EngineWorld, r: &Ragdoll) -> Result<BTreeMap<String, Transform>
         };
         result.insert(
             bone.joint.clone(),
-            rigid(parent.inverse() * world_poses[&bone.joint])?,
+            rigid(parent.inverse() * world_poses[bone.joint.as_str()])?,
         );
     }
     Ok(result)
@@ -733,18 +750,22 @@ fn complete(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     if !w.has_component_type::<Ragdoll>() {
         return Ok(());
     }
-    complete_ids(w, ctx.tick + 1, w.query::<Ragdoll>())
+    let ids = w.query::<Ragdoll>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    complete_ids(w, ctx.tick + 1, &ids)
 }
-fn complete_ids(w: &mut EngineWorld, tick: u64, ids: Vec<String>) -> Result<(), String> {
+fn complete_ids(w: &mut EngineWorld, tick: u64, ids: &[String]) -> Result<(), String> {
     for id in ids {
-        let r = source(w, &id)?;
-        if w.get::<RagdollState>(&id).unwrap().mode == RagdollMode::Physical {
+        let r = source(w, id)?;
+        if w.get::<RagdollState>(id).unwrap().mode == RagdollMode::Physical {
             for (joint, pose) in projected(w, &r)? {
                 w.insert(&joint, pose)?;
             }
         }
         let pose = poses(w, &r)?;
-        let s = w.get_mut::<RagdollState>(&id).unwrap();
+        let s = w.get_mut::<RagdollState>(id).unwrap();
         s.pose = pose;
         s.tick = tick;
     }

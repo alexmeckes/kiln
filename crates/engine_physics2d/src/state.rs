@@ -126,6 +126,8 @@ pub(crate) struct BodyLink {
     pub top_down_motor: Option<crate::TopDownMotor2d>,
     #[serde(skip)]
     pub shape_proof: TransientShapeProof,
+    #[serde(skip)]
+    pub last_body_pose_bits: Option<[u32; 4]>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +146,8 @@ pub(crate) struct PhysicsState {
     collider_index_valid: bool,
     #[serde(skip)]
     pub all_links_enabled: bool,
+    #[serde(skip)]
+    pub no_motor_links: bool,
 }
 impl Default for PhysicsState {
     fn default() -> Self {
@@ -158,6 +162,7 @@ impl Default for PhysicsState {
             collider_to_entity: Vec::new(),
             collider_index_valid: true,
             all_links_enabled: true,
+            no_motor_links: true,
         }
     }
 }
@@ -176,6 +181,7 @@ impl Clone for PhysicsState {
             collider_to_entity: Vec::new(),
             collider_index_valid: empty,
             all_links_enabled: empty,
+            no_motor_links: empty,
         }
     }
 }
@@ -689,15 +695,24 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
 fn pairs_match(state: &PhysicsState) -> bool {
     let mut reverse: Option<std::collections::HashMap<(u32, u32), &str>> = None;
     let mut ordered = |a: ColliderHandle, b: ColliderHandle| {
-        let map = reverse.get_or_insert_with(|| {
-            let mut m = std::collections::HashMap::with_capacity(state.links.len());
-            for (id, l) in &state.links {
-                m.insert(l.collider.into_raw_parts(), id.as_str());
-            }
-            m
-        });
-        let a = *map.get(&a.into_raw_parts())?;
-        let b = *map.get(&b.into_raw_parts())?;
+        let (a, b) = if state.collider_index_valid {
+            (
+                collider_entity_from_index(&state.collider_to_entity, a)?,
+                collider_entity_from_index(&state.collider_to_entity, b)?,
+            )
+        } else {
+            let map = reverse.get_or_insert_with(|| {
+                let mut m = std::collections::HashMap::with_capacity(state.links.len());
+                for (id, l) in &state.links {
+                    m.insert(l.collider.into_raw_parts(), id.as_str());
+                }
+                m
+            });
+            (
+                *map.get(&a.into_raw_parts())?,
+                *map.get(&b.into_raw_parts())?,
+            )
+        };
         Some(if a < b { (a, b) } else { (b, a) })
     };
     let mut contacts = BTreeSet::new();

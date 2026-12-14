@@ -63,6 +63,19 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<CharacterPlatform2d>();
     let has_top_down = world.has_component_type::<TopDownController2d>();
     let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
+    if !world.has_component_type::<RigidBody2d>()
+        && !has_tiles
+        && !has_character
+        && !has_motor
+        && !has_platform
+        && !has_top_down
+        && !has_top_down_motor
+        && world
+            .resource::<PhysicsState>()
+            .is_some_and(|s| s.links.is_empty())
+    {
+        return Ok(());
+    }
     let character_count = if has_character {
         world.iter::<CharacterController2d>().count()
     } else {
@@ -407,6 +420,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     None,
                 );
                 state.index_collider(handle, &id);
+                if motor.is_some() || top_down_motor.is_some() {
+                    state.no_motor_links = false;
+                }
                 state.links.insert(
                     id,
                     BodyLink {
@@ -429,6 +445,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                         top_down,
                         top_down_motor,
                         shape_proof,
+                        last_body_pose_bits: None,
                     },
                 );
             }
@@ -448,6 +465,11 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     top_down,
                     top_down_motor,
                 } = *update;
+                if motor.as_ref().is_some_and(Option::is_some)
+                    || top_down_motor.as_ref().is_some_and(Option::is_some)
+                {
+                    state.no_motor_links = false;
+                }
                 let link = state.links.get_mut(&id).unwrap();
                 // Rapier's mutable indexing marks a body modified even when no setter
                 // runs. A no-op layer reconciliation must preserve exact solver bytes.
@@ -455,6 +477,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     let body = &mut state.world.bodies[link.body];
                     if let Some(pose) = pose {
                         body.set_position(pose, true);
+                        link.last_body_pose_bits = None;
                     }
                     if let Some(velocity) = velocity {
                         body.set_linvel(Vector::from_array(velocity), true);
@@ -483,12 +506,15 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 }
                 if let Some(last_local) = last_local {
                     link.last_local = last_local;
+                    link.last_body_pose_bits = None;
                 }
                 if let Some(parent_matrix) = parent_matrix {
                     link.parent_matrix = parent_matrix;
+                    link.last_body_pose_bits = None;
                 }
                 if let Some(world_template) = world_template {
                     link.world_template = world_template;
+                    link.last_body_pose_bits = None;
                 }
             }
         }
@@ -532,20 +558,24 @@ fn same_rigid_body(a: &RigidBody2d, b: &RigidBody2d) -> bool {
         && a.lock_rotation == b.lock_rotation
 }
 
+fn pose_bits(pose: &Pose) -> [u32; 4] {
+    [
+        pose.translation.x.to_bits(),
+        pose.translation.y.to_bits(),
+        pose.rotation.re.to_bits(),
+        pose.rotation.im.to_bits(),
+    ]
+}
+
 fn publish(world: &mut EngineWorld) -> Result<(), String> {
     let mut motor_updates: Vec<(String, Option<CharacterMotor2d>)> = Vec::new();
     let mut top_down_motor_updates: Vec<(String, Option<TopDownMotor2d>)> = Vec::new();
+    let mut any_motor_links = false;
     {
         let has_motor = world.has_component_type::<CharacterMotor2d>();
         let has_top_down_motor = world.has_component_type::<TopDownMotor2d>();
         let state = world.resource::<PhysicsState>().unwrap();
-        if has_motor
-            || has_top_down_motor
-            || state
-                .links
-                .values()
-                .any(|l| l.motor.is_some() || l.top_down_motor.is_some())
-        {
+        if has_motor || has_top_down_motor || !state.no_motor_links {
             for (id, link) in &state.links {
                 let view = world.entity_view(id);
                 let motor = if has_motor {
@@ -553,6 +583,9 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                 } else {
                     None
                 };
+                if motor.is_some() {
+                    any_motor_links = true;
+                }
                 if link.motor.as_ref() != motor {
                     motor_updates.push((id.clone(), motor.cloned()));
                 }
@@ -561,6 +594,9 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
                 } else {
                     None
                 };
+                if top_down_motor.is_some() {
+                    any_motor_links = true;
+                }
                 if link.top_down_motor.as_ref() != top_down_motor {
                     top_down_motor_updates.push((id.clone(), top_down_motor.cloned()));
                 }
@@ -574,20 +610,29 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
     for (id, motor) in top_down_motor_updates {
         state.links.get_mut(&id).unwrap().top_down_motor = motor;
     }
+    state.no_motor_links = !any_motor_links;
     let mut updates: Vec<(String, Option<Transform>, Option<RigidBody2d>)> = Vec::new();
     for (id, link) in &mut state.links {
         let body = &state.world.bodies[link.body];
-        let next_local =
-            geometry::local_from_pose(body.position(), &link.world_template, link.parent_matrix);
+        let current_pose = body.position();
+        let current_bits = pose_bits(current_pose);
+        let transform_changed = if link.last_body_pose_bits == Some(current_bits) {
+            false
+        } else {
+            let next_local =
+                geometry::local_from_pose(current_pose, &link.world_template, link.parent_matrix);
+            link.last_body_pose_bits = Some(current_bits);
+            let changed = !same_transform(&link.last_local, &next_local);
+            if changed {
+                link.last_local = next_local;
+            }
+            changed
+        };
         let next_velocity = body.linvel().to_array();
         let next_angular_velocity = body.angvel();
-        let transform_changed = !same_transform(&link.last_local, &next_local);
         let body_changed = !same_float_bits(link.config.velocity[0], next_velocity[0])
             || !same_float_bits(link.config.velocity[1], next_velocity[1])
             || !same_float_bits(link.config.angular_velocity, next_angular_velocity);
-        if transform_changed {
-            link.last_local = next_local;
-        }
         if body_changed {
             link.config.velocity = next_velocity;
             link.config.angular_velocity = next_angular_velocity;

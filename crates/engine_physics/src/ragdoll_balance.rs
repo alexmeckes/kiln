@@ -152,18 +152,28 @@ fn bindings(source: &RagdollBalance, ragdoll: &Ragdoll) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn initialize(w: &mut EngineWorld) -> Result<(), String> {
-    for id in w.query::<RagdollBalance>() {
+    if !w.has_component_type::<RagdollBalance>() {
+        return Ok(());
+    }
+    let mut uninitialized = Vec::new();
+    for (id, balance) in w.iter::<RagdollBalance>() {
         bindings(
-            w.get::<RagdollBalance>(&id).unwrap(),
-            w.get::<Ragdoll>(&id).ok_or("Balance requires ragdoll")?,
+            balance,
+            w.get::<Ragdoll>(id).ok_or("Balance requires ragdoll")?,
         )?;
-        if w.get::<RagdollBalanceState>(&id).is_none() {
-            w.insert(&id, RagdollBalanceState::default())?;
+        if w.get::<RagdollBalanceState>(id).is_none() {
+            uninitialized.push(id.to_owned());
         }
+    }
+    for id in uninitialized {
+        w.insert(&id, RagdollBalanceState::default())?;
     }
     Ok(())
 }
 pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    if !w.has_component_type::<RagdollBalance>() {
+        return Ok(());
+    }
     let gravity = w
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
@@ -306,26 +316,33 @@ pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
     Ok(())
 }
 pub(super) fn validate_restored(w: &EngineWorld) -> Result<(), String> {
-    for id in w.query::<RagdollBalance>() {
-        bindings(
-            w.get::<RagdollBalance>(&id).unwrap(),
-            w.get::<Ragdoll>(&id).ok_or("Balance requires ragdoll")?,
-        )?;
-        let state = w
-            .get::<RagdollBalanceState>(&id)
-            .ok_or("Missing balance state")?;
-        state_valid(state)?;
-        if state
-            .sample
-            .as_ref()
-            .is_some_and(|s| s.tick != w.tick() && s.tick.checked_add(1) != Some(w.tick()))
-        {
-            return Err("Stale ragdoll balance sample".into());
+    if !w.has_component_type::<RagdollBalance>() && !w.has_component_type::<RagdollBalanceState>() {
+        return Ok(());
+    }
+    if w.has_component_type::<RagdollBalance>() {
+        for (id, balance) in w.iter::<RagdollBalance>() {
+            bindings(
+                balance,
+                w.get::<Ragdoll>(id).ok_or("Balance requires ragdoll")?,
+            )?;
+            let state = w
+                .get::<RagdollBalanceState>(id)
+                .ok_or("Missing balance state")?;
+            state_valid(state)?;
+            if state
+                .sample
+                .as_ref()
+                .is_some_and(|s| s.tick != w.tick() && s.tick.checked_add(1) != Some(w.tick()))
+            {
+                return Err("Stale ragdoll balance sample".into());
+            }
         }
     }
-    for id in w.query::<RagdollBalanceState>() {
-        if w.get::<RagdollBalance>(&id).is_none() {
-            return Err("Orphan ragdoll balance state".into());
+    if w.has_component_type::<RagdollBalanceState>() {
+        for (id, _) in w.iter::<RagdollBalanceState>() {
+            if w.get::<RagdollBalance>(id).is_none() {
+                return Err("Orphan ragdoll balance state".into());
+            }
         }
     }
     Ok(())

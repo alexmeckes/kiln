@@ -3392,6 +3392,102 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Measured results after Wave 5 & Wave 6 physics, lifecycle, and runtime optimizations (`5bd1f9c8` + Wave 6 physics, 2026-12-14)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU. Scope: native CPU simulation, query, and lifecycle execution only;
+excludes GPU submission, windowing, and browser frame timing. Because the earlier
+October 20 `lifecycle_scaling_bench` and `query_scaling_bench` snapshots in this
+document were recorded in the dev profile, the tables below establish the
+`[profile.release]` baseline after Wave 5 (`5bd1f9c8`) and Wave 6 physics
+optimizations rather than comparing dev against release.
+
+Summary of Wave 5 (`5bd1f9c8`) and Wave 6 physics optimizations:
+
+- **Lifecycle & world operations (Wave 5)**: live `spawn`, `spawn_batch`,
+  `set_parent`, and `acquire_entity_pool` paths bypass full `Scene`
+  re-materialization; `return_entity_pool` and leaf `despawn()` update indices
+  in place.
+- **3D & 2D spatial queries (Wave 5)**: `shape_cast`, `overlap`, and
+  `ray_intersects` add per-collider AABB culling, progressive TOI tightening on
+  hits, and early-break termination in both `engine_physics` and
+  `engine_physics2d`.
+- **3D & 2D physics simulation, ragdoll, character, and nav (Wave 5 & Wave 6)**:
+  - `engine_physics`: O(1) `has_component_type` early exits across ragdoll
+    (`controls`, `drive`), `ragdoll_balance` (`initialize`, `apply`,
+    `validate_restored`), `ragdoll_recovery`, and `navigation_runtime`
+    (`initialize`, `reconcile_layers`, `complete`, `validate_restored`); O(1)
+    `collider_entity()` index lookups replacing linear `links` scans in
+    `character.rs` plus bit-exact `CharacterMotor` in-place updates; deferred
+    `NavigationRouteRequest` construction and avoidance-guarded neighbor maps;
+    stack/borrowed bone pose and ragdoll projection updates eliminating per-tick
+    `String`/`BTreeMap` churn.
+  - `engine_physics2d`: O(1) empty-world `reconcile()` exit, cached
+    `no_motor_links` flag eliminating per-tick linear motor scans in `publish()`,
+    bit-exact `last_body_pose_bits` cache skipping `atan2f`/`sinf`/`cosf` and
+    `Mat4::inverse` for stationary/sleeping 2D bodies, `pairs_match()` reuse of
+    the existing `collider_to_entity` index, and unchanged route skip in
+    `navigation2d_runtime::sync_route_cache_from_state`.
+- **Features, render, and tooling (Wave 5)**: `sequence_runtime` triple-SHA-256
+  and clone elimination, 3D/2D `character_motion` fast exits and platform sweep
+  hoisting, 3D/2D crowd avoidance `OnceLock` axes and stack edge buffers,
+  trails/particles extraction fast exits, render morph/lighting2d/decals/UI
+  rasterizer reductions, and `RawValue` IPC + cached schemas in `engine_cli`.
+
+#### Release `query_scaling_bench` (`engine_physics`, 3 warmups / 7 samples)
+
+Run `cargo run --release -p engine_physics --example query_scaling_bench --locked -j2 -- --output <dir>`.
+All 27 cases passed with identical deterministic query outputs:
+
+| Colliders | Requests | Ray median (ms) | Ray p95 (ms) | Sphere cast median (ms) | Sphere cast p95 (ms) | Overlap median (ms) | Overlap p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1 | `0.0015` | `0.0023` | `0.0014` | `0.0016` | `0.0012` | `0.0013` |
+| 64 | 16 | `0.0250` | `0.0256` | `0.0287` | `0.0408` | `0.0230` | `0.0231` |
+| 64 | 128 | `0.1955` | `0.2060` | `0.2327` | `0.3082` | `0.1888` | `0.1908` |
+| 512 | 1 | `0.0135` | `0.0137` | `0.0068` | `0.0069` | `0.0116` | `0.0220` |
+| 512 | 16 | `0.2102` | `0.2163` | `0.1221` | `0.1329` | `0.1152` | `0.1776` |
+| 512 | 128 | `1.2424` | `1.3965` | `1.0703` | `1.9061` | `1.6516` | `2.0886` |
+| 2,048 | 1 | `0.0402` | `0.0444` | `0.0535` | `0.0554` | `0.0570` | `0.0578` |
+| 2,048 | 16 | `0.7052` | `0.9115` | `0.9082` | `0.9581` | `0.5776` | `0.8879` |
+| 2,048 | 128 | `6.9308` | `7.9296` | `6.4245` | `7.3117` | `6.6527` | `7.3143` |
+
+#### Release `lifecycle_scaling_bench` (`engine_core`, 2 warmups / 7 samples)
+
+Run `cargo run --release -p engine_core --example lifecycle_scaling_bench --locked -j2 -- --output <dir>`.
+All 36 cases verified `restore_exact = true`:
+
+| Case | 64 entities median (ms) | 512 entities median (ms) | 2,048 entities median (ms) | 2,048 entities p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `flat-empty_batch` | `0.0003` | `0.0017` | `0.0018` | `0.0136` |
+| `flat-despawn_leaf` | `0.0040` | `0.0099` | `0.0118` | `0.0353` |
+| `flat-despawn` | `0.0041` | `0.0107` | `0.0132` | `0.0527` |
+| `broad-despawn_leaf` | `0.0045` | `0.0110` | `0.0132` | `0.0253` |
+| `chain-despawn_leaf` | `0.0022` | `0.0144` | `0.0193` | `0.0244` |
+| `flat-spawn_batch` | `0.1331` | `0.1418` | `0.2921` | `0.5323` |
+| `flat-spawn_single` | `0.3603` | `1.1100` | `3.1770` | `4.0008` |
+| `broad-despawn` | `0.0376` | `0.5790` | `2.5630` | `3.6583` |
+| `broad-batch_despawn` | `0.0831` | `0.3058` | `2.6151` | `3.1572` |
+| `chain-batch_despawn` | `0.0970` | `0.5052` | `3.9387` | `4.7931` |
+| `chain-despawn` | `0.0464` | `0.6933` | `4.8731` | `5.7729` |
+| `flat-batch_despawn` | `0.1666` | `1.0419` | `5.0594` | `7.2165` |
+
+#### Release `horde_bench` sanity check (`--mode entities --counts 500,2000,4000`)
+
+Run `cargo run --release -p engine_runtime --example horde_bench --locked -j2 -- --mode entities --counts 500,2000,4000`.
+Identical `final_state_hash` across `full` and `periodic_300` at every count
+(`4,000` `periodic_300`: `component_validation` median `0.1076 ms`, max
+validation spike `1.0632 ms`):
+
+| Entities | Validation | Median (ms) | p95 (ms) |
+| ---: | --- | ---: | ---: |
+| 500 | `full` | `0.1727` | `0.2945` |
+| 500 | `periodic_300` | `0.0957` | `0.1634` |
+| 2,000 | `full` | `0.9129` | `1.6131` |
+| 2,000 | `periodic_300` | `0.3653` | `0.6759` |
+| 4,000 | `full` | `2.8514` | `3.8349` |
+| 4,000 | `periodic_300` | `0.9695` | `1.9060` |
+
 ### Measured results after Overnight Wave 3 fast built-in validators and buffered `CanonicalEncoder` (`7fa436c3`, 2026-12-13)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
