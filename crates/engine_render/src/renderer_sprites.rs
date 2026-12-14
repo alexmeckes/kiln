@@ -735,9 +735,9 @@ fn quad_cmp(a: &Quad<'_>, b: &Quad<'_>) -> std::cmp::Ordering {
 
 /// Sprites and XY particles share one painter order; batching never changes it.
 /// Uses a zero-allocation monotonic check first, and for large unsorted frames (>64 quads)
-/// sorts compact 4-byte indices + in-place cycle permutation to avoid moving ~256-byte
-/// `Quad` structs O(N log N) times.
-pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
+/// sorts compact 4-byte indices + in-place cycle permutation using caller-pooled scratch
+/// storage to avoid moving ~256-byte `Quad` structs O(N log N) times or allocating per frame.
+pub(super) fn sort_quads_with_scratch(result: &mut [Quad<'_>], order: &mut Vec<u32>) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(2);
     #[cfg(feature = "allocation-tracing")]
@@ -759,7 +759,9 @@ pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
                 quad_cmp(a, b)
             });
         } else {
-            let mut order: Vec<u32> = (0..result.len() as u32).collect();
+            order.clear();
+            order.reserve(result.len());
+            order.extend(0..result.len() as u32);
             order.sort_by(|&ia, &ib| {
                 #[cfg(feature = "allocation-tracing")]
                 {
@@ -782,6 +784,11 @@ pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
     }
     #[cfg(feature = "allocation-tracing")]
     crate::allocation_probe::record_sort(0, result.len(), comparisons);
+}
+
+pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
+    let mut order = Vec::new();
+    sort_quads_with_scratch(result, &mut order);
 }
 
 #[derive(Clone, Copy, Debug)]

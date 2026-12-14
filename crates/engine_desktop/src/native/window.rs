@@ -133,31 +133,73 @@ fn present_mode_label(mode: wgpu::PresentMode) -> &'static str {
     }
 }
 
+const PERF_HISTORY_LEN: usize = 60;
+const PERF_SPARKLINE_MAX_MS: f32 = 50.0;
+const PERF_SPARKLINE_GREEN: [u8; 4] = [72, 224, 120, 255];
+const PERF_SPARKLINE_YELLOW: [u8; 4] = [245, 205, 65, 255];
+const PERF_SPARKLINE_RED: [u8; 4] = [240, 82, 82, 255];
+const PERF_SPARKLINE_REF_LINE: [u8; 4] = [70, 140, 175, 220];
+
 /// Host-only performance overlay telemetry. Never enters simulation state or checkpoints.
-#[derive(Default)]
 struct PerfOverlay {
     enabled: bool,
     last_draw: Option<Instant>,
     frame_ms: f64,
     tick_ms: f64,
+    history_ms: [f32; PERF_HISTORY_LEN],
+    history_head: usize,
+    history_len: usize,
+}
+
+impl Default for PerfOverlay {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            last_draw: None,
+            frame_ms: 0.0,
+            tick_ms: 0.0,
+            history_ms: [0.0; PERF_HISTORY_LEN],
+            history_head: 0,
+            history_len: 0,
+        }
+    }
 }
 
 impl PerfOverlay {
+    fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+        self.last_draw = None;
+    }
+
+    fn record_frame_ms(&mut self, dt_ms: f64) {
+        if dt_ms.is_finite() && dt_ms > 0.0 && dt_ms < 5000.0 {
+            self.frame_ms = if self.frame_ms == 0.0 {
+                dt_ms
+            } else {
+                self.frame_ms * 0.8 + dt_ms * 0.2
+            };
+            self.history_ms[self.history_head] = dt_ms as f32;
+            self.history_head = (self.history_head + 1) % PERF_HISTORY_LEN;
+            self.history_len = (self.history_len + 1).min(PERF_HISTORY_LEN);
+        }
+    }
+
     fn observe_frame(&mut self, now: Instant) {
+        if !self.enabled {
+            self.last_draw = None;
+            return;
+        }
         if let Some(previous) = self.last_draw {
             let dt_ms = now.duration_since(previous).as_secs_f64() * 1000.0;
-            if dt_ms.is_finite() && dt_ms > 0.0 && dt_ms < 5000.0 {
-                self.frame_ms = if self.frame_ms == 0.0 {
-                    dt_ms
-                } else {
-                    self.frame_ms * 0.8 + dt_ms * 0.2
-                };
-            }
+            self.record_frame_ms(dt_ms);
         }
         self.last_draw = Some(now);
     }
 
     fn observe_tick(&mut self, elapsed_ms: f64) {
+        if !self.enabled {
+            return;
+        }
         if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
             self.tick_ms = if self.tick_ms == 0.0 {
                 elapsed_ms
@@ -165,6 +207,11 @@ impl PerfOverlay {
                 self.tick_ms * 0.8 + elapsed_ms * 0.2
             };
         }
+    }
+
+    fn history_samples(&self) -> impl Iterator<Item = f32> + '_ {
+        let start = (self.history_head + PERF_HISTORY_LEN - self.history_len) % PERF_HISTORY_LEN;
+        (0..self.history_len).map(move |i| self.history_ms[(start + i) % PERF_HISTORY_LEN])
     }
 
     fn fps(&self) -> f64 {
@@ -630,10 +677,12 @@ impl Player {
         if !skipped {
             let tick_before = self.runtime.engine().tick();
             let pre_tick_events = count_events_at_tick(&self.runtime, tick_before);
-            let tick_start = Instant::now();
+            let tick_start = self.perf_overlay.enabled.then(Instant::now);
             self.runtime.step(mapped.clone())?;
-            self.perf_overlay
-                .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
+            if let Some(tick_start) = tick_start {
+                self.perf_overlay
+                    .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
+            }
             dispatch_desktop_host_requests(
                 &mut self.runtime,
                 &self.store,
@@ -1180,7 +1229,7 @@ impl Player {
             return Ok(());
         }
         if down && !repeat && code == "F3" && !self.strict_trace {
-            self.perf_overlay.enabled = !self.perf_overlay.enabled;
+            self.perf_overlay.toggle();
             return Ok(());
         }
         let game_owns_escape = self.game_owns_escape();
@@ -1387,10 +1436,10 @@ impl Player {
         self.renderer
             .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
         let overlay = frame.surface_overlay(device.surface);
-        self.perf_overlay.observe_frame(Instant::now());
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         if self.perf_overlay.enabled {
+            self.perf_overlay.observe_frame(Instant::now());
             let mut rgba = overlay.rgba.into_owned();
             let stats = self.renderer.frame_stats();
             stamp_perf_overlay(
@@ -2373,11 +2422,16 @@ fn stamp_perf_overlay(
     let pad = 6 * scale;
     let char_w = 6 * scale;
     let line_h = 9 * scale;
+    let bar_w = 2 * scale;
+    let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+    let graph_h = 24 * scale;
+    let graph_gap = 4 * scale;
     let max_chars = lines.iter().map(|line| line.len()).max().unwrap_or(0) as u32;
+    let text_h = line_h * lines.len() as u32;
     let box_x = 8 * scale;
     let box_y = 8 * scale;
-    let box_w = pad * 2 + max_chars * char_w;
-    let box_h = pad * 2 + line_h * lines.len() as u32;
+    let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
+    let box_h = pad * 2 + text_h + graph_gap + graph_h;
     let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
         if x < width && y < height {
             let offset = ((y as usize) * (width as usize) + (x as usize)) * 4;
@@ -2416,6 +2470,47 @@ fn stamp_perf_overlay(
                         }
                     }
                 }
+            }
+        }
+    }
+    // 60-frame color-coded frame-time sparkline (green <= 16.7ms, yellow <= 33.3ms, red > 33.3ms)
+    // with a 16.7ms (60 Hz) horizontal reference line.
+    let graph_x = box_x + pad;
+    let graph_y = box_y + pad + text_h + graph_gap;
+    let graph_bottom = graph_y + graph_h;
+    for y in graph_y..graph_bottom.min(height) {
+        for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
+            put(rgba, x, y, [6, 9, 14, 220]);
+        }
+    }
+    let ref_offset =
+        ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32)).round() as u32;
+    let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
+    for sy in 0..scale {
+        let line_y = ref_y.saturating_sub(sy);
+        if line_y >= graph_y && line_y < graph_bottom {
+            for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
+                put(rgba, x, line_y, PERF_SPARKLINE_REF_LINE);
+            }
+        }
+    }
+    let slot_offset = PERF_HISTORY_LEN - perf.history_len;
+    for (index, ms) in perf.history_samples().enumerate() {
+        let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
+        let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
+            .round()
+            .max(1.0) as u32;
+        let color = if ms <= 16.7 {
+            PERF_SPARKLINE_GREEN
+        } else if ms <= 33.3 {
+            PERF_SPARKLINE_YELLOW
+        } else {
+            PERF_SPARKLINE_RED
+        };
+        let bar_top = graph_bottom.saturating_sub(bar_h.min(graph_h));
+        for y in bar_top..graph_bottom.min(height) {
+            for x in bar_x..bar_x.saturating_add(bar_w).min(width) {
+                put(rgba, x, y, color);
             }
         }
     }
@@ -2950,15 +3045,33 @@ mod tests {
 
     #[test]
     fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
+        // Disabled overlay ignores tick/frame telemetry (zero cost when disabled).
+        let mut disabled = PerfOverlay::default();
+        disabled.observe_tick(5.0);
+        disabled.observe_frame(Instant::now());
+        assert_eq!(disabled.tick_ms, 0.0);
+        assert_eq!(disabled.history_len, 0);
+
         let mut perf = PerfOverlay {
             enabled: true,
-            last_draw: None,
             frame_ms: 16.67,
             tick_ms: 0.42,
+            ..Default::default()
         };
         assert!((perf.fps() - 60.0).abs() < 0.2);
         perf.observe_tick(1.0);
         assert!(perf.tick_ms > 0.42);
+        // Populate green (<=16.7ms), yellow (<=33.3ms), and red (>33.3ms) samples.
+        for _ in 0..10 {
+            perf.record_frame_ms(10.0);
+        }
+        for _ in 0..5 {
+            perf.record_frame_ms(24.0);
+        }
+        for _ in 0..5 {
+            perf.record_frame_ms(44.0);
+        }
+        assert_eq!(perf.history_len, 20);
 
         // Tiny surfaces must not panic.
         let mut tiny = vec![0u8; 4];
@@ -2966,8 +3079,9 @@ mod tests {
         let mut empty = Vec::new();
         stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None);
 
-        // Standard surface receives non-zero HUD background and glyph pixels.
-        let size = [320, 120];
+        // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
+        // and green/yellow/red sparkline bars.
+        let size = [320, 140];
         let mut rgba = vec![0u8; (size[0] * size[1] * 4) as usize];
         stamp_perf_overlay(
             &mut rgba,
@@ -2991,6 +3105,22 @@ mod tests {
             .iter()
             .filter(|px| **px == [235, 248, 255, 255])
             .count();
+        let ref_pixels = pixels
+            .iter()
+            .filter(|px| **px == PERF_SPARKLINE_REF_LINE)
+            .count();
+        let green_pixels = pixels
+            .iter()
+            .filter(|px| **px == PERF_SPARKLINE_GREEN)
+            .count();
+        let yellow_pixels = pixels
+            .iter()
+            .filter(|px| **px == PERF_SPARKLINE_YELLOW)
+            .count();
+        let red_pixels = pixels
+            .iter()
+            .filter(|px| **px == PERF_SPARKLINE_RED)
+            .count();
         assert!(
             non_zero_pixels > 500,
             "expected HUD box pixels, got {non_zero_pixels}"
@@ -2999,5 +3129,22 @@ mod tests {
             glyph_pixels > 100,
             "expected bitmap text pixels, got {glyph_pixels}"
         );
+        assert!(ref_pixels > 0, "expected 16.7ms reference line pixels");
+        assert!(green_pixels > 0, "expected green sparkline bar pixels");
+        assert!(yellow_pixels > 0, "expected yellow sparkline bar pixels");
+        assert!(red_pixels > 0, "expected red sparkline bar pixels");
+
+        // Ring buffer wraps cleanly after >60 frames, keeping the newest 60 in order.
+        let mut ring = PerfOverlay {
+            enabled: true,
+            ..Default::default()
+        };
+        for i in 1..=65 {
+            ring.record_frame_ms(i as f64);
+        }
+        let samples: Vec<f32> = ring.history_samples().collect();
+        assert_eq!(samples.len(), PERF_HISTORY_LEN);
+        assert_eq!(samples[0], 6.0);
+        assert_eq!(samples[PERF_HISTORY_LEN - 1], 65.0);
     }
 }
