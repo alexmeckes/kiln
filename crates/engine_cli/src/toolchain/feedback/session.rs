@@ -172,6 +172,7 @@ impl Session {
             cases,
             ExecutionOptions {
                 batch,
+                compact_passing,
                 captures,
                 timeout_ms,
                 validation,

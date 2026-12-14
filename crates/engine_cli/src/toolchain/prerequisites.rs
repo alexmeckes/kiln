@@ -1,8 +1,13 @@
 //! One compiled SDK toolchain pin and actionable preflight diagnostics.
 use super::{BINDGEN_VERSION, Manifest, executable_name};
 use crate::CliError;
-use serde_json::json;
-use std::{path::PathBuf, process::Command, sync::OnceLock};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
 
 pub(crate) fn rust_channel() -> &'static str {
     static CHANNEL: OnceLock<String> = OnceLock::new();
@@ -46,10 +51,12 @@ pub(crate) fn bindgen_install_command(manifest: &Manifest) -> Vec<String> {
     ]
 }
 
+pub(crate) fn bindgen_install_command_string() -> String {
+    format!("cargo install wasm-bindgen-cli --version {BINDGEN_VERSION} --locked --root .tools")
+}
+
 pub(crate) fn bindgen_missing(manifest: &Manifest, reason: impl std::fmt::Display) -> CliError {
-    let install_cmd = format!(
-        "cargo install wasm-bindgen-cli --version {BINDGEN_VERSION} --locked --root .tools"
-    );
+    let install_cmd = bindgen_install_command_string();
     CliError::new(
         "bindgen_missing",
         format!(
@@ -65,6 +72,71 @@ pub(crate) fn bindgen_missing(manifest: &Manifest, reason: impl std::fmt::Displa
             "hint": "Install the pinned tool (`cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools`), put a matching wasm-bindgen on PATH, point WASM_BINDGEN at it, or pass --native-only for native-only commands."
         }),
     )
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_on_path_env(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
+    let paths = path_env?;
+    let file_name = executable_name(name);
+    std::env::split_paths(paths)
+        .map(|dir| dir.join(&file_name))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// Presence-only probe of `wasm-bindgen` resolution provenance for read-only
+/// diagnostics (`engine doctor`). Never executes any external binary.
+pub(crate) fn probe_bindgen(manifest: &Manifest) -> Value {
+    probe_bindgen_with(
+        manifest,
+        std::env::var_os("WASM_BINDGEN").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+fn probe_bindgen_with(
+    manifest: &Manifest,
+    env_override: Option<&OsStr>,
+    path_env: Option<&OsStr>,
+) -> Value {
+    let bundled = manifest
+        .engine_path
+        .join(".tools/bin")
+        .join(executable_name("wasm-bindgen"));
+    let (source, found, path) = if let Some(over) = env_override {
+        let p = PathBuf::from(over);
+        let ok = is_executable_file(&p);
+        ("env", ok, p)
+    } else if is_executable_file(&bundled) {
+        ("bundled", true, bundled)
+    } else if let Some(on_path) = find_on_path_env("wasm-bindgen", path_env) {
+        ("path", true, on_path)
+    } else {
+        ("missing", false, bundled)
+    };
+    json!({
+        "source": source,
+        "found": found,
+        "path": path,
+        "expected_version": BINDGEN_VERSION,
+        "override_variable": "WASM_BINDGEN",
+        "install_command": bindgen_install_command_string(),
+        "native_only_hint": "Pass --native-only on `engine build` (or use `engine feedback` / `engine test --rust-only`) for native-only work without Wasm."
+    })
 }
 
 fn check_bindgen_candidate(
@@ -159,5 +231,79 @@ mod tests {
         );
         assert!(err.message.contains(install));
         assert!(err.message.contains("--native-only"));
+    }
+
+    #[test]
+    fn probe_bindgen_reports_env_bundled_path_and_missing_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            name: "fixture".into(),
+            entry_scene: "main.scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: dir.path().to_path_buf(),
+            tests: vec![],
+            build: Default::default(),
+        };
+        let make_exec = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"stub").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+
+        // Missing everywhere
+        let missing = probe_bindgen_with(&manifest, None, None);
+        assert_eq!(missing["source"], "missing");
+        assert_eq!(missing["found"], false);
+        assert_eq!(missing["expected_version"], BINDGEN_VERSION);
+        assert!(
+            missing["install_command"]
+                .as_str()
+                .unwrap()
+                .contains(BINDGEN_VERSION)
+        );
+        assert!(
+            missing["native_only_hint"]
+                .as_str()
+                .unwrap()
+                .contains("--native-only")
+        );
+
+        // Found on PATH
+        let path_dir = dir.path().join("bin");
+        let path_bin = path_dir.join(executable_name("wasm-bindgen"));
+        make_exec(&path_bin);
+        let path_env = std::env::join_paths([&path_dir]).unwrap();
+        let from_path = probe_bindgen_with(&manifest, None, Some(path_env.as_os_str()));
+        assert_eq!(from_path["source"], "path");
+        assert_eq!(from_path["found"], true);
+
+        // Bundled takes priority over PATH
+        let bundled_bin = dir
+            .path()
+            .join(".tools/bin")
+            .join(executable_name("wasm-bindgen"));
+        make_exec(&bundled_bin);
+        let from_bundled = probe_bindgen_with(&manifest, None, Some(path_env.as_os_str()));
+        assert_eq!(from_bundled["source"], "bundled");
+        assert_eq!(from_bundled["found"], true);
+
+        // Explicit env override takes priority over bundled
+        let env_bin = dir
+            .path()
+            .join("custom")
+            .join(executable_name("wasm-bindgen"));
+        make_exec(&env_bin);
+        let from_env = probe_bindgen_with(
+            &manifest,
+            Some(env_bin.as_os_str()),
+            Some(path_env.as_os_str()),
+        );
+        assert_eq!(from_env["source"], "env");
+        assert_eq!(from_env["found"], true);
     }
 }
