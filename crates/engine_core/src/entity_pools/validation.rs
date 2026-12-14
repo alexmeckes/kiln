@@ -85,9 +85,27 @@ pub(super) fn prewarm(world: &EngineWorld, slot: &Slot) -> Result<(), String> {
         world.seed,
         world.registry.clone(),
     )?;
+    let mut members = Vec::with_capacity(reset.len());
+    for (id, definition) in reset {
+        let meta = &prepared.entities[id];
+        let copies = definition
+            .components
+            .keys()
+            .map(|name| world.registry.components[name].copy)
+            .collect();
+        members.push(PreparedMember {
+            id: id.clone(),
+            source: meta.entity,
+            label: meta.label.clone(),
+            parent: meta.parent.clone(),
+            canonical_uuid: meta.canonical_uuid,
+            label_valid: meta.label_valid,
+            copies,
+        });
+    }
     let _ = slot.warmed.set(PreparedSlot {
         ecs: prepared.ecs,
-        entities: prepared.entities,
+        members,
     });
     Ok(())
 }

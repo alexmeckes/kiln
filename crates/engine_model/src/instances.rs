@@ -23,9 +23,7 @@ fn position(v: &[f32; 3]) -> bool {
     v.iter().all(|x| x.is_finite() && x.abs() <= 10_000.)
 }
 fn hash(v: &str) -> bool {
-    v.len() == 64
-        && v.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    crate::is_lowercase_sha256(v)
 }
 impl InstanceTable {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -80,26 +78,52 @@ impl InstanceTable {
         }
         Ok(Self { min, max, records })
     }
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
+    fn validate_records(&self) -> Result<(), String> {
         if !(1..=MAX_INSTANCES).contains(&self.records.len()) {
             return Err("Invalid instance count".into());
         }
-        let mut bytes = b"EINS".to_vec();
-        for v in [1, self.records.len() as u32, 0] {
-            bytes.extend(v.to_le_bytes());
+        if !position(&self.min) || !position(&self.max) || (0..3).any(|i| self.min[i] > self.max[i])
+        {
+            return Err("Invalid EINS position bounds".into());
+        }
+        for (n, r) in self.records.iter().enumerate() {
+            let norm = libm::sqrt(
+                r.rotation
+                    .iter()
+                    .map(|x| f64::from(*x) * f64::from(*x))
+                    .sum::<f64>(),
+            );
+            if !position(&r.position)
+                || (0..3).any(|j| r.position[j] < self.min[j] || r.position[j] > self.max[j])
+                || !norm.is_finite()
+                || (norm - 1.).abs() > 1e-4
+                || !r.scale.is_finite()
+                || r.scale <= 0.
+                || r.scale > 1000.
+            {
+                return Err(format!("Invalid EINS record {n}"));
+            }
+        }
+        Ok(())
+    }
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate_records()?;
+        let mut bytes = Vec::with_capacity(40 + self.records.len() * 40);
+        bytes.extend_from_slice(b"EINS");
+        for v in [1u32, self.records.len() as u32, 0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
         }
         for v in self.min.into_iter().chain(self.max) {
-            bytes.extend(v.to_le_bytes());
+            bytes.extend_from_slice(&v.to_le_bytes());
         }
         for r in &self.records {
             for v in r.position.into_iter().chain(r.rotation).chain([r.scale]) {
-                bytes.extend(v.to_le_bytes());
+                bytes.extend_from_slice(&v.to_le_bytes());
             }
-            bytes.extend(r.palette_row.to_le_bytes());
-            bytes.extend(r.reveal_key.to_le_bytes());
-            bytes.extend(0u32.to_le_bytes());
+            bytes.extend_from_slice(&r.palette_row.to_le_bytes());
+            bytes.extend_from_slice(&r.reveal_key.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
         }
-        Self::decode(&bytes)?;
         Ok(bytes)
     }
 }

@@ -387,20 +387,32 @@ impl EngineWorld {
         &self,
         removed: &BTreeSet<String>,
     ) -> Result<Option<RelationshipDeletion>, String> {
-        let Some(graph) = self.resource::<Relationships>() else {
-            return Ok(None);
-        };
         if removed.is_empty() {
             return Ok(None);
         }
+        self.prepare_relationship_deletion_matching(|id| removed.contains(id))
+    }
+    pub(crate) fn prepare_relationship_deletion_one(
+        &self,
+        removed_id: &str,
+    ) -> Result<Option<RelationshipDeletion>, String> {
+        self.prepare_relationship_deletion_matching(|id| id == removed_id)
+    }
+    fn prepare_relationship_deletion_matching(
+        &self,
+        is_removed: impl Fn(&str) -> bool,
+    ) -> Result<Option<RelationshipDeletion>, String> {
+        let Some(graph) = self.resource::<Relationships>() else {
+            return Ok(None);
+        };
         validate_world(self)?;
         let mut candidate = graph.clone();
         let mut changed = false;
         for (kind, table) in &mut candidate.kinds {
             for edge in &table.edges {
-                if (removed.contains(&edge.source.entity_id)
+                if (is_removed(&edge.source.entity_id)
                     && table.config.on_source_delete == RelationshipDeletePolicy::Reject)
-                    || (removed.contains(&edge.target.entity_id)
+                    || (is_removed(&edge.target.entity_id)
                         && table.config.on_target_delete == RelationshipDeletePolicy::Reject)
                 {
                     return Err(format!(
@@ -409,9 +421,9 @@ impl EngineWorld {
                 }
             }
             let before = table.edges.len();
-            table.edges.retain(|e| {
-                !removed.contains(&e.source.entity_id) && !removed.contains(&e.target.entity_id)
-            });
+            table
+                .edges
+                .retain(|e| !is_removed(&e.source.entity_id) && !is_removed(&e.target.entity_id));
             if before != table.edges.len() {
                 table.reindex();
                 changed = true;

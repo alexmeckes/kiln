@@ -115,6 +115,72 @@ impl ComponentRegistry {
             })
     }
 
+    /// Whether `name` declares an `entity_references` key in its descriptor
+    /// (including malformed selectors so error reporting stays fail-closed).
+    #[doc(hidden)]
+    pub fn component_has_entity_references(&self, name: &str) -> bool {
+        self.components
+            .get(name)
+            .is_some_and(|spec| spec.descriptor.get("entity_references").is_some())
+    }
+
+    /// Enumerate declared entity references for one component into `references`,
+    /// sharing the per-entity reference budget across components.
+    #[doc(hidden)]
+    pub fn component_entity_references_into(
+        &self,
+        name: &str,
+        value: &Value,
+        references: &mut Vec<EntityReference>,
+        budget: &mut usize,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let Some(spec) = self.components.get(name) else {
+            return Ok(());
+        };
+        let Some(paths) = spec.descriptor.get("entity_references") else {
+            return Ok(());
+        };
+        let path = format!("/components/{}", segment(name));
+        let fail =
+            |message: String| vec![Diagnostic::new("invalid_entity_reference", &path, message)];
+        let paths = paths
+            .as_array()
+            .ok_or_else(|| fail("entity_references must be a selector array".into()))?;
+        if paths.len() > MAX_REFERENCES {
+            return Err(fail("Too many entity reference selectors".into()));
+        }
+        let mut resolved = BTreeSet::new();
+        for selector in paths {
+            let selector = selector
+                .as_str()
+                .ok_or_else(|| fail("Reference selector must be a string".into()))?;
+            if !selector.starts_with('/')
+                || selector.len() > 1024
+                || selector.split('/').count() > 33
+            {
+                return Err(fail(
+                    "Reference selector requires a bounded JSON pointer".into(),
+                ));
+            }
+            let tokens = selector[1..]
+                .split('/')
+                .map(|s| s.replace("~1", "/").replace("~0", "~"))
+                .collect::<Vec<_>>();
+            visit(value, &tokens, String::new(), &mut resolved, budget).map_err(fail)?;
+        }
+        for (pointer, entity_id) in resolved {
+            if references.len() >= MAX_REFERENCES {
+                return Err(fail("Entity reference budget exceeded".into()));
+            }
+            references.push(EntityReference {
+                component: name.to_owned(),
+                pointer,
+                entity_id,
+            });
+        }
+        Ok(())
+    }
+
     /// Enumerate declared fields only. This describes identity edges, not delete
     /// policy: owners decide whether a missing target is invalid or historical.
     /// Optional missing paths/nulls are skipped. `*` selects object/array children.
@@ -125,50 +191,7 @@ impl ComponentRegistry {
         let mut references = Vec::new();
         let mut budget = MAX_REFERENCES;
         for (name, value) in &entity.components {
-            let Some(spec) = self.components.get(name) else {
-                continue;
-            };
-            let Some(paths) = spec.descriptor.get("entity_references") else {
-                continue;
-            };
-            let path = format!("/components/{}", segment(name));
-            let fail =
-                |message: String| vec![Diagnostic::new("invalid_entity_reference", &path, message)];
-            let paths = paths
-                .as_array()
-                .ok_or_else(|| fail("entity_references must be a selector array".into()))?;
-            if paths.len() > MAX_REFERENCES {
-                return Err(fail("Too many entity reference selectors".into()));
-            }
-            let mut resolved = BTreeSet::new();
-            for selector in paths {
-                let selector = selector
-                    .as_str()
-                    .ok_or_else(|| fail("Reference selector must be a string".into()))?;
-                if !selector.starts_with('/')
-                    || selector.len() > 1024
-                    || selector.split('/').count() > 33
-                {
-                    return Err(fail(
-                        "Reference selector requires a bounded JSON pointer".into(),
-                    ));
-                }
-                let tokens = selector[1..]
-                    .split('/')
-                    .map(|s| s.replace("~1", "/").replace("~0", "~"))
-                    .collect::<Vec<_>>();
-                visit(value, &tokens, String::new(), &mut resolved, &mut budget).map_err(fail)?;
-            }
-            for (pointer, entity_id) in resolved {
-                if references.len() >= MAX_REFERENCES {
-                    return Err(fail("Entity reference budget exceeded".into()));
-                }
-                references.push(EntityReference {
-                    component: name.clone(),
-                    pointer,
-                    entity_id,
-                });
-            }
+            self.component_entity_references_into(name, value, &mut references, &mut budget)?;
         }
         Ok(references)
     }

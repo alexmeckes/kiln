@@ -8,7 +8,7 @@ pub const ENTITY_LIFECYCLE: &str = "engine.entity_lifecycle@1";
 pub(crate) struct EntityLifecycle {
     pub(crate) serial: u64,
     /// Initial authored entities have generation zero; only live spawned IDs are stored.
-    generations: BTreeMap<String, u64>,
+    pub(crate) generations: BTreeMap<String, u64>,
 }
 impl EntityLifecycle {
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -162,6 +162,12 @@ impl EngineWorld {
     pub(crate) fn record_despawn(&mut self, ids: &BTreeSet<String>) {
         let lifecycle = self.resource_mut::<EntityLifecycle>().unwrap();
         for id in ids {
+            lifecycle.generations.remove(id);
+        }
+    }
+    pub(crate) fn record_despawn_one(&mut self, id: &str) {
+        let lifecycle = self.resource_mut::<EntityLifecycle>().unwrap();
+        if !lifecycle.generations.is_empty() {
             lifecycle.generations.remove(id);
         }
     }
@@ -324,24 +330,11 @@ impl EngineWorld {
     // Include both old and incoming component names. A replacement may
     // introduce a reader of any survivor's payload. Keeping obsolete names
     // can only select a more conservative projection.
-    fn overlay_live_components<'a>(
+    pub(crate) fn overlay_live_components<'a>(
         &self,
         definitions: impl Iterator<Item = &'a EntityDef>,
     ) -> Option<BTreeSet<String>> {
-        let mut present = BTreeSet::new();
-        for (name, binding) in &self.registry.components {
-            let Some(comp_id) = self.ecs.components().get_id(binding.ty) else {
-                continue;
-            };
-            if self
-                .ecs
-                .archetypes()
-                .iter()
-                .any(|arch| !arch.is_empty() && arch.contains(comp_id))
-            {
-                present.insert(name.as_str());
-            }
-        }
+        let (_, mut present) = self.present_codecs_and_names();
         for entity in definitions {
             present.extend(entity.components.keys().map(String::as_str));
         }
@@ -383,11 +376,23 @@ impl EngineWorld {
         for id in batch.replace.keys() {
             replaced_before.insert(id.clone(), self.encode_entity(id, true)?);
         }
-        let live_names = if removed.is_empty() {
-            self.overlay_live_components(batch.replace.values().chain(batch.spawn.values()))
-        } else {
-            None
-        };
+        let (_, mut present_all) = self.present_codecs_and_names();
+        for entity in batch.replace.values().chain(batch.spawn.values()) {
+            present_all.extend(entity.components.keys().map(String::as_str));
+        }
+        let any_ref_components = present_all
+            .iter()
+            .any(|name| self.registry.model.component_has_entity_references(name));
+        let mut live_names = self
+            .registry
+            .model
+            .runtime_validation_components(&present_all);
+        if !removed.is_empty() && any_ref_components {
+            // Components declaring `entity_references` need JSON values for the
+            // surviving-reference scan below; all other live components stay withheld.
+            live_names.retain(|name| !self.registry.model.component_has_entity_references(name));
+        }
+        let live_names = (!live_names.is_empty()).then_some(live_names);
         let (mut candidate, live) =
             self.project_untouched_entities(&removed, &batch.replace, live_names.as_ref())?;
         let replace_ids: Vec<_> = batch.replace.keys().cloned().collect();
@@ -396,32 +401,34 @@ impl EngineWorld {
         candidate.entities.extend(batch.spawn);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let staging_references = staging_bench::enter(staging_bench::Phase::ReferenceValidation);
-        if removed.is_empty() {
-            for owner in replace_ids.iter().chain(&spawned) {
-                let e = &candidate.entities[owner];
-                self.registry
-                    .model
-                    .entity_references(e)
-                    .map_err(|e| serde_json::to_string(&e).unwrap())?;
-            }
-        } else {
-            for (owner, e) in &candidate.entities {
-                for reference in self
-                    .registry
-                    .model
-                    .entity_references(e)
-                    .map_err(|e| serde_json::to_string(&e).unwrap())?
-                {
-                    if removed.contains(&reference.entity_id)
-                        && !self
-                            .registry
-                            .model
-                            .retain_entity_reference_on_delete(&reference)
+        if any_ref_components {
+            if removed.is_empty() {
+                for owner in replace_ids.iter().chain(&spawned) {
+                    let e = &candidate.entities[owner];
+                    self.registry
+                        .model
+                        .entity_references(e)
+                        .map_err(|e| serde_json::to_string(&e).unwrap())?;
+                }
+            } else {
+                for (owner, e) in &candidate.entities {
+                    for reference in self
+                        .registry
+                        .model
+                        .entity_references(e)
+                        .map_err(|e| serde_json::to_string(&e).unwrap())?
                     {
-                        return Err(format!(
-                            "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
-                            reference.component, reference.pointer, reference.entity_id
-                        ));
+                        if removed.contains(&reference.entity_id)
+                            && !self
+                                .registry
+                                .model
+                                .retain_entity_reference_on_delete(&reference)
+                        {
+                            return Err(format!(
+                                "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
+                                reference.component, reference.pointer, reference.entity_id
+                            ));
+                        }
                     }
                 }
             }
