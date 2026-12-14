@@ -2280,16 +2280,14 @@ fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], Stri
     }
     let mut offset = 0;
     let mut last = [0., 0., 20.];
+    let mut faces = EmbeddedFaces::default();
     for fragment in &report.fragments {
         let start = report.plain_text[offset..]
             .find(&fragment.text)
             .map_or(offset, |i| offset + i);
         let end = start + fragment.text.len();
         offset = end;
-        let mut face = Face::parse(ui_font_bytes(fragment.italic), 0).map_err(|e| e.to_string())?;
-        if fragment.bold {
-            face.set_variation(Tag::from_bytes(b"wght"), 700.);
-        }
+        let face = faces.get(fragment.italic, fragment.bold)?;
         let scale = fragment.font_size / f32::from(face.units_per_em());
         let prefix = cursor.saturating_sub(start).min(fragment.text.len());
         let mut width = 0.;
@@ -2421,11 +2419,59 @@ struct Canvas<'a> {
     raster: Raster<'a>,
 }
 
-type OutlineScratch = (Vec<f32>, Vec<(f32, i32)>);
+type OutlineScratch = (Vec<f32>, Vec<(f32, i32)>, Vec<([f32; 2], [f32; 2])>);
 
 thread_local! {
     static OUTLINE_SCRATCH: std::cell::RefCell<OutlineScratch> =
-        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+}
+
+#[derive(Default)]
+struct EmbeddedFaces {
+    regular: Option<Face<'static>>,
+    italic: Option<Face<'static>>,
+}
+impl EmbeddedFaces {
+    fn get(&mut self, italic: bool, bold: bool) -> Result<&mut Face<'static>, String> {
+        let slot = if italic {
+            &mut self.italic
+        } else {
+            &mut self.regular
+        };
+        if slot.is_none() {
+            *slot = Some(Face::parse(ui_font_bytes(italic), 0).map_err(|e| e.to_string())?);
+        }
+        let face = slot.as_mut().expect("embedded face");
+        face.set_variation(Tag::from_bytes(b"wght"), if bold { 700. } else { 400. });
+        Ok(face)
+    }
+}
+
+#[inline(always)]
+fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
+    if alpha <= 0. {
+        return;
+    }
+    if alpha == 1. {
+        dest[0] = (color[0] * 255.).round() as u8;
+        dest[1] = (color[1] * 255.).round() as u8;
+        dest[2] = (color[2] * 255.).round() as u8;
+        dest[3] = 255;
+        return;
+    }
+    let old = dest[3] as f32 / 255.;
+    let inv_alpha = 1. - alpha;
+    let combined = alpha + old * inv_alpha;
+    if combined <= 0. {
+        return;
+    }
+    for channel in 0..3 {
+        dest[channel] = (((color[channel] * alpha + dest[channel] as f32 / 255. * old * inv_alpha)
+            / combined)
+            * 255.)
+            .round() as u8;
+    }
+    dest[3] = (combined * 255.).round() as u8;
 }
 impl Canvas<'_> {
     fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
@@ -2459,29 +2505,27 @@ impl Canvas<'_> {
     fn point(&self, point: [f32; 2]) -> [f32; 2] {
         point.map(|v| v / self.raster.scale)
     }
+    #[inline]
     fn pixel(&mut self, x: u32, y: u32, color: [f32; 4], coverage: f32) {
-        if !engine_features::ui_masks_contain(
-            self.masks,
-            self.point([x as f32 + 0.5, y as f32 + 0.5]),
-        ) {
+        if !self.masks.is_empty()
+            && !engine_features::ui_masks_contain(
+                self.masks,
+                self.point([x as f32 + 0.5, y as f32 + 0.5]),
+            )
+        {
+            return;
+        }
+        self.pixel_unmasked(x, y, color, coverage);
+    }
+
+    #[inline]
+    fn pixel_unmasked(&mut self, x: u32, y: u32, color: [f32; 4], coverage: f32) {
+        let alpha = color[3] * coverage;
+        if alpha <= 0. {
             return;
         }
         let offset = ((y * self.width + x) * 4) as usize;
-        let dest = &mut self.pixels[offset..offset + 4];
-        let alpha = color[3] * coverage;
-        let old = dest[3] as f32 / 255.;
-        let combined = alpha + old * (1. - alpha);
-        if combined <= 0. {
-            return;
-        }
-        for channel in 0..3 {
-            dest[channel] = (((color[channel] * alpha
-                + dest[channel] as f32 / 255. * old * (1. - alpha))
-                / combined)
-                * 255.)
-                .round() as u8;
-        }
-        dest[3] = (combined * 255.).round() as u8;
+        blend_pixel_unchecked(&mut self.pixels[offset..offset + 4], color, alpha);
     }
 
     fn bounds(&self, rect: [f32; 4], clip: [f32; 4]) -> [u32; 4] {
@@ -2501,24 +2545,67 @@ impl Canvas<'_> {
     }
 
     fn rect(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4]) {
-        if color[3] == 0. {
+        if color[3] <= 0. {
             return;
         }
         let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
         let [x, y, end_x, end_y] = self.bounds(rect, clip);
+        if x >= end_x || y >= end_y {
+            return;
+        }
+        let x0 = rect[0].max(clip[0]);
+        let x1 = (rect[0] + rect[2]).min(clip[0] + clip[2]);
+        let y0 = rect[1].max(clip[1]);
+        let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        if !self.masks.is_empty() {
+            for py in y..end_y {
+                let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+                if vertical <= 0. {
+                    continue;
+                }
+                for px in x..end_x {
+                    let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                    self.pixel(px, py, color, horizontal * vertical);
+                }
+            }
+            return;
+        }
+        let inner_x = (x0.ceil().max(x as f32) as u32).min(end_x);
+        let inner_end_x = (x1.floor().max(0.) as u32).clamp(inner_x, end_x);
+        let opaque = color[3] == 1.;
+        let packed = [
+            (color[0] * 255.).round() as u8,
+            (color[1] * 255.).round() as u8,
+            (color[2] * 255.).round() as u8,
+            255,
+        ];
         for py in y..end_y {
-            for px in x..end_x {
-                let horizontal = ((px as f32 + 1.)
-                    .min(rect[0] + rect[2])
-                    .min(clip[0] + clip[2])
-                    - (px as f32).max(rect[0]).max(clip[0]))
-                .clamp(0., 1.);
-                let vertical = ((py as f32 + 1.)
-                    .min(rect[1] + rect[3])
-                    .min(clip[1] + clip[3])
-                    - (py as f32).max(rect[1]).max(clip[1]))
-                .clamp(0., 1.);
-                self.pixel(px, py, color, horizontal * vertical);
+            let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+            if vertical <= 0. {
+                continue;
+            }
+            for px in x..inner_x {
+                let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                self.pixel_unmasked(px, py, color, horizontal * vertical);
+            }
+            if inner_x < inner_end_x {
+                let start = ((py * self.width + inner_x) * 4) as usize;
+                let end = ((py * self.width + inner_end_x) * 4) as usize;
+                if opaque && vertical == 1. {
+                    self.pixels[start..end].as_chunks_mut::<4>().0.fill(packed);
+                } else {
+                    let alpha = color[3] * vertical;
+                    for dest in self.pixels[start..end].as_chunks_mut::<4>().0 {
+                        blend_pixel_unchecked(dest, color, alpha);
+                    }
+                }
+            }
+            for px in inner_end_x..end_x {
+                let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                self.pixel_unmasked(px, py, color, horizontal * vertical);
             }
         }
     }
@@ -2553,7 +2640,7 @@ impl Canvas<'_> {
         clip: [f32; 4],
         solid: bool,
     ) {
-        if image.is_placeholder() {
+        if image.is_placeholder() || report.tint[3] <= 0. {
             return;
         }
         // Glyph atlases (`solid` effects and bitmap fonts) are always sampled nearest.
@@ -2561,111 +2648,197 @@ impl Canvas<'_> {
         let clip = self.raster.rect(clip);
         for quad in &report.quads {
             let [qx, qy, w, h] = quad.rect;
-            let rect = self.raster.rect([origin[0] + qx, origin[1] + qy, w, h]);
-            let (w, h) = (rect[2], rect[3]);
-            let [x, y, ex, ey] = self.bounds(rect, clip);
-            for py in y..ey {
+            self.blit_quad(
+                image,
+                quad.source,
+                [origin[0] + qx, origin[1] + qy, w, h],
+                report.tint,
+                clip,
+                linear,
+                solid,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blit_quad(
+        &mut self,
+        image: &NativeUiImage,
+        source: [f32; 4],
+        rect: [f32; 4],
+        tint: [f32; 4],
+        clip_raster: [f32; 4],
+        linear: bool,
+        solid: bool,
+    ) {
+        if tint[3] <= 0. {
+            return;
+        }
+        let rect = self.raster.rect(rect);
+        let (w, h) = (rect[2], rect[3]);
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        let [x, y, ex, ey] = self.bounds(rect, clip_raster);
+        if x >= ex || y >= ey {
+            return;
+        }
+        let x0 = rect[0].max(clip_raster[0]);
+        let x1 = (rect[0] + w).min(clip_raster[0] + clip_raster[2]);
+        let y0 = rect[1].max(clip_raster[1]);
+        let y1 = (rect[1] + h).min(clip_raster[1] + clip_raster[3]);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let max_sx = image.width - 1;
+        let max_sy = image.height - 1;
+        let unmasked = self.masks.is_empty();
+        for py in y..ey {
+            let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+            if vertical <= 0. {
+                continue;
+            }
+            let v = ((py as f32 + 0.5 - rect[1]) / h).clamp(0., 0.999999);
+            if !linear {
+                let sy = ((source[1] + v * source[3]).floor() as u32).min(max_sy);
+                let src_row = (sy * image.width) as usize;
                 for px in x..ex {
                     let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
-                    let v = ((py as f32 + 0.5 - rect[1]) / h).clamp(0., 0.999999);
-                    let texel = if linear {
-                        bilinear(image, quad.source, [u, v])
+                    let sx = ((source[0] + u * source[2]).floor() as u32).min(max_sx);
+                    let src_offset = (src_row + sx as usize) * 4;
+                    let src_alpha = image.rgba[src_offset + 3];
+                    if src_alpha == 0 {
+                        continue;
+                    }
+                    let alpha_f = src_alpha as f32 / 255. * tint[3];
+                    let color = if solid {
+                        [tint[0], tint[1], tint[2], alpha_f]
                     } else {
-                        let sx = (quad.source[0] + u * quad.source[2]).floor() as u32;
-                        let sy = (quad.source[1] + v * quad.source[3]).floor() as u32;
-                        let offset = ((sy.min(image.height - 1) * image.width
-                            + sx.min(image.width - 1))
-                            * 4) as usize;
-                        std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.)
+                        [
+                            image.rgba[src_offset] as f32 / 255. * tint[0],
+                            image.rgba[src_offset + 1] as f32 / 255. * tint[1],
+                            image.rgba[src_offset + 2] as f32 / 255. * tint[2],
+                            alpha_f,
+                        ]
                     };
-                    let color = std::array::from_fn(|i| {
-                        if solid && i < 3 {
-                            report.tint[i]
-                        } else {
-                            texel[i] * report.tint[i]
-                        }
-                    });
-                    let coverage = ((px as f32 + 1.)
-                        .min(rect[0] + rect[2])
-                        .min(clip[0] + clip[2])
-                        - (px as f32).max(rect[0]).max(clip[0]))
-                    .clamp(0., 1.)
-                        * ((py as f32 + 1.)
-                            .min(rect[1] + rect[3])
-                            .min(clip[1] + clip[3])
-                            - (py as f32).max(rect[1]).max(clip[1]))
-                        .clamp(0., 1.);
-                    self.pixel(px, py, color, coverage);
+                    let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                    if unmasked {
+                        self.pixel_unmasked(px, py, color, horizontal * vertical);
+                    } else {
+                        self.pixel(px, py, color, horizontal * vertical);
+                    }
+                }
+            } else {
+                for px in x..ex {
+                    let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
+                    let texel = bilinear(image, source, [u, v]);
+                    if texel[3] <= 0. {
+                        continue;
+                    }
+                    let color = if solid {
+                        [tint[0], tint[1], tint[2], texel[3] * tint[3]]
+                    } else {
+                        [
+                            texel[0] * tint[0],
+                            texel[1] * tint[1],
+                            texel[2] * tint[2],
+                            texel[3] * tint[3],
+                        ]
+                    };
+                    let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                    if unmasked {
+                        self.pixel_unmasked(px, py, color, horizontal * vertical);
+                    } else {
+                        self.pixel(px, py, color, horizontal * vertical);
+                    }
                 }
             }
         }
     }
 
-    fn shaped(
+    #[allow(clippy::too_many_arguments)]
+    fn shaped_colored(
         &mut self,
         report: &engine_features::UiShapedReport,
         face: &Face<'_>,
         origin: [f32; 2],
         clip: [f32; 4],
         aliased: bool,
+        color_override: Option<[f32; 4]>,
+        outline: &mut Outline,
     ) -> Result<(), String> {
         let s = self.raster.scale;
         for glyph in &report.glyphs {
-            let mut outline = Outline::new(
+            outline.reset(
                 [
                     (origin[0] + glyph.position[0]) * s,
                     self.raster.baseline(origin[1] + glyph.position[1], aliased),
                 ],
                 glyph.scale * s,
             );
-            face.outline_glyph(ttf_parser::GlyphId(glyph.glyph), &mut outline);
+            face.outline_glyph(ttf_parser::GlyphId(glyph.glyph), outline);
             if outline.overflow {
                 return Err("Native shaped glyph exceeds 8192 edges".into());
             }
-            self.outline(&outline, clip, glyph.color, aliased);
+            self.outline(
+                outline,
+                clip,
+                color_override.unwrap_or(glyph.color),
+                aliased,
+            );
         }
         for decoration in &report.decorations {
             let mut rect = decoration.rect;
             rect[0] += origin[0];
             rect[1] += origin[1];
-            self.rect(rect, clip, decoration.color);
+            self.rect(rect, clip, color_override.unwrap_or(decoration.color));
         }
         Ok(())
     }
+
     fn text(
         &mut self,
         report: &UiTextReport,
         origin: [f32; 2],
         clip: [f32; 4],
     ) -> Result<(), String> {
+        let mut faces = EmbeddedFaces::default();
+        let mut outline = Outline::new([0.; 2], 1.);
+        self.text_colored(report, origin, clip, None, &mut faces, &mut outline)
+    }
+
+    fn text_colored(
+        &mut self,
+        report: &UiTextReport,
+        origin: [f32; 2],
+        clip: [f32; 4],
+        color_override: Option<[f32; 4]>,
+        faces: &mut EmbeddedFaces,
+        outline: &mut Outline,
+    ) -> Result<(), String> {
         let aliased = self.raster.aliased(&report.font);
         let s = self.raster.scale;
         for fragment in &report.fragments {
-            let mut face =
-                Face::parse(ui_font_bytes(fragment.italic), 0).map_err(|e| e.to_string())?;
-            face.set_variation(
-                Tag::from_bytes(b"wght"),
-                if fragment.bold { 700. } else { 400. },
-            );
+            let face = faces.get(fragment.italic, fragment.bold)?;
             let scale = fragment.font_size / f32::from(face.units_per_em());
             let natural = f32::from(face.ascender() - face.descender()) * scale;
             let baseline = origin[1]
                 + fragment.position[1]
                 + (fragment.size[1] - natural) / 2.
                 + f32::from(face.ascender()) * scale;
+            let color = color_override.unwrap_or(fragment.color);
             let mut x = origin[0] + fragment.position[0];
             for character in fragment.text.chars() {
                 let glyph = face
                     .glyph_index(character)
                     .or_else(|| face.glyph_index('\u{fffd}'))
                     .ok_or("Native font has no replacement glyph")?;
-                let mut outline =
-                    Outline::new([x * s, self.raster.baseline(baseline, aliased)], scale * s);
-                face.outline_glyph(glyph, &mut outline);
+                outline.reset([x * s, self.raster.baseline(baseline, aliased)], scale * s);
+                face.outline_glyph(glyph, outline);
                 if outline.overflow {
                     return Err("Native font glyph exceeds 8192 outline edges".into());
                 }
-                self.outline(&outline, clip, fragment.color, aliased);
+                self.outline(outline, clip, color, aliased);
                 x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
                     + report.letter_spacing;
             }
@@ -2678,7 +2851,7 @@ impl Canvas<'_> {
                         (fragment.font_size / 16.).max(1.),
                     ],
                     clip,
-                    fragment.color,
+                    color,
                 );
             }
         }
@@ -2687,7 +2860,7 @@ impl Canvas<'_> {
 
     /// `outline` is already in raster pixels; `clip` is in points.
     fn outline(&mut self, outline: &Outline, clip: [f32; 4], color: [f32; 4], aliased: bool) {
-        if outline.edges.is_empty() || color[3] == 0. {
+        if outline.edges.is_empty() || color[3] <= 0. {
             return;
         }
         let clip = self.raster.rect(clip);
@@ -2698,22 +2871,39 @@ impl Canvas<'_> {
         if span == 0 || end_y <= y {
             return;
         }
+        let unmasked = self.masks.is_empty();
         OUTLINE_SCRATCH.with(|scratch| {
             let mut guard = scratch.borrow_mut();
-            let (coverage, crossings) = &mut *guard;
+            let (coverage, crossings, row_edges) = &mut *guard;
             coverage.resize(span, 0.);
             if crossings.capacity() < outline.edges.len() {
                 crossings.reserve(outline.edges.len() - crossings.capacity());
             }
             for py in y..end_y {
+                let row_top = py as f32;
+                let row_bot = row_top + 1.;
+                row_edges.clear();
+                for &(a, b) in &outline.edges {
+                    let (min_y, max_y) = if a[1] <= b[1] {
+                        (a[1], b[1])
+                    } else {
+                        (b[1], a[1])
+                    };
+                    if max_y > row_top && min_y < row_bot {
+                        row_edges.push((a, b));
+                    }
+                }
+                if row_edges.is_empty() {
+                    continue;
+                }
                 coverage.fill(0.);
                 for sample in 0..4 {
-                    let sy = py as f32 + (sample as f32 + 0.5) / 4.;
+                    let sy = row_top + (sample as f32 + 0.5) / 4.;
                     if sy < clip[1] || sy >= clip[1] + clip[3] {
                         continue;
                     }
                     crossings.clear();
-                    for (a, b) in &outline.edges {
+                    for (a, b) in row_edges.iter() {
                         if (a[1] <= sy && b[1] > sy) || (b[1] <= sy && a[1] > sy) {
                             crossings.push((
                                 a[0] + (sy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]),
@@ -2749,8 +2939,14 @@ impl Canvas<'_> {
                         let cov = cov.min(1.);
                         if aliased {
                             if cov >= 0.5 {
-                                self.pixel(x + column as u32, py, color, 1.);
+                                if unmasked {
+                                    self.pixel_unmasked(x + column as u32, py, color, 1.);
+                                } else {
+                                    self.pixel(x + column as u32, py, color, 1.);
+                                }
                             }
+                        } else if unmasked {
+                            self.pixel_unmasked(x + column as u32, py, color, cov);
                         } else {
                             self.pixel(x + column as u32, py, color, cov);
                         }
@@ -2762,6 +2958,9 @@ impl Canvas<'_> {
             }
             if crossings.capacity() > 8192 {
                 *crossings = Vec::new();
+            }
+            if row_edges.capacity() > 8192 {
+                *row_edges = Vec::new();
             }
         });
     }
@@ -2821,6 +3020,15 @@ impl Outline {
             bounds: [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]],
             overflow: false,
         }
+    }
+    fn reset(&mut self, origin: [f32; 2], scale: f32) {
+        self.origin = origin;
+        self.scale = scale;
+        self.start = [0.; 2];
+        self.last = [0.; 2];
+        self.edges.clear();
+        self.bounds = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
+        self.overflow = false;
     }
     fn point(&self, x: f32, y: f32) -> [f32; 2] {
         [

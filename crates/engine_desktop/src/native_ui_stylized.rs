@@ -32,6 +32,7 @@ pub(super) fn face_rect(
     rect
 }
 impl Canvas<'_> {
+    #[cfg(test)]
     pub(super) fn bitmap(
         &mut self,
         text: &engine_features::UiBitmapTextReport,
@@ -39,8 +40,9 @@ impl Canvas<'_> {
         origin: [f32; 2],
         clip: [f32; 4],
     ) -> Result<(), String> {
-        self.bitmap_mode(text, images, origin, clip, false)
+        self.bitmap_colored(text, images, origin, clip, false, None)
     }
+    #[cfg(test)]
     fn bitmap_mode(
         &mut self,
         text: &engine_features::UiBitmapTextReport,
@@ -48,6 +50,17 @@ impl Canvas<'_> {
         origin: [f32; 2],
         clip: [f32; 4],
         solid: bool,
+    ) -> Result<(), String> {
+        self.bitmap_colored(text, images, origin, clip, solid, None)
+    }
+    fn bitmap_colored(
+        &mut self,
+        text: &engine_features::UiBitmapTextReport,
+        images: &NativeUiImages,
+        origin: [f32; 2],
+        clip: [f32; 4],
+        solid: bool,
+        color_override: Option<[f32; 4]>,
     ) -> Result<(), String> {
         let atlas = images
             .get(&text.texture)
@@ -58,24 +71,27 @@ impl Canvas<'_> {
         if [atlas.width, atlas.height] != text.size {
             return Err("Bitmap atlas dimensions differ".into());
         }
+        let linear = !solid && self.raster.linear(&text.texture);
+        let clip_raster = self.raster.rect(clip);
         let origin = origin.map(|v| (v + 0.5).floor());
+        let scale = f32::from(text.scale);
         for glyph in &text.glyphs {
-            let report = engine_features::UiImageReport {
-                texture: text.texture.clone(),
-                size: text.size,
-                tint: glyph.color,
-                quads: vec![engine_features::UiImageQuad {
-                    source: glyph.source.map(|v| v as f32),
-                    rect: [
-                        (origin[0] + glyph.position[0] + 0.5).floor() - origin[0],
-                        (origin[1] + glyph.position[1] + 0.5).floor() - origin[1],
-                        glyph.source[2] as f32 * f32::from(text.scale),
-                        glyph.source[3] as f32 * f32::from(text.scale),
-                    ],
-                }],
-                overlays: Vec::new(),
-            };
-            self.image_mask(&report, atlas, [origin[0], origin[1], 0., 0.], clip, solid);
+            let tint = color_override.unwrap_or(glyph.color);
+            let rect = [
+                (origin[0] + glyph.position[0] + 0.5).floor(),
+                (origin[1] + glyph.position[1] + 0.5).floor(),
+                glyph.source[2] as f32 * scale,
+                glyph.source[3] as f32 * scale,
+            ];
+            self.blit_quad(
+                atlas,
+                glyph.source.map(|v| v as f32),
+                rect,
+                tint,
+                clip_raster,
+                linear,
+                solid,
+            );
         }
         Ok(())
     }
@@ -115,51 +131,18 @@ impl Canvas<'_> {
                 }
             }
         }
-        for (offset, color) in copies {
-            let mut copy = text.clone();
-            for f in &mut copy.fragments {
-                f.color = color;
-            }
-            if let Some(s) = &mut copy.shaped {
-                for g in &mut s.glyphs {
-                    g.color = color;
-                }
-                for d in &mut s.decorations {
-                    d.color = color;
-                }
-            }
-            if let Some(b) = &mut copy.bitmap {
-                for g in &mut b.glyphs {
-                    g.color = color;
-                }
-            }
-            self.report_text(
-                &copy,
-                (world, id),
-                images,
-                [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
-                clip,
-                true,
-            )?;
-        }
-        self.report_text(text, (world, id), images, origin, clip, false)
-    }
-    fn report_text(
-        &mut self,
-        text: &UiTextReport,
-        owner: (&EngineWorld, &str),
-        images: &NativeUiImages,
-        origin: [f32; 2],
-        clip: [f32; 4],
-        solid: bool,
-    ) -> Result<(), String> {
-        let (world, id) = owner;
         if let Some(bitmap) = &text.bitmap {
-            if solid {
-                self.bitmap_mode(bitmap, images, origin, clip, true)
-            } else {
-                self.bitmap(bitmap, images, origin, clip)
+            for (offset, color) in copies {
+                self.bitmap_colored(
+                    bitmap,
+                    images,
+                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                    clip,
+                    true,
+                    Some(color),
+                )?;
             }
+            self.bitmap_colored(bitmap, images, origin, clip, false, None)
         } else if let Some(shaped) = &text.shaped {
             let options = world
                 .get::<UiText>(id)
@@ -171,9 +154,33 @@ impl Canvas<'_> {
             let bytes = engine_features::decode_font(packet)?;
             let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
             let aliased = self.raster.aliased(&text.font);
-            self.shaped(shaped, &face, origin, clip, aliased)
+            let mut outline = Outline::new([0.; 2], 1.);
+            for (offset, color) in copies {
+                self.shaped_colored(
+                    shaped,
+                    &face,
+                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                    clip,
+                    aliased,
+                    Some(color),
+                    &mut outline,
+                )?;
+            }
+            self.shaped_colored(shaped, &face, origin, clip, aliased, None, &mut outline)
         } else {
-            self.text(text, origin, clip)
+            let mut faces = EmbeddedFaces::default();
+            let mut outline = Outline::new([0.; 2], 1.);
+            for (offset, color) in copies {
+                self.text_colored(
+                    text,
+                    [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                    clip,
+                    Some(color),
+                    &mut faces,
+                    &mut outline,
+                )?;
+            }
+            self.text_colored(text, origin, clip, None, &mut faces, &mut outline)
         }
     }
 }

@@ -48,27 +48,32 @@ impl Default for Uniforms {
     }
 }
 
-/// Fast-path extraction: returns `Ok(None)` without zero-initializing the 20+ KiB
-/// `Uniforms` struct when no active entity carries 2D lighting, occluder, receiver,
-/// or environment components.
-pub(super) fn extract_if_active(entities: &[RenderEntity]) -> Result<Option<Uniforms>, String> {
-    let any_active = entities.iter().any(|entity| {
-        entity.active
-            && (entity.light2d_environment.is_some()
-                || entity.light2d.is_some()
-                || entity.light2d_occluder.is_some()
-                || entity.light2d_receiver.is_some())
-    });
-    if !any_active {
-        return Ok(None);
-    }
-    extract(entities).map(Some)
-}
-
-pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
-    let mut result = Uniforms::default();
+/// Fast-path single-scan extraction: returns `Ok(false)` without allocating or
+/// zero-initializing the `Uniforms` buffer when no active entity carries 2D
+/// lighting, occluder, receiver, or environment components. Reuses `scratch`
+/// across frames when active.
+pub(super) fn extract_if_active_into(
+    entities: &[RenderEntity],
+    scratch: &mut Option<Box<Uniforms>>,
+) -> Result<bool, String> {
+    let mut active = false;
     let (mut lights, mut edges, mut occluders, mut environments) = (0, 0, 0, 0);
     for entity in entities.iter().filter(|entity| entity.active) {
+        if entity.light2d_environment.is_none()
+            && entity.light2d.is_none()
+            && entity.light2d_occluder.is_none()
+            && entity.light2d_receiver.is_none()
+        {
+            continue;
+        }
+        let result = if !active {
+            active = true;
+            let buf = scratch.get_or_insert_with(|| Box::new(Uniforms::default()));
+            **buf = Uniforms::default();
+            buf
+        } else {
+            scratch.as_mut().expect("active lighting2d scratch")
+        };
         if let Some(environment) = &entity.light2d_environment {
             environment.validate()?;
             environments += 1;
@@ -126,20 +131,36 @@ pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
             if !occluder.enabled {
                 continue;
             }
+            let n = occluder.vertices.len();
             occluders += 1;
-            if occluders > MAX_OCCLUDERS2D || edges + occluder.vertices.len() > MAX_OCCLUDER_EDGES2D
-            {
+            if occluders > MAX_OCCLUDERS2D || edges + n > MAX_OCCLUDER_EDGES2D {
                 return Err(format!(
                     "Renderer exceeds {MAX_OCCLUDERS2D} 2D occluders or {MAX_OCCLUDER_EDGES2D} polygon edges"
                 ));
             }
-            let points =
-                engine_model::lighting2d_occluder_vertices(occluder, matrix.to_cols_array_2d())?;
-            for (a, b) in points
-                .iter()
-                .zip(points.iter().cycle().skip(1))
-                .take(points.len())
-            {
+            // Transform and validate world polygon inline on the stack (n is in 3..=16
+            // after occluder.validate()) without per-occluder heap allocations.
+            let mut world_points = [Vec3::ZERO; 16];
+            let mut world_xy = [[0.0f32; 2]; 16];
+            for (i, p) in occluder.vertices.iter().enumerate() {
+                let world = matrix.transform_point3(Vec3::new(p[0], p[1], 0.));
+                if !world.is_finite() || world.abs().max_element() > 1_000_000. {
+                    return Err("2D occluder world vertices exceed +/-1000000".into());
+                }
+                world_points[i] = world;
+                world_xy[i] = [world.x, world.y];
+            }
+            for i in 0..n {
+                let a = world_points[i];
+                let b = world_points[(i + 1) % n];
+                if a.distance_squared(b) < 0.0000000001 {
+                    return Err("2D occluder composed transform collapses an edge".into());
+                }
+            }
+            validate_world_polygon_topology(&world_xy[..n])?;
+            for i in 0..n {
+                let a = world_xy[i];
+                let b = world_xy[(i + 1) % n];
                 result.edges[edges] = EdgeUniform {
                     endpoints: [a[0], a[1], b[0], b[1]],
                     mask: [occluder.mask as u32, 0, 0, 0],
@@ -148,7 +169,63 @@ pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
             }
         }
     }
-    result.ambient_count[3] = lights as f32;
-    result.counts = [edges as u32, occluders as u32, 0, 0];
-    Ok(result)
+    if active {
+        let result = scratch.as_mut().expect("active lighting2d scratch");
+        result.ambient_count[3] = lights as f32;
+        result.counts = [edges as u32, occluders as u32, 0, 0];
+    }
+    Ok(active)
+}
+
+/// Fast-path extraction: returns `Ok(None)` without zero-initializing the
+/// `Uniforms` struct when no active entity carries 2D lighting, occluder,
+/// receiver, or environment components.
+pub(super) fn extract_if_active(
+    entities: &[RenderEntity],
+) -> Result<Option<Box<Uniforms>>, String> {
+    let mut scratch = None;
+    if extract_if_active_into(entities, &mut scratch)? {
+        Ok(scratch)
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
+    Ok(extract_if_active(entities)?.map(|u| *u).unwrap_or_default())
+}
+
+fn validate_world_polygon_topology(vertices: &[[f32; 2]]) -> Result<(), String> {
+    let n = vertices.len();
+    let origin = vertices[0];
+    let mut area = 0f64;
+    for i in 0..n {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % n];
+        area += (a[0] as f64 - origin[0] as f64) * (b[1] as f64 - origin[1] as f64)
+            - (a[1] as f64 - origin[1] as f64) * (b[0] as f64 - origin[0] as f64);
+        for j in (i + 1)..n {
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            if segments_intersect(a, b, vertices[j], vertices[(j + 1) % n]) {
+                return Err("2D occluder polygon must be simple, without crossing or touching nonadjacent edges".into());
+            }
+        }
+    }
+    if area == 0. {
+        return Err("2D occluder polygon must have nonzero area".into());
+    }
+    Ok(())
+}
+
+fn segments_intersect(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let orient = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+        (q[0] as f64 - p[0] as f64) * (r[1] as f64 - p[1] as f64)
+            - (q[1] as f64 - p[1] as f64) * (r[0] as f64 - p[0] as f64)
+    };
+    let overlap =
+        (0..2).all(|i| a[i].min(b[i]) <= c[i].max(d[i]) && c[i].min(d[i]) <= a[i].max(b[i]));
+    overlap && orient(a, b, c) * orient(a, b, d) <= 0. && orient(c, d, a) * orient(c, d, b) <= 0.
 }

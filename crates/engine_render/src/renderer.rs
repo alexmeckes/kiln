@@ -686,6 +686,8 @@ struct ViewContainers {
     transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
+    decal_source: Vec<[Vec3; 3]>,
+    lighting2d_scratch: Option<Box<lighting2d::Uniforms>>,
 }
 
 impl ViewContainers {
@@ -719,6 +721,12 @@ impl ViewContainers {
         self.post_material_slots.clear();
         self.lines.clear();
         self.sprite_sort_order.clear();
+        self.decal_source.clear();
+        if self.decal_source.capacity() * std::mem::size_of::<[Vec3; 3]>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.decal_source = Vec::new();
+        }
         // Bound oversized retained capacities to the same per-lane limit as CPU staging.
         if self.batches.capacity() * std::mem::size_of::<Batch>() > staging::PER_BUFFER_LIMIT {
             self.batches = Vec::new();
@@ -1116,7 +1124,7 @@ pub struct SceneRenderer {
     white_sprite: wgpu::BindGroup,
     lighting2d_buffer: wgpu::Buffer,
     lighting2d_counts: [usize; 3],
-    lighting2d_is_default: bool,
+    lighting2d_uploaded: Option<Box<lighting2d::Uniforms>>,
     #[cfg(test)]
     lighting2d_uploads: u64,
     sprite_buffer: wgpu::Buffer,
@@ -1825,7 +1833,7 @@ impl SceneRenderer {
             white_sprite,
             lighting2d_buffer,
             lighting2d_counts: [0; 3],
-            lighting2d_is_default: true,
+            lighting2d_uploaded: None,
             #[cfg(test)]
             lighting2d_uploads: 0,
             sprite_buffer,
@@ -6632,10 +6640,11 @@ impl SceneRenderer {
             return Err(error(message));
         }
         // Validate the complete lighting candidate before writing any frame buffers.
-        let lighting2d = if presence.light2d {
-            lighting2d::extract_if_active(entities).map_err(error)?
+        let lighting2d_active = if presence.light2d {
+            lighting2d::extract_if_active_into(entities, &mut staging.containers.lighting2d_scratch)
+                .map_err(error)?
         } else {
-            None
+            false
         };
         let sprite_batches = Arc::clone(&self.sprite_batches);
         let mut sprite_quads: BorrowedVecLease<'_, sprites::Quad<'static>, sprites::Quad<'_>> =
@@ -6766,7 +6775,7 @@ impl SceneRenderer {
             // Scratch is view-local: rejected draws cannot retain stale geometry.
             // Lazily initialize clipping buffers only when a visible decal needs them.
             let mut clip_scratch = None;
-            let mut source = Vec::new();
+            let source = &mut staging.containers.decal_source;
             for owner in &receivers.owners {
                 let decal = owner.decal.as_ref().unwrap();
                 decal.validate().map_err(error)?;
@@ -6832,18 +6841,18 @@ impl SceneRenderer {
                     };
                     append(self.geometry(&geometry), entity_matrix(receiver))?;
                 }
-                let quads = decals::project(
+                let emitted = decals::project_into(
                     owner,
-                    &source,
+                    source,
                     &self.effective_camera(),
                     clip_scratch.get_or_insert_with(decals::Scratch::default),
+                    &mut particle_frame.billboards,
                 )
                 .map_err(error)?;
-                decal_output += quads.len();
+                decal_output += emitted;
                 if decal_output > decals::MAX_OUTPUT {
                     return Err(error("Decal view exceeds 8192 output triangles"));
                 }
-                particle_frame.billboards.extend(quads);
             }
         }
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
@@ -7756,13 +7765,28 @@ impl SceneRenderer {
         };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
-        if let Some(lighting2d) = lighting2d {
-            self.queue
-                .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(&lighting2d));
-            self.lighting2d_is_default = false;
-            #[cfg(test)]
-            {
-                self.lighting2d_uploads += 1;
+        if lighting2d_active {
+            let lighting2d = staging
+                .containers
+                .lighting2d_scratch
+                .as_deref()
+                .expect("active lighting2d scratch");
+            let unchanged = self
+                .lighting2d_uploaded
+                .as_deref()
+                .is_some_and(|prev| bytemuck::bytes_of(prev) == bytemuck::bytes_of(lighting2d));
+            if !unchanged {
+                self.queue
+                    .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(lighting2d));
+                if let Some(cached) = self.lighting2d_uploaded.as_deref_mut() {
+                    *cached = *lighting2d;
+                } else {
+                    self.lighting2d_uploaded = Some(Box::new(*lighting2d));
+                }
+                #[cfg(test)]
+                {
+                    self.lighting2d_uploads += 1;
+                }
             }
             self.lighting2d_counts = [
                 lighting2d.ambient_count[3] as usize,
@@ -7770,14 +7794,14 @@ impl SceneRenderer {
                 lighting2d.counts[0] as usize,
             ];
         } else {
-            if !self.lighting2d_is_default {
+            if self.lighting2d_uploaded.is_some() {
                 let default_lighting2d = lighting2d::Uniforms::default();
                 self.queue.write_buffer(
                     &self.lighting2d_buffer,
                     0,
                     bytemuck::bytes_of(&default_lighting2d),
                 );
-                self.lighting2d_is_default = true;
+                self.lighting2d_uploaded = None;
                 #[cfg(test)]
                 {
                     self.lighting2d_uploads += 1;
@@ -9420,6 +9444,64 @@ mod capabilities_parity_tests {
             renderer.sprite_batches().batches[0].instances.as_ptr(),
             pooled_ptr
         );
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn active_lighting2d_uniform_cache_skips_unchanged_uploads() {
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+            .expect("native offscreen renderer");
+        assert_eq!(renderer.lighting2d_uploads, 0);
+
+        let mut lamp: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "lamp-1",
+            "label": "Lamp",
+            "kind": "none",
+            "translation": [0, 0, 0],
+            "rotation": [0, 0, 0, 1],
+            "scale": [1, 1, 1],
+            "color": [1, 1, 1],
+            "role": "object",
+            "active": true
+        }))
+        .unwrap();
+        lamp.light2d = Some(Box::new(engine_model::Light2dDefinition {
+            color: [1.0, 0.8, 0.6],
+            intensity: 2.0,
+            radius: 4.0,
+            ..Default::default()
+        }));
+        let entities = [lamp];
+
+        // First active 2D-lit frame uploads once.
+        renderer
+            .draw_entities_with_trails(&entities, &[], &[])
+            .expect("first lit frame");
+        assert_eq!(renderer.lighting2d_uploads, 1);
+
+        // Identical second active 2D-lit frame skips upload.
+        renderer
+            .draw_entities_with_trails(&entities, &[], &[])
+            .expect("second identical lit frame");
+        assert_eq!(renderer.lighting2d_uploads, 1);
+
+        // Mutating light state triggers a fresh upload.
+        let mut moved = entities.clone();
+        moved[0].translation = [1.5, 0.0, 0.0];
+        renderer
+            .draw_entities_with_trails(&moved, &[], &[])
+            .expect("moved lit frame");
+        assert_eq!(renderer.lighting2d_uploads, 2);
+
+        // Returning to inactive resets buffer to default once, then stays cached.
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("reset to unlit");
+        assert_eq!(renderer.lighting2d_uploads, 3);
+        renderer
+            .draw_entities_with_trails(&[], &[], &[])
+            .expect("second unlit");
+        assert_eq!(renderer.lighting2d_uploads, 3);
     }
 
     #[test]
