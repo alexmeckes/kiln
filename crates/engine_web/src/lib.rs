@@ -126,12 +126,23 @@ impl WasmSimulation {
         if json.len() > 64 * 1024 * 1024 {
             return Err(error("Browser scene/world input exceeds 64 MiB"));
         }
-        let value = engine_model::parse_unique_json(json, engine_runtime::session::MAX_WORLD_BYTES)
-            .map_err(error)?;
-        if value.get("format").and_then(|v| v.as_str()) == Some("engine-world") {
+        #[derive(serde::Deserialize)]
+        struct FormatProbe<'a> {
+            #[serde(default)]
+            format: Option<std::borrow::Cow<'a, str>>,
+        }
+        if serde_json::from_str::<FormatProbe<'_>>(json)
+            .ok()
+            .and_then(|probe| probe.format)
+            .as_deref()
+            == Some("engine-world")
+        {
             if editor {
                 return Err(error("Edit an authored scene, not a world bundle"));
             }
+            let value =
+                engine_model::parse_unique_json(json, engine_runtime::session::MAX_WORLD_BYTES)
+                    .map_err(error)?;
             return WorldSession::new(serde_json::from_value(value).map_err(error)?, seed)
                 .map(|session| BrowserRuntime::World(Box::new(session)))
                 .map_err(error);
@@ -330,11 +341,18 @@ impl WasmSimulation {
     pub fn render_presentation_json(&self, alpha: f32) -> Result<String, JsValue> {
         let alpha = presentation::checked_alpha(alpha).map_err(error)?;
         let engine = self.simulation().engine();
-        serde_json::to_string(&serde_json::json!({
-            "alpha":alpha, "entities":self.visual_entities(alpha).map_err(error)?,
-            "camera":self.presentation.camera(engine, alpha).map_err(error)?
-        }))
-        .map_err(error)
+        #[derive(serde::Serialize)]
+        struct PresentationReply<'a> {
+            alpha: f32,
+            camera: Option<engine_features::FollowCameraView>,
+            entities: std::borrow::Cow<'a, [engine_core::RenderEntity]>,
+        }
+        let reply = PresentationReply {
+            alpha,
+            camera: self.presentation.camera(engine, alpha).map_err(error)?,
+            entities: self.visual_entities(alpha).map_err(error)?,
+        };
+        json_f64::to_string(&reply).map_err(error)
     }
 
     /// CPU observations are opt-in, bounded and excluded from saves/replay identities.
@@ -443,7 +461,22 @@ impl WasmSimulation {
     /// Lightweight host state excludes opaque backend resources and state hashing.
     pub fn host_state_json(&self) -> Result<String, JsValue> {
         let engine = self.simulation().engine();
-        serde_json::to_string(&serde_json::json!({"tick":engine.tick(),"scene":engine.world().scene().map_err(error)?,"entities":engine.presentation(),"events":engine.world().events()})).map_err(error)
+        let scene = engine.world().scene().map_err(error)?;
+        let entities = engine.presentation();
+        #[derive(serde::Serialize)]
+        struct HostState<'a, E: serde::Serialize> {
+            entities: &'a [engine_core::RenderEntity],
+            events: &'a [E],
+            scene: &'a engine_model::Scene,
+            tick: u64,
+        }
+        json_f64::to_string(&HostState {
+            entities: &entities,
+            events: engine.world().events(),
+            scene: &scene,
+            tick: engine.tick(),
+        })
+        .map_err(error)
     }
 
     /// Device presentation only: live input maps, UI and audio transport, plus
@@ -546,8 +579,16 @@ impl WasmSimulation {
             &mut request.state,
             request.command,
         );
-        serde_json::to_string(&serde_json::json!({"state":request.state,"focused":focused}))
-            .map_err(error)
+        #[derive(serde::Serialize)]
+        struct Reply<'a> {
+            focused: Option<String>,
+            state: &'a engine_features::UiFocusState,
+        }
+        serde_json::to_string(&Reply {
+            focused,
+            state: &request.state,
+        })
+        .map_err(error)
     }
 
     /// Pure bounded collection touch policy; hosts own drafts and clocks.
@@ -568,8 +609,16 @@ impl WasmSimulation {
             &mut request.state,
             request.command,
         );
-        serde_json::to_string(&serde_json::json!({"state":request.state,"output":output}))
-            .map_err(error)
+        #[derive(serde::Serialize)]
+        struct Reply<'a> {
+            output: &'a engine_features::UiCollectionTouchOutput,
+            state: &'a engine_features::UiCollectionTouchState,
+        }
+        json_f64::to_string(&Reply {
+            output: &output,
+            state: &request.state,
+        })
+        .map_err(error)
     }
 
     /// Embedded family for bounded device decorations such as drag captions.
@@ -597,7 +646,20 @@ impl WasmSimulation {
             &mut request.state,
             request.command,
         );
-        serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events,"feedback":output.feedback})).map_err(error)
+        #[derive(serde::Serialize)]
+        struct Reply<'a, E: serde::Serialize, M: serde::Serialize> {
+            events: &'a [E],
+            feedback: &'a Option<engine_features::UiDragFeedback>,
+            messages: &'a [M],
+            state: &'a engine_features::UiDragState,
+        }
+        json_f64::to_string(&Reply {
+            events: &output.events,
+            feedback: &output.feedback,
+            messages: &output.messages,
+            state: &request.state,
+        })
+        .map_err(error)
     }
 
     /// Shared bounded collection projection and device draft transition. No live writes.
@@ -637,7 +699,16 @@ impl WasmSimulation {
             &mut view,
         )
         .map_err(error)?;
-        serde_json::to_string(&serde_json::json!({"value":value,"view":view})).map_err(error)
+        #[derive(serde::Serialize)]
+        struct Reply<'a> {
+            value: &'a engine_features::UiCollectionValue,
+            view: &'a engine_features::UiCollectionView,
+        }
+        json_f64::to_string(&Reply {
+            value: &value,
+            view: &view,
+        })
+        .map_err(error)
     }
 
     /// Shared transient popup activation over already positioned Rust layout.
@@ -658,10 +729,15 @@ impl WasmSimulation {
             &mut request.state,
             request.sample,
         );
-        serde_json::to_string(&serde_json::json!({
-            "state": request.state,
-            "visibility": update.visibility,
-        }))
+        #[derive(serde::Serialize)]
+        struct Reply<'a> {
+            state: &'a engine_features::UiPopupState,
+            visibility: &'a std::collections::BTreeMap<String, bool>,
+        }
+        serde_json::to_string(&Reply {
+            state: &request.state,
+            visibility: &update.visibility,
+        })
         .map_err(error)
     }
 
@@ -669,10 +745,9 @@ impl WasmSimulation {
     pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<Option<String>, JsValue> {
         let engine = self.simulation().engine();
         presentation::checked_alpha(alpha).map_err(error)?;
-        if engine
+        if !engine
             .world()
-            .query::<engine_features::UiWorldAnchor>()
-            .is_empty()
+            .has_component_type::<engine_features::UiWorldAnchor>()
         {
             return Ok(None);
         }
@@ -796,9 +871,27 @@ impl WasmSimulation {
 
     pub fn session_status_json(&self) -> Result<String, JsValue> {
         match &self.runtime {
-            BrowserRuntime::World(session) => serde_json::to_string(&session.status()).map_err(error),
-            BrowserRuntime::Prepared(prepared) => Ok(serde_json::json!({"phase":"candidate","epoch":prepared.ticket().epoch,"pending":prepared.ticket()}).to_string()),
-            BrowserRuntime::Scene(_) => Ok(serde_json::json!({"phase":"active","epoch":0,"pending":null,"failure":null}).to_string()),
+            BrowserRuntime::World(session) => {
+                serde_json::to_string(&session.status()).map_err(error)
+            }
+            BrowserRuntime::Prepared(prepared) => {
+                #[derive(serde::Serialize)]
+                struct CandidateStatus<'a> {
+                    epoch: u32,
+                    pending: &'a engine_runtime::session::TransitionTicket,
+                    phase: &'static str,
+                }
+                let ticket = prepared.ticket();
+                serde_json::to_string(&CandidateStatus {
+                    epoch: ticket.epoch,
+                    pending: ticket,
+                    phase: "candidate",
+                })
+                .map_err(error)
+            }
+            BrowserRuntime::Scene(_) => {
+                Ok(r#"{"epoch":0,"failure":null,"pending":null,"phase":"active"}"#.to_owned())
+            }
         }
     }
 
@@ -997,43 +1090,57 @@ impl WasmSimulation {
                 {
                     return Err(error("Advance exceeds tick limits"));
                 }
-                for _ in 0..ticks {
+                for step in 0..ticks {
+                    let step_input = if step + 1 == ticks {
+                        std::mem::take(&mut input)
+                    } else {
+                        input.clone()
+                    };
                     let result = if self.profiler.enabled {
                         let (result, report) = simulation
                             .engine_mut()
-                            .step_profiled(input.clone(), &mut profile::now_ms);
+                            .step_profiled(step_input, &mut profile::now_ms);
                         self.profiler.tick(report);
                         result
                     } else {
-                        simulation.engine_mut().step(input.clone())
+                        simulation.engine_mut().step(step_input)
                     };
                     if let Err(message) = result {
                         self.presentation.clear();
                         return Err(error(message));
                     }
-                    input.messages.clear();
+                    if step + 1 < ticks {
+                        input.messages.clear();
+                    }
                     self.presentation.observe(simulation.engine());
                 }
                 Ok(())
             }
             BrowserRuntime::World(session) => {
-                for _ in 0..ticks {
+                for step in 0..ticks {
                     if session.status().phase != SessionPhase::Active {
                         break;
                     }
+                    let step_input = if step + 1 == ticks {
+                        std::mem::take(&mut input)
+                    } else {
+                        input.clone()
+                    };
                     let result = if self.profiler.enabled {
                         let (result, report) =
-                            session.step_profiled(input.clone(), &mut profile::now_ms);
+                            session.step_profiled(step_input, &mut profile::now_ms);
                         self.profiler.session(report);
                         result
                     } else {
-                        session.step(input.clone())
+                        session.step(step_input)
                     };
                     if let Err(message) = result {
                         self.presentation.clear();
                         return Err(error(message));
                     }
-                    input.messages.clear();
+                    if step + 1 < ticks {
+                        input.messages.clear();
+                    }
                     self.presentation.observe(session.active().engine());
                 }
                 Ok(())
@@ -1054,9 +1161,13 @@ impl WasmSimulation {
             BrowserRuntime::World(session) => session.session_tick(),
             _ => self.simulation().engine().tick(),
         };
-        let status: serde_json::Value =
-            serde_json::from_str(&self.session_status_json()?).map_err(error)?;
-        Ok(serde_json::json!({"requested_ticks":ticks,"consumed_ticks":after-before,"session_status":status}).to_string())
+        let status_json = self.session_status_json()?;
+        Ok(format!(
+            r#"{{"consumed_ticks":{},"requested_ticks":{},"session_status":{}}}"#,
+            after - before,
+            ticks,
+            status_json
+        ))
     }
 
     /// Legacy compatibility input remains single-scene only; worlds use named actions.
