@@ -187,25 +187,141 @@ fn validate_scene(scene: &Scene, descriptors: &[SequenceTargetDescriptor]) -> Ve
     errors
 }
 
-/// The model validator enforces structural authority, including registered
-/// sequence aliases. This check also protects trusted runtime component edits.
+fn has_physical_live(world: &EngineWorld, id: &str) -> Result<bool, String> {
+    if world.get::<engine_core::Body>(id).is_some() {
+        return Ok(true);
+    }
+    for &name in &PHYSICAL[1..] {
+        if world.model_registry().contains(name) && world.component_json(id, name)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_ancestor_live(world: &EngineWorld, candidate: &str, target_ancestor: &str) -> bool {
+    let mut ancestor = world.parent(candidate);
+    for _ in 0..=engine_model::MAX_ENTITIES {
+        let Some(parent) = ancestor else {
+            return false;
+        };
+        if parent == target_ancestor {
+            return true;
+        }
+        ancestor = world.parent(parent);
+    }
+    false
+}
+
+/// Live-world equivalent of [`validate_scene`] enforcing structural authority,
+/// including registered sequence aliases, without serializing the full `Scene`.
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    if world.query::<PathTransform>().is_empty() {
+    if !world.has_component_type::<PathTransform>()
+        || world.iter::<PathTransform>().next().is_none()
+    {
         return Ok(());
     }
-    let scene = world.scene()?;
     let descriptors = world
         .extension::<SequenceTargetRegistry>()
         .ok_or("Missing sequence target registry")?
         .descriptors();
-    if let Some(error) = validate_scene(&scene, &descriptors).first() {
-        return Err(error.message.clone());
+    let extra_physical: Vec<&str> = PHYSICAL[1..]
+        .iter()
+        .copied()
+        .filter(|name| world.model_registry().contains(name))
+        .collect();
+    for (id, _) in world.iter::<PathTransform>() {
+        if world.parent(id).is_some() || world.get::<Transform>(id).is_none() {
+            return Err(
+                "Path transform requires a root entity with a transform and path follower".into(),
+            );
+        }
+        let Some(follower) = world.get::<PathFollower>(id) else {
+            return Err(
+                "Path transform requires a root entity with a transform and path follower".into(),
+            );
+        };
+        if let Some(path) = world.get::<SpatialPath>(&follower.path) {
+            for point in &path.points {
+                for axis in 0..3 {
+                    let position = f64::from(point.position[axis]);
+                    for coordinate in [
+                        position,
+                        position + f64::from(point.incoming[axis]),
+                        position + f64::from(point.outgoing[axis]),
+                    ] {
+                        if !coordinate.is_finite() || coordinate.abs() > MAX_TRANSLATION {
+                            return Err("Path transform requires its complete control hull within translation bounds +/-100000".into());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(state) = world.get::<PathFollowerState>(id)
+            && state.sample.position.iter().any(|coordinate| {
+                !coordinate.is_finite() || f64::from(*coordinate).abs() > MAX_TRANSLATION
+            })
+        {
+            return Err(
+                "Path transform retained sample exceeds translation bounds +/-100000".into(),
+            );
+        }
+        if has_physical_live(world, id)?
+            || world.get::<crate::Rig>(id).is_some()
+            || world.get::<crate::Joint>(id).is_some()
+        {
+            return Err("Path translation cannot share physical or rig transform authority".into());
+        }
+        if let Some(clip) = world.get::<crate::AnimationClip>(id)
+            && clip
+                .tracks
+                .iter()
+                .any(|track| track.property == crate::AnimationProperty::Translation)
+        {
+            return Err("Legacy animation already owns path follower translation".into());
+        }
+        for (body_id, _) in world.iter::<engine_core::Body>() {
+            if is_ancestor_live(world, body_id, id) {
+                return Err("Path transform cannot move an ancestor of a physical body".into());
+            }
+        }
+        if !extra_physical.is_empty() {
+            for candidate_id in world.ids() {
+                if world.parent(&candidate_id).is_none()
+                    || !is_ancestor_live(world, &candidate_id, id)
+                {
+                    continue;
+                }
+                for &name in &extra_physical {
+                    if world.component_json(&candidate_id, name)?.is_some() {
+                        return Err(
+                            "Path transform cannot move an ancestor of a physical body".into()
+                        );
+                    }
+                }
+            }
+        }
+        for (_, sequence) in world.iter::<crate::Sequence>() {
+            if sequence.tracks.iter().any(|track| {
+                track.target.entity_id == id
+                    && descriptors.iter().any(|descriptor| {
+                        descriptor.property == track.target.property
+                            && descriptor.component == "engine.transform3d@1"
+                            && descriptor
+                                .write_paths
+                                .iter()
+                                .any(|path| translation_path(path))
+                    })
+            }) {
+                return Err("Sequence already owns path follower translation".into());
+            }
+        }
     }
     Ok(())
 }
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    if context.dt <= 0. {
+    if context.dt <= 0. || !world.has_component_type::<PathTransform>() {
         return Ok(());
     }
     let candidates = world.query_active::<PathTransform>();

@@ -44,8 +44,12 @@ pub(super) fn initial(source: &Behavior, tick: u64) -> Result<BehaviorState, Str
     })
 }
 pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    tree::initialize(world)?;
-    regions::initialize(world)?;
+    let mut shared_scene = None;
+    tree::initialize_with_scene(world, &mut shared_scene)?;
+    regions::initialize_with_scene(world, &mut shared_scene)?;
+    if !world.has_component_type::<Behavior>() {
+        return Ok(());
+    }
     let ids = world.query::<Behavior>();
     if ids.is_empty() {
         return Ok(());
@@ -53,7 +57,10 @@ pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     if ids.len() > MAX_BEHAVIORS {
         return Err("Behavior owner capacity exceeded".into());
     }
-    let scene = world.scene()?;
+    let scene = match shared_scene.take() {
+        Some(scene) => scene,
+        None => world.scene()?,
+    };
     let registry = registry(world)?;
     for id in ids {
         let source = world.get::<Behavior>(&id).unwrap().clone();
@@ -89,7 +96,7 @@ pub(super) fn emit_signal(
     name: &str,
 ) -> Result<u64, String> {
     if !validation::name(name)
-        || !world.ids().iter().any(|id| id == source)
+        || !world.contains(source)
         || target.is_some_and(|id| {
             world.get::<Behavior>(id).is_none()
                 && world.get::<BehaviorTree>(id).is_none()
@@ -499,22 +506,28 @@ pub(super) fn trigger(
     ))
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
-    tree::validate_world(world)?;
-    let registry = registry(world)?;
-    let count = world.iter::<Behavior>().count();
-    // A scene is needed only for owner bindings. Queue validation below still
-    // runs with no owners, including pending deliveries restored from a save.
-    let scene = (count > 0).then(|| world.scene()).transpose()?;
-    if count > MAX_BEHAVIORS {
-        return Err("Behavior owner capacity exceeded".into());
+    let mut shared_scene = None;
+    tree::validate_world_with_scene(world, &mut shared_scene)?;
+    if world.has_component_type::<Behavior>() {
+        let registry = registry(world)?;
+        let count = world.iter::<Behavior>().count();
+        if count > MAX_BEHAVIORS {
+            return Err("Behavior owner capacity exceeded".into());
+        }
+        if count > 0 {
+            let scene = match &shared_scene {
+                Some(scene) => scene,
+                None => shared_scene.insert(world.scene()?),
+            };
+            for (id, source) in world.iter::<Behavior>() {
+                let state = world
+                    .get::<BehaviorState>(id)
+                    .ok_or("Behavior state missing")?;
+                validate_instance(world, &registry, scene, id, source, state)?;
+            }
+        }
     }
-    for (id, source) in world.iter::<Behavior>() {
-        let state = world
-            .get::<BehaviorState>(id)
-            .ok_or("Behavior state missing")?;
-        validate_instance(world, &registry, scene.as_ref().unwrap(), id, source, state)?;
-    }
-    regions::validate_world(world)?;
+    regions::validate_world_with_scene(world, &mut shared_scene)?;
     let queue = world
         .resource::<BehaviorSignals>()
         .ok_or("Behavior signals missing")?;

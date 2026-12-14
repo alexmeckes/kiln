@@ -378,11 +378,13 @@ pub(crate) fn initialize(w: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    let owners = w.query::<TerrainStream>();
+    if !w.has_component_type::<TerrainStream>() && !w.has_component_type::<TerrainChunk>() {
+        return Ok(());
+    }
+    let owners: Vec<&str> = w.iter::<TerrainStream>().map(|(id, _)| id).collect();
     // Without either owners or generated chunks there is no terrain projection
-    // to compare. Avoid serializing unrelated sprites, rigs and physics bodies
-    // on every fixed tick. Checking chunks too preserves orphan rejection.
-    if owners.is_empty() && w.query::<TerrainChunk>().is_empty() {
+    // to compare. Avoid scanning unrelated entities on every fixed tick.
+    if owners.is_empty() && w.iter::<TerrainChunk>().next().is_none() {
         return Ok(());
     }
     if owners.len() > 4 {
@@ -390,34 +392,40 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
     }
     let mut children = BTreeSet::new();
     let mut total = 0;
-    let scene = w.scene()?;
     for owner in owners {
-        let s = w.get::<TerrainStream>(&owner).unwrap();
+        let s = w.get::<TerrainStream>(owner).unwrap();
         let t = w
-            .get::<TerrainStreamState>(&owner)
+            .get::<TerrainStreamState>(owner)
             .ok_or("Terrain state missing")?;
         expected(s, t)?;
-        let pose = w.world_transform(&owner)?;
+        let pose = w.world_transform(owner)?;
         if pose != Transform::default() {
             return Err("Terrain manifest requires composed identity transform; use origin".into());
         }
         total += serde_json::to_vec(t).map_err(|e| e.to_string())?.len();
         for c in &t.resident {
-            let id = terrain_chunk_id(&owner, *c)?;
-            let e = entity(s, t, &owner, *c)?;
-            let actual = scene.entities.get(&id).ok_or("Terrain chunk missing")?;
-            if actual.parent.as_deref() != Some(&owner)
-                || e.components.iter().any(|(k, v)| {
-                    engine_core::canonical_hash(v).ok()
-                        != actual
-                            .components
-                            .get(k)
-                            .and_then(|v| engine_core::canonical_hash(v).ok())
-                })
-            {
+            let id = terrain_chunk_id(owner, *c)?;
+            let e = entity(s, t, owner, *c)?;
+            if !w.contains(&id) {
+                return Err("Terrain chunk missing".into());
+            }
+            if w.parent(&id) != Some(owner) {
                 return Err(
                     "Terrain chunk source/projection changed outside guarded terrain edits".into(),
                 );
+            }
+            for (k, v) in &e.components {
+                let actual = w.component_json(&id, k)?;
+                let expected_hash = engine_core::canonical_hash(v).ok();
+                let actual_hash = actual
+                    .as_ref()
+                    .and_then(|value| engine_core::canonical_hash(value).ok());
+                if expected_hash != actual_hash {
+                    return Err(
+                        "Terrain chunk source/projection changed outside guarded terrain edits"
+                            .into(),
+                    );
+                }
             }
             children.insert(id);
         }
@@ -425,16 +433,15 @@ pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
     if total > CACHE_BYTES {
         return Err("Complete terrain source cache/edits exceed8MiB".into());
     }
-    for e in scene.entities.values() {
-        if e.parent
-            .as_ref()
+    for id in w.ids() {
+        if w.parent(&id)
             .is_some_and(|p| w.get::<TerrainChunk>(p).is_some())
         {
             return Err("Generated terrain cannot own game entities".into());
         }
     }
-    for id in w.query::<TerrainChunk>() {
-        if !children.contains(&id) {
+    for (id, _) in w.iter::<TerrainChunk>() {
+        if !children.contains(id) {
             return Err("Orphan terrain chunk".into());
         }
     }

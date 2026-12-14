@@ -432,16 +432,156 @@ fn poses(w: &EngineWorld, r: &Ragdoll) -> Result<BTreeMap<String, Transform>, St
         })
         .collect()
 }
+fn validate_world_ragdolls(w: &EngineWorld) -> Result<(), String> {
+    let mut owned = BTreeSet::new();
+    let mut count = 0_usize;
+    for (id, r) in w.iter::<Ragdoll>() {
+        count += 1;
+        validate(r)?;
+        let rig = w.get::<Rig>(id).ok_or("Ragdoll owner needs Rig")?;
+        if w.get::<engine_features::AnimationBlendGraph>(id).is_some()
+            || w.get::<engine_features::AnimationController>(id).is_some()
+            || w.get::<engine_features::AnimationMachine>(id).is_some()
+            || w.get::<engine_features::TwoBoneIk>(id).is_some()
+            || w.get::<engine_features::FullBodyIk>(id).is_some()
+            || w.get::<engine_features::RootMotion>(id).is_some()
+            || rig
+                .clips
+                .values()
+                .flat_map(|c| &c.tracks)
+                .any(|t| t.property == engine_features::AnimationProperty::Scale)
+        {
+            return Err("Ragdoll currently requires standalone rig playback without scale tracks, graph, root motion or IK ownership".into());
+        }
+        let mut ancestor = Some(id);
+        let mut seen = BTreeSet::new();
+        while let Some(a) = ancestor {
+            if !seen.insert(a) {
+                return Err("Cyclic ragdoll hierarchy".into());
+            }
+            if !w.contains(a) {
+                return Err("Missing ragdoll ancestor".into());
+            }
+            if w.get::<RigidBody>(a).is_some() {
+                return Err("Ragdoll rig cannot descend from physical authority".into());
+            }
+            ancestor = w.parent(a);
+        }
+        if w.iter::<engine_features::TwoBoneIk>()
+            .any(|(_, v)| v.rig == id)
+            || w.iter::<engine_features::FullBodyIk>()
+                .any(|(_, v)| v.rig == id)
+            || w.iter::<engine_features::JointConstraint>()
+                .any(|(_, v)| v.rig == id)
+        {
+            return Err("Ragdoll cannot share rig authority with an external pose modifier".into());
+        }
+        let actual: BTreeSet<&str> = w
+            .iter::<Joint>()
+            .filter_map(|(j, joint)| (joint.rig == id).then_some(j))
+            .collect();
+        let bound: BTreeSet<&str> = r.bones.iter().map(|b| b.joint.as_str()).collect();
+        if actual != bound {
+            return Err("Ragdoll must bind every rig joint exactly once".into());
+        }
+        let bodies: BTreeSet<&str> = r.bones.iter().map(|b| b.body.as_str()).collect();
+        for b in &r.bones {
+            if !owned.insert(b.body.as_str()) {
+                return Err("Ragdoll bodies cannot be shared".into());
+            }
+            if !w.contains(&b.body) {
+                return Err("Missing ragdoll body".into());
+            }
+            let rb = w.get::<RigidBody>(&b.body).ok_or("Missing rigid body")?;
+            let c = w
+                .get::<Collider>(&b.body)
+                .ok_or("Missing ragdoll collider")?;
+            if w.parent(&b.body).is_some()
+                || c.sensor
+                || !matches!(rb.kind.as_str(), "dynamic" | "kinematic")
+                || w.get::<crate::Vehicle>(&b.body).is_some()
+                || w.get::<crate::CharacterController>(&b.body).is_some()
+                || w.get::<crate::CharacterPlatform>(&b.body).is_some()
+            {
+                return Err(
+                    "Ragdoll bodies must be independent top-level solid dynamic/kinematic bodies"
+                        .into(),
+                );
+            }
+            let parent = w.parent(&b.joint);
+            if parent != Some(id)
+                && !r
+                    .bones
+                    .iter()
+                    .any(|bone| Some(bone.joint.as_str()) == parent)
+            {
+                return Err("Ragdoll joints require direct mapped-joint or rig parents".into());
+            }
+            let jt = w
+                .world_transform(&b.joint)
+                .map_err(|_| "Missing joint transform".to_owned())?;
+            if jt.scale.iter().any(|s| (*s - 1.).abs() > 1e-5) {
+                return Err("Ragdoll joint composed scale must be one".into());
+            }
+            let joint = w.get::<Joint>(&b.joint).ok_or("Missing ragdoll joint")?;
+            if joint.rest.scale != [1.; 3] {
+                return Err("Ragdoll rest scales must be one".into());
+            }
+        }
+        let mut edges = vec![];
+        for (jid, j) in w.iter::<PhysicsJoint>() {
+            let touches = bodies.contains(j.body_a.as_str()) || bodies.contains(j.body_b.as_str());
+            let listed = r.constraints.iter().any(|c| c == jid);
+            if touches
+                && (!bodies.contains(j.body_a.as_str())
+                    || !bodies.contains(j.body_b.as_str())
+                    || !listed)
+            {
+                return Err("Ragdoll constraints must form a closed explicitly owned group".into());
+            }
+            if listed {
+                if !touches || j.break_threshold.is_some() {
+                    return Err(
+                        "Ragdoll constraints must join owned bodies and cannot break".into(),
+                    );
+                }
+                edges.push((j.body_a.as_str(), j.body_b.as_str()));
+            }
+        }
+        if edges.len() != r.constraints.len() {
+            return Err("Missing ragdoll constraint".into());
+        }
+        let mut connected = BTreeSet::from([r.bones[0].body.as_str()]);
+        loop {
+            let old = connected.len();
+            for &(a, b) in &edges {
+                if connected.contains(a) || connected.contains(b) {
+                    connected.insert(a);
+                    connected.insert(b);
+                }
+            }
+            if connected.len() == old {
+                break;
+            }
+        }
+        if connected.len() != bodies.len() {
+            return Err("Ragdoll body graph must be connected".into());
+        }
+    }
+    if count > 16 {
+        return Err("At most16 ragdolls".into());
+    }
+    Ok(())
+}
+
 fn initialize(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     if !w.has_component_type::<Ragdoll>() {
         ragdoll_balance::initialize(w)?;
         ragdoll_recovery::initialize(w)?;
         return Ok(());
     }
-    if w.iter::<Ragdoll>().next().is_some()
-        && let Some(error) = validate_scene(&w.scene()?).first()
-    {
-        return Err(error.message.clone());
+    if w.iter::<Ragdoll>().next().is_some() {
+        validate_world_ragdolls(w)?;
     }
     ragdoll_balance::initialize(w)?;
     ragdoll_recovery::initialize(w)?;
@@ -590,6 +730,9 @@ fn projected(w: &EngineWorld, r: &Ragdoll) -> Result<BTreeMap<String, Transform>
     Ok(result)
 }
 fn complete(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    if !w.has_component_type::<Ragdoll>() {
+        return Ok(());
+    }
     complete_ids(w, ctx.tick + 1, w.query::<Ragdoll>())
 }
 fn complete_ids(w: &mut EngineWorld, tick: u64, ids: Vec<String>) -> Result<(), String> {
@@ -608,24 +751,21 @@ fn complete_ids(w: &mut EngineWorld, tick: u64, ids: Vec<String>) -> Result<(), 
     Ok(())
 }
 fn validate_restored(w: &EngineWorld) -> Result<(), String> {
-    if !w.query::<Ragdoll>().is_empty()
-        && let Some(error) = validate_scene(&w.scene()?).first()
-    {
-        return Err(error.message.clone());
+    if !w.has_component_type::<Ragdoll>() && !w.has_component_type::<RagdollState>() {
+        return Ok(());
     }
-    for id in w.query::<Ragdoll>() {
-        let r = source(w, &id)?;
-        let s = w.get::<RagdollState>(&id).ok_or("Missing ragdoll state")?;
+    if w.iter::<Ragdoll>().next().is_some() {
+        validate_world_ragdolls(w)?;
+    }
+    for (id, _) in w.iter::<Ragdoll>() {
+        let r = source(w, id)?;
+        let s = w.get::<RagdollState>(id).ok_or("Missing ragdoll state")?;
         validate_state(s)?;
         if s.tick != w.tick() || s.pose != poses(w, &r)? {
             return Err("Ragdoll pose/clock disagrees with receipt".into());
         }
         let physical = s.mode == RagdollMode::Physical;
-        if physical
-            && w.get::<RigState>(&id)
-                .ok_or("Missing rig playback")?
-                .playing
-        {
+        if physical && w.get::<RigState>(id).ok_or("Missing rig playback")?.playing {
             return Err("Physical ragdoll cannot play animation".into());
         }
         for b in &r.bones {
@@ -667,7 +807,7 @@ fn validate_restored(w: &EngineWorld) -> Result<(), String> {
             }
         }
         if let Some(RagdollRequest::Recover { clip, .. }) = &s.pending
-            && !w.get::<Rig>(&id).unwrap().clips.contains_key(clip)
+            && !w.get::<Rig>(id).unwrap().clips.contains_key(clip)
         {
             return Err("Unknown pending recovery clip".into());
         }

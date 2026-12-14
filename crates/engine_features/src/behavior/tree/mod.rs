@@ -4,7 +4,7 @@ mod runtime;
 mod validation;
 use super::*;
 use engine_core::{Component, EngineBuilder};
-pub(super) use runtime::{initialize, update, validate_world};
+pub(super) use runtime::{initialize_with_scene, update, validate_world_with_scene};
 pub use runtime::{
     inspect_behavior_tree, pause_behavior_tree, restart_behavior_tree, set_behavior_tree_parameter,
     stop_behavior_tree,

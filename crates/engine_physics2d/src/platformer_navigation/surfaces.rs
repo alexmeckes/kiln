@@ -46,7 +46,35 @@ pub(super) fn tile_runs(scene: &Scene, entity: &str) -> Result<Vec<TileRun>, Str
     let body: crate::RigidBody2d = component(scene, entity, crate::RIGID_BODY2D)?;
     let collider: crate::Collider2d = component(scene, entity, crate::COLLIDER2D)?;
     let transform = pose(scene, entity)?;
-    crate::tiles::validate_geometry(&tile, &body, &collider, &transform)?;
+    tile_runs_from_parts(&tile, &body, &collider, &transform)
+}
+
+fn tile_runs_live(world: &EngineWorld, entity: &str) -> Result<Vec<TileRun>, String> {
+    let tile = world
+        .get::<crate::TileCollider2d>(entity)
+        .ok_or_else(|| format!("Missing {}", crate::TILE_COLLIDER2D))?;
+    let body = world
+        .get::<crate::RigidBody2d>(entity)
+        .ok_or_else(|| format!("Missing {}", crate::RIGID_BODY2D))?;
+    let collider = world
+        .get::<crate::Collider2d>(entity)
+        .ok_or_else(|| format!("Missing {}", crate::COLLIDER2D))?;
+    let transform = crate::geometry::world_transform(
+        world
+            .get::<engine_core::Transform>(entity)
+            .ok_or("Missing platformer support transform")?,
+        crate::geometry::parent(world, entity)?,
+    )?;
+    tile_runs_from_parts(tile, body, collider, &transform)
+}
+
+fn tile_runs_from_parts(
+    tile: &crate::TileCollider2d,
+    body: &crate::RigidBody2d,
+    collider: &crate::Collider2d,
+    transform: &engine_core::Transform,
+) -> Result<Vec<TileRun>, String> {
+    crate::tiles::validate_geometry(tile, body, collider, transform)?;
     if collider.sensor
         || (glam::Quat::from_array(transform.rotation) * glam::Vec3::Y - glam::Vec3::Y)
             .length_squared()
@@ -55,7 +83,7 @@ pub(super) fn tile_runs(scene: &Scene, entity: &str) -> Result<Vec<TileRun>, Str
         return Err("Platformer tile stations require upright nonsensor fixed maps".into());
     }
     let mut result = Vec::new();
-    for part in crate::tiles::collision_parts(&tile, &transform)? {
+    for part in crate::tiles::collision_parts(tile, transform)? {
         if let Some(polygon) = part.shape.as_convex_polygon() {
             let vertices: Vec<[f32; 2]> = polygon
                 .points()
@@ -172,6 +200,96 @@ pub(super) fn resolve(
                 crate::platform::validate_motion(&policy, &body, &collider, &transform)?;
             } else {
                 crate::platform::validate_geometry(&body, &collider, &transform)?;
+                if body.kind != crate::BodyKind2d::Fixed {
+                    return Err("Platformer stations require fixed supports".into());
+                }
+            }
+            let up = if policy.rotating {
+                glam::Quat::from_array(transform.rotation) * glam::Vec3::Y
+            } else {
+                glam::Vec3::Y
+            };
+            result.insert(
+                entity.clone(),
+                PlatformerSurface2d {
+                    polygon: false,
+                    center: [
+                        transform.translation[0] + up.x * transform.scale[1] * 0.5,
+                        transform.translation[1] + up.y * transform.scale[1] * 0.5,
+                    ],
+                    half_width: transform.scale[0] * 0.5,
+                    scale_x: transform.scale[0],
+                    one_way: policy.one_way,
+                    normal: [up.x, up.y],
+                    rotating: policy.rotating,
+                },
+            );
+        }
+    }
+    for link in graph
+        .links
+        .values()
+        .filter(|l| l.kind == PlatformerLinkKind2d::Ride)
+    {
+        if [&link.from, &link.to]
+            .iter()
+            .any(|node| result[&key(graph, &graph.nodes[*node])].polygon)
+        {
+            return Err("Ride stations require flat box or rectangular tile tops".into());
+        }
+    }
+    for surface in result.values() {
+        validate(surface)?;
+    }
+    Ok(result)
+}
+
+/// Live-world equivalent of [`resolve`] without serializing the full `Scene`.
+pub(super) fn resolve_live(
+    world: &EngineWorld,
+    graph: &PlatformerGraph2d,
+) -> Result<BTreeMap<String, PlatformerSurface2d>, String> {
+    graph::validate(graph)?;
+    let mut result = BTreeMap::new();
+    for (index, entity) in graph.supports.iter().enumerate() {
+        let nodes: Vec<_> = graph
+            .nodes
+            .values()
+            .filter(|n| n.support == index)
+            .collect();
+        let carrier = graph.links.values().any(|l| l.carrier == Some(index));
+        if nodes.iter().any(|n| n.tile_cell.is_some()) {
+            if carrier || nodes.iter().any(|n| n.tile_cell.is_none()) {
+                return Err("Tile runs cannot be carriers or mix box station identity".into());
+            }
+            let runs = tile_runs_live(world, entity)?;
+            for node in nodes {
+                let run = runs
+                    .iter()
+                    .find(|r| Some(r.cell) == node.tile_cell && r.edge == node.tile_edge)
+                    .ok_or("Tile station must name an exact first-cell run and polygon edge")?;
+                result.insert(key(graph, node), run.surface.clone());
+            }
+        } else {
+            let transform = crate::geometry::world_transform(
+                world
+                    .get::<engine_core::Transform>(entity)
+                    .ok_or("Missing platformer support transform")?,
+                crate::geometry::parent(world, entity)?,
+            )?;
+            let body = world
+                .get::<crate::RigidBody2d>(entity)
+                .ok_or_else(|| format!("Missing {}", crate::RIGID_BODY2D))?;
+            let collider = world
+                .get::<crate::Collider2d>(entity)
+                .ok_or_else(|| format!("Missing {}", crate::COLLIDER2D))?;
+            let policy = world
+                .get::<crate::CharacterPlatform2d>(entity)
+                .ok_or_else(|| format!("Missing {}", crate::CHARACTER_PLATFORM2D))?;
+            if nodes.is_empty() {
+                crate::platform::validate_motion(policy, body, collider, &transform)?;
+            } else {
+                crate::platform::validate_geometry(body, collider, &transform)?;
                 if body.kind != crate::BodyKind2d::Fixed {
                     return Err("Platformer stations require fixed supports".into());
                 }

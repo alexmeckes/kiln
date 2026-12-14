@@ -298,16 +298,25 @@ pub fn emit_behavior_region_signal(
     }
     runtime::emit_signal(w, source, Some(target), Some(region), name)
 }
-pub(super) fn initialize(w: &mut EngineWorld) -> Result<(), String> {
+pub(super) fn initialize_with_scene(
+    w: &mut EngineWorld,
+    shared_scene: &mut Option<Scene>,
+) -> Result<(), String> {
+    if !w.has_component_type::<BehaviorRegions>() {
+        return Ok(());
+    }
     let ids = w.query::<BehaviorRegions>();
     if ids.is_empty() {
         return Ok(());
     }
-    let scene = w.scene()?;
+    let scene = match shared_scene {
+        Some(scene) => scene,
+        None => shared_scene.insert(w.scene()?),
+    };
     let registry = runtime::registry(w)?;
     for id in ids {
         let source = w.get::<BehaviorRegions>(&id).unwrap().clone();
-        scene_source(&registry, &scene, &id, &source)?;
+        scene_source(&registry, scene, &id, &source)?;
         for r in &source.regions {
             for action in behavior_input_actions(&r.behavior) {
                 if !w.has_action(&action) {
@@ -344,6 +353,9 @@ pub(super) fn update(
     ctx: &TickContext,
     delivered: &[BehaviorSignal],
 ) -> Result<(), String> {
+    if !w.has_component_type::<BehaviorRegions>() {
+        return Ok(());
+    }
     let ids = w.query::<BehaviorRegions>();
     if ids.is_empty() {
         return Ok(());
@@ -384,22 +396,30 @@ pub(super) fn update(
     }
     Ok(())
 }
-pub(super) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    let ids = w.query::<BehaviorRegions>();
-    if ids.is_empty() {
+pub(super) fn validate_world_with_scene(
+    w: &EngineWorld,
+    shared_scene: &mut Option<Scene>,
+) -> Result<(), String> {
+    if !w.has_component_type::<BehaviorRegions>() {
         return Ok(());
     }
-    if ids.len() + w.query::<Behavior>().len() > MAX_BEHAVIORS {
+    let count = w.iter::<BehaviorRegions>().count();
+    if count == 0 {
+        return Ok(());
+    }
+    if count + w.iter::<Behavior>().count() > MAX_BEHAVIORS {
         return Err("Behavior owner capacity exceeded".into());
     }
-    let scene = w.scene()?;
+    let scene = match shared_scene {
+        Some(scene) => scene,
+        None => shared_scene.insert(w.scene()?),
+    };
     let registry = runtime::registry(w)?;
-    for id in ids {
-        let source = w.get::<BehaviorRegions>(&id).unwrap();
-        let state = inspect_behavior_regions(w, &id)?;
-        scene_source(&registry, &scene, &id, source)?;
+    for (id, source) in w.iter::<BehaviorRegions>() {
+        let state = inspect_behavior_regions(w, id)?;
+        scene_source(&registry, scene, id, source)?;
         for (s, r) in source.regions.iter().zip(&state.regions) {
-            runtime::validate_instance(w, &registry, &scene, &id, &s.behavior, &r.state)?;
+            runtime::validate_instance(w, &registry, scene, id, &s.behavior, &r.state)?;
         }
     }
     Ok(())

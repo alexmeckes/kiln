@@ -28,16 +28,28 @@ fn initial(s: &BehaviorTree, tick: u64) -> Result<BehaviorTreeState, String> {
         visited: vec![],
     })
 }
-pub(crate) fn initialize(w: &mut EngineWorld) -> Result<(), String> {
+pub(crate) fn initialize_with_scene(
+    w: &mut EngineWorld,
+    shared_scene: &mut Option<engine_model::Scene>,
+) -> Result<(), String> {
+    if !w.has_component_type::<BehaviorTree>() {
+        return Ok(());
+    }
     let ids = w.query::<BehaviorTree>();
+    if ids.is_empty() {
+        return Ok(());
+    }
     if ids.len() > 128 {
         return Err("At most128 behavior trees".into());
     }
     let r = registry(w)?;
-    let scene = w.scene()?;
+    let scene = match shared_scene {
+        Some(scene) => scene,
+        None => shared_scene.insert(w.scene()?),
+    };
     for id in ids {
         let s = w.get::<BehaviorTree>(&id).unwrap().clone();
-        validation::source(&r, &scene, &id, &s, &s.parameters)?;
+        validation::source(&r, scene, &id, &s, &s.parameters)?;
         for a in validation::actions(&s) {
             if !w.has_action(&a) {
                 return Err(format!("Unknown tree input action {a}"));
@@ -464,31 +476,39 @@ pub(crate) fn update(
     }
     Ok(())
 }
-pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
+pub(crate) fn validate_world_with_scene(
+    w: &EngineWorld,
+    shared_scene: &mut Option<engine_model::Scene>,
+) -> Result<(), String> {
     if !w.has_component_type::<BehaviorTree>() && !w.has_component_type::<BehaviorTreeState>() {
         return Ok(());
     }
     let count = w.iter::<BehaviorTree>().count();
-    let scene = (count > 0).then(|| w.scene()).transpose()?;
-    let r = registry(w)?;
     if count > 128 {
         return Err("Tree capacity exceeded".into());
     }
-    for (id, source) in w.iter::<BehaviorTree>() {
-        let s = inspect_behavior_tree(w, id)?;
-        validation::source(&r, scene.as_ref().unwrap(), id, source, &s.parameters)?;
-        if s.executing
-            || s.admitted_tick > w.tick()
-            || s.sampled_tick > w.tick()
-            || s.memory
-                .values()
-                .any(|m| m.elapsed_ticks > w.tick().saturating_sub(s.admitted_tick))
-        {
-            return Err("Tree clock or in-progress callback is invalid on restore".into());
-        }
-        for a in validation::actions(source) {
-            if !w.has_action(&a) {
-                return Err("Unknown tree action".into());
+    if count > 0 {
+        let scene = match shared_scene {
+            Some(scene) => scene,
+            None => shared_scene.insert(w.scene()?),
+        };
+        let r = registry(w)?;
+        for (id, source) in w.iter::<BehaviorTree>() {
+            let s = inspect_behavior_tree(w, id)?;
+            validation::source(&r, scene, id, source, &s.parameters)?;
+            if s.executing
+                || s.admitted_tick > w.tick()
+                || s.sampled_tick > w.tick()
+                || s.memory
+                    .values()
+                    .any(|m| m.elapsed_ticks > w.tick().saturating_sub(s.admitted_tick))
+            {
+                return Err("Tree clock or in-progress callback is invalid on restore".into());
+            }
+            for a in validation::actions(source) {
+                if !w.has_action(&a) {
+                    return Err("Unknown tree action".into());
+                }
             }
         }
     }
