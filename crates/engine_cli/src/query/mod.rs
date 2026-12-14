@@ -216,10 +216,56 @@ struct Address<'a> {
     dependency: Option<&'a graph::AssetDependency>,
 }
 
+pub(super) enum EntityPointer<'a> {
+    Borrowed(Option<&'a Value>),
+    Owned(Option<Value>),
+    Fallback,
+}
+
+fn unescape_pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
+    if !segment.contains('~') {
+        return std::borrow::Cow::Borrowed(segment);
+    }
+    std::borrow::Cow::Owned(segment.replace("~1", "/").replace("~0", "~"))
+}
+
+pub(super) fn resolve_entity_pointer<'a>(
+    entity: &'a EntityDef,
+    pointer: &str,
+) -> EntityPointer<'a> {
+    if pointer == "/label" {
+        return EntityPointer::Owned(Some(Value::String(entity.label.clone())));
+    }
+    if pointer == "/parent" {
+        return EntityPointer::Owned(Some(match &entity.parent {
+            Some(parent) => Value::String(parent.clone()),
+            None => Value::Null,
+        }));
+    }
+    if let Some(rest) = pointer.strip_prefix("/components/") {
+        let (raw_comp, sub_pointer) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, ""),
+        };
+        let comp = unescape_pointer_segment(raw_comp);
+        let found = entity
+            .components
+            .get(comp.as_ref())
+            .and_then(|value| value.pointer(sub_pointer));
+        return EntityPointer::Borrowed(found);
+    }
+    if pointer.starts_with("/label/") || pointer.starts_with("/parent/") {
+        return EntityPointer::Borrowed(None);
+    }
+    EntityPointer::Fallback
+}
+
 fn select<'a>(graph: &'a AssetGraph, request: &QueryRequest) -> Result<Vec<Address<'a>>, CliError> {
     let mut matches = Vec::new();
     match request {
         QueryRequest::Entities { filter, .. } => {
+            let path_set: Option<std::collections::HashSet<&str>> =
+                (filter.paths.len() > 4).then(|| filter.paths.iter().map(String::as_str).collect());
             let predicates: Vec<_> = filter
                 .predicates
                 .iter()
@@ -244,7 +290,12 @@ fn select<'a>(graph: &'a AssetGraph, request: &QueryRequest) -> Result<Vec<Addre
                     continue;
                 }
                 for (path, scene) in documents {
-                    if !filter.paths.is_empty() && !filter.paths.contains(path) {
+                    if !filter.paths.is_empty()
+                        && match &path_set {
+                            Some(set) => !set.contains(path.as_str()),
+                            None => !filter.paths.contains(path),
+                        }
+                    {
                         continue;
                     }
                     for (entity_id, entity) in &scene.entities {
@@ -256,11 +307,26 @@ fn select<'a>(graph: &'a AssetGraph, request: &QueryRequest) -> Result<Vec<Addre
                             continue;
                         }
                         if !predicates.is_empty() {
-                            let value =
-                                serde_json::to_value(entity).map_err(crate::serialization_error)?;
+                            let mut materialized: Option<Value> = None;
                             let mut accepted = true;
-                            for (path, expected) in &predicates {
-                                let Some(actual) = value.pointer(path) else {
+                            for (pred_path, expected) in &predicates {
+                                let resolved = resolve_entity_pointer(entity, pred_path);
+                                let actual_opt = match &resolved {
+                                    EntityPointer::Borrowed(opt) => *opt,
+                                    EntityPointer::Owned(opt) => opt.as_ref(),
+                                    EntityPointer::Fallback => {
+                                        let value = match &mut materialized {
+                                            Some(v) => v,
+                                            None => {
+                                                let v = serde_json::to_value(entity)
+                                                    .map_err(crate::serialization_error)?;
+                                                materialized.insert(v)
+                                            }
+                                        };
+                                        value.pointer(pred_path)
+                                    }
+                                };
+                                let Some(actual) = actual_opt else {
                                     accepted = false;
                                     break;
                                 };
@@ -380,5 +446,45 @@ mod tests {
         let suggestions = err.details["suggestions"].as_array().unwrap();
         assert!(!suggestions.is_empty());
         assert_eq!(suggestions[0], "engine.transform3d@1");
+    }
+
+    #[test]
+    fn resolve_entity_pointer_matches_serde_value_pointer_for_all_paths() {
+        let mut components = std::collections::BTreeMap::new();
+        components.insert(
+            "engine.transform3d@1".to_owned(),
+            json!({"translation": [1.0, 2.0, 3.0], "scale": [1.0, 1.0, 1.0]}),
+        );
+        components.insert("game/custom~tag@1".to_owned(), json!({"flag": true}));
+        let entity = EntityDef {
+            label: "Hero".to_owned(),
+            parent: Some("11111111-1111-4111-8111-111111111111".to_owned()),
+            components,
+        };
+        let oracle = serde_json::to_value(&entity).unwrap();
+        for pointer in [
+            "/label",
+            "/parent",
+            "/label/sub",
+            "/parent/sub",
+            "/components/engine.transform3d@1",
+            "/components/engine.transform3d@1/translation/1",
+            "/components/engine.transform3d@1/missing",
+            "/components/game~1custom~0tag@1/flag",
+            "/components/absent@1",
+            "/components",
+            "",
+        ] {
+            let actual = match resolve_entity_pointer(&entity, pointer) {
+                EntityPointer::Borrowed(opt) => opt.cloned(),
+                EntityPointer::Owned(opt) => opt,
+                EntityPointer::Fallback => oracle.pointer(pointer).cloned(),
+            };
+            assert_eq!(
+                actual.as_ref(),
+                oracle.pointer(pointer),
+                "pointer={pointer}"
+            );
+        }
     }
 }

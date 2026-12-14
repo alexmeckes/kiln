@@ -99,9 +99,8 @@ impl PrefabRebaseReport {
         let mut retained = 0;
         let mut bytes = 0;
         for instance in self.instances.iter().take(MAX_RETAINED_ROWS) {
-            let size = serde_json::to_vec(instance)
-                .expect("prefab instance report is JSON")
-                .len();
+            let size =
+                crate::store::json_byte_len(instance).expect("prefab instance report is JSON");
             if bytes + size > MAX_SUMMARY_INSTANCE_BYTES {
                 break;
             }
@@ -283,11 +282,7 @@ pub(super) fn prepare(
         changed_scenes: writes.len(),
         instances,
     };
-    if serde_json::to_vec(&report)
-        .map_err(crate::serialization_error)?
-        .len()
-        > MAX_FULL_REPORT_BYTES
-    {
+    if crate::store::json_byte_len(&report)? > MAX_FULL_REPORT_BYTES {
         return Err(limit("Prefab rollout report exceeds 1 MiB"));
     }
     if writes.is_empty() {
@@ -719,11 +714,7 @@ impl Cause {
             &error.message,
             error,
         );
-        if serde_json::to_vec(&error.details)
-            .expect("error details are JSON")
-            .len()
-            <= 1024
-        {
+        if crate::store::json_byte_len(&error.details).expect("error details are JSON") <= 1024 {
             cause.details = Some(error.details.clone());
         } else {
             cause.details_omitted = true;
@@ -733,7 +724,8 @@ impl Cause {
     }
 
     fn new(code: &str, path: &str, message: &str, original: &impl Serialize) -> Self {
-        let bytes = serde_json::to_vec(original).expect("diagnostic is JSON");
+        let (original_sha256, original_bytes) =
+            crate::store::json_digest_and_len(original).expect("diagnostic is JSON");
         let (code, code_truncated) = bounded_text(code, 128);
         let (path, path_truncated) = bounded_text(path, 512);
         let (message, message_truncated) = bounded_text(message, 512);
@@ -742,8 +734,8 @@ impl Cause {
             path,
             message,
             truncated: code_truncated || path_truncated || message_truncated,
-            original_sha256: digest(&bytes),
-            original_bytes: bytes.len(),
+            original_sha256,
+            original_bytes,
             details: None,
             details_omitted: false,
         }

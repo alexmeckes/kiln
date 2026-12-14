@@ -175,15 +175,15 @@ pub(crate) fn value_summary(
             omitted: false,
         });
     };
-    let bytes = serde_json::to_vec(value).map_err(crate::serialization_error)?;
-    let omitted = bytes.len() > maximum_bytes;
+    let len = crate::store::json_byte_len(value)?;
+    let omitted = len > maximum_bytes;
     Ok(DiffValue {
         present: true,
         value: (!omitted).then(|| value.clone()),
         sha256: omitted
             .then(|| engine_core::canonical_hash(value).map_err(crate::runtime_error))
             .transpose()?,
-        bytes: Some(bytes.len()),
+        bytes: Some(len),
         omitted,
     })
 }

@@ -3392,6 +3392,41 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Measured results after Overnight Wave 3 fast built-in validators and buffered `CanonicalEncoder` (`7fa436c3`, 2026-12-13)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU, commit `7fa436c3` (`FastLiveKind` inline built-in `Transform`/`Sprite`
+validators with per-pass `last_valid_texture` cache, `ComponentBinding::read_ref`,
+4 KiB buffered `CanonicalEncoder` + direct lexical built-in hash writers, and
+branchless hex LUT + cached `Scene::validate_registry_values`).
+
+| Entities | Validation | Dec 7 `b8310c68` median (ms) | Wave 1 `a5f61ec8` median (ms) | Wave 3 `7fa436c3` median (ms) | Delta vs Dec 7 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 500 | `full` | `2.942` | `0.233` | `0.158` | `-94.6%` |
+| 500 | `periodic_300` | `2.185` | `0.106` | `0.088` | `-96.0%` (`11,363 Hz`) |
+| 2,000 | `full` | `16.147` | `1.177` | `0.633` | `-96.1%` |
+| 2,000 | `periodic_300` | `13.371` | `0.415` | `0.321` | `-97.6%` |
+| 4,000 | `full` | `37.073` | `2.907` | `1.763` | `-95.2%` (`21.0×` faster) |
+| 4,000 | `periodic_300` | `29.670` | `1.189` | `0.706` | `-97.6%` (`42.0×` faster) |
+
+At `N = 4,000` moving sprites on `7fa436c3`:
+
+- **`Full` validation**: `8.360 ms` (Dec 7) → **`0.881 ms`** (`-89.5%`).
+- **Periodic max validation spike**: `15.160 ms` (Dec 7) → **`1.025 ms`** (`-93.2%`).
+
+#### Streaming `canonical_hash_bench` (`7fa436c3`, release)
+
+Run `cargo run --release -p engine_core --example canonical_hash_bench --locked -j2`.
+On the same host (`7fa436c3`, 8 alternating pairs × 20 samples per case, semantic
+hash only; identical SHA-256 digests on every case):
+
+| Case | Reference median (ms) | Streaming median (ms) | Speedup | Alloc calls (ref → streaming) | Bytes requested (ref → streaming) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `small` | `0.0107` | `0.0030` | `3.58×` | `137 → 14` | `17,688 → 6,552` |
+| `nested` | `0.6793` | `0.1145` | `5.93×` | `8,642 → 20` | `1,128,000 → 264,600` |
+| `reverse` | `0.6407` | `0.1165` | `5.50×` | `8,642 → 20` | `1,128,000 → 264,600` |
+
 ### Measured results after Overnight Wave 2 `RenderEntity` boxing (`8c9b4813`, 2026-12-13)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`

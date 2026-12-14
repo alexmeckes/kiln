@@ -49,9 +49,9 @@ pub(super) fn load(records: &Records, id: &str) -> Result<Job, CliError> {
     }
     let envelope: Envelope =
         serde_json::from_slice(&read_history_file(&path, MAX_JOB_BYTES)?).map_err(|_| corrupt())?;
-    let bytes = serde_json::to_vec(&envelope.payload).map_err(crate::serialization_error)?;
+    let payload_sha256 = crate::store::json_digest(&envelope.payload)?;
     let job = envelope.payload;
-    if digest(&bytes) != envelope.sha256
+    if payload_sha256 != envelope.sha256
         || job.version != 1
         || job.job_id != id
         || !(1..=MAX_GENERATIONS).contains(&job.generation)
@@ -123,8 +123,8 @@ pub(super) fn load(records: &Records, id: &str) -> Result<Job, CliError> {
 }
 
 pub(super) fn save(records: &Records, job: &Job, new: bool) -> Result<(), CliError> {
-    let payload = serde_json::to_vec(job).map_err(crate::serialization_error)?;
-    let bytes = serde_json::to_vec(&json!({"payload":job,"sha256":digest(&payload)}))
+    let sha256 = crate::store::json_digest(job)?;
+    let bytes = serde_json::to_vec(&json!({"payload":job,"sha256":sha256}))
         .map_err(crate::serialization_error)?;
     if bytes.len() as u64 > MAX_JOB_BYTES {
         return Err(error(

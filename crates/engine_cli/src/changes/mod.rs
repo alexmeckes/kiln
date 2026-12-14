@@ -499,7 +499,8 @@ fn pin_build(project: &Project, records: &Records) -> Result<BuildPin, CliError>
         let build = crate::toolchain::observe_current_build(project.root())?;
         let executable = PathBuf::from(build["native"].as_str().ok_or_else(corrupt)?);
         require_current_application(&executable)?;
-        let executable_hash = digest(&crate::store::read_bounded(&executable, 512 * 1024 * 1024)?);
+        let (executable_hash, _) =
+            crate::store::bounded_file_digest(&executable, 512 * 1024 * 1024)?;
         Ok(BuildPin {
             build_id: build["build_id"].as_str().ok_or_else(corrupt)?.into(),
             executable,
@@ -537,10 +538,8 @@ fn verify_build(project: &Project, pin: &BuildPin) -> Result<(), CliError> {
             "Project manifest was removed after preparation",
         ));
     }
-    if digest(&crate::store::read_bounded(
-        &pin.executable,
-        512 * 1024 * 1024,
-    )?) != pin.executable_hash
+    if crate::store::bounded_file_digest(&pin.executable, 512 * 1024 * 1024)?.0
+        != pin.executable_hash
     {
         return Err(error("change_corrupt", "Pinned native executable changed"));
     }

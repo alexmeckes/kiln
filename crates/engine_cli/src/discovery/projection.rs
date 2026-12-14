@@ -146,16 +146,18 @@ pub(super) fn list_with_metadata(
         ));
     }
     let search = search.map(str::to_lowercase);
+    let matches_search = |haystack: &str| match search.as_deref() {
+        None => true,
+        Some(needle) if needle.is_ascii() && haystack.is_ascii() => {
+            contains_ascii_ci(haystack, needle)
+        }
+        Some(needle) => haystack.to_lowercase().contains(needle),
+    };
     let matches: Vec<_> = catalog
         .entries
         .values()
         .filter(|entry| kind.is_none_or(|kind| entry.kind == kind))
-        .filter(|entry| {
-            search.as_deref().is_none_or(|search| {
-                entry.name.to_lowercase().contains(search)
-                    || description(entry).to_lowercase().contains(search)
-            })
-        })
+        .filter(|entry| matches_search(&entry.name) || matches_search(description(entry)))
         .collect();
     let offset = cursor.map_or(0, |cursor| cursor.offset);
     if offset > matches.len() {
@@ -238,6 +240,23 @@ pub(super) fn list_with_metadata(
         return Err(response_limit());
     }
     Ok(result)
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|window| {
+        window
+            .iter()
+            .zip(n)
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
 }
 
 fn response_limit() -> CliError {
