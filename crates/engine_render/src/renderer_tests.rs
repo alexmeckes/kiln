@@ -111,6 +111,7 @@ mod trails_tests;
 #[path = "renderer_transform.rs"]
 mod transform;
 use glam::Vec3;
+#[cfg(feature = "gltf-3d")]
 fn fixture() -> Vec<u8> {
     let mut buffer = Vec::new();
     for v in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
@@ -295,6 +296,14 @@ fn perspective_and_orthographic_center_rays_target_the_framed_bounds() {
     println!("Camera perspective/orthographic rays and serialization passed");
 }
 
+#[cfg(not(feature = "gltf-3d"))]
+#[test]
+fn glb_parse_reports_disabled_when_gltf_3d_feature_is_off() {
+    let err = glb::parse(b"glTF").err().unwrap();
+    assert!(err.contains("gltf-3d"), "unexpected error: {err}");
+}
+
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn glb_preserves_hierarchy_geometry_and_primitive_materials() {
     let bytes = fixture();
@@ -312,6 +321,7 @@ fn glb_preserves_hierarchy_geometry_and_primitive_materials() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn glb_rejects_out_of_range_triangle_indices() {
     let mut bytes = fixture();
@@ -325,6 +335,7 @@ fn glb_rejects_out_of_range_triangle_indices() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn glb_rejects_oversized_accessors_before_allocating_geometry() {
     let bytes = fixture();
@@ -354,6 +365,7 @@ fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "gltf-3d")]
 fn unpack(bytes: &[u8]) -> (serde_json::Value, Vec<u8>) {
     let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     (
@@ -361,6 +373,7 @@ fn unpack(bytes: &[u8]) -> (serde_json::Value, Vec<u8>) {
         bytes[28 + len..].to_vec(),
     )
 }
+#[cfg(feature = "gltf-3d")]
 fn pack(document: serde_json::Value, mut blob: Vec<u8>) -> Vec<u8> {
     let mut text = document.to_string().into_bytes();
     while !text.len().is_multiple_of(4) {
@@ -380,6 +393,7 @@ fn pack(document: serde_json::Value, mut blob: Vec<u8>) -> Vec<u8> {
     out.extend(blob);
     out
 }
+#[cfg(feature = "gltf-3d")]
 fn textured_fixture() -> Vec<u8> {
     let (mut json, mut blob) = unpack(&fixture());
     let uv_offset = blob.len();
@@ -459,6 +473,7 @@ fn png_and_jpeg_decode_have_explicit_format_dimension_and_source_limits() {
     assert!(texture::decode(&too_wide).is_err());
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn glb_textures_preserve_uvs_materials_samplers_and_share_decoded_images() {
     let parsed = glb::parse(&textured_fixture()).unwrap();
@@ -483,6 +498,7 @@ fn glb_textures_preserve_uvs_materials_samplers_and_share_decoded_images() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
     let (base, blob) = unpack(&textured_fixture());
@@ -553,6 +569,7 @@ fn generated_primitives_have_complete_uvs_and_a_duplicated_sphere_seam() {
     assert_eq!(row[20].uv, [1., 0.5]);
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn checked_in_texture_fixture_has_two_textured_parts_and_one_shared_image() {
     let bytes = include_bytes!(
@@ -793,6 +810,7 @@ fn authored_camera_reserves_css_ui_space_in_desktop_portrait_and_landscape() {
     assert!(camera::Camera::parse(&extreme.json()).is_ok());
 }
 
+#[cfg(feature = "gltf-3d")]
 fn character_entity(
     asset: &glb::ImportedAsset,
     node: usize,
@@ -810,6 +828,7 @@ fn character_entity(
     })).unwrap()
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn two_real_characters_keep_palette_order_and_tight_deformed_bounds() {
     for bytes in [
@@ -859,6 +878,7 @@ fn two_real_characters_keep_palette_order_and_tight_deformed_bounds() {
     }
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn skin_binding_rejects_wrong_node_skin_count_and_singular_joint() {
     let asset = glb::parse(include_bytes!(
@@ -967,6 +987,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn selected_static_nodes_stay_local_and_legacy_reflections_stay_baked() {
     let original = fixture();
@@ -995,6 +1016,7 @@ fn selected_static_nodes_stay_local_and_legacy_reflections_stay_baked() {
     assert!(skin::palette(&selected, &legacy.nodes, &legacy.skins).is_err());
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn malformed_static_attributes_never_enter_unchecked_legacy_readers() {
     for reflected in [false, true] {
@@ -1056,6 +1078,7 @@ fn generated_solid_winding_agrees_with_surface_normals() {
     }
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn material_adapter_preserves_all_roles_and_alpha_without_changing_geometry() {
     let (mut json, blob) = unpack(&textured_fixture());
@@ -1653,6 +1676,7 @@ fn morph_sampling_precedes_skinning_and_does_not_mutate_shared_geometry() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn legacy_transform_fallback_never_discards_supported_texture_transforms() {
     let (mut json, blob) = unpack(&textured_fixture());
@@ -1668,6 +1692,7 @@ fn legacy_transform_fallback_never_discards_supported_texture_transforms() {
     );
 }
 
+#[cfg(feature = "gltf-3d")]
 #[test]
 fn legacy_transform_fallback_never_discards_static_morph_data() {
     for reflected in [false, true] {

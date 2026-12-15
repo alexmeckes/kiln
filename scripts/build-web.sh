@@ -4,13 +4,25 @@ cd "$(dirname "$0")/.."
 
 profile=release
 artifact_dir=wasm-release
-if [[ "${1:-}" == "--dev" ]]; then
-  profile=debug
-  artifact_dir=debug
-elif [[ $# -gt 0 ]]; then
-  echo "Usage: scripts/build-web.sh [--dev]" >&2
-  exit 2
-fi
+mode=full
+for arg in "$@"; do
+  case "$arg" in
+    --dev)
+      profile=debug
+      artifact_dir=debug
+      ;;
+    --2d)
+      mode=2d
+      ;;
+    --2d-webgpu)
+      mode=2d-webgpu
+      ;;
+    *)
+      echo "Usage: scripts/build-web.sh [--dev] [--2d | --2d-webgpu]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 executable_suffix=
 case "$(uname -s)" in
@@ -26,11 +38,25 @@ if [[ "$("$bindgen" --version)" != "wasm-bindgen 0.2.129" ]]; then
   exit 1
 fi
 
+cargo_args=(build --locked -p engine_web --target wasm32-unknown-unknown)
+case "$mode" in
+  full)
+    cargo_args+=(--features webgl)
+    mode_label="WebGPU + WebGL2"
+    ;;
+  2d)
+    cargo_args+=(--no-default-features --features physics2d,webgpu,webgl)
+    mode_label="2D-only, WebGPU + WebGL2"
+    ;;
+  2d-webgpu)
+    cargo_args+=(--no-default-features --features physics2d,webgpu)
+    mode_label="2D-only, WebGPU-only"
+    ;;
+esac
 if [[ "$profile" == "release" ]]; then
-  cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl --profile wasm-release
-else
-  cargo build --locked -p engine_web --target wasm32-unknown-unknown --features webgl
+  cargo_args+=(--profile wasm-release)
 fi
+cargo "${cargo_args[@]}"
 target_dir="${CARGO_TARGET_DIR:-target}"
 bindgen_args=(--target web --out-dir web/pkg)
 if [[ "$profile" == "release" ]]; then
@@ -53,4 +79,4 @@ if [[ "$profile" == "release" ]] && command -v wasm-opt >/dev/null 2>&1; then
     echo "Warning: wasm-opt failed; keeping wasm-bindgen output." >&2
   fi
 fi
-echo "Built web/pkg ($profile, WebGPU + WebGL2). Run: cargo engine serve --project . --port 4180 --web web"
+echo "Built web/pkg ($profile, $mode_label). Run: cargo engine serve --project . --port 4180 --web web"

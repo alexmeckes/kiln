@@ -2,6 +2,7 @@
 use super::{Vertex, material, texture};
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
+#[cfg(feature = "gltf-3d")]
 #[path = "renderer_gltf_legacy.rs"]
 mod legacy;
 
@@ -42,6 +43,7 @@ pub(super) struct ImportedAsset {
     pub images: BTreeMap<usize, texture::Image>,
 }
 
+#[cfg(feature = "gltf-3d")]
 #[cold]
 #[inline(never)]
 fn format_diagnostics(diagnostics: Vec<engine_assets::Diagnostic>) -> String {
@@ -52,6 +54,12 @@ fn format_diagnostics(diagnostics: Vec<engine_assets::Diagnostic>) -> String {
         .join("; ")
 }
 
+#[cfg(not(feature = "gltf-3d"))]
+pub(super) fn parse(_bytes: &[u8]) -> Result<ImportedAsset, String> {
+    Err("glTF 3D mesh loading is disabled in this build (enable the gltf-3d feature)".into())
+}
+
+#[cfg(feature = "gltf-3d")]
 pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
     let asset = match engine_assets::CharacterAsset::parse(bytes) {
         Ok(asset) => asset,
@@ -167,6 +175,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
     })
 }
 
+#[cfg(feature = "gltf-3d")]
 fn from_legacy(asset: legacy::ImportedAsset) -> ImportedAsset {
     ImportedAsset {
         primitives: asset.primitives.into_iter().map(|p| ImportedPrimitive {
