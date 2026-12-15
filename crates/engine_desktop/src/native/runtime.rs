@@ -1,8 +1,11 @@
 //! The host owns devices; all game state and save validation stay in engine_runtime.
+use super::coop::{CoopJoinConfig, CoopStats, NativeCoopSession};
 use crate::{Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage};
 use engine_core::{Engine, InputState, TickProfile, ValidationPolicy, ValidationReceipt};
 use engine_runtime::{
     Simulation,
+    network::transport::NativeNetworkClient,
+    presentation::PresentationHistory,
     session::{WorldBundle, WorldSession},
 };
 use serde_json::{Value, json};
@@ -10,6 +13,7 @@ use serde_json::{Value, json};
 pub enum PlayerRuntime {
     Scene(Box<Simulation>),
     World(Box<WorldSession>),
+    Coop(Box<NativeCoopSession<NativeNetworkClient>>),
 }
 impl PlayerRuntime {
     pub fn from_package(package: &VerifiedPackage) -> Result<Self> {
@@ -73,19 +77,63 @@ impl PlayerRuntime {
         }
         Ok(())
     }
+    /// Connect a single-scene runtime to a live authoritative native co-op host.
+    /// Full-checkpoint co-op does not support `WorldSession` travel packages.
+    pub fn into_coop(self, config: CoopJoinConfig) -> Result<Self> {
+        match self {
+            Self::Scene(sim) => Ok(Self::Coop(Box::new(NativeCoopSession::connect_tcp(
+                config, *sim,
+            )?))),
+            Self::World(_) => Err(
+                "Native co-op requires a single scene package; WorldSession travel is not supported in full-checkpoint co-op"
+                    .into(),
+            ),
+            Self::Coop(_) => Err("Runtime is already connected to a co-op session".into()),
+        }
+    }
+    pub fn is_coop(&self) -> bool {
+        matches!(self, Self::Coop(_))
+    }
+    pub fn coop_stats(&self) -> Option<&CoopStats> {
+        match self {
+            Self::Coop(session) => Some(session.stats()),
+            _ => None,
+        }
+    }
+    pub fn coop_presentation(&self) -> Option<&PresentationHistory> {
+        match self {
+            Self::Coop(session) => Some(session.presentation()),
+            _ => None,
+        }
+    }
+    pub fn set_coop_render_elapsed(&mut self, seconds: f32) -> Result<()> {
+        match self {
+            Self::Coop(session) => session.set_render_elapsed(seconds),
+            _ => Ok(()),
+        }
+    }
+    pub fn disconnect_coop(&mut self) -> Result<()> {
+        match self {
+            Self::Coop(session) => session.disconnect(),
+            _ => Ok(()),
+        }
+    }
     /// The durable progress envelope of the current state (`docs/progress-saves.md`).
     #[cfg(feature = "mobile")]
     pub fn capture_progress(&self, label: &str) -> Result<engine_runtime::progress::ProgressSave> {
         match self {
-            Self::Scene(s) => s.capture_progress(label),
-            Self::World(w) => w.capture_progress(label),
+            Self::Scene(s) => s.capture_progress(label).map_err(|e| e.to_string()),
+            Self::World(w) => w.capture_progress(label).map_err(|e| e.to_string()),
+            Self::Coop(_) => Err(
+                "Offline progress saves are disabled during an authoritative co-op session".into(),
+            ),
         }
-        .map_err(|e| e.to_string())
     }
     pub fn engine(&self) -> &Engine {
         match self {
             Self::Scene(s) => s.engine(),
             Self::World(w) => w.active().engine(),
+            Self::Coop(session) => session.simulation().engine(),
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<()> {
@@ -132,6 +180,10 @@ impl PlayerRuntime {
                     Some(profile.tick.unwrap_or_default()),
                 )
             }
+            (Self::Coop(session), clock) => {
+                let result = session.step_actions(input.actions).map(|_| ());
+                (result, clock.map(|_| TickProfile::default()))
+            }
         }
     }
     pub fn chunk_page_candidate(
@@ -146,6 +198,12 @@ impl PlayerRuntime {
                 w.chunk_page_candidate(plan, pages)
                     .map_err(|e| e.to_string())?,
             )),
+            Self::Coop(_) => {
+                return Err(
+                    "Local chunk-page replacement is disabled during an authoritative co-op session"
+                        .into(),
+                );
+            }
         };
         if matches!(candidate, Self::Scene(_)) {
             candidate.set_validation_policy(policy)?;
@@ -168,6 +226,8 @@ impl PlayerRuntime {
             Self::Scene(s) => s.engine_mut().set_validation_policy(policy),
             Self::World(_) if policy == ValidationPolicy::Full => Ok(()),
             Self::World(_) => Err("World sessions run full validation only".into()),
+            Self::Coop(_) if policy == ValidationPolicy::Full => Ok(()),
+            Self::Coop(_) => Err("Authoritative co-op sessions run full validation only".into()),
         }
     }
     pub fn validation_receipt(&self) -> ValidationReceipt {
@@ -178,13 +238,19 @@ impl PlayerRuntime {
     pub fn validate_full(&mut self) -> Result<()> {
         match self {
             Self::Scene(s) => s.engine_mut().validate_full().map(|_| ()),
-            Self::World(_) => Ok(()),
+            Self::World(_) | Self::Coop(_) => Ok(()),
         }
     }
     pub fn paused(&self) -> bool {
+        if self.is_coop() {
+            return false;
+        }
         self.engine().player_controls().is_some_and(|c| c.paused)
     }
     pub fn pause(&mut self, value: bool) -> Result<()> {
+        if self.is_coop() {
+            return Err("Local pause is disabled during an authoritative co-op session".into());
+        }
         // The host can suspend a legacy application without changing its
         // catalog. Registered controls remain the sole simulation pause owner.
         if self.engine().player_controls().is_none() {
@@ -193,6 +259,7 @@ impl PlayerRuntime {
         match self {
             Self::Scene(s) => s.engine_mut().set_player_paused(value),
             Self::World(w) => w.set_player_paused(value).map_err(|e| e.to_string()),
+            Self::Coop(_) => unreachable!(),
         }
     }
     pub fn save(&self) -> Result<Value> {
@@ -200,6 +267,11 @@ impl PlayerRuntime {
             Self::Scene(s) => serde_json::to_value(s.save_game("Quick save")?),
             Self::World(w) => {
                 serde_json::to_value(w.save_game("Quick save").map_err(|e| e.to_string())?)
+            }
+            Self::Coop(_) => {
+                return Err(
+                    "Offline saves are disabled during an authoritative co-op session".into(),
+                );
             }
         }
         .map_err(|e| e.to_string())
@@ -214,6 +286,11 @@ impl PlayerRuntime {
                 w.saved_candidate(serde_json::from_value(save).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?,
             )),
+            Self::Coop(_) => {
+                return Err(
+                    "Offline save loading is disabled during an authoritative co-op session".into(),
+                );
+            }
         };
         if matches!(candidate, Self::Scene(_)) {
             candidate.set_validation_policy(policy)?;
@@ -231,7 +308,11 @@ impl PlayerRuntime {
         Ok(json!({
             "checkpoint":transport(&self.engine().checkpoint()?)?,
             "snapshot":transport(&self.engine().snapshot()?)?,
-            "session":match self {Self::Scene(_)=>Value::Null,Self::World(world)=>transport(&world.snapshot()?)?}
+            "session":match self {
+                Self::Scene(_) => Value::Null,
+                Self::World(world) => transport(&world.snapshot()?)?,
+                Self::Coop(session) => transport(session.stats())?,
+            }
         }))
     }
 
@@ -270,6 +351,11 @@ impl PlayerRuntime {
             Self::World(w) => QuickSave::World(Box::new(
                 w.save_game(clean_label).map_err(|e| e.to_string())?,
             )),
+            Self::Coop(_) => {
+                return Err(
+                    "Offline saves are disabled during an authoritative co-op session".into(),
+                );
+            }
         };
         Ok(SlotSave {
             id: self.named_slot_id(app_id, slot)?,
@@ -281,6 +367,11 @@ impl PlayerRuntime {
     /// A missing slot is a fresh launch; a corrupt/incompatible slot is an error.
     /// Never overwrite an unreadable checkpoint by silently starting over.
     pub fn restore_slot(&self, store: &SaveStore, app_id: &str) -> Result<Option<Self>> {
+        if self.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
         let item = store.execute(StorageRequest::Get {
             id: self.quick_slot_id(app_id),
         })?;
@@ -297,6 +388,11 @@ impl PlayerRuntime {
     }
 
     pub fn read_named_slot(&self, store: &SaveStore, app_id: &str, slot: &str) -> Result<Self> {
+        if self.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
         let item = store.execute(StorageRequest::Get {
             id: self.named_slot_id(app_id, slot)?,
         })?;
@@ -318,6 +414,11 @@ impl PlayerRuntime {
         let namespace = match self {
             Self::Scene(scene) => scene.engine().world().scene_id().to_owned(),
             Self::World(world) => format!("world:{}", world.world_id()),
+            Self::Coop(_) => {
+                return Err(
+                    "Offline save slots are disabled during an authoritative co-op session".into(),
+                );
+            }
         };
         Ok(format!("desktop:{app_id}:{namespace}:{slot}"))
     }
@@ -440,5 +541,148 @@ mod tests {
         let save = runtime.save().expect("save scene");
         let restored = runtime.restored(save).expect("restore scene");
         assert_eq!(restored.engine().validation_policy(), periodic);
+    }
+
+    #[test]
+    fn coop_runtime_steps_rejects_offline_mutations_and_disconnects_against_live_host() {
+        use engine_core::{EngineBuilder, SystemDescriptor, Transform};
+        use engine_runtime::network::{
+            NETWORK_INPUTS, NETWORK_OWNER, NetworkPlugin, NetworkServer, owned_action,
+            transport::{NativeNetworkHost, NativeTransportConfig},
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::thread;
+
+        let entity_id = "c00b0000-0000-4000-8000-000000000011";
+        let scene: engine_model::Scene = serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": "c00b0000-0000-4000-8000-000000000010",
+            "label": "Runtime Co-op Test",
+            "entities": {
+                entity_id: {
+                    "label": "Alice",
+                    "components": {
+                        "engine.transform3d@1": Transform::default(),
+                        NETWORK_OWNER: { "peer": "alice" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let make_sim = || {
+            let mut builder = EngineBuilder::new();
+            builder
+                .set_application_identity(
+                    &engine_core::canonical_hash(&"desktop-runtime-coop-v1").unwrap(),
+                )
+                .unwrap();
+            builder.add_plugin(NetworkPlugin).unwrap();
+            builder
+                .register_action("move_x", "Horizontal motion", -1.0, 1.0)
+                .unwrap();
+            builder
+                .add_system(
+                    SystemDescriptor::new("test.runtime_coop_motion")
+                        .reads(NETWORK_INPUTS)
+                        .reads(NETWORK_OWNER)
+                        .writes("engine.transform3d@1"),
+                    |world, ctx| {
+                        for id in world.query::<engine_runtime::network::NetworkOwner>() {
+                            let dx = owned_action(world, &id, "move_x");
+                            world
+                                .get_mut::<Transform>(&id)
+                                .ok_or("Missing entity transform")?
+                                .translation[0] += dx * ctx.dt * 6.0;
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            Simulation::from_builder(builder, scene.clone(), 9).unwrap()
+        };
+
+        let secret = "runtime-coop-secret-alice-0000000000000000";
+        let tickets = BTreeMap::from([("alice".into(), secret.to_owned())]);
+        let network = NetworkServer::new(make_sim(), "runtime-coop-1".into(), tickets).unwrap();
+        let host = NativeNetworkHost::bind(
+            network,
+            scene.clone(),
+            9,
+            NativeTransportConfig::new("127.0.0.1:0".parse().unwrap()),
+        )
+        .unwrap();
+        let addr = host.local_addr();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let server_thread = thread::spawn(move || host.serve_until(stop_thread));
+
+        let cfg = CoopJoinConfig::new(addr, "alice".into(), secret.to_owned(), 2).unwrap();
+        let mut runtime = PlayerRuntime::Scene(Box::new(make_sim()))
+            .into_coop(cfg)
+            .unwrap();
+        assert!(runtime.is_coop());
+        assert!(!runtime.paused());
+        assert!(runtime.coop_presentation().is_some());
+        assert_eq!(runtime.coop_stats().unwrap().peer, "alice");
+        assert!(runtime.coop_stats().unwrap().connected);
+
+        // Step live actions over TCP against NativeNetworkHost
+        for _ in 0..6 {
+            runtime
+                .step(InputState {
+                    actions: BTreeMap::from([("move_x".into(), 1.0)]),
+                    messages: Vec::new(),
+                })
+                .unwrap();
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(runtime.engine().tick() > 0);
+        runtime.set_coop_render_elapsed(0.016).unwrap();
+
+        // Observation succeeds and never leaks private invitation ticket
+        let obs = runtime.observation().unwrap();
+        let obs_json = serde_json::to_string(&obs).unwrap();
+        assert!(!obs_json.contains(secret));
+        assert_eq!(obs["session"]["peer"], "alice");
+
+        // All offline save/load/pause/policy mutations are cleanly rejected while connected
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap().join("saves");
+        let app_id = "com.example.coop-runtime";
+        let store = SaveStore::open(&root, app_id).unwrap();
+        assert!(runtime.save().is_err());
+        assert!(runtime.restored(json!({})).is_err());
+        assert!(runtime.slot_save(app_id).is_err());
+        assert!(runtime.write_slot(&store, app_id).is_err());
+        assert!(
+            runtime
+                .write_named_slot(&store, app_id, "autosave", "Auto")
+                .is_err()
+        );
+        assert!(runtime.read_slot(&store, app_id).is_err());
+        assert!(runtime.restore_slot(&store, app_id).is_err());
+        assert!(runtime.pause(true).is_err());
+        assert!(
+            runtime
+                .set_validation_policy(ValidationPolicy::Periodic { every: 60 })
+                .is_err()
+        );
+        assert!(
+            runtime
+                .set_validation_policy(ValidationPolicy::Full)
+                .is_ok()
+        );
+
+        // Clean idempotent disconnect + shutdown
+        runtime.disconnect_coop().unwrap();
+        assert!(!runtime.coop_stats().unwrap().connected);
+        runtime.disconnect_coop().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        server_thread.join().unwrap().unwrap();
     }
 }
