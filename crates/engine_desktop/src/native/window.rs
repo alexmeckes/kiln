@@ -518,6 +518,9 @@ struct Player {
 
 impl Player {
     fn paused(&self) -> bool {
+        if self.runtime.is_coop() {
+            return false;
+        }
         self.runtime
             .engine()
             .player_controls()
@@ -677,7 +680,9 @@ impl Player {
             ui,
             self.ui.input_captured(),
         )?);
-        let skipped = self.host_paused && self.runtime.engine().player_controls().is_none();
+        let skipped = !self.runtime.is_coop()
+            && self.host_paused
+            && self.runtime.engine().player_controls().is_none();
         if !skipped {
             let tick_before = self.runtime.engine().tick();
             let pre_tick_events = count_events_at_tick(&self.runtime, tick_before);
@@ -702,7 +707,9 @@ impl Player {
                 self.strict_trace,
             )?;
             self.activate_pending_world()?;
-            self.presentation.observe(self.runtime.engine());
+            if !self.runtime.is_coop() {
+                self.presentation.observe(self.runtime.engine());
+            }
         }
         if self.pending.is_none()
             && engine_features::needs_chunk_pages(self.runtime.engine().world())?
@@ -815,6 +822,12 @@ impl Player {
     }
 
     fn begin_active_pages(&mut self) -> Result<()> {
+        if self.runtime.is_coop() {
+            return Err(
+                "Local chunk-page admission is disabled during an authoritative co-op session"
+                    .into(),
+            );
+        }
         self.resources.release("warm");
         self.pending = Some(PendingAdmission::Pages {
             candidate: None,
@@ -1042,8 +1055,10 @@ impl Player {
     }
 
     fn accept_devices(&mut self, devices: PreparedDevices, camera: CameraPlacement) -> Result<()> {
-        self.presentation.set_enabled(true, self.runtime.engine());
-        self.presentation.snap(self.runtime.engine());
+        if !self.runtime.is_coop() {
+            self.presentation.set_enabled(true, self.runtime.engine());
+            self.presentation.snap(self.runtime.engine());
+        }
         self.presentation_alpha = 1.;
         self.ui = devices.ui;
         self.pixel_fit_stale = true;
@@ -1148,6 +1163,11 @@ impl Player {
                 }
             }
             Operation::Pause { paused } => {
+                if self.runtime.is_coop() {
+                    return Err(
+                        "Local pause is disabled during an authoritative co-op session".into(),
+                    );
+                }
                 if !paused {
                     self.page_suspended = false;
                 }
@@ -1164,6 +1184,11 @@ impl Player {
                 }
             }
             Operation::Save => {
+                if self.runtime.is_coop() {
+                    return Err(
+                        "Offline saves are disabled during an authoritative co-op session".into(),
+                    );
+                }
                 self.reset_capture();
                 self.runtime.validate_full()?;
                 self.runtime.write_slot(&self.store, &self.app_id)?;
@@ -1180,6 +1205,11 @@ impl Player {
     }
 
     fn prepare_load(&mut self, record: bool) -> Result<()> {
+        if self.runtime.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
         if self.pending.is_some() {
             return Err("Resource admission is still pending".into());
         }
@@ -1209,6 +1239,11 @@ impl Player {
         devices: PreparedDevices,
         record: bool,
     ) -> Result<()> {
+        if self.runtime.is_coop() {
+            return Err(
+                "Offline save loading is disabled during an authoritative co-op session".into(),
+            );
+        }
         // The fallback camera is a host observation, not checkpoint state. Do
         // not fit it to moving/falling bodies when restoring the current scene.
         // Authored and follow cameras remain authoritative on every draw.
@@ -1297,6 +1332,11 @@ impl Player {
 
     fn manual_key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
         let storage_control = down && !repeat && matches!(code, "F5" | "F9");
+        let coop_pause_control = self.runtime.is_coop()
+            && down
+            && !repeat
+            && code == "Escape"
+            && !self.game_owns_escape();
         match self.key(code, down, repeat) {
             Ok(()) => {
                 if storage_control {
@@ -1304,7 +1344,7 @@ impl Player {
                 }
                 Ok(())
             }
-            Err(error) if storage_control => self.reject_save_control(&error),
+            Err(error) if storage_control || coop_pause_control => self.reject_save_control(&error),
             Err(error) => Err(error),
         }
     }
@@ -1425,14 +1465,16 @@ impl Player {
             self.recover_renderer()?;
         }
         let engine = self.runtime.engine();
+        let presentation = self
+            .runtime
+            .coop_presentation()
+            .unwrap_or(&self.presentation);
         NativeInput::validate(engine.world())?;
         let has_anchors = engine
             .world()
             .has_component_type::<engine_features::UiWorldAnchor>();
-        let sample = self
-            .presentation
-            .sample(engine, self.presentation_alpha, has_anchors)?;
-        let camera = self.presentation.camera(engine, self.presentation_alpha)?;
+        let sample = presentation.sample(engine, self.presentation_alpha, has_anchors)?;
+        let camera = presentation.camera(engine, self.presentation_alpha)?;
         self.renderer.set_scene_camera(&sample.entities, camera);
         let projections = if has_anchors {
             world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
@@ -1443,7 +1485,7 @@ impl Player {
         self.ui.set_device(Some(device.clone()));
         let ui_world_key = {
             let world = engine.world();
-            let status = self.presentation.status();
+            let status = presentation.status();
             let mut h = 0xcbf2_9ce4_8422_2325u64;
             for word in [
                 self.runtime_ui_generation,
@@ -1488,6 +1530,7 @@ impl Player {
                 &self.perf_overlay,
                 engine.presentation_ref().len(),
                 Some(stats),
+                self.runtime.coop_stats(),
             );
             self.ui_upload.upload_keyed(
                 &mut self.renderer,
@@ -1518,10 +1561,7 @@ impl Player {
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
-        match self
-            .presentation
-            .sprite_batches_bracket(engine, self.presentation_alpha)?
-        {
+        match presentation.sprite_batches_bracket(engine, self.presentation_alpha)? {
             Some(engine_runtime::presentation::SpriteBatchesBracket::Shared(batches)) => {
                 self.renderer.set_sprite_batches_shared(batches)?;
             }
@@ -2098,7 +2138,7 @@ impl HostLoop {
             if self.start.elapsed() > Duration::from_secs(60) {
                 return Err("Native script timed out".into());
             }
-        } else if self.player.focused && self.player.visible {
+        } else if (self.player.focused && self.player.visible) || self.player.runtime.is_coop() {
             self.accumulator += now.duration_since(self.last);
             self.max_backlog_seconds = self.max_backlog_seconds.max(self.accumulator.as_secs_f64());
             let dt = Duration::from_secs_f64(FIXED_DT);
@@ -2126,6 +2166,10 @@ impl HostLoop {
             } else {
                 1.
             };
+            if self.player.runtime.is_coop() {
+                let elapsed = self.accumulator.as_secs_f32().clamp(0.0, 0.25);
+                self.player.runtime.set_coop_render_elapsed(elapsed)?;
+            }
             self.player.draw()?;
             self.frames += 1;
         }
@@ -2133,6 +2177,9 @@ impl HostLoop {
     }
 
     fn finish(&mut self, mut failure: Option<String>) -> i32 {
+        if let Err(error) = self.player.runtime.disconnect_coop() {
+            eprintln!("Native player co-op disconnect: {error}");
+        }
         if failure.is_none()
             && self
                 .script
@@ -2421,7 +2468,10 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
         b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
         b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        b'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        b'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        b'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
         b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
         b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
         b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
@@ -2433,11 +2483,31 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
         b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
         b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        b'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        b'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        b'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        b'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        b'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        b'_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
         b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         _ => [0x00; 7],
     }
+}
+
+/// Format compact live co-op telemetry for the host F3 diagnostics HUD.
+/// Uses `CoopStats` only, so private invitation tickets can never appear.
+fn format_coop_hud_line(stats: &super::CoopStats) -> String {
+    let peer: String = stats.peer.chars().take(12).collect();
+    format!(
+        "COOP {} S:{} P:{} R:{} L:{}",
+        peer.to_ascii_uppercase(),
+        stats.server_tick,
+        stats.predicted_tick,
+        stats.reconciliations,
+        stats.late_inputs
+    )
 }
 
 /// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
@@ -2448,6 +2518,7 @@ fn stamp_perf_overlay(
     perf: &PerfOverlay,
     entities: usize,
     frame_stats: Option<engine_render::RenderFrameStats>,
+    coop_stats: Option<&super::CoopStats>,
 ) {
     let [width, height] = size;
     if width == 0
@@ -2476,9 +2547,13 @@ fn stamp_perf_overlay(
             stats.ui_upload_bytes / 1024
         )
     });
+    let line4 = coop_stats.map(format_coop_hud_line);
     let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
     if let Some(ref extra) = line3 {
         lines.push(extra.as_bytes());
+    }
+    if let Some(ref coop_line) = line4 {
+        lines.push(coop_line.as_bytes());
     }
     let scale: u32 = if width >= 1200 { 2 } else { 1 };
     let pad = 6 * scale;
@@ -2581,8 +2656,11 @@ fn stamp_perf_overlay(
 pub(super) fn run(
     package: VerifiedPackage,
     mut runtime: PlayerRuntime,
-    options: Options,
+    mut options: Options,
 ) -> Result<()> {
+    if let Some(coop_config) = options.coop.take() {
+        runtime = runtime.into_coop(coop_config)?;
+    }
     let config = package.config.clone();
     let mut pages = PageLoader::new(package.clone())?;
     if engine_features::needs_chunk_pages(runtime.engine().world())? {
@@ -3139,9 +3217,9 @@ mod tests {
 
         // Tiny surfaces must not panic.
         let mut tiny = vec![0u8; 4];
-        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None);
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None);
         let mut empty = Vec::new();
-        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None);
+        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None);
 
         // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
         // and green/yellow/red sparkline bars.
@@ -3162,6 +3240,7 @@ mod tests {
                 present_mode: "fifo",
                 backend: "Dx12",
             }),
+            None,
         );
         let (pixels, _) = rgba.as_chunks::<4>();
         let non_zero_pixels = pixels.iter().filter(|px| px[3] > 0).count();
@@ -3210,5 +3289,61 @@ mod tests {
         assert_eq!(samples.len(), PERF_HISTORY_LEN);
         assert_eq!(samples[0], 6.0);
         assert_eq!(samples[PERF_HISTORY_LEN - 1], 65.0);
+    }
+
+    #[test]
+    fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay() {
+        use super::{PerfOverlay, format_coop_hud_line, stamp_perf_overlay};
+
+        let stats = super::super::CoopStats {
+            connected: true,
+            peer: "alice_01".into(),
+            generation: 2,
+            server_tick: 120,
+            predicted_tick: 122,
+            reconciliations: 3,
+            late_inputs: 1,
+            last_error: None,
+        };
+        let line = format_coop_hud_line(&stats);
+        assert_eq!(line, "COOP ALICE_01 S:120 P:122 R:3 L:1");
+
+        // Long peer names are bounded so the HUD box stays compact
+        let long_stats = super::super::CoopStats {
+            peer: "very_long_peer_name_exceeding_cap".into(),
+            ..stats.clone()
+        };
+        assert_eq!(
+            format_coop_hud_line(&long_stats),
+            "COOP VERY_LONG_PE S:120 P:122 R:3 L:1"
+        );
+
+        let perf = PerfOverlay {
+            enabled: true,
+            frame_ms: 16.6,
+            tick_ms: 0.5,
+            ..Default::default()
+        };
+        let size = [420, 160];
+        let mut without_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
+        let mut with_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
+        stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None);
+        stamp_perf_overlay(&mut with_coop, size, &perf, 12, None, Some(&stats));
+
+        let count_glyphs = |buf: &[u8]| {
+            let (pixels, _) = buf.as_chunks::<4>();
+            pixels
+                .iter()
+                .filter(|px| **px == [235, 248, 255, 255])
+                .count()
+        };
+        assert!(
+            count_glyphs(&with_coop) > count_glyphs(&without_coop),
+            "expected co-op HUD line to stamp additional glyph pixels"
+        );
+
+        // Tiny surface with co-op stats must not panic
+        let mut tiny = vec![0u8; 4];
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats));
     }
 }

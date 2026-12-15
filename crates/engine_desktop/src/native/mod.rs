@@ -214,6 +214,9 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     if options.offscreen && (options.script.is_none() || options.report.is_none()) {
         return Err("--offscreen requires --script and --report".into());
     }
+    if options.offscreen && options.coop.is_some() {
+        return Err("--offscreen cannot be combined with --coop-join".into());
+    }
     if options.script.is_some() && options.report.is_none() {
         return Err("Script requires --report".into());
     }
@@ -632,6 +635,22 @@ mod tests {
                 "127.0.0.1:45100",
                 "--coop-join",
                 "127.0.0.1:45101",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_arg,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--offscreen",
+                "--script",
+                "script.json",
+                "--report",
+                "report.json",
+                "--coop-join",
+                "127.0.0.1:45100",
                 "--coop-peer",
                 "alice",
                 "--coop-ticket-file",
