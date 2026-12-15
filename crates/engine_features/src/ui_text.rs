@@ -283,7 +283,16 @@ fn measure<const REPORT: bool>(
         };
         let mut first_line_height: Option<f32> = None;
         let mut missing = 0;
-        let mut plain_text = String::new();
+        let mut plain_text = if REPORT {
+            let cap = if use_plain {
+                plain.len()
+            } else {
+                spans.iter().map(|s| s.text.len()).sum()
+            };
+            String::with_capacity(cap)
+        } else {
+            String::new()
+        };
         let mut expanded_bytes = 0;
         let mut unwrapped_width: f32 = 0.;
         let mut current_unwrapped: f32 = 0.;
@@ -370,16 +379,29 @@ fn measure<const REPORT: bool>(
                     UiTextAlign::End => (width - line_width).max(0.),
                 };
                 let mut cursor = line_start;
+                let single_span = spans.len() == 1;
                 while cursor < line_end {
                     let span = glyphs[cursor].span;
-                    let next = (cursor..line_end)
-                        .find(|i| glyphs[*i].span != span)
-                        .unwrap_or(line_end);
+                    let next = if single_span {
+                        line_end
+                    } else {
+                        (cursor..line_end)
+                            .find(|i| glyphs[*i].span != span)
+                            .unwrap_or(line_end)
+                    };
                     let run = &glyphs[cursor..next];
-                    let run_width = run.iter().map(|g| g.advance).sum();
+                    let run_width = if single_span {
+                        line_width
+                    } else {
+                        run.iter().map(|g| g.advance).sum()
+                    };
                     let style = &styles[span];
+                    let mut frag_text = String::with_capacity(run.len());
+                    for g in run {
+                        frag_text.push(g.character);
+                    }
                     fragments.push(UiTextFragment {
-                        text: run.iter().map(|g| g.character).collect(),
+                        text: frag_text,
                         position: [x, height],
                         size: [run_width, line_height],
                         color: style.color,

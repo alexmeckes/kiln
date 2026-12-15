@@ -189,16 +189,21 @@ fn source_hash(
 
 // Occurrence identity covers timing, markers and names; pose keyframes do not
 // affect occurrence delivery and need not be rehashed for every actor each tick.
-fn rig_event_source(rig: &Rig) -> BTreeMap<&str, (u32, bool, &[crate::AnimationMarker])> {
-    rig.clips
-        .iter()
-        .map(|(name, clip)| {
+struct RigEventSource<'a>(&'a Rig);
+
+impl Serialize for RigEventSource<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.clips.iter().map(|(name, clip)| {
             (
                 name.as_str(),
                 (clip.duration_ticks, clip.looped, clip.markers.as_slice()),
             )
-        })
-        .collect()
+        }))
+    }
+}
+
+fn rig_event_source(rig: &Rig) -> RigEventSource<'_> {
+    RigEventSource(rig)
 }
 
 /// Begin even paused frames so consumers distinguish an empty completed sample
@@ -353,11 +358,16 @@ pub fn animation_occurred(
         .and_then(|value| value.streams.get(&producer))
         .and_then(|stream| stream.frames.iter().find(|frame| frame.tick == previous))
         .is_some_and(|frame| {
-            frame.occurrences.contains(&AnimationOccurrence {
-                clip: clip.into(),
-                kind,
-                marker: marker.map(str::to_owned),
-            })
+            frame
+                .occurrences
+                .binary_search_by(|occ| {
+                    occ.clip
+                        .as_str()
+                        .cmp(clip)
+                        .then_with(|| occ.kind.cmp(&kind))
+                        .then_with(|| occ.marker.as_deref().cmp(&marker))
+                })
+                .is_ok()
         })
 }
 
@@ -366,19 +376,25 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         view.get::<AnimationObservations>()
             .is_none_or(|value| !value.streams.contains_key(&producer))
     };
-    if world
-        .iter_views_with::<crate::SpriteAnimationState>()
-        .any(|(view, _)| missing_stream(&view, AnimationProducer::Sprite))
-        || world
-            .iter_views_with::<crate::RigState>()
-            .any(|(view, _)| missing_stream(&view, AnimationProducer::Rig))
-        || world
-            .iter_views_with::<crate::AnimationControllerState>()
-            .any(|(view, _)| missing_stream(&view, AnimationProducer::Controller))
+    if (world.has_component_type::<crate::SpriteAnimationState>()
+        && world
+            .iter_views_with::<crate::SpriteAnimationState>()
+            .any(|(view, _)| missing_stream(&view, AnimationProducer::Sprite)))
+        || (world.has_component_type::<crate::RigState>()
+            && world
+                .iter_views_with::<crate::RigState>()
+                .any(|(view, _)| missing_stream(&view, AnimationProducer::Rig)))
+        || (world.has_component_type::<crate::AnimationControllerState>()
+            && world
+                .iter_views_with::<crate::AnimationControllerState>()
+                .any(|(view, _)| missing_stream(&view, AnimationProducer::Controller)))
     {
         return Err(
             "Animation playback state is missing its authoritative observation stream".into(),
         );
+    }
+    if !world.has_component_type::<AnimationObservations>() {
+        return Ok(());
     }
     let world_tick = world.tick();
     for (view, value) in world.iter_views_with::<AnimationObservations>() {
@@ -412,8 +428,10 @@ fn validate_occurrence(
     event: &AnimationOccurrence,
 ) -> Result<(), String> {
     if producer == AnimationProducer::Controller
-        && !super::registry::controller_event_clips(view.get::<AnimationController>().unwrap())
-            .contains(&event.clip)
+        && !super::registry::controller_emits_clip(
+            view.get::<AnimationController>().unwrap(),
+            &event.clip,
+        )
     {
         return Err("Animation occurrence clip is not an explicit controller event source".into());
     }

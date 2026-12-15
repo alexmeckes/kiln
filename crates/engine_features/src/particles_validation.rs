@@ -365,10 +365,8 @@ pub(super) fn validate_frame(frame: &[[f32; 4]; 4]) -> Result<(), String> {
         return Err("Particle frame must be a bounded finite affine matrix".into());
     }
     let matrix = Mat4::from_cols_array_2d(frame);
-    if !matrix.determinant().is_finite()
-        || matrix.determinant().abs() < 0.00000001
-        || !matrix.inverse().is_finite()
-    {
+    let det = matrix.determinant();
+    if !det.is_finite() || det.abs() < 0.00000001 || !matrix.inverse().is_finite() {
         return Err("Particle frame must be invertible".into());
     }
     Ok(())
@@ -488,11 +486,7 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
                 ));
             }
         }
-        let source_refs: std::collections::BTreeMap<&str, &ParticleEmitter> = sources
-            .iter()
-            .map(|(&id, source)| (id, source.as_ref()))
-            .collect();
-        if let Err(error) = validate_graph(&source_refs) {
+        if let Err(error) = validate_graph(&sources) {
             errors.push(Diagnostic::new("particle_links", "/entities", error));
         }
     }
@@ -506,55 +500,84 @@ pub(crate) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic>
     errors
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
-    let mut iter = world.iter::<ParticleEmitter>();
-    let Some((first_id, first_source)) = iter.next() else {
+    if !world.has_component_type::<ParticleEmitter>() {
         return Ok(());
-    };
-    let mut count = 1usize;
-    let mut capacity = u64::from(first_source.capacity);
-    let mut sources: std::collections::BTreeMap<&str, &ParticleEmitter> =
-        std::collections::BTreeMap::new();
-    sources.insert(first_id, first_source);
-    for (id, source) in iter {
+    }
+    let mut count = 0usize;
+    let mut capacity = 0u64;
+    let mut mesh_capacity = 0u64;
+    let mut collision_capacity = 0u64;
+    let mut any_sub_emitters = false;
+    for (_, source) in world.iter::<ParticleEmitter>() {
         count += 1;
-        capacity += u64::from(source.capacity);
-        sources.insert(id, source);
+        let cap = u64::from(source.capacity);
+        capacity += cap;
+        if source.mesh.is_some() {
+            mesh_capacity += cap;
+        }
+        if let Some(c) = &source.collision {
+            collision_capacity += cap;
+            dynamics::adapter(world, c)?;
+        }
+        if !source.sub_emitters.is_empty() {
+            any_sub_emitters = true;
+        }
+    }
+    if count == 0 {
+        return Ok(());
     }
     if count > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
         return Err("Particle world exceeds 64 emitters or 8192 reserved slots".into());
     }
-    validate_graph(&sources)?;
-    for source in sources.values() {
-        if let Some(c) = &source.collision {
-            dynamics::adapter(world, c)?;
-        }
+    if mesh_capacity > 256 {
+        return Err("At most 256 reserved mesh particle slots per world".into());
+    }
+    if collision_capacity > 512 {
+        return Err("At most 512 reserved colliding particle slots per world".into());
+    }
+    if any_sub_emitters {
+        let sources: std::collections::BTreeMap<&str, &ParticleEmitter> =
+            world.iter::<ParticleEmitter>().collect();
+        validate_sub_emitter_graph(&sources)?;
     }
     Ok(())
 }
-fn validate_graph(
-    sources: &std::collections::BTreeMap<&str, &ParticleEmitter>,
+fn validate_graph<S: std::borrow::Borrow<ParticleEmitter>>(
+    sources: &std::collections::BTreeMap<&str, S>,
 ) -> Result<(), String> {
-    if sources
-        .values()
-        .filter(|s| s.mesh.is_some())
-        .map(|s| u64::from(s.capacity))
-        .sum::<u64>()
-        > 256
-    {
+    let mut mesh_capacity = 0u64;
+    let mut collision_capacity = 0u64;
+    let mut any_sub_emitters = false;
+    for entry in sources.values() {
+        let source = entry.borrow();
+        let cap = u64::from(source.capacity);
+        if source.mesh.is_some() {
+            mesh_capacity += cap;
+        }
+        if source.collision.is_some() {
+            collision_capacity += cap;
+        }
+        if !source.sub_emitters.is_empty() {
+            any_sub_emitters = true;
+        }
+    }
+    if mesh_capacity > 256 {
         return Err("At most 256 reserved mesh particle slots per world".into());
     }
-    if sources
-        .values()
-        .filter(|s| s.collision.is_some())
-        .map(|s| u64::from(s.capacity))
-        .sum::<u64>()
-        > 512
-    {
+    if collision_capacity > 512 {
         return Err("At most 512 reserved colliding particle slots per world".into());
     }
-    fn visit<'a>(
+    if any_sub_emitters {
+        validate_sub_emitter_graph(sources)?;
+    }
+    Ok(())
+}
+fn validate_sub_emitter_graph<S: std::borrow::Borrow<ParticleEmitter>>(
+    sources: &std::collections::BTreeMap<&str, S>,
+) -> Result<(), String> {
+    fn visit<'a, S: std::borrow::Borrow<ParticleEmitter>>(
         id: &'a str,
-        sources: &std::collections::BTreeMap<&'a str, &'a ParticleEmitter>,
+        sources: &'a std::collections::BTreeMap<&'a str, S>,
         path: &mut Vec<&'a str>,
     ) -> Result<(), String> {
         if path.contains(&id) {
@@ -565,7 +588,8 @@ fn validate_graph(
         }
         let source = sources
             .get(id)
-            .ok_or("Sub-emitter target must be an emitter in the same world")?;
+            .ok_or("Sub-emitter target must be an emitter in the same world")?
+            .borrow();
         path.push(id);
         for child in &source.sub_emitters {
             visit(&child.target, sources, path)?;
@@ -574,8 +598,10 @@ fn validate_graph(
         Ok(())
     }
     let mut path = Vec::new();
-    for &id in sources.keys() {
-        visit(id, sources, &mut path)?;
+    for (&id, entry) in sources {
+        if !entry.borrow().sub_emitters.is_empty() {
+            visit(id, sources, &mut path)?;
+        }
     }
     Ok(())
 }
@@ -632,11 +658,19 @@ fn validate_emission_accounting(
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if !world.has_component_type::<ParticleEmitter>()
+        && !world.has_component_type::<ParticleState>()
+    {
+        return Ok(());
+    }
     validate_population(world)?;
+    if !world.has_component_type::<ParticleState>() {
+        return Ok(());
+    }
     let world_tick = world.tick();
-    for (id, state) in world.iter::<ParticleState>() {
-        let source = world
-            .get::<ParticleEmitter>(id)
+    for (view, state) in world.iter_views_with::<ParticleState>() {
+        let source = view
+            .get::<ParticleEmitter>()
             .ok_or("Particle state has no emitter")?;
         validate_particle_emitter(source)?;
         validate_particle_state(state)?;
@@ -649,7 +683,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         validate_emission_accounting(source, state)?;
         attached_trails::validate_source_state(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
-            Some(world.world_matrix(id)?)
+            Some(world.world_matrix(view.id())?)
         } else {
             None
         };
