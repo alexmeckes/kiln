@@ -25,6 +25,7 @@ impl Image {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wrap {
     Repeat,
+    #[cfg_attr(not(feature = "gltf-3d"), allow(dead_code))]
     Mirror,
     Clamp,
 }
@@ -60,6 +61,7 @@ impl Sampler {
             mipmaps: linear,
         }
     }
+    #[cfg(feature = "gltf-3d")]
     pub fn from_gltf(s: gltf::texture::Sampler<'_>) -> Self {
         use gltf::texture::{MagFilter, MinFilter, WrappingMode};
         let wrap = |v| match v {

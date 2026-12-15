@@ -46,6 +46,7 @@ impl Values {
             transforms: value.texture_transforms.maps(),
         }
     }
+    #[cfg(feature = "gltf-3d")]
     pub fn imported(value: &engine_assets::Material) -> Self {
         Self {
             opacity: value.opacity,

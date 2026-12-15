@@ -5,12 +5,13 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["webgpu"]
+default = ["webgpu", "gltf-3d"]
 # Fixture-only allocation attribution; no allocator is installed by the library.
 allocation-tracing = []
+gltf-3d = ["dep:gltf"]
 webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
-native = ["wgpu/metal", "wgpu/dx12", "wgpu/vulkan"]
+native = ["wgpu/metal", "wgpu/dx12", "wgpu/vulkan", "gltf-3d"]
 
 [dependencies]
 engine_assets.workspace = true
@@ -23,7 +24,7 @@ serde_json.workspace = true
 sha2.workspace = true
 wgpu = { workspace = true, features = ["wgsl"] }
 bytemuck = { workspace = true, features = ["derive"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
