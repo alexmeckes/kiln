@@ -3450,6 +3450,22 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Wave 9 Wasm bundle reduction (`opt-level = "z"` + symmetric `physics3d` feature, 2026-12-15)
+
+Switching `[profile.wasm-release]` from `opt-level = "s"` to `opt-level = "z"`,
+updating `scripts/build-web.sh` to invoke `wasm-opt -Oz`, adding a symmetric
+optional `physics3d` Cargo feature across `engine_runtime` / `engine_web` (and
+downstream hosts), and de-monomorphizing 480+ generic asset/render error
+builders reduced `engine_web.wasm` (`wasm32-unknown-unknown`,
+`--profile wasm-release`) as follows:
+
+| `engine_web` feature set | Raw `.wasm` | Delta vs Wave 8 | `gzip -9` | Delta vs Wave 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Wave 8 baseline (`opt-level = "s"`, default) | `30,917,812 B` (`29.49 MiB`) | — | `8,478,396 B` (`8.09 MiB`) | — |
+| Default (`opt-level = "z"`, `physics3d,physics2d,webgpu,bundled-arena`) | `26,973,673 B` (`25.72 MiB`) | `-3.76 MiB` (`-12.8%`) | `7,585,858 B` (`7.23 MiB`) | `-872 KiB` (`-10.5%`) |
+| 2D-only ship (`--no-default-features --features physics2d,webgpu`) | `22,490,773 B` (`21.45 MiB`) | `-8.04 MiB` (`-27.3%`) | `6,383,249 B` (`6.09 MiB`) | `-2.00 MiB` (`-24.7%`) |
+| 3D-only ship (`--no-default-features --features physics3d,webgpu`) | `23,496,067 B` (`22.41 MiB`) | `-7.08 MiB` (`-24.0%`) | `6,621,772 B` (`6.32 MiB`) | `-1.77 MiB` (`-21.9%`) |
+
 ### Cumulative Wave 1–8 release benchmark sweep and Wasm baseline (`b6b477b3` + Wave 8 physics2d/numeric, 2026-12-15)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`

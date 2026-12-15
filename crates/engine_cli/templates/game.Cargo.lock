@@ -951,7 +951,6 @@ dependencies = [
  "engine_features",
  "engine_legacy",
  "engine_model",
- "engine_physics",
  "glam 0.30.10",
  "libm",
  "serde",

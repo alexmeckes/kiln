@@ -10,9 +10,10 @@ name = "engine"
 path = "src/main.rs"
 
 [features]
+physics3d = ["engine_runtime/physics3d", "engine_desktop/physics3d"]
 physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["physics2d", "bundled-arena"]
+default = ["physics3d", "physics2d", "bundled-arena"]
 native-capture = ["engine_desktop/capture"]
 
 [dependencies]
