@@ -16,8 +16,9 @@ struct FullscreenOutput {
 fn sample_image(image: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
     let dimensions = vec2<i32>(textureDimensions(image,0));
     let position = clamp(uv,vec2(0.),vec2(1.)) * vec2<f32>(dimensions) - vec2(0.5);
-    let base = vec2<i32>(floor(position));
-    let fraction = fract(position);
+    let floored = floor(position);
+    let base = vec2<i32>(floored);
+    let fraction = position - floored;
     let low = vec2<i32>(0);
     let high = dimensions - vec2<i32>(1);
     // Additive fixed-function blending can overflow a half-float target even

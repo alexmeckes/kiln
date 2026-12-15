@@ -280,23 +280,46 @@ impl Compose {
             width as f32 / size[0] as f32,
             height as f32 / size[1] as f32,
         ];
-        let primary_settings = ComposeSettings {
-            crop: [
-                (resolved.overscan as f32 + compensation[0]) / resolved.target[0] as f32,
-                (resolved.overscan as f32 + compensation[1]) / resolved.target[1] as f32,
-                resolved.internal[0] as f32 / resolved.target[0] as f32,
-                resolved.internal[1] as f32 / resolved.target[1] as f32,
-            ],
-            output: [
-                1.,
-                0.,
-                if resolved.filter == engine_model::ResolutionFilter::Nearest {
-                    1.
+        let exact_1to1 =
+            resolved.internal == size && resolved.overscan == 0 && compensation == [0., 0.];
+        let nearest = exact_1to1 || resolved.filter == engine_model::ResolutionFilter::Nearest;
+        let primary_crop = [
+            (resolved.overscan as f32 + compensation[0]) / resolved.target[0] as f32,
+            (resolved.overscan as f32 + compensation[1]) / resolved.target[1] as f32,
+            resolved.internal[0] as f32 / resolved.target[0] as f32,
+            resolved.internal[1] as f32 / resolved.target[1] as f32,
+        ];
+        if config.views.is_empty() && resolved.viewport == [0, 0, size[0], size[1]] {
+            // Fast path: full-surface primary view with no secondary views or letterbox
+            // bars encodes directly to the surface in a single render pass.
+            let direct_settings = ComposeSettings {
+                crop: primary_crop,
+                output: [
+                    1.,
+                    if self.encode_surface { 1. } else { 0. },
+                    if nearest { 1. } else { 0. },
+                    0.,
+                ],
+                ..Default::default()
+            };
+            let source = &bindings.sources[0];
+            source.write_settings(queue, &direct_settings);
+            fullscreen_pass(
+                encoder,
+                &self.display,
+                if fxaa {
+                    &source.antialiased
                 } else {
-                    0.
+                    &source.tone
                 },
-                0.,
-            ],
+                output,
+                "Final display encoding",
+            );
+            return;
+        }
+        let primary_settings = ComposeSettings {
+            crop: primary_crop,
+            output: [1., 0., if nearest { 1. } else { 0. }, 0.],
             ..Default::default()
         };
         if config.views.is_empty() {
@@ -402,7 +425,10 @@ impl Compose {
             }
         }
         let (settings, group, last_display) = &composition.display;
-        let display_settings = ComposeSettings::view(1., self.encode_surface);
+        // `composition.target` is always exact surface size with identity crop, so a
+        // single 1:1 `textureLoad` (`output.z = 1.0`) matches 4-tap bilinear bit-for-bit.
+        let mut display_settings = ComposeSettings::view(1., self.encode_surface);
+        display_settings.output[2] = 1.;
         let display_bits: [u32; 20] = bytemuck::cast(display_settings);
         if last_display.get() != Some(display_bits) {
             last_display.set(Some(display_bits));

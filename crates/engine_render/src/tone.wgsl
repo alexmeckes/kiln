@@ -47,8 +47,12 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     } else {
         color = aces(max(color * settings.tone.x,vec3(0.)));
     }
-    color = mix(vec3(luma(color)),color,settings.tone.z);
-    color = (color-vec3(0.5))*settings.tone.y+vec3(0.5);
+    if settings.tone.z != 1.0 {
+        color = mix(vec3(luma(color)),color,settings.tone.z);
+    }
+    if settings.tone.y != 1.0 {
+        color = (color-vec3(0.5))*settings.tone.y+vec3(0.5);
+    }
     return vec4(clamp(color*settings.tint.rgb,vec3(0.),vec3(1.)),1.);
 }
 fn srgb_encode(color: vec3<f32>) -> vec3<f32> {
