@@ -1,4 +1,4 @@
-//! `engine verify-package`: static checks of an exported mobile package.
+//! `engine verify-package`: static checks of an exported mobile or desktop package.
 //!
 //! The report is `{"passed": bool, "checks": [{"id", "passed", "detail"}]}`. The
 //! command exits 1 when any check fails. Checks read the package and run SDK
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) mod android;
+pub(crate) mod desktop;
 mod zip;
 
 #[derive(Debug, Serialize)]
@@ -47,6 +48,7 @@ pub fn verify(package: &Path, expect_channel: Option<ReleaseChannel>) -> Result<
         .map_err(crate::serialization_error)?;
     let checks = match manifest["target"].as_str() {
         Some("android") => android::verify(package, &manifest, expect_channel),
+        Some("windows") | Some("macos") | Some("linux") => desktop::verify(package, &manifest),
         target => {
             return Err(CliError::new(
                 "verify_unsupported",
