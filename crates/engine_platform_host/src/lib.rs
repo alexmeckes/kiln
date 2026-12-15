@@ -24,6 +24,7 @@ pub mod consent;
 pub mod host;
 pub mod mock;
 pub mod port;
+pub mod steam;
 
 pub use host::provider::{Capabilities, PlatformProvider};
 pub use host::{
