@@ -1,7 +1,7 @@
 //! Transcendentals: pinned `libm` and integer arithmetic only, in the exact
 //! evaluation order documented on the crate, so native and Wasm agree bit for bit.
 
-use crate::arith::finish;
+use crate::arith::finish_i64;
 use crate::{BigNum, NumError};
 
 impl BigNum {
@@ -49,7 +49,6 @@ impl BigNum {
             return Err(NumError::Invalid);
         }
         let whole = libm::floor(y);
-        let r = BigNum::from_f64(libm::exp10(y - whole))?;
         // |whole| beyond 2^53 is far outside the range, and r.exp is 0 or 1.
         let limit = BigNum::MAX_EXP as f64;
         if whole > limit {
@@ -58,7 +57,8 @@ impl BigNum {
         if whole < -limit - 1.0 {
             return Ok(BigNum::ZERO);
         }
-        finish(r.sig, r.exp as i128 + whole as i128)
+        let r = BigNum::from_f64(libm::exp10(y - whole))?;
+        finish_i64(r.sig, r.exp + whole as i64)
     }
 
     /// `self^p`: exact finite identities first, otherwise `exp10(p × log10(self))`.

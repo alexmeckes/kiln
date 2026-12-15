@@ -384,7 +384,7 @@ pub(super) fn poll(
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     let Some(planning) = world.resource::<Planning>() else {
-        if shared::enabled(world) {
+        if shared::enabled(world) || !world.has_component_type::<NavigationAgentState2d>() {
             return Ok(());
         }
         if world
@@ -403,12 +403,14 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         }
         certify_input(world, captured)?;
     }
-    for (id, state) in world.iter::<NavigationAgentState2d>() {
-        if state.status == NavigationStatus2d::Pending
-            && state.reason == NavigationReason2d::Planning
-            && !planning.requests.contains_key(id)
-        {
-            return Err("Navigation2D pending state has no scene-local job".into());
+    if world.has_component_type::<NavigationAgentState2d>() {
+        for (id, state) in world.iter::<NavigationAgentState2d>() {
+            if state.status == NavigationStatus2d::Pending
+                && state.reason == NavigationReason2d::Planning
+                && !planning.requests.contains_key(id)
+            {
+                return Err("Navigation2D pending state has no scene-local job".into());
+            }
         }
     }
     Ok(())

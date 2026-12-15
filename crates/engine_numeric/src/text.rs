@@ -14,13 +14,32 @@ const KEPT_DIGITS: u32 = 19;
 /// value, small enough that `i128` sums cannot wrap.
 const EXPONENT_CLAMP: i128 = 1_000_000_000_000_000_000_000_000_000_000;
 
+/// Write a decimal `u64` into `out` starting at `pos`, returning the new length.
+#[inline]
+pub(crate) fn write_u64(buf: &mut [u8], pos: usize, mut v: u64) -> usize {
+    if v == 0 {
+        buf[pos] = b'0';
+        return pos + 1;
+    }
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    while v > 0 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    for i in 0..n {
+        buf[pos + i] = tmp[n - 1 - i];
+    }
+    pos + n
+}
+
 impl BigNum {
-    /// The one canonical spelling: `"0"`; plain digits for an integer with
-    /// `exp ∈ [0, 17]`; otherwise `D[.DDD]e[-]N` with trailing zeros stripped
-    /// and no `+`.
-    pub fn to_canonical(self) -> String {
+    /// Format the canonical spelling into a 40-byte stack buffer with zero heap allocation.
+    pub(crate) fn fmt_canonical(self, out: &mut [u8; 40]) -> &str {
         if self.sig == 0 {
-            return "0".to_string();
+            out[0] = b'0';
+            return core::str::from_utf8(&out[..1]).expect("ASCII");
         }
         let mut digits = [b'0'; 18];
         let mut rest = self.sig;
@@ -33,20 +52,39 @@ impl BigNum {
         while len > 1 && digits[len - 1] == b'0' {
             len -= 1;
         }
-        let mut out = String::with_capacity(40);
+        let mut pos = 0usize;
         if (0..=17).contains(&self.exp) && len <= self.exp as usize + 1 {
-            out.extend(digits[..len].iter().map(|&b| b as char));
-            out.extend(core::iter::repeat_n('0', self.exp as usize + 1 - len));
+            let total = self.exp as usize + 1;
+            out[..len].copy_from_slice(&digits[..len]);
+            out[len..total].fill(b'0');
+            pos = total;
         } else {
-            out.push(digits[0] as char);
+            out[pos] = digits[0];
+            pos += 1;
             if len > 1 {
-                out.push('.');
-                out.extend(digits[1..len].iter().map(|&b| b as char));
+                out[pos] = b'.';
+                pos += 1;
+                let frac = len - 1;
+                out[pos..pos + frac].copy_from_slice(&digits[1..len]);
+                pos += frac;
             }
-            out.push('e');
-            out.push_str(&self.exp.to_string());
+            out[pos] = b'e';
+            pos += 1;
+            if self.exp < 0 {
+                out[pos] = b'-';
+                pos += 1;
+            }
+            pos = write_u64(out, pos, self.exp.unsigned_abs());
         }
-        out
+        core::str::from_utf8(&out[..pos]).expect("ASCII")
+    }
+
+    /// The one canonical spelling: `"0"`; plain digits for an integer with
+    /// `exp ∈ [0, 17]`; otherwise `D[.DDD]e[-]N` with trailing zeros stripped
+    /// and no `+`.
+    pub fn to_canonical(self) -> String {
+        let mut buf = [0u8; 40];
+        self.fmt_canonical(&mut buf).to_owned()
     }
 
     /// Parse `^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$` (at most 64 characters),
@@ -132,19 +170,22 @@ impl BigNum {
 
 impl fmt::Display for BigNum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_canonical())
+        let mut buf = [0u8; 40];
+        f.write_str(self.fmt_canonical(&mut buf))
     }
 }
 
 impl fmt::Debug for BigNum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BigNum({})", self.to_canonical())
+        let mut buf = [0u8; 40];
+        write!(f, "BigNum({})", self.fmt_canonical(&mut buf))
     }
 }
 
 impl Serialize for BigNum {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_canonical())
+        let mut buf = [0u8; 40];
+        serializer.serialize_str(self.fmt_canonical(&mut buf))
     }
 }
 
@@ -160,7 +201,8 @@ impl<'de> Deserialize<'de> for BigNum {
 
             fn visit_str<E: de::Error>(self, text: &str) -> Result<BigNum, E> {
                 let value = BigNum::parse_lenient(text).map_err(E::custom)?;
-                if value.to_canonical() == text {
+                let mut buf = [0u8; 40];
+                if value.fmt_canonical(&mut buf) == text {
                     Ok(value)
                 } else {
                     Err(E::custom("big number text is not canonical"))

@@ -186,7 +186,92 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
     }
     Ok(())
 }
+struct ValidatedGridCosts;
+
+impl<'de> serde::Deserialize<'de> for ValidatedGridCosts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Seq;
+        impl<'de> serde::de::Visitor<'de> for Seq {
+            type Value = ValidatedGridCosts;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of u16 costs")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<u16>()?.is_some() {}
+                Ok(ValidatedGridCosts)
+            }
+        }
+        deserializer.deserialize_seq(Seq)
+    }
+}
+
+/// Validates the exact `GridMap` JSON schema (`width`, `height`, `costs: Vec<u16>`,
+/// `deny_unknown_fields`) without allocating the `costs` vector.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValidatedGridMapBounds {
+    width: u16,
+    height: u16,
+    #[allow(dead_code)]
+    costs: ValidatedGridCosts,
+}
+
+fn resolve_grid_bounds(
+    scene: &Scene,
+    context: Option<&ValidationContext<'_>>,
+    grid_id: &str,
+) -> Option<(u16, u16)> {
+    let grid = scene.entities.get(grid_id)?;
+    if !grid
+        .components
+        .contains_key(engine_features::NAVIGATION_GRID2D)
+    {
+        return None;
+    }
+    if let Some(live) =
+        context.and_then(|ctx| ctx.runtime_component::<GridMap>(grid_id, engine_features::GRID_MAP))
+    {
+        return Some((live.width, live.height));
+    }
+    let value = grid.components.get(engine_features::GRID_MAP)?;
+    let bounds = ValidatedGridMapBounds::deserialize(value).ok()?;
+    Some((bounds.width, bounds.height))
+}
+
+fn is_pre_first_tick_default(current: &NavigationAgentState2d) -> bool {
+    let NavigationAgentState2d {
+        admitted_tick: _,
+        request: _,
+        status,
+        reason,
+        route,
+        waypoint,
+        planned_tick,
+        replan_count,
+        blocked_ticks,
+        sample,
+        last_motion,
+    } = current;
+    *status == NavigationStatus2d::Idle
+        && *reason == NavigationReason2d::None
+        && route.is_none()
+        && *waypoint == 0
+        && planned_tick.is_none()
+        && *replan_count == 0
+        && *blocked_ticks == 0
+        && sample.is_none()
+        && last_motion.is_none()
+}
+
 pub(super) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    if !context.has_component(NAVIGATION_AGENT2D) {
+        return Vec::new();
+    }
     scene_inner(context.scene(), Some(context))
 }
 
@@ -202,7 +287,8 @@ fn scene_inner(scene: &Scene, context: Option<&ValidationContext<'_>>) -> Vec<Di
     // this immutable scene observation, including failed/missing decodes. Every
     // follower's reference, exclusion and motor checks still run in UUID order;
     // registered component/source validators retain their independent callbacks.
-    let mut maps = std::collections::BTreeMap::<String, Option<GridMap>>::new();
+    let mut last_grid: Option<(String, Option<(u16, u16)>)> = None;
+    let mut maps = std::collections::BTreeMap::<String, Option<(u16, u16)>>::new();
     for (id, entity) in &scene.entities {
         let Some(value) = entity.components.get(NAVIGATION_AGENT2D) else {
             continue;
@@ -218,21 +304,29 @@ fn scene_inner(scene: &Scene, context: Option<&ValidationContext<'_>>) -> Vec<Di
             };
             Cow::Owned(agent)
         };
-        let grid = scene.entities.get(&agent.grid);
-        if !maps.contains_key(&agent.grid) {
-            let decoded = grid
-                .and_then(|e| e.components.get(engine_features::GRID_MAP))
-                .and_then(|v| GridMap::deserialize(v).ok());
-            maps.insert(agent.grid.clone(), decoded);
-        }
-        let map = &maps[&agent.grid];
-        if grid.is_none_or(|e| {
-            !e.components
-                .contains_key(engine_features::NAVIGATION_GRID2D)
-        }) || map
-            .as_ref()
-            .is_none_or(|m| agent.excluded_cells.iter().any(|c| !m.contains(*c)))
-        {
+        let bounds = match &last_grid {
+            Some((cached_id, cached_bounds)) if cached_id == &agent.grid => *cached_bounds,
+            None => {
+                let resolved = resolve_grid_bounds(scene, context, &agent.grid);
+                last_grid = Some((agent.grid.clone(), resolved));
+                resolved
+            }
+            Some(_) => {
+                if let Some(&cached_bounds) = maps.get(&agent.grid) {
+                    cached_bounds
+                } else {
+                    let resolved = resolve_grid_bounds(scene, context, &agent.grid);
+                    maps.insert(agent.grid.clone(), resolved);
+                    resolved
+                }
+            }
+        };
+        if bounds.is_none_or(|(width, height)| {
+            agent
+                .excluded_cells
+                .iter()
+                .any(|c| c[0] >= width || c[1] >= height)
+        }) {
             errors.push(Diagnostic::new(
                 "navigation2d_grid_reference",
                 format!("/entities/{id}/components/{NAVIGATION_AGENT2D}/grid"),
@@ -274,136 +368,147 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         .resource::<ownership::Navigation2dOwnership>()
         .ok_or("Navigation2D ownership missing")?;
     ownership::validate(ownership)?;
-    let agents_match_owners = world
-        .iter::<NavigationAgent2d>()
-        .map(|(id, _)| id)
-        .eq(ownership.owners.iter().map(String::as_str));
-    let states_match_agents = world
-        .iter::<NavigationAgentState2d>()
-        .map(|(id, _)| id)
-        .eq(world.iter::<NavigationAgent2d>().map(|(id, _)| id));
-    if !agents_match_owners || !states_match_agents {
-        return Err("Navigation2D follower/state/ownership membership mismatch; remove through release before physics".into());
-    }
-    let cache = world.resource::<cache::Navigation2dCache>();
-    let mut memo = cache::ObservedPreparationMemo::new();
-    for (id, agent) in world.iter::<NavigationAgent2d>() {
-        let (_, profile, _) = runtime::geometry_ref(world, id, agent)?;
-        let prepared = memo.get(world, agent, profile)?;
-        let current = world.get::<NavigationAgentState2d>(id).unwrap();
-        state(current)?;
-        if current.admitted_tick > world.tick()
-            || current.planned_tick.is_some_and(|t| t >= world.tick())
-        {
-            return Err("Navigation2D state clock exceeds the completed world".into());
+    if !world.has_component_type::<NavigationAgent2d>() {
+        if !ownership.owners.is_empty() || world.has_component_type::<NavigationAgentState2d>() {
+            return Err("Navigation2D follower/state/ownership membership mismatch; remove through release before physics".into());
         }
-        let request = &current.request;
-        if request.submitted_tick.is_some_and(|t| {
-            t > world.tick()
-                || t < current.admitted_tick
-                || (request.revision > request.sampled_revision
-                    && current.sample.as_ref().is_some_and(|s| t < s.tick))
-                || (request.revision == request.sampled_revision
-                    && current.sample.as_ref().is_none_or(|s| t > s.tick))
-        }) {
-            return Err("Navigation2D request clock disagrees with sampled revision".into());
+    } else {
+        let agents_match_owners = world
+            .iter::<NavigationAgent2d>()
+            .map(|(id, _)| id)
+            .eq(ownership.owners.iter().map(String::as_str));
+        let states_match_agents = world
+            .iter::<NavigationAgentState2d>()
+            .map(|(id, _)| id)
+            .eq(world.iter::<NavigationAgent2d>().map(|(id, _)| id));
+        if !agents_match_owners || !states_match_agents {
+            return Err("Navigation2D follower/state/ownership membership mismatch; remove through release before physics".into());
         }
-        if let Some(route) = &current.route {
-            if route.source_hash != prepared.source_hash()
-                || route.preparation_hash != prepared.preparation_hash()
-                || route.query.profile != profile
-                || route.query.excluded_cells != *dynamic::exclusions_cow(world, agent)
+        let cache = world.resource::<cache::Navigation2dCache>();
+        let mut memo = cache::ObservedPreparationMemo::new();
+        for (view, agent) in world.iter_views_with::<NavigationAgent2d>() {
+            let id = view.id();
+            let (_, profile, _) = runtime::geometry_ref(world, id, agent)?;
+            let prepared = memo.get(world, agent, profile)?;
+            let current = view.get::<NavigationAgentState2d>().unwrap();
+            state(current)?;
+            if current.admitted_tick > world.tick()
+                || current.planned_tick.is_some_and(|t| t >= world.tick())
+            {
+                return Err("Navigation2D state clock exceeds the completed world".into());
+            }
+            let request = &current.request;
+            if request.submitted_tick.is_some_and(|t| {
+                t > world.tick()
+                    || t < current.admitted_tick
+                    || (request.revision > request.sampled_revision
+                        && current.sample.as_ref().is_some_and(|s| t < s.tick))
+                    || (request.revision == request.sampled_revision
+                        && current.sample.as_ref().is_none_or(|s| t > s.tick))
+            }) {
+                return Err("Navigation2D request clock disagrees with sampled revision".into());
+            }
+            if let Some(route) = &current.route {
+                if route.source_hash != prepared.source_hash()
+                    || route.preparation_hash != prepared.preparation_hash()
+                    || route.query.profile != profile
+                    || route.query.excluded_cells != *dynamic::exclusions_cow(world, agent)
+                {
+                    return Err(
+                        "Navigation2D route uses a stale source or physical clearance profile"
+                            .into(),
+                    );
+                }
+                if cache.and_then(|c| c.routes.get(id)) != Some(route)
+                    && !match shared::validate_route(world, id, route)? {
+                        Some(valid) => valid,
+                        None => {
+                            prepared.route(
+                                route.query.start,
+                                route.query.goal,
+                                route.query.max_cost,
+                            )? == *route
+                        }
+                    }
+                {
+                    return Err("Navigation2D restored route differs from canonical routing".into());
+                }
+            }
+            let Some(sample) = &current.sample else {
+                // An inherited inactive follower may remain unsampled across many
+                // gameplay ticks and can be re-enabled through a zero-time edit.
+                if !is_pre_first_tick_default(current) {
+                    return Err("Navigation2D state has incomplete pre-first-tick history".into());
+                }
+                continue;
+            };
+            let receipt = current
+                .last_motion
+                .as_ref()
+                .ok_or("Navigation2D historical receipt missing")?;
+            if sample.crowd.as_ref().is_some_and(|s| s.owner != id)
+                || sample.tick >= world.tick()
+                || sample.tick < current.admitted_tick
+                || receipt.tick != sample.tick
+                || receipt.intent_mode != TopDownIntentMode2d::Once
+                || receipt.start_position != sample.start
+                || receipt.requested_translation != sample.requested_translation
+                || view
+                    .get::<TopDownMotor2d>()
+                    .and_then(|m| m.receipt.as_ref())
+                    != Some(receipt)
             {
                 return Err(
-                    "Navigation2D route uses a stale source or physical clearance profile".into(),
+                    "Navigation2D completed sample and actual motor receipt disagree".into(),
                 );
             }
-            if cache.and_then(|c| c.routes.get(id)) != Some(route)
-                && !match shared::validate_route(world, id, route)? {
-                    Some(valid) => valid,
-                    None => {
-                        prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
-                            == *route
-                    }
-                }
-            {
-                return Err("Navigation2D restored route differs from canonical routing".into());
-            }
-        }
-        let Some(sample) = &current.sample else {
-            // An inherited inactive follower may remain unsampled across many
-            // gameplay ticks and can be re-enabled through a zero-time edit.
-            if *current
-                != (NavigationAgentState2d {
-                    admitted_tick: current.admitted_tick,
-                    request: request.clone(),
-                    ..Default::default()
+            if let Some(route) = &current.route
+                && route.source_hash == sample.source_hash
+                && route.preparation_hash == sample.preparation_hash
+                && sample.target.is_some_and(|point| {
+                    route
+                        .route
+                        .as_ref()
+                        .and_then(|r| r.waypoints.get(current.waypoint))
+                        != Some(&point)
                 })
             {
-                return Err("Navigation2D state has incomplete pre-first-tick history".into());
+                return Err("Navigation2D sampled target does not match its route cursor".into());
             }
-            continue;
-        };
-        let receipt = current
-            .last_motion
-            .as_ref()
-            .ok_or("Navigation2D historical receipt missing")?;
-        if sample.crowd.as_ref().is_some_and(|s| s.owner != id)
-            || sample.tick >= world.tick()
-            || sample.tick < current.admitted_tick
-            || receipt.tick != sample.tick
-            || receipt.intent_mode != TopDownIntentMode2d::Once
-            || receipt.start_position != sample.start
-            || receipt.requested_translation != sample.requested_translation
-            || world
-                .get::<TopDownMotor2d>(id)
-                .and_then(|m| m.receipt.as_ref())
-                != Some(receipt)
-        {
-            return Err("Navigation2D completed sample and actual motor receipt disagree".into());
-        }
-        if let Some(route) = &current.route
-            && route.source_hash == sample.source_hash
-            && route.preparation_hash == sample.preparation_hash
-            && sample.target.is_some_and(|point| {
-                route
-                    .route
-                    .as_ref()
-                    .and_then(|r| r.waypoints.get(current.waypoint))
-                    != Some(&point)
-            })
-        {
-            return Err("Navigation2D sampled target does not match its route cursor".into());
-        }
-        if current.status == NavigationStatus2d::Arrived
-            && (!runtime::at_final_waypoint(current)
-                || receipt.started_overlapping
-                || sample.settings.destination.is_none_or(|goal| {
-                    (glam::Vec2::from_array(goal) - glam::Vec2::from_array(receipt.end_position))
+            if current.status == NavigationStatus2d::Arrived
+                && (!runtime::at_final_waypoint(current)
+                    || receipt.started_overlapping
+                    || sample.settings.destination.is_none_or(|goal| {
+                        (glam::Vec2::from_array(goal)
+                            - glam::Vec2::from_array(receipt.end_position))
                         .length()
-                        > sample.settings.arrival_radius
-                }))
-        {
-            return Err(
-                "Navigation2D arrival is not supported by its actual completed receipt".into(),
-            );
-        }
-        // Blocked reasons remain the request's historical terminal failure while
-        // subsequent stopped motor receipts continue to update. Only an active
-        // Following outcome must agree with the current overlap observation.
-        if current.status == NavigationStatus2d::Following && receipt.started_overlapping {
-            return Err("Navigation2D following outcome contradicts its overlap receipt".into());
+                            > sample.settings.arrival_radius
+                    }))
+            {
+                return Err(
+                    "Navigation2D arrival is not supported by its actual completed receipt".into(),
+                );
+            }
+            // Blocked reasons remain the request's historical terminal failure while
+            // subsequent stopped motor receipts continue to update. Only an active
+            // Following outcome must agree with the current overlap observation.
+            if current.status == NavigationStatus2d::Following && receipt.started_overlapping {
+                return Err(
+                    "Navigation2D following outcome contradicts its overlap receipt".into(),
+                );
+            }
         }
     }
     budgeted::restored(world)?;
     // Ensure even unused authored grids retain the same bounded source validation.
-    for (id, frame) in world.iter::<NavigationGrid2d>() {
-        engine_features::validate_navigation_source2d(
-            world
-                .get::<GridMap>(id)
-                .ok_or("Navigation2D grid map missing")?,
-            frame,
-        )?;
+    if world.has_component_type::<NavigationGrid2d>() {
+        for (view, frame) in world.iter_views_with::<NavigationGrid2d>() {
+            engine_features::validate_navigation_source2d(
+                view.get::<GridMap>()
+                    .ok_or("Navigation2D grid map missing")?,
+                frame,
+            )?;
+        }
     }
     Ok(())
 }

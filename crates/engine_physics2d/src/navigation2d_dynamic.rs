@@ -144,9 +144,13 @@ fn validate(s: &NavigationCarving2d) -> Result<(), String> {
 }
 pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     b.register_component::<NavigationObstacle2d>(NAVIGATION_OBSTACLE2D,json!({"requires":["engine.transform3d@1"],"entity_references":["/grid"],"description":"Explicit local XY obstacle rectangle projected into a sampled world AABB. Closes intersected grid cells before following; does not edit authored GridMap or imply physical collision. Up to128 obstacles,16 grids/16384 cells.","fields":{"grid":{"type":"entity_id","requires":[engine_features::GRID_MAP,engine_features::NAVIGATION_GRID2D]},"half_extents":"float2 0.001..1000","enabled":"boolean"}}),source)?;
-    b.model_registry_mut().register_scene_validator(
+    b.model_registry_mut().register_context_scene_validator(
         "engine.navigation_obstacle2d.scene@1",
-        |scene| {
+        |context| {
+            if !context.has_component(NAVIGATION_OBSTACLE2D) {
+                return Vec::new();
+            }
+            let scene = context.scene();
             let mut errors = Vec::new();
             let mut count = 0;
             for (id, e) in &scene.entities {
@@ -213,7 +217,7 @@ pub(super) fn sample(w: &mut EngineWorld, tick: u64) -> Result<(), String> {
     if tick > MAX_TICK {
         return Err("Navigation carving sample capacity/clock invalid".into());
     }
-    if w.iter::<NavigationObstacle2d>().next().is_none() {
+    if !w.has_component_type::<NavigationObstacle2d>() {
         let carving = w
             .resource_mut::<NavigationCarving2d>()
             .ok_or("Missing carving resource")?;
