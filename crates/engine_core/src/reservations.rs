@@ -457,15 +457,47 @@ pub(crate) fn advance(world: &mut EngineWorld) {
     let Some(current) = world.resource::<Ledger>() else {
         return;
     };
-    let expired: Vec<_> = current
-        .pools
-        .iter()
-        .filter(|(_, p)| world.entity_lifetime(&p.owner.entity_id).as_ref() != Some(&p.owner))
-        .map(|(id, _)| *id)
-        .collect();
+    if current.pools.is_empty() {
+        return;
+    }
+    let mut expired: Vec<u64> = Vec::new();
+    for (&id, pool) in &current.pools {
+        if world.entity_lifetime(&pool.owner.entity_id).as_ref() != Some(&pool.owner) {
+            expired.push(id);
+        }
+    }
+    let has_waiting = current
+        .requests
+        .values()
+        .any(|r| r.status == ReservationStatus::Waiting);
+    if expired.is_empty() && !has_waiting {
+        return;
+    }
+    if expired.is_empty() {
+        let can_grant = current.pools.iter().any(|(serial, pool)| {
+            let held: u16 = current
+                .requests
+                .values()
+                .filter(|r| r.pool.serial == *serial && r.status == ReservationStatus::Granted)
+                .map(|r| r.units)
+                .sum();
+            let remaining = pool.capacity - held;
+            current
+                .requests
+                .values()
+                .find(|r| r.pool.serial == *serial && r.status == ReservationStatus::Waiting)
+                .is_some_and(|first| first.units <= remaining)
+        });
+        if !can_grant {
+            return;
+        }
+    }
     let ledger = world.resource_mut::<Ledger>().unwrap();
     for serial in expired {
         remove_pool(ledger, serial, ReservationCancellation::PoolExpired);
+    }
+    if !has_waiting {
+        return;
     }
     for (serial, pool) in &ledger.pools {
         let held: u16 = ledger

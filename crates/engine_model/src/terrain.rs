@@ -126,11 +126,20 @@ impl TerrainDefinition {
         Ok(())
     }
     pub fn source_hash(&self) -> Result<String, String> {
+        struct HashWriter<'a>(&'a mut Sha256);
+        impl std::io::Write for HashWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
         self.validate()?;
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(self).map_err(|e| e.to_string())?)
-        ))
+        let mut hasher = Sha256::new();
+        serde_json::to_writer(&mut HashWriter(&mut hasher), self).map_err(|e| e.to_string())?;
+        Ok(format!("{:x}", hasher.finalize()))
     }
     pub fn tier(&self, distance: f32) -> usize {
         if self.holes.iter().any(|v| *v) {

@@ -28,6 +28,71 @@ pub(crate) enum SystemRunner {
     Checked(CheckedSystemFn),
 }
 
+const CAP_ENTITIES: u8 = 1 << 0;
+const CAP_COMMANDS: u8 = 1 << 1;
+const CAP_JOBS: u8 = 1 << 2;
+const CAP_SCOPES: u8 = 1 << 3;
+const CAP_VALUES: u8 = 1 << 4;
+const CAP_RESERVATIONS: u8 = 1 << 5;
+const CAP_CHANGE_TRACKING: u8 = 1 << 6;
+
+#[inline]
+fn capability_bit(name: &str) -> u8 {
+    match name {
+        ENTITIES => CAP_ENTITIES,
+        COMMANDS => CAP_COMMANDS,
+        JOBS => CAP_JOBS,
+        SCOPES => CAP_SCOPES,
+        VALUES => CAP_VALUES,
+        RESERVATIONS => CAP_RESERVATIONS,
+        change_tracking::CHANGE_TRACKING => CAP_CHANGE_TRACKING,
+        _ => 0,
+    }
+}
+
+/// Precomputed O(1) lookup index for checked systems' declared reads and writes.
+/// Derived solely from `SystemDescriptor`; never serialized or included in catalog.
+#[derive(Clone)]
+pub(crate) struct AccessIndex {
+    cap_read: u8,
+    cap_write: u8,
+    reads: std::collections::HashSet<String>,
+    writes: std::collections::HashSet<String>,
+}
+
+impl AccessIndex {
+    fn from_descriptor(descriptor: &SystemDescriptor) -> Self {
+        let mut cap_read = 0u8;
+        let mut cap_write = 0u8;
+        let mut reads = std::collections::HashSet::with_capacity(descriptor.reads.len());
+        let mut writes = std::collections::HashSet::with_capacity(descriptor.writes.len());
+        for name in &descriptor.reads {
+            cap_read |= capability_bit(name);
+            reads.insert(name.clone());
+        }
+        for name in &descriptor.writes {
+            cap_write |= capability_bit(name);
+            writes.insert(name.clone());
+        }
+        Self {
+            cap_read,
+            cap_write,
+            reads,
+            writes,
+        }
+    }
+
+    #[inline]
+    fn allows(&self, name: &str, write: bool) -> bool {
+        self.writes.contains(name) || (!write && self.reads.contains(name))
+    }
+
+    #[inline]
+    fn allows_cap(&self, bit: u8, write: bool) -> bool {
+        (self.cap_write & bit) != 0 || (!write && (self.cap_read & bit) != 0)
+    }
+}
+
 impl RegisteredSystem {
     pub(crate) fn invoke(&self, world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
         match self.run {
@@ -36,6 +101,10 @@ impl RegisteredSystem {
                 let mut view = SystemWorld {
                     world,
                     descriptor: &self.descriptor,
+                    access: self
+                        .access
+                        .as_deref()
+                        .expect("Checked system has precomputed AccessIndex"),
                     violation: RefCell::new(None),
                 };
                 let result = run(&mut view, tick);
@@ -55,6 +124,7 @@ impl RegisteredSystem {
 pub struct SystemWorld<'a> {
     pub(crate) world: &'a mut EngineWorld,
     descriptor: &'a SystemDescriptor,
+    access: &'a AccessIndex,
     violation: RefCell<Option<String>>,
 }
 
@@ -65,10 +135,20 @@ impl SystemWorld<'_> {
         Err(error)
     }
 
+    #[inline]
+    fn permit_cap(&self, bit: u8, name: &str, write: bool) -> Result<(), String> {
+        if self.access.allows_cap(bit, write) {
+            Ok(())
+        } else {
+            self.denied(format!(
+                "undeclared {} of {name}",
+                if write { "write" } else { "read" }
+            ))
+        }
+    }
+
     pub(crate) fn permit(&self, name: &str, write: bool) -> Result<(), String> {
-        if self.descriptor.writes.iter().any(|n| n == name)
-            || (!write && self.descriptor.reads.iter().any(|n| n == name))
-        {
+        if self.access.allows(name, write) {
             Ok(())
         } else {
             self.denied(format!(
@@ -150,17 +230,17 @@ impl SystemWorld<'_> {
     }
 
     pub fn ids(&self) -> Result<Vec<String>, String> {
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         Ok(self.world.ids())
     }
 
     pub fn parent(&self, id: &str) -> Result<Option<&str>, String> {
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         Ok(self.world.parent(id))
     }
 
     pub fn entity_generation(&self, id: &str) -> Result<Option<u64>, String> {
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         Ok(self.world.entity_generation(id))
     }
 
@@ -168,7 +248,7 @@ impl SystemWorld<'_> {
         &self,
         id: &str,
     ) -> Result<Option<deferred_commands::EntityLifetime>, String> {
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         Ok(self.world.entity_lifetime(id))
     }
 
@@ -178,8 +258,8 @@ impl SystemWorld<'_> {
         owner: &deferred_commands::EntityLifetime,
         parent: Option<&scopes::ScopeId>,
     ) -> Result<scopes::ScopeId, String> {
-        self.permit(SCOPES, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.create_scope(owner, parent)
     }
 
@@ -187,7 +267,7 @@ impl SystemWorld<'_> {
         &self,
         scope: &scopes::ScopeId,
     ) -> Result<Option<scopes::ScopeObservation>, String> {
-        self.permit(SCOPES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         self.world.scope_observation(scope)
     }
 
@@ -195,12 +275,12 @@ impl SystemWorld<'_> {
     /// messages, timers and scalar contributions attached to the scope subtree. Their individual queue
     /// permissions are not required and no payload references are exposed.
     pub fn cancel_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
-        self.permit(SCOPES, true)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, true)?;
         self.world.cancel_scope(scope)
     }
 
     pub fn release_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
-        self.permit(SCOPES, true)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, true)?;
         self.world.release_scope(scope)
     }
 
@@ -209,22 +289,22 @@ impl SystemWorld<'_> {
         owner: &deferred_commands::EntityLifetime,
         capacity: u16,
     ) -> Result<reservations::ReservationPoolId, String> {
-        self.permit(RESERVATIONS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.create_reservation_pool(owner, capacity)
     }
     pub fn reservation_pool(
         &self,
         id: &reservations::ReservationPoolId,
     ) -> Result<Option<reservations::ReservationPoolObservation>, String> {
-        self.permit(RESERVATIONS, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, false)?;
         self.world.reservation_pool(id)
     }
     pub fn remove_reservation_pool(
         &mut self,
         id: &reservations::ReservationPoolId,
     ) -> Result<bool, String> {
-        self.permit(RESERVATIONS, true)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, true)?;
         self.world.remove_reservation_pool(id)
     }
     pub fn request_reservation(
@@ -233,36 +313,36 @@ impl SystemWorld<'_> {
         scope: &scopes::ScopeId,
         units: u16,
     ) -> Result<reservations::ReservationId, String> {
-        self.permit(RESERVATIONS, true)?;
-        self.permit(SCOPES, false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, true)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.request_reservation(pool, scope, units)
     }
     pub fn reservation_observation(
         &self,
         id: &reservations::ReservationId,
     ) -> Result<Option<reservations::ReservationObservation>, String> {
-        self.permit(RESERVATIONS, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, false)?;
         self.world.reservation_observation(id)
     }
     pub fn reservation_is_held(&self, id: &reservations::ReservationId) -> Result<bool, String> {
-        self.permit(RESERVATIONS, false)?;
-        self.permit(SCOPES, false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.reservation_is_held(id)
     }
     pub fn release_reservation(
         &mut self,
         id: &reservations::ReservationId,
     ) -> Result<bool, String> {
-        self.permit(RESERVATIONS, true)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, true)?;
         self.world.release_reservation(id)
     }
     pub fn take_reservation_receipt(
         &mut self,
         id: &reservations::ReservationId,
     ) -> Result<Option<reservations::ReservationObservation>, String> {
-        self.permit(RESERVATIONS, true)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, true)?;
         self.world.take_reservation_receipt(id)
     }
 
@@ -272,8 +352,8 @@ impl SystemWorld<'_> {
         owner: &deferred_commands::EntityLifetime,
         base: f64,
     ) -> Result<value_modifiers::ScalarValueId<K>, String> {
-        self.permit(VALUES, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_VALUES, VALUES, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.create_scalar_value::<K>(owner, base)
     }
 
@@ -281,7 +361,7 @@ impl SystemWorld<'_> {
         &self,
         id: &value_modifiers::ScalarValueId<K>,
     ) -> Result<Option<value_modifiers::ScalarValueObservation>, String> {
-        self.permit(VALUES, false)?;
+        self.permit_cap(CAP_VALUES, VALUES, false)?;
         self.world.scalar_value(id)
     }
 
@@ -290,7 +370,7 @@ impl SystemWorld<'_> {
         &self,
         id: &value_modifiers::ScalarValueId<K>,
     ) -> Result<Option<f64>, String> {
-        self.permit(VALUES, false)?;
+        self.permit_cap(CAP_VALUES, VALUES, false)?;
         self.world.resolved_scalar_value(id)
     }
 
@@ -300,7 +380,7 @@ impl SystemWorld<'_> {
         id: &value_modifiers::ScalarValueId<K>,
         base: f64,
     ) -> Result<(), String> {
-        self.permit(VALUES, true)?;
+        self.permit_cap(CAP_VALUES, VALUES, true)?;
         self.world.set_scalar_base(id, base)
     }
 
@@ -308,7 +388,7 @@ impl SystemWorld<'_> {
         &mut self,
         id: &value_modifiers::ScalarValueId<K>,
     ) -> Result<bool, String> {
-        self.permit(VALUES, true)?;
+        self.permit_cap(CAP_VALUES, VALUES, true)?;
         self.world.remove_scalar_value(id)
     }
 
@@ -320,9 +400,9 @@ impl SystemWorld<'_> {
         scope: &scopes::ScopeId,
         modifier: value_modifiers::ScalarModifier,
     ) -> Result<value_modifiers::ValueModifierId, String> {
-        self.permit(VALUES, true)?;
-        self.permit(SCOPES, false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_VALUES, VALUES, true)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.add_scoped_value_modifier(id, scope, modifier)
     }
 
@@ -330,7 +410,7 @@ impl SystemWorld<'_> {
         &mut self,
         id: &value_modifiers::ValueModifierId,
     ) -> Result<bool, String> {
-        self.permit(VALUES, true)?;
+        self.permit_cap(CAP_VALUES, VALUES, true)?;
         self.world.remove_value_modifier(id)
     }
 
@@ -342,8 +422,8 @@ impl SystemWorld<'_> {
         owner: &deferred_commands::EntityLifetime,
         batch: EntityBatch,
     ) -> Result<deferred_commands::DeferredCommandId, String> {
-        self.permit(COMMANDS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.defer_entity_batch(owner, batch)
     }
 
@@ -353,9 +433,9 @@ impl SystemWorld<'_> {
         scope: &scopes::ScopeId,
         batch: EntityBatch,
     ) -> Result<deferred_commands::DeferredCommandId, String> {
-        self.permit(COMMANDS, true)?;
-        self.permit(ENTITIES, false)?;
-        self.permit(SCOPES, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         self.world.defer_scoped_entity_batch(scope, batch)
     }
 
@@ -410,9 +490,9 @@ impl SystemWorld<'_> {
         batch: &mut crate::atomic_commands::AtomicCommandBatch,
         id: &reservations::ReservationId,
     ) -> Result<(), String> {
-        self.permit(RESERVATIONS, false)?;
-        self.permit(SCOPES, false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         batch.guard_reservation(self.world, id)?;
         Ok(())
     }
@@ -423,7 +503,7 @@ impl SystemWorld<'_> {
         target: &deferred_commands::EntityLifetime,
     ) -> Result<crate::atomic_commands::AtomicComponentObservation<T>, String> {
         self.component::<T>(false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.observe_atomic_component::<T>(target)
     }
 
@@ -434,7 +514,7 @@ impl SystemWorld<'_> {
         expected: &crate::atomic_commands::AtomicComponentObservation<T>,
     ) -> Result<(), String> {
         self.component::<T>(false)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         batch.guard_component(self.world, expected)?;
         Ok(())
     }
@@ -478,8 +558,8 @@ impl SystemWorld<'_> {
         owner: &deferred_commands::EntityLifetime,
         batch: crate::atomic_commands::AtomicCommandBatch,
     ) -> Result<deferred_commands::DeferredCommandId, String> {
-        self.permit(COMMANDS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         for name in batch.required_read_names() {
             self.permit(name, false)?;
         }
@@ -494,9 +574,9 @@ impl SystemWorld<'_> {
         scope: &scopes::ScopeId,
         batch: crate::atomic_commands::AtomicCommandBatch,
     ) -> Result<deferred_commands::DeferredCommandId, String> {
-        self.permit(COMMANDS, true)?;
-        self.permit(ENTITIES, false)?;
-        self.permit(SCOPES, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         for name in batch.required_read_names() {
             self.permit(name, false)?;
         }
@@ -509,7 +589,7 @@ impl SystemWorld<'_> {
     pub fn pending_deferred_commands(
         &self,
     ) -> Result<Vec<deferred_commands::DeferredCommandId>, String> {
-        self.permit(COMMANDS, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, false)?;
         Ok(self.world.pending_deferred_commands())
     }
 
@@ -517,14 +597,14 @@ impl SystemWorld<'_> {
         &self,
         id: deferred_commands::DeferredCommandId,
     ) -> Result<Option<&deferred_commands::DeferredReceipt>, String> {
-        self.permit(COMMANDS, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, false)?;
         Ok(self.world.deferred_receipt(id))
     }
 
     pub fn deferred_receipts(
         &self,
     ) -> Result<impl Iterator<Item = &deferred_commands::DeferredReceipt>, String> {
-        self.permit(COMMANDS, false)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, false)?;
         Ok(self.world.deferred_receipts())
     }
 
@@ -532,7 +612,7 @@ impl SystemWorld<'_> {
         &mut self,
         id: deferred_commands::DeferredCommandId,
     ) -> Result<Option<deferred_commands::DeferredReceipt>, String> {
-        self.permit(COMMANDS, true)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
         Ok(self.world.take_deferred_receipt(id))
     }
 
@@ -540,7 +620,7 @@ impl SystemWorld<'_> {
         &mut self,
         id: deferred_commands::DeferredCommandId,
     ) -> Result<bool, String> {
-        self.permit(COMMANDS, true)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
         Ok(self.world.cancel_deferred_command(id))
     }
 
@@ -548,7 +628,7 @@ impl SystemWorld<'_> {
         &mut self,
         owner: &deferred_commands::EntityLifetime,
     ) -> Result<usize, String> {
-        self.permit(COMMANDS, true)?;
+        self.permit_cap(CAP_COMMANDS, COMMANDS, true)?;
         Ok(self.world.cancel_deferred_owned(owner))
     }
 
@@ -559,8 +639,8 @@ impl SystemWorld<'_> {
         progress: J::Progress,
         options: jobs::JobOptions,
     ) -> Result<jobs::JobHandle<J>, String> {
-        self.permit(JOBS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world.submit_job::<J>(owner, input, progress, options)
     }
 
@@ -571,8 +651,8 @@ impl SystemWorld<'_> {
         progress: J::Progress,
         options: jobs::JobOptions,
     ) -> Result<jobs::JobAdmission<J>, String> {
-        self.permit(JOBS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.world
             .try_submit_job::<J>(owner, input, progress, options)
     }
@@ -583,9 +663,9 @@ impl SystemWorld<'_> {
         progress: J::Progress,
         options: jobs::JobOptions,
     ) -> Result<jobs::JobHandle<J>, String> {
-        self.permit(JOBS, true)?;
-        self.permit(ENTITIES, false)?;
-        self.permit(SCOPES, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         self.world
             .submit_scoped_job::<J>(scope, input, progress, options)
     }
@@ -597,9 +677,9 @@ impl SystemWorld<'_> {
         progress: J::Progress,
         options: jobs::JobOptions,
     ) -> Result<jobs::JobAdmission<J>, String> {
-        self.permit(JOBS, true)?;
-        self.permit(ENTITIES, false)?;
-        self.permit(SCOPES, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
+        self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         self.world
             .try_submit_scoped_job::<J>(scope, input, progress, options)
     }
@@ -608,14 +688,14 @@ impl SystemWorld<'_> {
         &self,
         handle: &jobs::JobHandle<J>,
     ) -> Result<Option<J::Input>, String> {
-        self.permit(JOBS, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, false)?;
         self.world.job_input(handle)
     }
     pub fn job_input_identity<J: jobs::RuntimeJob>(
         &self,
         handle: &jobs::JobHandle<J>,
     ) -> Result<Option<jobs::JobInputIdentity>, String> {
-        self.permit(JOBS, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, false)?;
         self.world.job_input_identity(handle)
     }
 
@@ -626,10 +706,10 @@ impl SystemWorld<'_> {
         progress: J::Progress,
         options: jobs::JobOptions,
     ) -> Result<jobs::JobHandle<J>, String> {
-        self.permit(JOBS, true)?;
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         if self.world.job_has_scope(handle)? {
-            self.permit(SCOPES, false)?;
+            self.permit_cap(CAP_SCOPES, SCOPES, false)?;
         }
         self.world.replace_job(handle, input, progress, options)
     }
@@ -638,7 +718,7 @@ impl SystemWorld<'_> {
         &self,
         handle: &jobs::JobHandle<J>,
     ) -> Result<Option<jobs::TypedJobObservation<J>>, String> {
-        self.permit(JOBS, false)?;
+        self.permit_cap(CAP_JOBS, JOBS, false)?;
         self.world.job_observation(handle)
     }
 
@@ -646,7 +726,7 @@ impl SystemWorld<'_> {
         &mut self,
         handle: &jobs::JobHandle<J>,
     ) -> Result<Option<jobs::JobReceipt<J::Output>>, String> {
-        self.permit(JOBS, true)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
         self.world.take_job_receipt(handle)
     }
 
@@ -654,7 +734,7 @@ impl SystemWorld<'_> {
         &mut self,
         handle: &jobs::JobHandle<J>,
     ) -> Result<bool, String> {
-        self.permit(JOBS, true)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
         self.world.cancel_job(handle)
     }
 
@@ -662,45 +742,45 @@ impl SystemWorld<'_> {
         &mut self,
         owner: &deferred_commands::EntityLifetime,
     ) -> Result<usize, String> {
-        self.permit(JOBS, true)?;
+        self.permit_cap(CAP_JOBS, JOBS, true)?;
         Ok(self.world.cancel_jobs_owned(owner))
     }
 
     /// Named journal cursors are checkpoint state. These operations only move
     /// that consumer's cursor; typed queries never acknowledge it implicitly.
     pub fn subscribe_changes(&mut self, name: &str) -> Result<u64, String> {
-        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING, true)?;
         self.world.subscribe_changes(name)
     }
 
     pub fn read_change_cursor(&self, name: &str) -> Result<change_tracking::ChangeBatch, String> {
-        self.permit(change_tracking::CHANGE_TRACKING, false)?;
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING, false)?;
         self.world
             .read_change_cursor(name)
             .map_err(|e| e.to_string())
     }
 
     pub fn acknowledge_changes(&mut self, name: &str, through_revision: u64) -> Result<(), String> {
-        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING, true)?;
         self.world
             .acknowledge_changes(name, through_revision)
             .map_err(|e| e.to_string())
     }
 
     pub fn resync_change_cursor(&mut self, name: &str) -> Result<u64, String> {
-        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING, true)?;
         self.world
             .resync_change_cursor(name)
             .map_err(|e| e.to_string())
     }
 
     pub fn unsubscribe_changes(&mut self, name: &str) -> Result<bool, String> {
-        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING, true)?;
         Ok(self.world.unsubscribe_changes(name))
     }
 
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
-        self.permit(ENTITIES, false)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES, false)?;
         self.component::<Transform>(false)?;
         self.world.world_transform(id)
     }
@@ -758,9 +838,11 @@ fn add(
     if systems.iter().any(|s| s.descriptor.name == descriptor.name) {
         return Err(format!("Duplicate system {}", descriptor.name));
     }
+    let access = Some(Arc::new(AccessIndex::from_descriptor(&descriptor)));
     systems.push(RegisteredSystem {
         descriptor,
         run: SystemRunner::Checked(run),
+        access,
     });
     Ok(())
 }
@@ -849,20 +931,22 @@ fn stage_plan(systems: &[RegisteredSystem]) -> Value {
     let mut conflicts = Vec::new();
     for (i, a) in systems.iter().enumerate() {
         for b in &systems[i + 1..] {
-            let mut targets = BTreeSet::new();
+            let mut targets: BTreeSet<&str> = BTreeSet::new();
             if matches!(a.run, SystemRunner::Trusted(_))
                 || matches!(b.run, SystemRunner::Trusted(_))
             {
-                targets.insert("*".to_string());
+                targets.insert("*");
             } else {
+                let a_access = a.access.as_deref().expect("Checked system AccessIndex");
+                let b_access = b.access.as_deref().expect("Checked system AccessIndex");
                 for name in &a.descriptor.writes {
-                    if b.descriptor.reads.contains(name) || b.descriptor.writes.contains(name) {
-                        targets.insert(name.clone());
+                    if b_access.allows(name, false) {
+                        targets.insert(name.as_str());
                     }
                 }
                 for name in &b.descriptor.writes {
-                    if a.descriptor.reads.contains(name) {
-                        targets.insert(name.clone());
+                    if a_access.reads.contains(name.as_str()) {
+                        targets.insert(name.as_str());
                     }
                 }
             }

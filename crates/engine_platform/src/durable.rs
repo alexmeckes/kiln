@@ -154,7 +154,7 @@ fn decode(version: u32, data: &Value) -> Result<Section, String> {
     if version != SECTION_VERSION {
         return Err(format!("engine.platform@1 has no version {version}"));
     }
-    serde_json::from_value(data.clone()).map_err(|error| error.to_string())
+    Section::deserialize(data).map_err(|error| error.to_string())
 }
 
 /// The platform state a section seeds: the durable parts, everything else at its initial
@@ -183,16 +183,12 @@ fn state_of(section: Section) -> PlatformState {
 pub fn validate(version: u32, data: &Value) -> Result<(), String> {
     let section = decode(version, data)?;
     for instance in section.ledger.hwm.keys() {
-        let canonical = instance
-            .parse::<Uuid>()
-            .map(|uuid| uuid.to_string())
-            .map_err(|error| format!("instance mark {instance}: {error}"))?;
-        if canonical != *instance {
+        if crate::wire::parse_canonical_uuid(instance).is_none() {
             return Err(format!("instance mark {instance} is not canonical"));
         }
     }
     let queue = &section.ledger.finish_queue;
-    if queue.iter().collect::<BTreeSet<_>>().len() != queue.len() {
+    if queue.len() > 1 && queue.iter().collect::<BTreeSet<_>>().len() != queue.len() {
         return Err("finish queue holds an id twice".into());
     }
     for id in queue {

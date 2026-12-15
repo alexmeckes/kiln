@@ -438,7 +438,9 @@ pub fn upsert_mark(ctx: &mut Ctx, instance: Uuid) {
         let oldest = marks
             .iter()
             .filter(|(other, _)| **other != key && Some(*other) != current.as_ref())
-            .min_by_key(|(other, mark)| (mark.last_serial, (*other).clone()))
+            .min_by(|(a_id, a_mark), (b_id, b_mark)| {
+                (a_mark.last_serial, *a_id).cmp(&(b_mark.last_serial, *b_id))
+            })
             .map(|(other, _)| other.clone());
         if let Some(oldest) = oldest {
             marks.remove(&oldest);
