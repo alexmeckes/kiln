@@ -3354,6 +3354,64 @@ Each operation requested 1,508,509 fewer bytes. These counts cover candidate
 construction on this fixture. Use `runtime_hotpaths_bench` for wall-clock
 measurements across entity counts and hierarchy depths.
 
+## Release performance smoke gate
+
+To catch 2×–5×+ CPU or numeric regressions (or accidental breakage of
+modifier gating / state-hash parity) without running a multi-hour full-game
+comparison, run the zero-dependency cross-platform smoke gate
+[check-perf-smoke.py](../scripts/check-perf-smoke.py) in `[profile.release]`:
+
+```sh
+python3 scripts/check-perf-smoke.py
+python3 scripts/check-perf-smoke.py --json --check-wasm-size
+python3 scripts/check-perf-smoke.py --self-test
+```
+
+The script inherits `CARGO_TARGET_DIR` and `RUSTFLAGS` from the caller's
+environment, runs three fast release microbenchmarks with `--locked -j2`
+(`horde_bench --mode entities --counts 500,4000`, `runtime_hotpaths_bench`, and
+`bignum_bench`), and exits non-zero if any timing ceiling or deterministic
+structural invariant fails.
+
+### Smoke-gate flags
+
+- `--json`: emit a machine-readable JSON report on stdout (`passed`, `checks`,
+  `invariants`, `timings_s`, and optional `wasm_size`).
+- `--check-wasm-size`: inspect `target/wasm32-unknown-unknown/wasm-release/engine_web.wasm`
+  (respecting `CARGO_TARGET_DIR` or `--wasm-path <PATH>`) for raw and `gzip -9`
+  byte sizes against `--wasm-max-raw-bytes` (default `35 MiB`) and
+  `--wasm-max-gzip-bytes` (default `10 MiB`). Skips cleanly if the `.wasm`
+  artifact has not been built unless `--require-wasm` is passed.
+- `--jobs <N>`: Cargo `-j` parallelism (default `2`).
+- `--budget-scale <FLOAT>`: uniform multiplier on all timing ceilings for slower
+  CI runners (default `1.0`); deterministic structural checks are never relaxed.
+- `--self-test`: verify JSON parsing, budget evaluation, and Wasm size checks
+  locally without invoking Cargo.
+
+### Default smoke-gate budgets
+
+Timing ceilings are calibrated roughly `2×–8×` above quiet-CPU Wave 8 release
+medians so busy hosts do not flake while major regressions fail loudly. For
+tighter quiet-host targets on `BigNum`, see [Big numbers](big-numbers.md).
+
+| Check | Default ceiling | Type |
+| --- | ---: | --- |
+| `horde.500.full.tick_ms` | `1.00 ms` | Median tick time |
+| `horde.500.periodic_300.tick_ms` | `0.60 ms` | Median tick time |
+| `horde.4000.full.tick_ms` | `6.00 ms` | Median tick time |
+| `horde.4000.periodic_300.tick_ms` | `3.00 ms` | Median tick time |
+| `horde.4000.periodic_300.presentation_ms` | `1.50 ms` | Median presentation phase |
+| `runtime.1000.complete_tick_ms` | `0.50 ms` | Median tick time (1,000 flat) |
+| `runtime.1000.world_validation_ms` | `0.25 ms` | Median world validation (1,000 flat) |
+| `runtime.1000_hierarchy.complete_tick_ms` | `2.50 ms` | Median tick time (1,000 16-deep) |
+| `bignum.checked_add_ns` | `60.0 ns` | Median ns/op |
+| `bignum.checked_mul_ns` | `60.0 ns` | Median ns/op |
+| `bignum.checked_div_ns` | `150.0 ns` | Median ns/op |
+| `bignum.checked_powi_ns` | `250.0 ns` | Median ns/op (`n = 37`) |
+| `bignum.pow_f64_ns` | `450.0 ns` | Median ns/op (quiet target `<= 300 ns`) |
+| `horde.hashes_matched` & `horde.*.*.structural` | exact | `matches_full_state == true`, `modifiers_run == 0`, `full_rebuilt == 0` |
+| `wasm_size` (`--check-wasm-size`) | `35.0 MiB` raw / `10.0 MiB` `gzip -9` | Optional artifact size ceiling |
+
 ## Horde-scale moving sprite entities
 
 To measure CPU tick cost above the 64-actor composition fixture and 1,000-entity
