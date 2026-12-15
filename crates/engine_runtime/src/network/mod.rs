@@ -13,6 +13,8 @@ pub use world::NetworkWorldObservation;
 mod lag;
 pub use lag::*;
 mod replication;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod transport;
 mod view;
 mod view_client;
 pub use client::{PredictedClient, PredictionReport};
