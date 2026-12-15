@@ -21,3 +21,7 @@ uuid.workspace = true
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+[[test]]
+name = "steam_adapter"
+path = "tests/steam_adapter.rs"
