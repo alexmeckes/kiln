@@ -211,12 +211,13 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     for id in world.query::<ParticleEmitter>() {
         ensure_state(world, &id)?;
         {
-            let source = world.get::<ParticleEmitter>(&id).unwrap();
-            let state = world.get::<ParticleState>(&id).unwrap();
+            let view = world.entity_view(&id).unwrap();
+            let source = view.get::<ParticleEmitter>().unwrap();
+            let state = view.get::<ParticleState>().unwrap();
             if !validation::particle_source_hash_matches(source, &state.source_hash)? {
                 return Err("Particle source changed without restart_particles".into());
             }
-            if !state.playing || !world.is_entity_active(&id) {
+            if !state.playing || !view.is_active() {
                 continue;
             }
         }
@@ -340,11 +341,12 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         state.emission_ticks % u64::from(period)
                     });
                 let mut cached_birth_frame: Option<[[f32; 4]; 4]> = None;
-                if let Some(burst) = source
-                    .timed_bursts
-                    .iter()
-                    .find(|burst| u64::from(burst.tick) == schedule_tick)
+                if !source.timed_bursts.is_empty()
+                    && let Ok(index) = source
+                        .timed_bursts
+                        .binary_search_by_key(&schedule_tick, |burst| u64::from(burst.tick))
                 {
+                    let burst = &source.timed_bursts[index];
                     let frame = birth_frame(world, &id, source, None)?;
                     cached_birth_frame = Some(frame);
                     spawn(

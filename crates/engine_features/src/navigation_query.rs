@@ -185,6 +185,12 @@ struct RegionExits {
     links: Vec<(String, usize)>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct IndexedRegionExits {
+    portals: Vec<(usize, usize, Vec3)>,
+    links: Vec<(String, usize, usize)>,
+}
+
 /// Only admitted immutable geometry may build this index. State indices follow
 /// the original (region UUID, optional arrival UUID) ordering, including a start
 /// state for each region. Numeric ties therefore retain the old search order.
@@ -194,6 +200,10 @@ pub(super) struct RouteGraph {
     states: Vec<State>,
     starts: BTreeMap<String, usize>,
     exits: BTreeMap<String, RegionExits>,
+    region_indices: BTreeMap<String, usize>,
+    state_region: Vec<usize>,
+    state_entry_point: Vec<Option<Vec3>>,
+    region_exits: Vec<IndexedRegionExits>,
 }
 
 impl RouteGraph {
@@ -206,11 +216,18 @@ impl RouteGraph {
                 entry: None,
             })
             .collect();
+        let region_indices: BTreeMap<String, usize> = bake
+            .regions
+            .keys()
+            .enumerate()
+            .map(|(i, region)| (region.clone(), i))
+            .collect();
         let mut exits: BTreeMap<String, RegionExits> = bake
             .regions
             .keys()
             .map(|region| (region.clone(), RegionExits::default()))
             .collect();
+        let mut region_exits = vec![IndexedRegionExits::default(); bake.regions.len()];
         for (id, portal) in &bake.portals {
             states.insert(State {
                 region: portal.to.clone(),
@@ -230,6 +247,17 @@ impl RouteGraph {
             });
         }
         let states: Vec<_> = states.into_iter().collect();
+        let state_region: Vec<usize> = states.iter().map(|s| region_indices[&s.region]).collect();
+        let state_entry_point: Vec<Option<Vec3>> = states
+            .iter()
+            .map(|s| {
+                s.entry.as_ref().map(|id| {
+                    bake.portals
+                        .get(id)
+                        .map_or_else(|| Vec3::from_array(bake.links[id].exit), midpoint)
+                })
+            })
+            .collect();
         let index = |region: &str, entry: Option<&str>| {
             states
                 .binary_search_by(|s| {
@@ -247,30 +275,51 @@ impl RouteGraph {
             .collect();
         // Preserve UUID iteration order and portals-before-links relaxation.
         for (id, portal) in &bake.portals {
+            let mid = midpoint(portal);
+            let from_region = region_indices[&portal.from];
+            let to_region = region_indices[&portal.to];
+            let to_state = index(&portal.to, Some(id));
             exits
                 .get_mut(&portal.from)
                 .unwrap()
                 .portals
-                .push((id.clone(), index(&portal.to, Some(id))));
+                .push((id.clone(), to_state));
+            region_exits[from_region]
+                .portals
+                .push((to_state, to_region, mid));
             if portal.bidirectional {
+                let from_state = index(&portal.from, Some(id));
                 exits
                     .get_mut(&portal.to)
                     .unwrap()
                     .portals
-                    .push((id.clone(), index(&portal.from, Some(id))));
+                    .push((id.clone(), from_state));
+                region_exits[to_region]
+                    .portals
+                    .push((from_state, from_region, mid));
             }
         }
         for (id, link) in &bake.links {
+            let from_region = region_indices[&link.from];
+            let to_region = region_indices[&link.to];
+            let to_state = index(&link.to, Some(id));
             exits
                 .get_mut(&link.from)
                 .unwrap()
                 .links
-                .push((id.clone(), index(&link.to, Some(id))));
+                .push((id.clone(), to_state));
+            region_exits[from_region]
+                .links
+                .push((id.clone(), to_state, to_region));
         }
         Self {
             states,
             starts,
             exits,
+            region_indices,
+            state_region,
+            state_entry_point,
+            region_exits,
         }
     }
 }
@@ -486,10 +535,16 @@ pub(super) fn route_prepared(
     };
     let start_point = Vec3::from_array(start.point);
     let goal_point = Vec3::from_array(goal.point);
+    let goal_region = graph.region_indices[&goal.region];
+    let mut allowed_mask = vec![false; graph.region_exits.len()];
+    for &region in &allowed {
+        if let Some(&idx) = graph.region_indices.get(region) {
+            allowed_mask[idx] = true;
+        }
+    }
     let mut search = Search::new(graph.states.len(), graph.starts[&start.region]);
     let mut best_goal: Option<(f32, usize)> = None;
     while let Some((Cost(cost), current_index)) = search.frontier.pop_first() {
-        let current = &graph.states[current_index];
         if best_goal
             .as_ref()
             .is_some_and(|(goal_cost, _)| *goal_cost <= cost)
@@ -505,34 +560,34 @@ pub(super) fn route_prepared(
         }
         search.settled[current_index] = true;
         result.visited += 1;
-        let current_point = state_point(bake, current, start_point);
-        if current.region == goal.region {
+        let current_point = graph.state_entry_point[current_index].unwrap_or(start_point);
+        let current_region = graph.state_region[current_index];
+        if current_region == goal_region {
             let final_cost = cost + current_point.distance(goal_point);
             if best_goal.as_ref().is_none_or(|(old, _)| final_cost < *old) {
                 best_goal = Some((final_cost, current_index));
             }
         }
-        let exits = &graph.exits[&current.region];
-        for (id, target) in &exits.portals {
-            if !allowed.contains(graph.states[*target].region.as_str()) || search.settled[*target] {
+        let exits = &graph.region_exits[current_region];
+        for &(target, target_region, portal_mid) in &exits.portals {
+            if !allowed_mask[target_region] || search.settled[target] {
                 continue;
             }
-            let candidate = cost + current_point.distance(midpoint(&bake.portals[id]));
-            search.relax(current_index, *target, candidate);
+            let candidate = cost + current_point.distance(portal_mid);
+            search.relax(current_index, target, candidate);
         }
         if let Some(capabilities) = &request.traversal {
-            for (id, target) in &exits.links {
+            for (id, target, target_region) in &exits.links {
+                if !allowed_mask[*target_region] || search.settled[*target] {
+                    continue;
+                }
                 let link = &bake.links[id];
                 if !link.enabled
                     || request.excluded_links.contains(id)
-                    || !allowed.contains(link.to.as_str())
                     || request.profile.radius > link.clearance.radius
                     || request.profile.height > link.clearance.height
                     || crate::navigation_link_flight(link, capabilities).is_none()
                 {
-                    continue;
-                }
-                if search.settled[*target] {
                     continue;
                 }
                 let entry = Vec3::from_array(link.entry);

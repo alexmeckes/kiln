@@ -285,15 +285,13 @@ struct MarkerEventPayload<'a> {
     marker: &'a str,
     step: usize,
 }
-fn push_frame_events(
-    source: &SpriteAnimation,
+fn push_frame_events_for_step(
     clip_name: &str,
-    position_ticks: u32,
+    clip: &SpriteAnimationClip,
+    index: usize,
     cycles: u64,
     events: &mut Vec<SpriteEvent>,
 ) {
-    let clip = &source.clips[clip_name];
-    let index = step_at(clip, position_ticks);
     let step = &clip.frames[index];
     events.push((
         "sprite.frame",
@@ -324,6 +322,17 @@ fn push_frame_events(
             }),
         ));
     }
+}
+fn push_frame_events(
+    source: &SpriteAnimation,
+    clip_name: &str,
+    position_ticks: u32,
+    cycles: u64,
+    events: &mut Vec<SpriteEvent>,
+) {
+    let clip = &source.clips[clip_name];
+    let index = step_at(clip, position_ticks);
+    push_frame_events_for_step(clip_name, clip, index, cycles, events);
 }
 fn frame_events(source: &SpriteAnimation, state: &SpriteAnimationState) -> Vec<SpriteEvent> {
     let mut events = Vec::with_capacity(2);
@@ -534,14 +543,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     ));
                 }
             }
-            if wrapped || step_at(clip, next_position_ticks) != previous {
-                push_frame_events(
-                    source,
-                    &state.clip,
-                    next_position_ticks,
-                    next_cycles,
-                    &mut events,
-                );
+            let next_step = step_at(clip, next_position_ticks);
+            if wrapped || next_step != previous {
+                push_frame_events_for_step(&state.clip, clip, next_step, next_cycles, &mut events);
             }
             (next_position_ticks, next_cycles, next_playing, events)
         };

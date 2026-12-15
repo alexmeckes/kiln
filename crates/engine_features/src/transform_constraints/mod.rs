@@ -327,7 +327,11 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
         *world.get_mut::<Transform>(&id).unwrap() = output;
     }
     for (id, s) in states {
-        world.insert(&id, s)?;
+        if let Some(slot) = world.get_mut::<TransformConstraintState>(&id) {
+            *slot = s;
+        } else {
+            world.insert(&id, s)?;
+        }
     }
     Ok(())
 }

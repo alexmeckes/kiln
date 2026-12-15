@@ -369,7 +369,7 @@ pub fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for (id, entity) in &scene.entities {
         if let Some(raw) = entity.components.get(UI_WIDGET)
-            && let Ok(widget) = serde_json::from_value::<UiWidget>(raw.clone())
+            && let Ok(widget) = UiWidget::deserialize(raw)
         {
             let conflict = !entity.components.contains_key(UI)
                 || entity.components.contains_key(UI_CONTROL)
@@ -386,7 +386,7 @@ pub fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 ));
             }
             if let Some(raw) = entity.components.get(UI_WIDGET_STATE)
-                && let Ok(state) = serde_json::from_value::<UiWidgetState>(raw.clone())
+                && let Ok(state) = UiWidgetState::deserialize(raw)
                 && let Err(error) = validate_widget_value(&widget, &state.value, false)
             {
                 errors.push(Diagnostic::new(
@@ -401,8 +401,13 @@ pub fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
-    for id in world.query::<UiWidget>() {
-        if world.get::<UiWidgetState>(&id).is_none() {
+    if world.has_component_type::<UiWidget>() {
+        let missing: Vec<String> = world
+            .iter_views_with::<UiWidget>()
+            .filter(|(view, _)| view.get::<UiWidgetState>().is_none())
+            .map(|(view, _)| view.id().to_owned())
+            .collect();
+        for id in missing {
             let mut state = world.get::<UiWidget>(&id).unwrap().initial_state();
             if let UiValue::Collection(value) = &mut state.value {
                 value.owner_generation = world
@@ -418,24 +423,26 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     crate::ui_collection_events::validate_world(world)?;
-    for id in world.query::<UiWidget>() {
-        let widget = world.get::<UiWidget>(&id).unwrap();
+    if !world.has_component_type::<UiWidget>() {
+        return Ok(());
+    }
+    let world_tick = world.tick();
+    for (view, widget) in world.iter_views_with::<UiWidget>() {
+        let id = view.id();
         validate_ui_widget(widget)?;
-        if world
-            .get::<UiElement>(&id)
-            .is_none_or(|ui| ui.action.is_some())
-            || world.get::<crate::UiControl>(&id).is_some()
+        if view.get::<UiElement>().is_none_or(|ui| ui.action.is_some())
+            || view.get::<crate::UiControl>().is_some()
         {
             return Err(format!("UI widget {id} has conflicting ownership"));
         }
-        let state = world
-            .get::<UiWidgetState>(&id)
+        let state = view
+            .get::<UiWidgetState>()
             .ok_or("UI widget state is missing")?;
         validate_ui_widget_state(state)?;
         validate_widget_value(widget, &state.value, false)?;
         if let UiValue::Collection(value) = &state.value
             && world
-                .entity_lifetime(&id)
+                .entity_lifetime(id)
                 .is_none_or(|owner| owner.generation != value.owner_generation)
         {
             return Err("Collection value belongs to another owner incarnation".into());
@@ -444,7 +451,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         if state
             .last_edit
             .as_ref()
-            .is_some_and(|receipt| receipt.tick > world.tick())
+            .is_some_and(|receipt| receipt.tick > world_tick)
         {
             return Err("UI receipt is from a future tick".into());
         }
@@ -497,7 +504,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             )? {
                 return Err("UI widget is hidden".into());
             }
-            let edit: UiEdit = serde_json::from_value(message.payload.clone())
+            let edit = UiEdit::deserialize(&message.payload)
                 .map_err(|e| format!("Invalid UI edit: {e}"))?;
             let state = world.get::<UiWidgetState>(&message.entity).unwrap();
             if state.revision != edit.expected_revision {

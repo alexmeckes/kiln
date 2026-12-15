@@ -170,23 +170,54 @@ fn rig_event_source_scene(scene: &Scene, id: &str, clip: &str) -> Result<(), Str
     }
     Ok(())
 }
+pub(super) fn controller_emits_clip(controller: &AnimationController, clip_name: &str) -> bool {
+    use crate::{AnimationEventPolicy, BlendNode};
+    for state in controller.states.values() {
+        let Some(graph) = controller.graphs.get(&state.graph) else {
+            continue;
+        };
+        let leaf_matches = |leaf: &str| {
+            matches!(
+                graph.nodes.get(leaf),
+                Some(BlendNode::Clip { clip }) if clip == clip_name
+            )
+        };
+        match &state.events {
+            AnimationEventPolicy::None => {}
+            AnimationEventPolicy::Leaf { leaf } => {
+                if leaf_matches(leaf) {
+                    return true;
+                }
+            }
+            AnimationEventPolicy::Sources { sources, .. } => {
+                if sources.iter().any(|source| leaf_matches(&source.leaf)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 pub(super) fn controller_event_clips(
     controller: &AnimationController,
 ) -> std::collections::BTreeSet<String> {
     use crate::{AnimationEventPolicy, BlendNode};
     let mut clips = std::collections::BTreeSet::new();
     for state in controller.states.values() {
-        let leaves: Vec<&str> = match &state.events {
-            AnimationEventPolicy::None => Vec::new(),
-            AnimationEventPolicy::Leaf { leaf } => vec![leaf],
-            AnimationEventPolicy::Sources { sources, .. } => {
-                sources.iter().map(|source| source.leaf.as_str()).collect()
+        let Some(graph) = controller.graphs.get(&state.graph) else {
+            continue;
+        };
+        let mut insert_leaf = |leaf: &str| {
+            if let Some(BlendNode::Clip { clip }) = graph.nodes.get(leaf) {
+                clips.insert(clip.clone());
             }
         };
-        if let Some(graph) = controller.graphs.get(&state.graph) {
-            for leaf in leaves {
-                if let Some(BlendNode::Clip { clip }) = graph.nodes.get(leaf) {
-                    clips.insert(clip.clone());
+        match &state.events {
+            AnimationEventPolicy::None => {}
+            AnimationEventPolicy::Leaf { leaf } => insert_leaf(leaf),
+            AnimationEventPolicy::Sources { sources, .. } => {
+                for source in sources {
+                    insert_leaf(&source.leaf);
                 }
             }
         }

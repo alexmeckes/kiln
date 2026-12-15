@@ -263,7 +263,9 @@ fn state(w: &EngineWorld) -> Result<&CameraCompositionState, String> {
         .ok_or("CameraCompositionPlugin required".into())
 }
 fn reject_2d(w: &EngineWorld) -> Result<(), String> {
-    if w.iter::<engine_core::Camera2d>().next().is_some() {
+    if w.has_component_type::<engine_core::Camera2d>()
+        && w.iter::<engine_core::Camera2d>().next().is_some()
+    {
         return Err(
             "Camera composition supports follow/orbit cameras only; remove camera2d".into(),
         );
@@ -546,13 +548,14 @@ fn update(w: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     s.sampled_translation = translation;
     s.sampled_yaw = yaw;
     s.sampled_pitch = pitch;
-    let mut output = base.clone().map(|v| shifted(v, translation, yaw, pitch));
     s.impulses
         .retain(|_, e| e.elapsed_ticks < e.request.duration_ticks);
-    if !active {
+    let output = if active {
+        base.clone().map(|v| shifted(v, translation, yaw, pitch))
+    } else {
         base = None;
-        output = None;
-    }
+        None
+    };
     s.base = base;
     s.output = output;
     validate(&s)?;

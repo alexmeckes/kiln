@@ -1,7 +1,7 @@
 use super::{failure, parameters::parameter_name, provenance::*, types::*};
 use crate::prefab::{
-    PREFAB_INSTANCE, PrefabLink, PrefabTemplate, prefab_entity_id, prefab_revision,
-    remap_entity_references, validate_prefab_link,
+    PREFAB_INSTANCE, PrefabLink, PrefabTemplate, prefab_entity_id, remap_entity_references,
+    validate_prefab_link,
 };
 use engine_model::{ComponentRegistry, Diagnostic, EntityDef, Scene};
 use serde_json::json;
@@ -12,10 +12,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// they happen to produce identical resolved entity values.
 pub fn prefab_source_revision(source: &PrefabSource) -> Result<String, String> {
     if source.composition.is_none() {
-        engine_core::canonical_hash(source)?;
-        Ok(prefab_revision(&flat_template(source)))
+        engine_core::canonical_hash(source)
     } else {
-        engine_core::canonical_hash(&json!({"prefab_composition_version":1,"source":source}))
+        #[derive(serde::Serialize)]
+        struct VersionedSource<'a> {
+            prefab_composition_version: u32,
+            source: &'a PrefabSource,
+        }
+        engine_core::canonical_hash(&VersionedSource {
+            prefab_composition_version: 1,
+            source,
+        })
     }
 }
 
@@ -26,15 +33,6 @@ pub fn parse_prefab_source(text: &str) -> Result<PrefabSource, Vec<Diagnostic>> 
         .map_err(|error| failure("invalid_prefab_source", "", error.to_string()))?;
     validate_prefab_source_shape(&source)?;
     Ok(source)
-}
-
-fn flat_template(source: &PrefabSource) -> PrefabTemplate {
-    PrefabTemplate {
-        schema_version: source.schema_version,
-        id: source.id.clone(),
-        label: source.label.clone(),
-        entities: source.entities.clone(),
-    }
 }
 
 fn valid_source_path(path: &str) -> bool {
@@ -99,14 +97,9 @@ fn validate_arguments(
             "Parameter argument names or count are invalid",
         ));
     }
-    let bytes = serde_json::to_vec(arguments).map_err(|error| {
-        failure(
-            "invalid_prefab_parameters",
-            "/parameters",
-            error.to_string(),
-        )
-    })?;
-    if bytes.len() > 1024 * 1024 {
+    let bytes = crate::json_byte_len(arguments)
+        .map_err(|error| failure("invalid_prefab_parameters", "/parameters", error))?;
+    if bytes > 1024 * 1024 {
         return Err(failure(
             "prefab_parameter_capacity",
             "/parameters",
@@ -119,6 +112,12 @@ fn validate_arguments(
 }
 
 pub fn validate_prefab_source_shape(source: &PrefabSource) -> Result<(), Vec<Diagnostic>> {
+    validate_prefab_source_shape_info(source).map(|_| ())
+}
+
+fn validate_prefab_source_shape_info(
+    source: &PrefabSource,
+) -> Result<(usize, String), Vec<Diagnostic>> {
     let header = Scene {
         schema_version: source.schema_version,
         id: source.id.clone(),
@@ -145,16 +144,17 @@ pub fn validate_prefab_source_shape(source: &PrefabSource) -> Result<(), Vec<Dia
             "Source entities require canonical identities, bounded capacity and no ownership metadata",
         ));
     }
-    let bytes = serde_json::to_vec(source)
-        .map_err(|error| failure("invalid_prefab_source", "", error.to_string()))?;
-    if bytes.len() > MAX_PREFAB_SOURCE_BYTES {
+    let bytes = crate::json_byte_len(source)
+        .map_err(|error| failure("invalid_prefab_source", "", error))?;
+    if bytes > MAX_PREFAB_SOURCE_BYTES {
         return Err(failure(
             "prefab_source_capacity",
             "",
             "Source exceeds 8 MiB",
         ));
     }
-    prefab_source_revision(source).map_err(|error| failure("invalid_prefab_source", "", error))?;
+    let revision = prefab_source_revision(source)
+        .map_err(|error| failure("invalid_prefab_source", "", error))?;
     if let Some(composition) = &source.composition {
         if composition.nested.len() > 64 || composition.parameters.len() > MAX_PREFAB_PARAMETERS {
             return Err(failure(
@@ -188,7 +188,7 @@ pub fn validate_prefab_source_shape(source: &PrefabSource) -> Result<(), Vec<Dia
             validate_arguments(&slot.parameters)?;
         }
     }
-    Ok(())
+    Ok((bytes, revision))
 }
 
 pub fn validate_prefab_composition_link(link: &PrefabCompositionLink) -> Result<(), String> {
@@ -241,24 +241,22 @@ pub fn resolve_prefab(
     }
     let mut bytes = 0usize;
     for (path, pinned) in sources {
-        validate_reference(&PrefabSourceReference {
-            path: path.clone(),
-            revision: pinned.revision.clone(),
-        })?;
-        validate_prefab_source_shape(&pinned.source)?;
-        if prefab_source_revision(&pinned.source)
-            .map_err(|error| failure("invalid_prefab_source", path, error))?
-            != pinned.revision
-        {
+        if !valid_source_path(path) || !crate::asset_id(&pinned.revision) {
+            return Err(failure(
+                "invalid_prefab_dependency",
+                "/composition",
+                "Dependency requires a normalized relative path and SHA256 semantic revision",
+            ));
+        }
+        let (source_bytes, actual_revision) = validate_prefab_source_shape_info(&pinned.source)?;
+        if actual_revision != pinned.revision {
             return Err(failure(
                 "stale_prefab_dependency",
                 path,
                 "Supplied source does not match its pinned semantic revision",
             ));
         }
-        bytes += serde_json::to_vec(&pinned.source)
-            .expect("Validated source serializes")
-            .len();
+        bytes += source_bytes;
         if bytes > MAX_PREFAB_CLOSURE_BYTES {
             return Err(failure(
                 "prefab_dependency_capacity",

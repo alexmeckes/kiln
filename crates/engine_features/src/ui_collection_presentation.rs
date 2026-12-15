@@ -150,14 +150,15 @@ impl UiCollectionPresentation {
         if self.items.len() > 4096 {
             return Err("Collection presentation exceeds 4096 items".into());
         }
-        let mut templates = std::collections::BTreeSet::new();
         if self.buttons.len() > 3 {
             return Err("Collection supports at most three buttons".into());
         }
+        let mut templates: [&str; 3] = [""; 3];
+        let mut template_count = 0usize;
         for button in &self.buttons {
             crate::ui_visual::validate_rule(&button.style)?;
             if !button_id(&button.id)
-                || !templates.insert(&button.id)
+                || templates[..template_count].contains(&button.id.as_str())
                 || !button.width.is_finite()
                 || !(8. ..=512.).contains(&button.width)
                 || button
@@ -169,7 +170,10 @@ impl UiCollectionPresentation {
             {
                 return Err("Invalid collection button ID or geometry".into());
             }
+            templates[template_count] = button.id.as_str();
+            template_count += 1;
         }
+        let templates = &templates[..template_count];
         let mut bytes = crate::json_byte_len(&self.buttons)?;
         for (id, item) in &self.items {
             if !ids.contains_key(id.as_str())
@@ -184,7 +188,7 @@ impl UiCollectionPresentation {
                 return Err("Collection presentation requires existing IDs, secondary <=256 bytes and badge <=32 bytes without controls".into());
             }
             for (button, value) in &item.buttons {
-                if !templates.contains(button)
+                if !templates.contains(&button.as_str())
                     || value.label.len() > 64
                     || value.badge.len() > 32
                     || value
@@ -287,12 +291,11 @@ pub(crate) fn present(
                     .ok_or("Collection font missing")?,
             ),
             UiSource::Scene(s) => Cow::Owned(
-                serde_json::from_value(
+                UiFont::deserialize(
                     s.entities
                         .get(&shaping.font)
                         .and_then(|e| e.components.get(UI_FONT))
-                        .ok_or("Collection font missing")?
-                        .clone(),
+                        .ok_or("Collection font missing")?,
                 )
                 .map_err(|e| e.to_string())?,
             ),
@@ -351,18 +354,23 @@ pub(crate) fn present(
                 v.paint(false, selected, focused)
             });
         }
-        paint.overlay(&style.normal);
+        if !style.normal.is_empty() {
+            paint.overlay(&style.normal);
+        }
         if selected {
-            paint.overlay(if style.selected.is_empty() {
+            let pick = if style.selected.is_empty() {
                 &style.pressed
             } else {
                 &style.selected
-            });
+            };
+            if !pick.is_empty() {
+                paint.overlay(pick);
+            }
         }
-        if focused {
+        if focused && !style.focused.is_empty() {
             paint.overlay(&style.focused);
         }
-        if disabled {
+        if disabled && !style.disabled.is_empty() {
             paint.overlay(&style.disabled);
         }
         let [_, _, w, h] = rect;
@@ -476,14 +484,22 @@ pub(crate) fn present(
                 .find(|t| t.id == button.id)
                 .unwrap();
             let value = &item.buttons[&button.id];
-            let mut style = template.style.clone();
-            style.overlay(&value.style);
-            if value.attention {
-                style.normal.overlay(&style.attention);
-            }
-            if value.selected {
-                style.normal.overlay(&style.selected);
-            }
+            let style: Cow<'_, UiStyleRule> =
+                if value.style.is_empty() && !value.attention && !value.selected {
+                    Cow::Borrowed(&template.style)
+                } else {
+                    let mut merged = template.style.clone();
+                    if !value.style.is_empty() {
+                        merged.overlay(&value.style);
+                    }
+                    if value.attention && !merged.attention.is_empty() {
+                        merged.normal.overlay(&merged.attention);
+                    }
+                    if value.selected && !merged.selected.is_empty() {
+                        merged.normal.overlay(&merged.selected);
+                    }
+                    Cow::Owned(merged)
+                };
             // Resolve the game-state base before the exclusive disabled pick.
             let mut projected = paint_surface(
                 button.rect,
@@ -500,7 +516,9 @@ pub(crate) fn present(
             let paint = projected.paint.clone();
             let state = |p: &UiPaint| {
                 let mut result = paint.clone();
-                result.overlay(p);
+                if !p.is_empty() {
+                    result.overlay(p);
+                }
                 result
             };
             button.pressed_paint = state(&style.pressed);
