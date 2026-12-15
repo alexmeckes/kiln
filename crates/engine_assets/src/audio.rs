@@ -39,8 +39,16 @@ pub struct AudioStream {
     pub segments: Vec<AudioSegment>,
 }
 
-fn invalid(message: impl Into<String>) -> Diagnostic {
+#[cold]
+#[inline(never)]
+fn invalid(message: &str) -> Diagnostic {
     Diagnostic::new("invalid_audio", "audio", message)
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_owned(message: String) -> Diagnostic {
+    Diagnostic::with_message("invalid_audio", "audio", message)
 }
 
 fn check_audio_bounds(sample_rate: u32, channels: u32, frames: u64) -> Result<u64, Diagnostic> {
@@ -85,7 +93,8 @@ impl AudioStream {
             return Err(invalid("Audio stream manifests are limited to 64 KiB"));
         }
         // Typed serde decoding rejects duplicate fields as well as unknown fields.
-        let stream: Self = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+        let stream: Self =
+            serde_json::from_slice(bytes).map_err(|e| invalid_owned(e.to_string()))?;
         if stream.format != "engine-audio-stream"
             || stream.version != 1
             || !(8000..=192000).contains(&stream.sample_rate)
@@ -99,12 +108,7 @@ impl AudioStream {
         }
         let mut total = 0;
         for (index, segment) in stream.segments.iter().enumerate() {
-            if segment.asset.len() != 64
-                || !segment
-                    .asset
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
+            if !crate::is_lowercase_sha256(&segment.asset) {
                 return Err(invalid(
                     "Stream segments require immutable lowercase SHA256 asset IDs",
                 ));
@@ -141,7 +145,7 @@ impl AudioStream {
             || decoded.channels != self.channels
             || decoded.frames != segment.frames
         {
-            return Err(invalid(format!(
+            return Err(invalid_owned(format!(
                 "Segment {index} does not match its declared rate, channels or frame count"
             )));
         }
@@ -196,7 +200,7 @@ fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo,
             read_vorbis_comment: false,
         },
     )
-    .map_err(|e| invalid(e.to_string()))?;
+    .map_err(|e| invalid_owned(e.to_string()))?;
     let metadata = reader.streaminfo();
     if !(8..=24).contains(&metadata.bits_per_sample) {
         return Err(invalid("FLAC requires 8–24 bit samples"));
@@ -218,7 +222,7 @@ fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo,
     let scale = (1_u32 << (metadata.bits_per_sample - 1)) as f32;
     while let Some(block) = decoder
         .read_next_or_eof(buffer)
-        .map_err(|e| invalid(e.to_string()))?
+        .map_err(|e| invalid_owned(e.to_string()))?
     {
         if block.channels() != result.channels {
             return Err(invalid("FLAC blocks must have matching channels"));
@@ -227,14 +231,23 @@ fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo,
         if frames > result.frames {
             return Err(invalid("FLAC exceeds its declared frame count"));
         }
-        for frame in 0..block.duration() {
-            for channel in 0..result.channels {
-                let value = block.sample(channel, frame) as f32 / scale;
-                if !(-1.0..=1.0).contains(&value) {
-                    return Err(invalid("FLAC sample exceeds its declared bit depth"));
-                }
-                if let Some(dst) = out.as_deref_mut() {
+        if let Some(dst) = out.as_deref_mut() {
+            for frame in 0..block.duration() {
+                for channel in 0..result.channels {
+                    let value = block.sample(channel, frame) as f32 / scale;
+                    if !(-1.0..=1.0).contains(&value) {
+                        return Err(invalid("FLAC sample exceeds its declared bit depth"));
+                    }
                     dst.push(value);
+                }
+            }
+        } else {
+            for frame in 0..block.duration() {
+                for channel in 0..result.channels {
+                    let value = block.sample(channel, frame) as f32 / scale;
+                    if !(-1.0..=1.0).contains(&value) {
+                        return Err(invalid("FLAC sample exceeds its declared bit depth"));
+                    }
                 }
             }
         }

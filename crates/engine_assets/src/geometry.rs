@@ -1,6 +1,50 @@
 use crate::*;
 use glam::{Mat4, Vec3};
 
+#[cold]
+#[inline(never)]
+fn vertex_err(
+    code: &str,
+    mesh: usize,
+    prim: usize,
+    vertex: usize,
+    suffix: &str,
+    message: &str,
+) -> Diagnostic {
+    let path = if suffix.is_empty() {
+        format!("/meshes/{mesh}/primitives/{prim}/vertices/{vertex}")
+    } else {
+        format!("/meshes/{mesh}/primitives/{prim}/vertices/{vertex}/{suffix}")
+    };
+    Diagnostic::with_path(code, path, message)
+}
+
+#[cold]
+#[inline(never)]
+fn semantic_err(
+    code: &str,
+    mesh: usize,
+    prim: usize,
+    sub: Option<&str>,
+    semantic: &gltf::Semantic,
+    template: &str,
+) -> Diagnostic {
+    let path = match sub {
+        Some(sub) => format!("/meshes/{mesh}/primitives/{prim}/{sub}"),
+        None => format!("/meshes/{mesh}/primitives/{prim}"),
+    };
+    let message = match template {
+        "type" => {
+            format!("Invalid accessor shape, component type or normalization for {semantic:?}")
+        }
+        "unsupported" => format!(
+            "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0/UV1 and at most four joint influences"
+        ),
+        _ => format!("{semantic:?} count differs from POSITION"),
+    };
+    Diagnostic::owned(code, path, message)
+}
+
 pub(crate) fn read(
     document: &gltf::Document,
     blob: &[u8],
@@ -11,9 +55,10 @@ pub(crate) fn read(
     for node in document.nodes().filter(|n| asset.nodes[n.index()].active) {
         let Some(mesh) = node.mesh() else {
             if node.skin().is_some() {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "skin_without_mesh",
-                    format!("/nodes/{}", node.index()),
+                    "nodes",
+                    node.index(),
                     "A skin must be attached to a mesh node",
                 ));
             }
@@ -27,9 +72,10 @@ pub(crate) fn read(
             .primitives()
             .any(|p| p.morph_targets().count() != target_count)
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "morph_target_count",
-                format!("/meshes/{}", mesh.index()),
+                "meshes",
+                mesh.index(),
                 "Every primitive of a mesh requires the same target count",
             ));
         }
@@ -40,25 +86,29 @@ pub(crate) fn read(
         if morph_weights.len() != target_count
             || morph_weights.iter().any(|w| !w.is_finite() || w.abs() > 8.)
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "morph_weights",
-                format!("/nodes/{}", node.index()),
+                "nodes",
+                node.index(),
                 "Default morph weights must match target count and lie in [-8,8]",
             ));
         }
+        let mesh_idx = mesh.index();
         for primitive in mesh.primitives() {
-            let path = format!("/meshes/{}/primitives/{}", mesh.index(), primitive.index());
+            let prim_idx = primitive.index();
             if asset.primitives.len() >= MAX_PRIMITIVES {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "primitive_budget",
-                    path,
+                    mesh_idx,
+                    prim_idx,
                     "At most 2048 active primitive instances are supported",
                 ));
             }
             if primitive.mode() != gltf::mesh::Mode::Triangles {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "unsupported_geometry",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Only triangle-list geometry is supported",
                 ));
             }
@@ -87,12 +137,13 @@ pub(crate) fn read(
                     _ => true,
                 };
                 if !valid {
-                    return Err(Diagnostic::new(
+                    return Err(semantic_err(
                         "attribute_type",
-                        format!("{path}/attributes"),
-                        format!(
-                            "Invalid accessor shape, component type or normalization for {semantic:?}"
-                        ),
+                        mesh_idx,
+                        prim_idx,
+                        Some("attributes"),
+                        &semantic,
+                        "type",
                     ));
                 }
                 match semantic {
@@ -103,35 +154,44 @@ pub(crate) fn read(
                     | gltf::Semantic::Joints(0)
                     | gltf::Semantic::Weights(0) => {}
                     _ => {
-                        return Err(Diagnostic::new(
+                        return Err(semantic_err(
                             "unsupported_vertex_attribute",
-                            format!("{path}/attributes"),
-                            format!(
-                                "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0/UV1 and at most four joint influences"
-                            ),
+                            mesh_idx,
+                            prim_idx,
+                            Some("attributes"),
+                            &semantic,
+                            "unsupported",
                         ));
                     }
                 }
             }
             let position_accessor = primitive.get(&gltf::Semantic::Positions).ok_or_else(|| {
-                Diagnostic::new(
+                Diagnostic::primitive(
                     "missing_positions",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Triangle primitive requires POSITION",
                 )
             })?;
             let count = position_accessor.count();
-            let morph_targets =
-                crate::morph::read(&primitive, blob, count, &mut morph_total, &path)?;
-            vertex_total = vertex_total
-                .checked_add(count)
-                .ok_or_else(|| Diagnostic::new("vertex_budget", &path, "Vertex count overflow"))?;
+            let morph_targets = crate::morph::read(
+                &primitive,
+                blob,
+                count,
+                &mut morph_total,
+                mesh_idx,
+                prim_idx,
+            )?;
+            vertex_total = vertex_total.checked_add(count).ok_or_else(|| {
+                Diagnostic::primitive("vertex_budget", mesh_idx, prim_idx, "Vertex count overflow")
+            })?;
             let index_count = primitive.indices().map(|a| a.count()).unwrap_or(count);
             index_total += index_count;
             if vertex_total > MAX_VERTICES || index_total > MAX_INDICES {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "geometry_budget",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Asset exceeds 500000 active vertices or triangles",
                 ));
             }
@@ -147,10 +207,13 @@ pub(crate) fn read(
                     .get(&semantic)
                     .is_some_and(|accessor| accessor.count() != count)
                 {
-                    return Err(Diagnostic::new(
+                    return Err(semantic_err(
                         "attribute_count",
-                        &path,
-                        format!("{semantic:?} count differs from POSITION"),
+                        mesh_idx,
+                        prim_idx,
+                        None,
+                        &semantic,
+                        "count",
                     ));
                 }
             }
@@ -164,21 +227,37 @@ pub(crate) fn read(
                     )
                     || indices.normalized())
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive_sub(
                     "index_type",
-                    format!("{path}/indices"),
+                    mesh_idx,
+                    prim_idx,
+                    "indices",
                     "Indices require nonnormalized unsigned scalar data",
                 ));
             }
             let reader = primitive.reader(|_| Some(blob));
             let positions: Vec<_> = reader
                 .read_positions()
-                .ok_or_else(|| Diagnostic::new("position_data", &path, "Cannot read positions"))?
+                .ok_or_else(|| {
+                    Diagnostic::primitive(
+                        "position_data",
+                        mesh_idx,
+                        prim_idx,
+                        "Cannot read positions",
+                    )
+                })?
                 .collect();
             let indices: Vec<_> = if primitive.indices().is_some() {
                 reader
                     .read_indices()
-                    .ok_or_else(|| Diagnostic::new("index_data", &path, "Cannot read indices"))?
+                    .ok_or_else(|| {
+                        Diagnostic::primitive(
+                            "index_data",
+                            mesh_idx,
+                            prim_idx,
+                            "Cannot read indices",
+                        )
+                    })?
                     .into_u32()
                     .collect()
             } else {
@@ -190,13 +269,14 @@ pub(crate) fn read(
                 || !indices.len().is_multiple_of(3)
                 || indices.iter().any(|&index| index as usize >= count)
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "triangle_indices",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Triangle indices are empty, truncated or out of bounds",
                 ));
             }
-            let material = material(primitive.material(), &path)?;
+            let material = material(primitive.material(), mesh_idx, prim_idx)?;
             let has_uv = primitive.get(&gltf::Semantic::TexCoords(0)).is_some();
             let has_uv1 = primitive.get(&gltf::Semantic::TexCoords(1)).is_some();
             if [
@@ -210,9 +290,10 @@ pub(crate) fn read(
             .zip(&material.texture_transforms)
             .any(|(map, t)| map.is_some() && if t.tex_coord == 0 { !has_uv } else { !has_uv1 })
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "missing_uv",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Every sampled material map requires its selected TEXCOORD_0 or TEXCOORD_1",
                 ));
             }
@@ -221,7 +302,12 @@ pub(crate) fn read(
                     reader
                         .read_tex_coords(0)
                         .ok_or_else(|| {
-                            Diagnostic::new("uv_data", &path, "Cannot read UV coordinates")
+                            Diagnostic::primitive(
+                                "uv_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read UV coordinates",
+                            )
                         })?
                         .into_f32()
                         .collect(),
@@ -234,7 +320,12 @@ pub(crate) fn read(
                     reader
                         .read_tex_coords(1)
                         .ok_or_else(|| {
-                            Diagnostic::new("uv_data", &path, "Cannot read UV1 coordinates")
+                            Diagnostic::primitive(
+                                "uv_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read UV1 coordinates",
+                            )
                         })?
                         .into_f32()
                         .collect(),
@@ -245,7 +336,14 @@ pub(crate) fn read(
             let normals: Vec<Vec3> = if primitive.get(&gltf::Semantic::Normals).is_some() {
                 reader
                     .read_normals()
-                    .ok_or_else(|| Diagnostic::new("normal_data", &path, "Cannot read normals"))?
+                    .ok_or_else(|| {
+                        Diagnostic::primitive(
+                            "normal_data",
+                            mesh_idx,
+                            prim_idx,
+                            "Cannot read normals",
+                        )
+                    })?
                     .map(Vec3::from_array)
                     .collect()
             } else {
@@ -258,9 +356,10 @@ pub(crate) fn read(
                         normals[i as usize] += n;
                     }
                 }
-                asset.warnings.push(Diagnostic::new(
+                asset.warnings.push(Diagnostic::primitive(
                     "generated_normals",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Missing normals were generated by area-weighted triangle adjacency",
                 ));
                 normals
@@ -272,7 +371,12 @@ pub(crate) fn read(
                     reader
                         .read_tangents()
                         .ok_or_else(|| {
-                            Diagnostic::new("tangent_data", &path, "Cannot read tangents")
+                            Diagnostic::primitive(
+                                "tangent_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read tangents",
+                            )
                         })?
                         .collect(),
                 )
@@ -282,9 +386,10 @@ pub(crate) fn read(
             let has_joints = primitive.get(&gltf::Semantic::Joints(0)).is_some();
             let has_weights = primitive.get(&gltf::Semantic::Weights(0)).is_some();
             if skin.is_some() != has_joints || skin.is_some() != has_weights {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "skin_attributes",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Skinned primitives require both JOINTS_0 and WEIGHTS_0; unskinned nodes must not carry joint attributes",
                 ));
             }
@@ -293,7 +398,12 @@ pub(crate) fn read(
                     reader
                         .read_joints(0)
                         .ok_or_else(|| {
-                            Diagnostic::new("joint_data", &path, "Cannot read joint indices")
+                            Diagnostic::primitive(
+                                "joint_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read joint indices",
+                            )
                         })?
                         .into_u16()
                         .collect(),
@@ -306,7 +416,12 @@ pub(crate) fn read(
                     reader
                         .read_weights(0)
                         .ok_or_else(|| {
-                            Diagnostic::new("weight_data", &path, "Cannot read skin weights")
+                            Diagnostic::primitive(
+                                "weight_data",
+                                mesh_idx,
+                                prim_idx,
+                                "Cannot read skin weights",
+                            )
                         })?
                         .into_f32()
                         .collect(),
@@ -321,9 +436,10 @@ pub(crate) fn read(
                 || joints.as_ref().is_some_and(|v| v.len() != count)
                 || weights.as_ref().is_some_and(|v| v.len() != count)
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "attribute_data",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Vertex attribute data is truncated",
                 ));
             }
@@ -342,9 +458,12 @@ pub(crate) fn read(
                             > 0.0001
                         || !matches!(tangent[3], -1. | 1.)
                     {
-                        return Err(Diagnostic::new(
+                        return Err(vertex_err(
                             "tangent_values",
-                            format!("{path}/vertices/{i}/tangent"),
+                            mesh_idx,
+                            prim_idx,
+                            i,
+                            "tangent",
                             "Tangent requires finite unit XYZ and handedness -1 or 1",
                         ));
                     }
@@ -376,17 +495,23 @@ pub(crate) fn read(
                         || !sum.is_finite()
                         || sum <= 0.
                     {
-                        return Err(Diagnostic::new(
+                        return Err(vertex_err(
                             "vertex_values",
-                            format!("{path}/vertices/{i}"),
+                            mesh_idx,
+                            prim_idx,
+                            i,
+                            "",
                             "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
                         ));
                     }
                     let j = joints[i];
                     if j.iter().any(|&joint| joint as usize >= joint_count) {
-                        return Err(Diagnostic::new(
+                        return Err(vertex_err(
                             "joint_index",
-                            format!("{path}/vertices/{i}/joints"),
+                            mesh_idx,
+                            prim_idx,
+                            i,
+                            "joints",
                             "Vertex joint index exceeds the associated skin palette",
                         ));
                     }
@@ -403,9 +528,12 @@ pub(crate) fn read(
                         || !uv1[0].is_finite()
                         || !uv1[1].is_finite()
                     {
-                        return Err(Diagnostic::new(
+                        return Err(vertex_err(
                             "vertex_values",
-                            format!("{path}/vertices/{i}"),
+                            mesh_idx,
+                            prim_idx,
+                            i,
+                            "",
                             "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
                         ));
                     }
@@ -427,16 +555,17 @@ pub(crate) fn read(
                 });
             }
             if normalized_weights {
-                asset.warnings.push(Diagnostic::new(
+                asset.warnings.push(Diagnostic::primitive(
                     "normalized_weights",
-                    &path,
+                    mesh_idx,
+                    prim_idx,
                     "Positive skin weights were normalized to sum to one",
                 ));
             }
             asset.primitives.push(Primitive {
                 node: node.index(),
-                mesh: mesh.index(),
-                primitive: primitive.index(),
+                mesh: mesh_idx,
+                primitive: prim_idx,
                 skin,
                 vertices,
                 indices,
@@ -451,7 +580,7 @@ pub(crate) fn read(
     Ok(())
 }
 
-fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
+fn material(material: gltf::Material<'_>, mesh: usize, prim: usize) -> ParseResult<Material> {
     let pbr = material.pbr_metallic_roughness();
     let normal = material.normal_texture();
     let normal_scale = normal.as_ref().map_or(1., |t| t.scale());
@@ -465,9 +594,11 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
         || !alpha_cutoff.is_finite()
         || !(0.0..=1.0).contains(&alpha_cutoff)
     {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive_sub(
             "material_factors",
-            format!("{path}/material"),
+            mesh,
+            prim,
+            "material",
             "Normal scale must be in [0,16], emissive RGB and alpha cutoff in [0,1]",
         ));
     }
@@ -477,38 +608,43 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
         .chain([pbr.metallic_factor(), pbr.roughness_factor()].iter())
         .any(|v| !v.is_finite() || !(0. ..=1.).contains(v))
     {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive_sub(
             "material_factors",
-            format!("{path}/material"),
+            mesh,
+            prim,
+            "material",
             "Material factors must lie within [0,1]",
         ));
     }
     let occlusion = material.occlusion_texture();
     let occlusion_strength = occlusion.as_ref().map_or(1., |t| t.strength());
     if !occlusion_strength.is_finite() || !(0. ..=1.).contains(&occlusion_strength) {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive(
             "material_factors",
-            path,
+            mesh,
+            prim,
             "Occlusion strength must lie in [0,1]",
         ));
     }
     let texture_transforms = [
-        texture_transform(pbr.base_color_texture(), path)?,
+        texture_transform(pbr.base_color_texture(), mesh, prim)?,
         texture_extension(
             normal.as_ref().map_or(0, |t| t.tex_coord()),
             normal
                 .as_ref()
                 .and_then(|t| t.extension_value("KHR_texture_transform")),
-            path,
+            mesh,
+            prim,
         )?,
-        texture_transform(pbr.metallic_roughness_texture(), path)?,
-        texture_transform(material.emissive_texture(), path)?,
+        texture_transform(pbr.metallic_roughness_texture(), mesh, prim)?,
+        texture_transform(material.emissive_texture(), mesh, prim)?,
         texture_extension(
             occlusion.as_ref().map_or(0, |t| t.tex_coord()),
             occlusion
                 .as_ref()
                 .and_then(|t| t.extension_value("KHR_texture_transform")),
-            path,
+            mesh,
+            prim,
         )?,
     ];
     Ok(Material {
@@ -567,7 +703,7 @@ pub(crate) fn rest_bounds(asset: &CharacterAsset) -> ParseResult<Bounds> {
                 primitive
                     .morphed_vertices(&primitive.morph_weights)
                     .map_err(|e| {
-                        Diagnostic::new(
+                        Diagnostic::owned(
                             "morph_deformation",
                             format!("/nodes/{}", primitive.node),
                             e,
@@ -586,9 +722,10 @@ pub(crate) fn rest_bounds(asset: &CharacterAsset) -> ParseResult<Bounds> {
                 mesh_world.transform_point3(local)
             };
             if !position.is_finite() || position.abs().max_element() > 100_000. {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "deformed_bounds",
-                    format!("/nodes/{}", primitive.node),
+                    "nodes",
+                    primitive.node,
                     "Deformed rest vertices exceed finite +/-100000 scene coordinates",
                 ));
             }
@@ -611,7 +748,8 @@ pub(crate) fn rest_bounds(asset: &CharacterAsset) -> ParseResult<Bounds> {
 
 fn texture_transform(
     info: Option<gltf::texture::Info<'_>>,
-    path: &str,
+    mesh: usize,
+    prim: usize,
 ) -> ParseResult<TextureTransform> {
     let Some(info) = info else {
         return Ok(TextureTransform::default());
@@ -629,12 +767,13 @@ fn texture_transform(
             ..TextureTransform::default()
         }
     };
-    validate_texture_transform(value, path)
+    validate_texture_transform(value, mesh, prim)
 }
 fn texture_extension(
     tex_coord: u32,
     extension: Option<&serde_json::Value>,
-    path: &str,
+    mesh: usize,
+    prim: usize,
 ) -> ParseResult<TextureTransform> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -648,8 +787,13 @@ fn texture_extension(
         tex_coord: Option<u32>,
     }
     let value = if let Some(extension) = extension {
-        let t: Extension = serde_json::from_value(extension.clone())
-            .map_err(|e| Diagnostic::new("texture_transform", path, e.to_string()))?;
+        let t = Extension::deserialize(extension).map_err(|e| {
+            Diagnostic::owned(
+                "texture_transform",
+                format!("/meshes/{mesh}/primitives/{prim}"),
+                e.to_string(),
+            )
+        })?;
         TextureTransform {
             offset: t.offset,
             scale: t.scale,
@@ -662,19 +806,21 @@ fn texture_extension(
             ..TextureTransform::default()
         }
     };
-    validate_texture_transform(value, path)
+    validate_texture_transform(value, mesh, prim)
 }
 fn unit_uv_scale() -> [f32; 2] {
     [1.; 2]
 }
 fn validate_texture_transform(
     value: TextureTransform,
-    path: &str,
+    mesh: usize,
+    prim: usize,
 ) -> ParseResult<TextureTransform> {
     if value.tex_coord > 1 {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive(
             "unsupported_uv_set",
-            path,
+            mesh,
+            prim,
             "Material maps support TEXCOORD_0 and TEXCOORD_1",
         ));
     }
@@ -685,9 +831,10 @@ fn validate_texture_transform(
         .chain([&value.rotation])
         .any(|v| !v.is_finite() || v.abs() > 10000.)
     {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive(
             "texture_transform",
-            path,
+            mesh,
+            prim,
             "Texture transforms must be finite within +/-10000",
         ));
     }

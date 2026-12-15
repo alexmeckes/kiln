@@ -70,7 +70,8 @@ pub(crate) fn read(
     blob: &[u8],
     count: usize,
     total: &mut usize,
-    path: &str,
+    mesh: usize,
+    prim: usize,
 ) -> ParseResult<Vec<MorphTarget>> {
     let targets: Vec<_> = primitive.morph_targets().collect();
     let vertices = targets
@@ -78,9 +79,10 @@ pub(crate) fn read(
         .checked_mul(count)
         .and_then(|v| v.checked_add(*total));
     if targets.len() > MAX_MORPH_TARGETS || vertices.is_none_or(|v| v > MAX_MORPH_VERTICES) {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive(
             "morph_budget",
-            path,
+            mesh,
+            prim,
             "At most 32 morph targets per primitive and two million morph target vertices per asset",
         ));
     }
@@ -95,9 +97,10 @@ pub(crate) fn read(
                 || accessor.dimensions() != gltf::accessor::Dimensions::Vec3
                 || accessor.data_type() != gltf::accessor::DataType::F32
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::primitive(
                     "morph_accessor",
-                    path,
+                    mesh,
+                    prim,
                     "Morph deltas require matching nonnormalized float3 vertex arrays",
                 ));
             }
@@ -121,18 +124,20 @@ pub(crate) fn read(
                         .any(|v| !v.is_finite() || v.abs() > 100_000.)
             })
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::primitive(
                 "morph_values",
-                path,
+                mesh,
+                prim,
                 "Morph deltas must be complete finite float3 arrays within +/-100000",
             ));
         }
         output.push(target);
     }
     if output.len() != targets.len() {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::primitive(
             "morph_targets",
-            path,
+            mesh,
+            prim,
             "Truncated morph target arrays",
         ));
     }

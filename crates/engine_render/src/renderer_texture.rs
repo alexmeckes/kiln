@@ -85,6 +85,12 @@ impl Sampler {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn image_err(prefix: &str, error: image::ImageError) -> String {
+    format!("{prefix}: {error}")
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Result<Image, String> {
     decode_with_budget(bytes, MAX_TEXTURE_CACHE_BYTES)
 }
@@ -92,7 +98,7 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err("Texture exceeds 16 MiB encoded limit".into());
     }
-    let format = image::guess_format(bytes).map_err(|e| format!("Invalid texture: {e}"))?;
+    let format = image::guess_format(bytes).map_err(|e| image_err("Invalid texture", e))?;
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
         return Err("Textures must be PNG or JPEG".into());
     }
@@ -104,7 +110,7 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
     reader.limits(limits);
     let decoder = reader
         .into_decoder()
-        .map_err(|e| format!("Invalid texture header: {e}"))?;
+        .map_err(|e| image_err("Invalid texture header", e))?;
     let (width, height) = decoder.dimensions();
     let rgba_bytes = u64::from(width) * u64::from(height) * 4;
     if width == 0
@@ -138,7 +144,7 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
         return Err("Only 8-bit PNG/JPEG textures are supported".into());
     }
     let rgba = image::DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("Texture decode failed: {e}"))?
+        .map_err(|e| image_err("Texture decode failed", e))?
         .into_rgba8()
         .into_raw();
     Ok(from_rgba(width, height, rgba))

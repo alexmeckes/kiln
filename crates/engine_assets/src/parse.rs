@@ -20,12 +20,12 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         ));
     }
     let document = gltf::Gltf::from_slice(bytes)
-        .map_err(|e| Diagnostic::new("gltf_validation", "", e.to_string()))?;
+        .map_err(|e| Diagnostic::with_message("gltf_validation", "", e.to_string()))?;
     if let Some(extension) = document
         .extensions_required()
         .find(|e| *e != "KHR_texture_transform")
     {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::with_message(
             "unsupported_extension",
             "/extensionsRequired",
             format!("Required extension {extension} is unsupported"),
@@ -35,7 +35,7 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         .extensions_used()
         .find(|e| *e != "KHR_texture_transform")
     {
-        return Err(Diagnostic::new(
+        return Err(Diagnostic::with_message(
             "unsupported_extension",
             "/extensionsUsed",
             format!("Extension {extension} is unsupported; export core glTF fallback explicitly"),
@@ -67,9 +67,10 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
     let mut stack = scene_roots.clone();
     for &root in &scene_roots {
         if nodes[root].parent.is_some() {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "scene_root_parent",
-                format!("/nodes/{root}"),
+                "nodes",
+                root,
                 "Selected scene root also has a parent",
             ));
         }
@@ -113,7 +114,7 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
         ));
     }
     if document.scenes().len() > 1 {
-        asset.warnings.push(Diagnostic::new(
+        asset.warnings.push(Diagnostic::with_message(
             "selected_scene_only",
             "/scenes",
             format!(
@@ -130,9 +131,10 @@ fn validate_accessors(document: &gltf::Document, blob: &[u8]) -> ParseResult<()>
     for view in document.views() {
         let end = view.offset().checked_add(view.length());
         if end.is_none_or(|end| end > blob.len() || end > declared) {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "buffer_view_bounds",
-                format!("/bufferViews/{}", view.index()),
+                "bufferViews",
+                view.index(),
                 "Buffer view exceeds declared binary data",
             ));
         }
@@ -140,23 +142,26 @@ fn validate_accessors(document: &gltf::Document, blob: &[u8]) -> ParseResult<()>
     for accessor in document.accessors() {
         let accessor_idx = accessor.index();
         if accessor.sparse().is_some() {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "unsupported_sparse_accessor",
-                format!("/accessors/{accessor_idx}"),
+                "accessors",
+                accessor_idx,
                 "Sparse accessors are unsupported; export dense data",
             ));
         }
         if accessor.count() == 0 || accessor.count() > MAX_INDICES {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "accessor_budget",
-                format!("/accessors/{accessor_idx}"),
+                "accessors",
+                accessor_idx,
                 "Accessor count must be within 1..1500000",
             ));
         }
         let view = accessor.view().ok_or_else(|| {
-            Diagnostic::new(
+            Diagnostic::indexed(
                 "missing_buffer_view",
-                format!("/accessors/{accessor_idx}"),
+                "accessors",
+                accessor_idx,
                 "Dense accessor requires a buffer view",
             )
         })?;
@@ -166,9 +171,10 @@ fn validate_accessors(document: &gltf::Document, blob: &[u8]) -> ParseResult<()>
             .and_then(|n| n.checked_add(accessor.offset()))
             .and_then(|n| n.checked_add(accessor.size()));
         if stride < accessor.size() || end.is_none_or(|end| end > view.length()) {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "accessor_bounds",
-                format!("/accessors/{accessor_idx}"),
+                "accessors",
+                accessor_idx,
                 "Accessor stride/count exceeds its buffer view",
             ));
         }
@@ -189,17 +195,19 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
     for node in document.nodes() {
         let node_idx = node.index();
         if node.camera().is_some() {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "unsupported_node_feature",
-                format!("/nodes/{node_idx}"),
+                "nodes",
+                node_idx,
                 "Embedded cameras are unsupported",
             ));
         }
         let matrix = Mat4::from_cols_array_2d(&node.transform().matrix());
         if !matrix.is_finite() || matrix.determinant() <= 0. {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "node_transform",
-                format!("/nodes/{node_idx}"),
+                "nodes",
+                node_idx,
                 "Node transform must be finite, nonsingular and orientation preserving",
             ));
         }
@@ -218,9 +226,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
                 || matrix.z_axis.w != 0.
                 || matrix.w_axis.w != 1.
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "unsupported_local_shear",
-                    format!("/nodes/{node_idx}"),
+                    "nodes",
+                    node_idx,
                     "Local matrix contains shear or perspective and cannot be authored as TRS",
                 ));
             }
@@ -246,9 +255,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
             || scale.min_element() < 0.000001
             || scale.max_element() > 100_000.
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "node_transform",
-                format!("/nodes/{node_idx}"),
+                "nodes",
+                node_idx,
                 "TRS requires finite bounded translation, positive scale and a unit quaternion",
             ));
         }
@@ -264,9 +274,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
             .zip(reconstructed.to_cols_array())
             .any(|(a, b)| (a - b).abs() > 0.0001 * a.abs().max(1.))
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "unsupported_local_shear",
-                format!("/nodes/{node_idx}"),
+                "nodes",
+                node_idx,
                 "Local matrix contains shear or perspective and cannot be authored as TRS",
             ));
         }
@@ -287,9 +298,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
         for ci in 0..child_count {
             let child = nodes[parent].children[ci];
             if nodes[child].parent.replace(parent).is_some() || child == parent {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "node_multiple_parents",
-                    format!("/nodes/{child}"),
+                    "nodes",
+                    child,
                     "Node hierarchy must be a forest with one parent per node",
                 ));
             }
@@ -303,9 +315,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
     let mut visited = 0;
     while let Some((id, depth)) = queue.pop_front() {
         if depth > MAX_DEPTH {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "node_depth",
-                format!("/nodes/{id}"),
+                "nodes",
+                id,
                 "Node hierarchy exceeds 64 levels",
             ));
         }
@@ -318,9 +331,10 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
             || !world.inverse().is_finite()
             || world.to_cols_array().iter().any(|v| v.abs() > 1_000_000.)
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "world_transform",
-                format!("/nodes/{id}"),
+                "nodes",
+                id,
                 "Composed transform is singular or exceeds finite world bounds",
             ));
         }
@@ -361,9 +375,10 @@ fn skins(
             sorted[..joints.len()].windows(2).any(|w| w[0] == w[1])
         };
         if joints.is_empty() || joints.len() > MAX_JOINTS || has_duplicate_joint {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "skin_joints",
-                format!("/skins/{skin_idx}"),
+                "skins",
+                skin_idx,
                 "Skin requires 1..64 distinct joints",
             ));
         }
@@ -371,9 +386,10 @@ fn skins(
             .iter()
             .any(|node| node.active && node.skin == Some(skin_idx));
         if active && joints.iter().any(|&id| !nodes[id].active) {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "skin_joint_outside_scene",
-                format!("/skins/{skin_idx}"),
+                "skins",
+                skin_idx,
                 "All joints of an active skin must belong to the selected scene",
             ));
         }
@@ -382,9 +398,10 @@ fn skins(
                 || accessor.dimensions() != gltf::accessor::Dimensions::Mat4
                 || accessor.data_type() != gltf::accessor::DataType::F32)
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "inverse_bind_count",
-                format!("/skins/{skin_idx}"),
+                "skins",
+                skin_idx,
                 "Inverse bind accessor must contain one float MAT4 per joint",
             ));
         }
@@ -392,9 +409,10 @@ fn skins(
             skin.reader(|_| Some(blob))
                 .read_inverse_bind_matrices()
                 .ok_or_else(|| {
-                    Diagnostic::new(
+                    Diagnostic::indexed(
                         "inverse_bind_data",
-                        format!("/skins/{skin_idx}"),
+                        "skins",
+                        skin_idx,
                         "Cannot read inverse bind matrices",
                     )
                 })?
@@ -412,9 +430,10 @@ fn skins(
                 || m.z_axis.w != 0.
                 || m.w_axis.w != 1.
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "inverse_bind_matrix",
-                    format!("/skins/{skin_idx}"),
+                    "skins",
+                    skin_idx,
                     "Inverse binds must be finite, nonsingular affine matrices",
                 ));
             }
@@ -433,7 +452,7 @@ fn skins(
 pub(crate) fn label(value: Option<&str>, kind: &str, index: usize) -> ParseResult<String> {
     match value.filter(|s| !s.is_empty()) {
         Some(value) if value.len() > 256 || value.chars().any(char::is_control) => {
-            Err(Diagnostic::new(
+            Err(Diagnostic::with_path(
                 "invalid_name",
                 format!("/{kind}/{index}/name"),
                 "Asset names must be at most 256 bytes without control characters",

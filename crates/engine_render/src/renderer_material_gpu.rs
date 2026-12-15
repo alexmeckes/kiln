@@ -167,6 +167,14 @@ impl Binding {
         bytes
     }
 }
+fn uniform_buffer(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind(
     device: &wgpu::Device,
@@ -178,77 +186,136 @@ pub(super) fn bind(
     toon: ToonBinding<'_>,
     environment: EnvironmentBinding<'_>,
 ) -> Binding {
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Reusable material factors"),
-        contents: bytemuck::bytes_of(&parameters),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let mut entries = Vec::new();
-    for (index, (view, sampler)) in maps.iter().enumerate() {
-        entries.push(wgpu::BindGroupEntry {
-            binding: index as u32 * 2,
-            resource: wgpu::BindingResource::TextureView(view),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: index as u32 * 2 + 1,
-            resource: wgpu::BindingResource::Sampler(sampler),
-        });
-    }
-    entries.push(wgpu::BindGroupEntry {
-        binding: 10,
-        resource: buffer.as_entire_binding(),
-    });
-    let program_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Reusable typed material parameters"),
-        contents: bytemuck::cast_slice(&program_parameters),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    entries.push(wgpu::BindGroupEntry {
-        binding: 11,
-        resource: program_buffer.as_entire_binding(),
-    });
-    for (index, (view, sampler)) in program_maps.iter().enumerate() {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 12 + index as u32 * 2,
-            resource: wgpu::BindingResource::TextureView(view),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 13 + index as u32 * 2,
-            resource: wgpu::BindingResource::Sampler(sampler),
-        });
-    }
-    for (index, (view, sampler)) in environment.maps.iter().enumerate() {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 20 + index as u32 * 2,
-            resource: wgpu::BindingResource::TextureView(view),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 21 + index as u32 * 2,
-            resource: wgpu::BindingResource::Sampler(sampler),
-        });
-    }
-    let environment_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Reusable image lighting"),
-        contents: bytemuck::cast_slice(&environment.parameters),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    entries.push(wgpu::BindGroupEntry {
-        binding: 24,
-        resource: environment_buffer.as_entire_binding(),
-    });
-    entries.push(wgpu::BindGroupEntry {
-        binding: 25,
-        resource: wgpu::BindingResource::TextureView(toon.palette),
-    });
-    let toon_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Reusable toon bands and row selection"),
-        contents: bytemuck::cast_slice(&toon.parameters),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    entries.push(wgpu::BindGroupEntry {
-        binding: 26,
-        resource: toon_buffer.as_entire_binding(),
-    });
+    let buffer = uniform_buffer(
+        device,
+        "Reusable material factors",
+        bytemuck::bytes_of(&parameters),
+    );
+    let program_buffer = uniform_buffer(
+        device,
+        "Reusable typed material parameters",
+        bytemuck::cast_slice(&program_parameters),
+    );
+    let environment_buffer = uniform_buffer(
+        device,
+        "Reusable image lighting",
+        bytemuck::cast_slice(&environment.parameters),
+    );
+    let toon_buffer = uniform_buffer(
+        device,
+        "Reusable toon bands and row selection",
+        bytemuck::cast_slice(&toon.parameters),
+    );
+    let entries = [
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(maps[0].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Sampler(maps[0].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(maps[1].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(maps[1].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(maps[2].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 5,
+            resource: wgpu::BindingResource::Sampler(maps[2].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 6,
+            resource: wgpu::BindingResource::TextureView(maps[3].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 7,
+            resource: wgpu::BindingResource::Sampler(maps[3].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 8,
+            resource: wgpu::BindingResource::TextureView(maps[4].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 9,
+            resource: wgpu::BindingResource::Sampler(maps[4].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 10,
+            resource: buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 11,
+            resource: program_buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 12,
+            resource: wgpu::BindingResource::TextureView(program_maps[0].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 13,
+            resource: wgpu::BindingResource::Sampler(program_maps[0].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 14,
+            resource: wgpu::BindingResource::TextureView(program_maps[1].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 15,
+            resource: wgpu::BindingResource::Sampler(program_maps[1].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 16,
+            resource: wgpu::BindingResource::TextureView(program_maps[2].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 17,
+            resource: wgpu::BindingResource::Sampler(program_maps[2].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 18,
+            resource: wgpu::BindingResource::TextureView(program_maps[3].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 19,
+            resource: wgpu::BindingResource::Sampler(program_maps[3].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 20,
+            resource: wgpu::BindingResource::TextureView(environment.maps[0].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 21,
+            resource: wgpu::BindingResource::Sampler(environment.maps[0].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 22,
+            resource: wgpu::BindingResource::TextureView(environment.maps[1].0),
+        },
+        wgpu::BindGroupEntry {
+            binding: 23,
+            resource: wgpu::BindingResource::Sampler(environment.maps[1].1),
+        },
+        wgpu::BindGroupEntry {
+            binding: 24,
+            resource: environment_buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 25,
+            resource: wgpu::BindingResource::TextureView(toon.palette),
+        },
+        wgpu::BindGroupEntry {
+            binding: 26,
+            resource: toon_buffer.as_entire_binding(),
+        },
+    ];
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Reusable material textures and factors"),
         layout,

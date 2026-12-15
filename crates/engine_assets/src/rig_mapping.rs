@@ -46,6 +46,8 @@ pub struct RigMappingProposal {
     pub unmapped_target: Vec<usize>,
     pub review_required: bool,
 }
+#[cold]
+#[inline(never)]
 fn error(code: &str, message: &str) -> Diagnostic {
     Diagnostic::new(code, "/rig_mapping", message)
 }

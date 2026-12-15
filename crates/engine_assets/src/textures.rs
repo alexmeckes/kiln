@@ -6,6 +6,16 @@ const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 
+#[cold]
+#[inline(never)]
+fn image_decode_err(index: usize, error: image::ImageError) -> Diagnostic {
+    Diagnostic::owned(
+        "image_decode",
+        format!("/images/{index}"),
+        error.to_string(),
+    )
+}
+
 pub(crate) fn read(
     document: &gltf::Document,
     blob: &[u8],
@@ -13,9 +23,10 @@ pub(crate) fn read(
 ) -> ParseResult<()> {
     for image in document.images() {
         if !matches!(image.source(), gltf::image::Source::View { .. }) {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "external_image",
-                format!("/images/{}", image.index()),
+                "images",
+                image.index(),
                 "Images must be embedded PNG/JPEG buffer views; URIs are unsupported",
             ));
         }
@@ -47,7 +58,6 @@ pub(crate) fn read(
                     "At most 64 decoded images are supported",
                 ));
             }
-            let path = format!("/images/{index}");
             let (view, mime) = match image.source() {
                 gltf::image::Source::View { view, mime_type } => (view, mime_type),
                 _ => unreachable!("Validated embedded images"),
@@ -56,18 +66,20 @@ pub(crate) fn read(
                 "image/png" => ImageFormat::Png,
                 "image/jpeg" => ImageFormat::Jpeg,
                 _ => {
-                    return Err(Diagnostic::new(
+                    return Err(Diagnostic::indexed(
                         "image_mime",
-                        &path,
+                        "images",
+                        index,
                         "Only image/png and image/jpeg are supported",
                     ));
                 }
             };
             let bytes = &blob[view.offset()..view.offset() + view.length()];
             if bytes.len() > MAX_IMAGE_BYTES || image::guess_format(bytes).ok() != Some(expected) {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "image_encoding",
-                    &path,
+                    "images",
+                    index,
                     "Image exceeds 16 MiB or bytes do not match declared MIME",
                 ));
             }
@@ -79,7 +91,7 @@ pub(crate) fn read(
             reader.limits(limits);
             let decoder = reader
                 .into_decoder()
-                .map_err(|e| Diagnostic::new("image_decode", &path, e.to_string()))?;
+                .map_err(|e| image_decode_err(index, e))?;
             let (width, height) = decoder.dimensions();
             if width == 0
                 || height == 0
@@ -87,9 +99,10 @@ pub(crate) fn read(
                 || height > MAX_DIMENSION
                 || u64::from(width) * u64::from(height) * 4 > MAX_IMAGE_BYTES as u64
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "image_dimensions",
-                    &path,
+                    "images",
+                    index,
                     "Image exceeds 4096 dimension or 4194304 pixels",
                 ));
             }
@@ -119,14 +132,15 @@ pub(crate) fn read(
                     | image::ColorType::Rgb8
                     | image::ColorType::Rgba8
             ) {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::indexed(
                     "image_channels",
-                    &path,
+                    "images",
+                    index,
                     "Only 8-bit PNG/JPEG channels are supported",
                 ));
             }
             let rgba = image::DynamicImage::from_decoder(decoder)
-                .map_err(|e| Diagnostic::new("image_decode", &path, e.to_string()))?
+                .map_err(|e| image_decode_err(index, e))?
                 .into_rgba8()
                 .into_raw();
             asset.images.insert(

@@ -40,7 +40,9 @@ pub struct ResolvedCalibration {
     pub target_length: f32,
     pub translation_scale: f32,
 }
-fn fail(message: impl Into<String>) -> Diagnostic {
+#[cold]
+#[inline(never)]
+fn fail(message: &str) -> Diagnostic {
     Diagnostic::new("retarget_calibration", "/calibration", message)
 }
 fn frame(

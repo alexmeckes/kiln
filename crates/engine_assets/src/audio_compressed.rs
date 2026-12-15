@@ -1,6 +1,6 @@
 //! Strict, bounded MP3/AAC-LC ADTS framing before shared Rust decoding.
 //! File framing supplies allocation limits before decoder-owned buffers exist.
-use super::{AudioInfo, MAX_AUDIO_BYTES, check_audio_bounds, info, invalid};
+use super::{AudioInfo, MAX_AUDIO_BYTES, check_audio_bounds, info, invalid, invalid_owned};
 use crate::Diagnostic;
 use std::io::Cursor;
 use symphonia::core::{
@@ -14,6 +14,12 @@ use symphonia::core::{
 };
 #[path = "audio_opus.rs"]
 mod opus;
+
+#[cold]
+#[inline(never)]
+fn symphonia_err(error: Error) -> Diagnostic {
+    invalid_owned(error.to_string())
+}
 
 pub(super) fn matches(bytes: &[u8]) -> bool {
     bytes.starts_with(b"ID3")
@@ -46,7 +52,7 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
             },
             &metadata,
         )
-        .map_err(|e| invalid(e.to_string()))?;
+        .map_err(symphonia_err)?;
     let mut format = result.format;
     if format.tracks().len() != 1 {
         return Err(invalid("Compressed audio requires exactly one track"));
@@ -67,21 +73,19 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
     let track_id = track.id;
     let mut decoder = symphonia::default::get_codecs()
         .make(parameters, &DecoderOptions { verify: true })
-        .map_err(|e| invalid(e.to_string()))?;
+        .map_err(symphonia_err)?;
     let mut frames = 0;
     let mut sample_buf: Option<(usize, SampleBuffer<f32>)> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(invalid(e.to_string())),
+            Err(e) => return Err(symphonia_err(e)),
         };
         if packet.track_id() != track_id || packet.data.len() > 65536 {
             return Err(invalid("Unexpected audio track or oversized packet"));
         }
-        let decoded = decoder
-            .decode(&packet)
-            .map_err(|e| invalid(e.to_string()))?;
+        let decoded = decoder.decode(&packet).map_err(symphonia_err)?;
         if decoded.spec().rate != expected.sample_rate
             || decoded.spec().channels.count() != expected.channels as usize
             || decoded.capacity() > 4096
