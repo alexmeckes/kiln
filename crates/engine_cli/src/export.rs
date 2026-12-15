@@ -1345,6 +1345,16 @@ mod tests {
             .map(|payload| payload["path"].as_str().unwrap())
             .collect();
         assert!(listed.contains(&"ship/ship.js") && !listed.contains(&"playtest-panel.js"));
+        assert!(
+            ship_result["manifest"]["size_summary"]["wasm_raw_bytes"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+        );
+        assert!(
+            ship_result["manifest"]["size_summary"]["total_bytes"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+        );
     }
 
     #[test]

@@ -1096,6 +1096,7 @@ impl Project {
         drop(asset_cache);
         let mut writer = output.begin()?;
         let mut payloads = Vec::new();
+        let mut wasm_raw_bytes: Option<usize> = None;
         if let Some(bytes) = platform {
             account_export_bytes(&mut export_bytes, bytes.len())?;
             writer.document("platform.json", &bytes)?;
@@ -1117,6 +1118,9 @@ impl Project {
                 })?;
             }
             account_export_bytes(&mut export_bytes, bytes.len())?;
+            if name == "pkg/engine_web_bg.wasm" {
+                wasm_raw_bytes = Some(bytes.len());
+            }
             let hash = digest(&bytes);
             if name == "CREDITS.md" {
                 writer.document(name, &bytes)?;
@@ -1157,6 +1161,8 @@ impl Project {
             .flat_map(|scene| scene.entities.values())
             .flat_map(|e| e.components.keys().cloned())
             .collect();
+        let payload_count = payloads.len();
+        let asset_count = assets.len();
         let mut manifest = json!({
             "format_version": 1,
             "engine_version": env!("CARGO_PKG_VERSION"),
@@ -1181,6 +1187,14 @@ impl Project {
             "development_service_required": false,
             "application_build": build_metadata
         });
+        if let Some(wasm_bytes) = wasm_raw_bytes {
+            manifest["size_summary"] = json!({
+                "total_bytes": export_bytes,
+                "wasm_raw_bytes": wasm_bytes,
+                "payload_count": payload_count,
+                "asset_count": asset_count,
+            });
+        }
         match runtime {
             ExportRuntime::Web {
                 shell: WebShell::Ship,
