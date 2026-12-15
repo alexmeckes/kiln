@@ -530,7 +530,7 @@ impl Project {
         }
         let guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
-        let loaded = store.read_scene()?;
+        let loaded = store.read_scene_model()?;
         let scene_revision = loaded.model.revision();
         drop(store);
         drop(guard);
@@ -650,9 +650,10 @@ impl Project {
             if name.rsplit_once('.').is_some_and(|(id, extension)| {
                 is_asset_id(id) && ASSET_EXTENSIONS.contains(&extension)
             }) {
-                let metadata = fs::symlink_metadata(entry.path())
+                let file_type = entry
+                    .file_type()
                     .map_err(|e| CliError::io(&entry.path(), e))?;
-                if !metadata.is_file() {
+                if !file_type.is_file() {
                     continue;
                 }
                 count += 1;
@@ -684,6 +685,36 @@ impl Project {
         self.read_verified_asset_locked(id)
     }
 
+    fn find_asset_relative(&self, id: &str) -> Result<String, CliError> {
+        let mut relative = String::with_capacity(7 + id.len() + 10);
+        relative.push_str("assets/");
+        relative.push_str(id);
+        relative.push('.');
+        let prefix_len = relative.len();
+        let mut disk_path = self.root.join("assets");
+        let mut file_name = String::with_capacity(id.len() + 10);
+        file_name.push_str(id);
+        file_name.push('.');
+        let name_prefix_len = file_name.len();
+        for extension in ASSET_EXTENSIONS {
+            file_name.truncate(name_prefix_len);
+            file_name.push_str(extension);
+            disk_path.push(&file_name);
+            let exists = disk_path.exists();
+            disk_path.pop();
+            if exists {
+                relative.truncate(prefix_len);
+                relative.push_str(extension);
+                return Ok(relative);
+            }
+        }
+        Err(CliError::new(
+            "asset_not_found",
+            "Referenced content asset is missing",
+            json!({"asset_id":id}),
+        ))
+    }
+
     /// Verify via streaming SHA-256 that a previously validated content-addressed
     /// asset on disk still exists, is confined, fits within `MAX_ASSET_BYTES`, and
     /// matches its content ID without retaining a full file buffer or reparsing.
@@ -696,17 +727,7 @@ impl Project {
                 json!({}),
             ));
         }
-        let relative = ASSET_EXTENSIONS
-            .into_iter()
-            .map(|extension| format!("assets/{id}.{extension}"))
-            .find(|path| self.root.join(path).exists())
-            .ok_or_else(|| {
-                CliError::new(
-                    "asset_not_found",
-                    "Referenced content asset is missing",
-                    json!({"asset_id":id}),
-                )
-            })?;
+        let relative = self.find_asset_relative(id)?;
         let path = confined_path(&self.root, &relative, false)?;
         let (actual, _) = crate::store::bounded_file_digest(&path, MAX_ASSET_BYTES)?;
         if actual != id {
@@ -730,17 +751,7 @@ impl Project {
                 json!({}),
             ));
         }
-        let relative = ASSET_EXTENSIONS
-            .into_iter()
-            .map(|extension| format!("assets/{id}.{extension}"))
-            .find(|path| self.root.join(path).exists())
-            .ok_or_else(|| {
-                CliError::new(
-                    "asset_not_found",
-                    "Referenced content asset is missing",
-                    json!({"asset_id":id}),
-                )
-            })?;
+        let relative = self.find_asset_relative(id)?;
         let bytes = read_bounded(
             &confined_path(&self.root, &relative, false)?,
             MAX_ASSET_BYTES,
@@ -771,7 +782,17 @@ impl Project {
         cache: &mut AssetValidationCache,
     ) -> Result<(), CliError> {
         let registry = crate::asset_references::application_registry()?;
-        let references = crate::asset_references::scene_references(&registry, scene)?;
+        let _ = self.validate_assets_cached_with_registry(&registry, scene, cache)?;
+        Ok(())
+    }
+
+    fn validate_assets_cached_with_registry(
+        &self,
+        registry: &engine_model::ComponentRegistry,
+        scene: &Scene,
+        cache: &mut AssetValidationCache,
+    ) -> Result<BTreeSet<String>, CliError> {
+        let references = crate::asset_references::scene_references(registry, scene)?;
         let cache = std::cell::RefCell::new(cache);
         let read_asset = |id: &str| cache.borrow_mut().read_bytes(self, id);
         let mut kinds = BTreeMap::new();
@@ -780,7 +801,7 @@ impl Project {
             if !kinds.contains_key(&reference.asset_id) {
                 let (bytes, format) = cache
                     .borrow_mut()
-                    .read_bytes_and_format(self, &reference.asset_id)
+                    .read_bytes_arc_and_format(self, &reference.asset_id)
                     .map_err(|mut error| {
                         error.details = json!({"cause":error.details,
                             "reference":crate::asset_references::reference_details(resolved)});
@@ -818,7 +839,7 @@ impl Project {
         crate::terrain_assets::validate(scene, read_asset)?;
         crate::mesh_lod::validate(scene, &read_asset)?;
         crate::instance_assets::validate(scene, &read_asset)?;
-        Ok(())
+        Ok(kinds.into_keys().collect())
     }
 
     pub(crate) fn validate_assets_with(
@@ -998,7 +1019,7 @@ impl Project {
                 .catalog()
         };
         let authoring_catalog =
-            engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
+            engine_runtime::application_authoring_catalog_shared().map_err(crate::runtime_error)?;
         validate_export_runtime(application_build, &runtime_catalog, &authoring_catalog)?;
         let mut files = match runtime {
             ExportRuntime::Web { web, shell } => {
@@ -1030,14 +1051,15 @@ impl Project {
             ));
         }
         let mut asset_cache = AssetValidationCache::for_export();
+        let registry = crate::asset_references::application_registry()?;
         let mut ids = BTreeSet::new();
         for scene in &scenes {
-            self.validate_assets_cached(scene, &mut asset_cache)?;
+            let direct =
+                self.validate_assets_cached_with_registry(&registry, scene, &mut asset_cache)?;
             let cache_cell = std::cell::RefCell::new(&mut asset_cache);
-            ids.extend(crate::material::dependency_closure(
-                referenced_assets(scene)?,
-                |id| cache_cell.borrow_mut().read_bytes(self, id),
-            )?);
+            ids.extend(crate::material::dependency_closure(direct, |id| {
+                cache_cell.borrow_mut().read_bytes(self, id)
+            })?);
         }
         let world_bytes = world
             .as_ref()
@@ -1191,7 +1213,7 @@ impl Project {
 /// Operation-local verified asset cache scoped strictly to a single locked
 /// validation or export pass; never shared across operations.
 pub(crate) struct AssetValidationCache {
-    entries: BTreeMap<String, (Vec<u8>, &'static str, &'static str)>,
+    entries: BTreeMap<String, (std::sync::Arc<Vec<u8>>, &'static str, &'static str)>,
     cached_bytes: usize,
     max_bytes: usize,
 }
@@ -1215,25 +1237,28 @@ impl AssetValidationCache {
         }
     }
 
-    fn read_bytes_and_format(
+    fn read_bytes_arc_and_format(
         &mut self,
         project: &Project,
         id: &str,
-    ) -> Result<(Vec<u8>, &'static str), CliError> {
+    ) -> Result<(std::sync::Arc<Vec<u8>>, &'static str), CliError> {
         if let Some((bytes, format, _)) = self.entries.get(id) {
-            return Ok((bytes.clone(), *format));
+            return Ok((std::sync::Arc::clone(bytes), *format));
         }
         let (bytes, format, mime) = project.read_verified_asset_locked(id)?;
-        if self.cached_bytes.saturating_add(bytes.len()) <= self.max_bytes {
-            self.cached_bytes += bytes.len();
+        let len = bytes.len();
+        let bytes = std::sync::Arc::new(bytes);
+        if self.cached_bytes.saturating_add(len) <= self.max_bytes {
+            self.cached_bytes += len;
             self.entries
-                .insert(id.to_owned(), (bytes.clone(), format, mime));
+                .insert(id.to_owned(), (std::sync::Arc::clone(&bytes), format, mime));
         }
         Ok((bytes, format))
     }
 
     fn read_bytes(&mut self, project: &Project, id: &str) -> Result<Vec<u8>, CliError> {
-        Ok(self.read_bytes_and_format(project, id)?.0)
+        let (bytes, _) = self.read_bytes_arc_and_format(project, id)?;
+        Ok(std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone()))
     }
 
     fn take_asset(
@@ -1241,9 +1266,11 @@ impl AssetValidationCache {
         project: &Project,
         id: &str,
     ) -> Result<(Vec<u8>, &'static str, &'static str), CliError> {
-        if let Some(entry) = self.entries.remove(id) {
-            self.cached_bytes = self.cached_bytes.saturating_sub(entry.0.len());
-            return Ok(entry);
+        if let Some((bytes, format, mime)) = self.entries.remove(id) {
+            self.cached_bytes = self.cached_bytes.saturating_sub(bytes.len());
+            let owned =
+                std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone());
+            return Ok((owned, format, mime));
         }
         project.read_verified_asset_locked(id)
     }
@@ -1491,15 +1518,6 @@ pub(crate) fn player_payloads(
         Ok((destination.into(), file))
     })
     .collect()
-}
-
-// Export uses the same selected application declarations as admission and reimport.
-fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
-    let registry = crate::asset_references::application_registry()?;
-    Ok(crate::asset_references::scene_references(&registry, scene)?
-        .into_iter()
-        .map(|resolved| resolved.reference.asset_id)
-        .collect())
 }
 
 pub fn asset_kind(extension: &str) -> &'static str {

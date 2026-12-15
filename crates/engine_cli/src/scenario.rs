@@ -499,6 +499,47 @@ impl PreparedScenario {
         self.execute_compact_observed(paths, &mut |_, _| Ok(()))
     }
 
+    /// Execute once and return compact output when the scenario passes, or the
+    /// request's configured full/selected output when it fails — avoiding a second
+    /// full simulation run for failing feedback-batch cases.
+    pub(crate) fn execute_compact_if_passing(&self) -> Result<Value, CliError> {
+        self.execute_compact_if_passing_observed(&mut |_, _| Ok(()))
+    }
+
+    pub(crate) fn execute_compact_if_passing_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        let compact_paths: &[String] = match &self.request.response {
+            Some(ScenarioResponse::Compact { paths }) => paths.as_slice(),
+            _ => &[],
+        };
+        if self.request.platform.is_some() {
+            let full = self.execute_observed(observer)?;
+            return if full["passed"] == true {
+                response::compact_result(&full, compact_paths)
+            } else {
+                response::select(full, self.request.response.as_ref())
+            };
+        }
+        let materialize_save = !matches!(
+            self.request.response,
+            Some(ScenarioResponse::Compact { .. })
+        );
+        let (mut run, mut continuation, save) = self.drive_observed(materialize_save, observer)?;
+        if let Some(compact_result) =
+            run.try_finish_compact(&self.request, compact_paths, continuation.as_mut(), true)?
+        {
+            return Ok(compact_result);
+        }
+        let full = self.finalize_full(run, continuation, save)?;
+        if full["passed"] == true {
+            response::compact_result(&full, compact_paths)
+        } else {
+            response::select(full, self.request.response.as_ref())
+        }
+    }
+
     /// Observe only the original run after controls, save creation and UI queries.
     /// The immutable runtime reference prevents observers from ticking or restoring it.
     pub(crate) fn execute_selected_observed(
@@ -555,7 +596,7 @@ impl PreparedScenario {
     ) -> Result<Value, CliError> {
         let (mut run, mut continuation, save) = self.drive_observed(false, observer)?;
         if let Some(compact_result) =
-            run.try_finish_compact(&self.request, paths, continuation.as_mut())?
+            run.try_finish_compact(&self.request, paths, continuation.as_mut(), false)?
         {
             return Ok(compact_result);
         }
@@ -845,7 +886,7 @@ impl ScenarioRuntime {
     pub(crate) fn tick_value(&self) -> Value {
         match self {
             Self::Scene(simulation) => json!(simulation.engine().tick()),
-            Self::Session(session) => json!(session.status().session_tick),
+            Self::Session(session) => json!(session.session_tick()),
         }
     }
 
@@ -952,8 +993,9 @@ impl ScenarioRun {
         request: &ScenarioRequest,
         paths: &[String],
         continuation: Option<&mut ScenarioRun>,
+        only_if_passing: bool,
     ) -> Result<Option<Value>, CliError> {
-        if self.fault.is_some() {
+        if self.fault.is_some() || (only_if_passing && !request.ui_observations.is_empty()) {
             return Ok(None);
         }
         let Ok(state_hash) = self.runtime.state_hash() else {
@@ -975,6 +1017,9 @@ impl ScenarioRun {
         .flatten() else {
             return Ok(None);
         };
+        if only_if_passing && assertions.iter().any(|a| a["passed"] != true) {
+            return Ok(None);
+        }
         let mut fields = Vec::with_capacity(paths.len());
         for path in paths {
             match self
@@ -1018,6 +1063,9 @@ impl ScenarioRun {
             .flatten() else {
                 return Ok(None);
             };
+            if only_if_passing && r_assertions.iter().any(|a| a["passed"] != true) {
+                return Ok(None);
+            }
             Some(r_assertions)
         } else {
             None

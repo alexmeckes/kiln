@@ -213,35 +213,74 @@ pub(crate) fn json_byte_len(value: &impl Serialize) -> Result<usize, CliError> {
     Ok(writer.0)
 }
 
+/// Stack-buffered SHA-256 writer so token-by-token `serde_json::to_writer`
+/// calls feed 4 KiB blocks into `Sha256::update` instead of 1-8 byte fragments.
+struct BufferedSha256 {
+    hash: Sha256,
+    buf: [u8; 4096],
+    pos: usize,
+    len: usize,
+}
+
+impl BufferedSha256 {
+    fn new() -> Self {
+        Self {
+            hash: Sha256::new(),
+            buf: [0; 4096],
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    fn finish(mut self) -> (String, usize) {
+        if self.pos > 0 {
+            self.hash.update(&self.buf[..self.pos]);
+            self.pos = 0;
+        }
+        (format!("{:x}", self.hash.finalize()), self.len)
+    }
+}
+
+impl Write for BufferedSha256 {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.len = self.len.saturating_add(data.len());
+        if self.pos + data.len() <= self.buf.len() {
+            self.buf[self.pos..self.pos + data.len()].copy_from_slice(data);
+            self.pos += data.len();
+            return Ok(data.len());
+        }
+        if self.pos > 0 {
+            self.hash.update(&self.buf[..self.pos]);
+            self.pos = 0;
+        }
+        if data.len() >= self.buf.len() {
+            self.hash.update(data);
+        } else {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.pos = data.len();
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.pos > 0 {
+            self.hash.update(&self.buf[..self.pos]);
+            self.pos = 0;
+        }
+        Ok(())
+    }
+}
+
 /// Stream compact JSON directly into SHA-256 without allocating an intermediate `Vec<u8>`.
 pub(crate) fn json_digest(value: &impl Serialize) -> Result<String, CliError> {
-    let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, value).map_err(crate::serialization_error)?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(json_digest_and_len(value)?.0)
 }
 
 /// Stream compact JSON into SHA-256 while counting exact encoded bytes in one zero-alloc pass.
 pub(crate) fn json_digest_and_len(value: &impl Serialize) -> Result<(String, usize), CliError> {
-    struct HashCounter {
-        hash: Sha256,
-        len: usize,
-    }
-    impl Write for HashCounter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.hash.update(buf);
-            self.len = self.len.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = HashCounter {
-        hash: Sha256::new(),
-        len: 0,
-    };
+    let mut writer = BufferedSha256::new();
     serde_json::to_writer(&mut writer, value).map_err(crate::serialization_error)?;
-    Ok((format!("{:x}", writer.hash.finalize()), writer.len))
+    Ok(writer.finish())
 }
 
 pub fn catalog_revision() -> String {
@@ -258,8 +297,14 @@ pub fn catalog_revision() -> String {
 
 pub fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
     let file = File::open(path).map_err(|error| CliError::io(path, error))?;
-    let mut bytes = Vec::new();
-    file.take(maximum + 1)
+    let capacity = file
+        .metadata()
+        .ok()
+        .map(|meta| meta.len().min(maximum).min(16 * 1024 * 1024) as usize)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(maximum.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| CliError::io(path, error))?;
     if bytes.len() as u64 > maximum {
@@ -284,6 +329,50 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 /// The final hard-link operation provides the no-clobber check atomically.
 pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     atomic_write_inner(path, bytes, false)
+}
+
+/// Stream-copy `source` into a fresh `destination` in bounded 128 KiB chunks
+/// while computing its SHA-256 digest and verifying `expected_sha256` before
+/// atomic publication. Avoids buffering large executables in RAM.
+pub(crate) fn atomic_copy_and_hash_new(
+    source: &Path,
+    destination: &Path,
+    maximum: u64,
+    expected_sha256: Option<&str>,
+    on_mismatch: impl FnOnce() -> CliError,
+) -> Result<(String, u64), CliError> {
+    let mut on_mismatch = Some(on_mismatch);
+    let mut outcome: Option<(String, u64)> = None;
+    atomic_write_with(destination, false, |dst, temporary| {
+        let mut src = File::open(source).map_err(|error| CliError::io(source, error))?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0_u8; 128 * 1024];
+        let mut total = 0_u64;
+        loop {
+            let n = src
+                .read(&mut buf)
+                .map_err(|error| CliError::io(source, error))?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > maximum {
+                return Err(file_size_limit(source, maximum));
+            }
+            hash.update(&buf[..n]);
+            dst.write_all(&buf[..n])
+                .map_err(|error| CliError::io(temporary, error))?;
+        }
+        let actual = format!("{:x}", hash.finalize());
+        if let Some(expected) = expected_sha256
+            && actual != expected
+        {
+            return Err(on_mismatch.take().expect("mismatch callback")());
+        }
+        outcome = Some((actual, total));
+        Ok(())
+    })?;
+    Ok(outcome.expect("atomic copy recorded digest"))
 }
 
 /// Stream compact JSON directly into a temporary file, aborting before
@@ -527,9 +616,18 @@ pub(crate) fn read_history_file(path: &Path, maximum: u64) -> Result<Vec<u8>, Cl
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), CliError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| CliError::new("serialization_error", error.to_string(), Value::Null))?;
-    atomic_write(path, &bytes)
+    atomic_write_with(path, true, |file, temporary| {
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer_pretty(&mut writer, value)
+            .and_then(|()| writer.flush().map_err(serde_json::Error::io))
+            .map_err(|error| {
+                if error.is_io() {
+                    CliError::io(temporary, std::io::Error::other(error.to_string()))
+                } else {
+                    CliError::new("serialization_error", error.to_string(), Value::Null)
+                }
+            })
+    })
 }
 
 fn parse_receipt(path: &Path) -> Result<Receipt, CliError> {
@@ -851,66 +949,76 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
 }
 
 pub fn authoring_schema() -> Value {
-    json!({
-        "protocol_version": "1.0", "method": "project.apply", "transaction_scope": "one_scene",
-        "required": ["protocol_version", "request_id", "method", "params"],
-        "params": { "required": ["documents", "operations"], "documents": "Exactly one scene UUID mapped to its exact document_revision", "validation_catalog": "Optional authored schema and compiled authoring identity guard" },
-        "operation_limit": MAX_OPERATIONS,
-        "operations": [
-            {"op":"entity.create","required":["document_id","entity_id","entity"],"precondition":"Entity ID must be absent","entity":{"label":"string","parent":"entity UUID or null","components":"component type to JSON value map"}},
-            {"op":"entity.delete","required":["document_id","entity_id","expected","children"],"precondition":"expected equals the complete current entity","children":["reject","cascade"]},
-            {"op":"entity.rename","required":["document_id","entity_id","expected","value"],"precondition":"expected equals the old label","value":"string"},
-            {"op":"entity.reparent","required":["document_id","entity_id","expected","value"],"precondition":"expected equals old parent ID or null","value":"parent UUID or null; cycles rejected"},
-            {"op":"component.add","required":["document_id","entity_id","component","value"],"precondition":"Component must be absent"},
-            {"op":"component.remove","required":["document_id","entity_id","component","expected"],"precondition":"expected equals complete component value"},
-            {"op":"component.set","required":["document_id","entity_id","component","pointer","expected","value"],"precondition":"JSON pointer addresses an existing field whose value equals expected"},
-            {"op":"scene.replace","required":["document_id","value"],"precondition":"Document revision guard matches; value is a complete scene retaining the document ID"}
-        ],
-        "validation": "All operations apply to a candidate; complete scene validation precedes durable commit. Intermediate batch states may be invalid.",
-        "retry": "Reusing a request ID with identical content returns its receipt; different content fails.",
-        "undo": "Requires the scene to still have the original transaction's after_revision; restores exact before bytes as a new transaction."
-    })
+    static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            json!({
+                "protocol_version": "1.0", "method": "project.apply", "transaction_scope": "one_scene",
+                "required": ["protocol_version", "request_id", "method", "params"],
+                "params": { "required": ["documents", "operations"], "documents": "Exactly one scene UUID mapped to its exact document_revision", "validation_catalog": "Optional authored schema and compiled authoring identity guard" },
+                "operation_limit": MAX_OPERATIONS,
+                "operations": [
+                    {"op":"entity.create","required":["document_id","entity_id","entity"],"precondition":"Entity ID must be absent","entity":{"label":"string","parent":"entity UUID or null","components":"component type to JSON value map"}},
+                    {"op":"entity.delete","required":["document_id","entity_id","expected","children"],"precondition":"expected equals the complete current entity","children":["reject","cascade"]},
+                    {"op":"entity.rename","required":["document_id","entity_id","expected","value"],"precondition":"expected equals the old label","value":"string"},
+                    {"op":"entity.reparent","required":["document_id","entity_id","expected","value"],"precondition":"expected equals old parent ID or null","value":"parent UUID or null; cycles rejected"},
+                    {"op":"component.add","required":["document_id","entity_id","component","value"],"precondition":"Component must be absent"},
+                    {"op":"component.remove","required":["document_id","entity_id","component","expected"],"precondition":"expected equals complete component value"},
+                    {"op":"component.set","required":["document_id","entity_id","component","pointer","expected","value"],"precondition":"JSON pointer addresses an existing field whose value equals expected"},
+                    {"op":"scene.replace","required":["document_id","value"],"precondition":"Document revision guard matches; value is a complete scene retaining the document ID"}
+                ],
+                "validation": "All operations apply to a candidate; complete scene validation precedes durable commit. Intermediate batch states may be invalid.",
+                "retry": "Reusing a request ID with identical content returns its receipt; different content fails.",
+                "undo": "Requires the scene to still have the original transaction's after_revision; restores exact before bytes as a new transaction."
+            })
+        })
+        .clone()
 }
 
 pub fn apply_request_schema() -> Value {
-    let id = json!({"type":"string","format":"uuid"});
-    let entity = json!({"type":"object","additionalProperties":false,"required":["label","parent","components"],"properties":{"label":{"type":"string"},"parent":{"type":["string","null"]},"components":{"type":"object"}}});
-    let variants = [
-        ("entity.create", vec!["entity_id", "entity"]),
-        ("entity.delete", vec!["entity_id", "expected", "children"]),
-        ("entity.rename", vec!["entity_id", "expected", "value"]),
-        ("entity.reparent", vec!["entity_id", "expected", "value"]),
-        ("component.add", vec!["entity_id", "component", "value"]),
-        (
-            "component.remove",
-            vec!["entity_id", "component", "expected"],
-        ),
-        (
-            "component.set",
-            vec!["entity_id", "component", "pointer", "expected", "value"],
-        ),
-        ("scene.replace", vec!["value"]),
-    ];
-    let operations:Vec<_>=variants.into_iter().map(|(name,fields)|{
-        let mut props=serde_json::Map::new();props.insert("op".into(),json!({"const":name}));props.insert("document_id".into(),id.clone());
-        let mut required=vec!["op","document_id"];
-        for field in fields{
-            required.push(field);
-            let schema=match field{"entity_id"=>id.clone(),"entity"=>entity.clone(),"component"=>json!({"type":"string"}),"pointer"=>json!({"type":"string","pattern":"^/"}),"children"=>json!({"enum":["reject","cascade"]}),
-                "expected"|"value" if name=="entity.rename"=>json!({"type":"string"}),"expected"|"value" if name=="entity.reparent"=>json!({"type":["string","null"]}),_=>json!({})};
-            props.insert(field.into(),schema);
-        }
-        json!({"type":"object","additionalProperties":false,"properties":props,"required":required})
-    }).collect();
-    json!({"type":"object","additionalProperties":false,"required":["protocol_version","request_id","method","params"],"properties":{
-        "protocol_version":{"const":"1.0"},"request_id":{"type":"string","minLength":1,"maxLength":256},"method":{"const":"project.apply"},"params":{
-            "type":"object","additionalProperties":false,"required":["documents","operations"],"properties":{
-                "documents":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
-                "validation_catalog":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":MAX_OPERATIONS,"items":{"oneOf":operations}},
-                "dry_run":{"type":"boolean","default":false,"description":"Validate guards, operations, schemas and assets without writing the scene or transaction journal"}
-            }
-        }
-    }})
+    static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            let id = json!({"type":"string","format":"uuid"});
+            let entity = json!({"type":"object","additionalProperties":false,"required":["label","parent","components"],"properties":{"label":{"type":"string"},"parent":{"type":["string","null"]},"components":{"type":"object"}}});
+            let variants = [
+                ("entity.create", vec!["entity_id", "entity"]),
+                ("entity.delete", vec!["entity_id", "expected", "children"]),
+                ("entity.rename", vec!["entity_id", "expected", "value"]),
+                ("entity.reparent", vec!["entity_id", "expected", "value"]),
+                ("component.add", vec!["entity_id", "component", "value"]),
+                (
+                    "component.remove",
+                    vec!["entity_id", "component", "expected"],
+                ),
+                (
+                    "component.set",
+                    vec!["entity_id", "component", "pointer", "expected", "value"],
+                ),
+                ("scene.replace", vec!["value"]),
+            ];
+            let operations:Vec<_>=variants.into_iter().map(|(name,fields)|{
+                let mut props=serde_json::Map::new();props.insert("op".into(),json!({"const":name}));props.insert("document_id".into(),id.clone());
+                let mut required=vec!["op","document_id"];
+                for field in fields{
+                    required.push(field);
+                    let schema=match field{"entity_id"=>id.clone(),"entity"=>entity.clone(),"component"=>json!({"type":"string"}),"pointer"=>json!({"type":"string","pattern":"^/"}),"children"=>json!({"enum":["reject","cascade"]}),
+                        "expected"|"value" if name=="entity.rename"=>json!({"type":"string"}),"expected"|"value" if name=="entity.reparent"=>json!({"type":["string","null"]}),_=>json!({})};
+                    props.insert(field.into(),schema);
+                }
+                json!({"type":"object","additionalProperties":false,"properties":props,"required":required})
+            }).collect();
+            json!({"type":"object","additionalProperties":false,"required":["protocol_version","request_id","method","params"],"properties":{
+                "protocol_version":{"const":"1.0"},"request_id":{"type":"string","minLength":1,"maxLength":256},"method":{"const":"project.apply"},"params":{
+                    "type":"object","additionalProperties":false,"required":["documents","operations"],"properties":{
+                        "documents":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                        "validation_catalog":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":MAX_OPERATIONS,"items":{"oneOf":operations}},
+                        "dry_run":{"type":"boolean","default":false,"description":"Validate guards, operations, schemas and assets without writing the scene or transaction journal"}
+                    }
+                }
+            }})
+        })
+        .clone()
 }
 
 fn contextual_request_digest(request: &ApplyRequest, context_digest: &str) -> String {
