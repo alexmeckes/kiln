@@ -1084,12 +1084,16 @@ impl Project {
             | ExportRuntime::Native => None,
         };
         let mut export_bytes = loaded.bytes.len();
+        let mut scene_bytes = loaded.bytes.len();
         if let Some(bytes) = &world_bytes {
             account_export_bytes(&mut export_bytes, bytes.len())?;
+            scene_bytes = scene_bytes.saturating_add(bytes.len());
         }
         let mut assets = Vec::with_capacity(ids.len());
+        let mut asset_bytes = 0usize;
         for id in &ids {
             let (bytes, extension, mime) = asset_cache.take_asset(self, id)?;
+            asset_bytes = asset_bytes.saturating_add(bytes.len());
             account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
             assets.push((id.clone(), bytes, extension, mime));
         }
@@ -1097,7 +1101,10 @@ impl Project {
         let mut writer = output.begin()?;
         let mut payloads = Vec::new();
         let mut wasm_raw_bytes: Option<usize> = None;
+        let mut web_payload_bytes = 0usize;
+        let mut platform_bytes = 0usize;
         if let Some(bytes) = platform {
+            platform_bytes = bytes.len();
             account_export_bytes(&mut export_bytes, bytes.len())?;
             writer.document("platform.json", &bytes)?;
             payloads
@@ -1118,6 +1125,7 @@ impl Project {
                 })?;
             }
             account_export_bytes(&mut export_bytes, bytes.len())?;
+            web_payload_bytes = web_payload_bytes.saturating_add(bytes.len());
             if name == "pkg/engine_web_bg.wasm" {
                 wasm_raw_bytes = Some(bytes.len());
             }
@@ -1188,9 +1196,23 @@ impl Project {
             "application_build": build_metadata
         });
         if let Some(wasm_bytes) = wasm_raw_bytes {
+            let logical_bytes = scene_bytes
+                .saturating_add(web_payload_bytes)
+                .saturating_add(asset_bytes)
+                .saturating_add(platform_bytes);
+            let wasm_share_percent = if logical_bytes > 0 {
+                ((wasm_bytes as f64 / logical_bytes as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
             manifest["size_summary"] = json!({
                 "total_bytes": export_bytes,
+                "logical_bytes": logical_bytes,
                 "wasm_raw_bytes": wasm_bytes,
+                "wasm_share_percent": wasm_share_percent,
+                "web_payload_bytes": web_payload_bytes,
+                "asset_bytes": asset_bytes,
+                "scene_bytes": scene_bytes,
                 "payload_count": payload_count,
                 "asset_count": asset_count,
             });

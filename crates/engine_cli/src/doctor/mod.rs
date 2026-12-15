@@ -249,10 +249,25 @@ impl Project {
         for relative in &request.scenes {
             let path = self.scene_path(relative)?;
             if !path.is_file() {
+                let suggestions = self
+                    .doctor_scenes()
+                    .ok()
+                    .map(|scenes| {
+                        crate::discovery::suggest_names(
+                            relative,
+                            scenes.iter().map(String::as_str),
+                            5,
+                        )
+                    })
+                    .unwrap_or_default();
+                let mut details = json!({"scene": relative});
+                if !suggestions.is_empty() {
+                    details["suggestions"] = json!(suggestions);
+                }
                 return Err(CliError::new(
                     "doctor_scene_not_found",
                     "Requested scene does not exist",
-                    json!({"scene": relative}),
+                    details,
                 ));
             }
             let canonical = crate::project::relative_string(self.root(), &path)?;

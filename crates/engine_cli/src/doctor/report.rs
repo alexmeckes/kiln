@@ -210,6 +210,9 @@ impl Report {
             "build" => {
                 json!({"summary":"Build explicitly, then rerun doctor; no bundled fallback was used.","command":["engine","build","--project","PROJECT","--profile","dev"],"guide":"docs/build-identities.md"})
             }
+            "prerequisites" if code == "build_storage_low" => {
+                json!({"summary":"Free disk space (at least 12 GiB required for build headroom; clean stale exports or Cargo target directories), then rerun doctor.","guide":"README.md"})
+            }
             "prerequisites" => {
                 json!({"summary":"Install/configure the reported prerequisite for this target, then rerun doctor.","guide":match self.target { crate::export::ExportTarget::Ios=>"docs/ios-exports.md",crate::export::ExportTarget::Android=>"docs/mobile-exports.md", _=>"README.md"}})
             }
@@ -251,7 +254,7 @@ fn clip(text: &str) -> String {
     text.chars().take(1024).collect()
 }
 fn bounded(value: &Value) -> Value {
-    if serde_json::to_vec(value).is_ok_and(|v| v.len() <= 4096) {
+    if crate::scenario::response::encoded_bytes(value).is_ok_and(|bytes| bytes <= 4096) {
         value.clone()
     } else {
         json!({"omitted":"detail exceeds 4096 bytes; use the indicated source operation"})

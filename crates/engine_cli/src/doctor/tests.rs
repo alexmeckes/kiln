@@ -241,3 +241,22 @@ fn doctor_reports_host_native_and_native_only_ready_observations() {
             .contains("--native-only")
     );
 }
+
+#[test]
+fn doctor_remediation_surfaces_disk_headroom_guidance() {
+    let request = DoctorRequest::default();
+    let mut report = Report::new(&request);
+    report.finding(
+        "prerequisites",
+        None,
+        "build_storage_low",
+        "",
+        "Less than 12 GiB free for build headroom",
+        json!({"actual": 1024, "expected_minimum_bytes": 12884901888_u64}),
+    );
+    let finished = report.finish(std::path::Path::new("/fixture")).unwrap();
+    let summary = finished["findings"][0]["remediation"]["summary"]
+        .as_str()
+        .unwrap();
+    assert!(summary.contains("12 GiB"), "got: {summary}");
+}
