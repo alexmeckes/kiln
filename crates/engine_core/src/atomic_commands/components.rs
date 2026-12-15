@@ -287,13 +287,11 @@ impl AtomicCommandBatch {
     }
 }
 fn valid_target(target: &EntityLifetime) -> bool {
-    target.generation <= MAX_TICK
-        && uuid::Uuid::parse_str(&target.entity_id)
-            .is_ok_and(|id| id.to_string() == target.entity_id)
+    target.generation <= MAX_TICK && engine_model::is_canonical_uuid(&target.entity_id)
 }
 fn value_bounds(value: &Value) -> Result<(), String> {
     validate_wire_numbers(value)?;
-    if serde_json::to_vec(value).map_err(|e| e.to_string())?.len() > MAX_ATOMIC_COMPONENT_BYTES {
+    if crate::canonical_hash::json_byte_len(value)? > MAX_ATOMIC_COMPONENT_BYTES {
         return Err("Atomic component value exceeds 64 KiB".into());
     }
     Ok(())
@@ -370,6 +368,9 @@ pub(super) fn validate_shape(
     batch: &EntityBatch,
     removed: &BTreeSet<String>,
 ) -> Result<(), String> {
+    if writes.is_empty() {
+        return Ok(());
+    }
     if writes.len() > MAX_ATOMIC_COMPONENT_WRITES {
         return Err("Atomic component operation capacity exceeded".into());
     }
@@ -401,11 +402,12 @@ pub(super) fn validate_payload(
     world: &EngineWorld,
     writes: &[ComponentWrite],
 ) -> Result<(), String> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let atomic = registry(&world.registry)?;
     for write in writes {
-        if !registry(&world.registry)?
-            .components
-            .contains(&write.component)
-        {
+        if !atomic.components.contains(&write.component) {
             return Err("Component has not opted into atomic commands".into());
         }
         for value in write
@@ -508,6 +510,9 @@ pub(super) fn validate_read_shape(
     reads: &[ComponentGuard],
     writes: &[ComponentWrite],
 ) -> Result<(), String> {
+    if reads.is_empty() {
+        return Ok(());
+    }
     if reads.len() + writes.len() > MAX_ATOMIC_COMPONENT_WRITES {
         return Err("Atomic component operation capacity exceeded".into());
     }
@@ -533,11 +538,12 @@ pub(super) fn validate_read_payload(
     world: &EngineWorld,
     reads: &[ComponentGuard],
 ) -> Result<(), String> {
+    if reads.is_empty() {
+        return Ok(());
+    }
+    let atomic = registry(&world.registry)?;
     for guard in reads {
-        if !registry(&world.registry)?
-            .components
-            .contains(&guard.component)
-        {
+        if !atomic.components.contains(&guard.component) {
             return Err("Component has not opted into atomic commands".into());
         }
         if let Some(value) = guard.expected.value() {

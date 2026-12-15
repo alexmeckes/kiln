@@ -239,6 +239,9 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
     {
         return Err("Kinematic command capacity exceeded".into());
     }
+    if state.records.is_empty() {
+        return Ok(());
+    }
     let mut last = 0;
     for r in &state.records {
         r.command.validate::<D>()?;
@@ -554,18 +557,30 @@ pub fn enqueue<const D: u8>(
     if w.entity_lifetime(&target.entity_id).as_ref() != Some(target) {
         return Err("Kinematic target incarnation expired".into());
     }
-    let mut next = w
-        .resource::<KinematicCommands<D>>()
-        .ok_or("Missing dimensional physics plugin")?
-        .clone();
-    let id = KinematicCommandId(
-        next.serial
+    let id = {
+        let current = w
+            .resource::<KinematicCommands<D>>()
+            .ok_or("Missing dimensional physics plugin")?;
+        if ![2, 3].contains(&D) || current.records.len() >= MAX_KINEMATIC_COMMANDS {
+            return Err("Kinematic command capacity exceeded".into());
+        }
+        let next_serial = current
+            .serial
             .checked_add(1)
             .filter(|v| *v <= MAX_TICK)
-            .ok_or("Kinematic command IDs exhausted")?,
-    );
-    next.serial = id.0;
-    next.records.push(KinematicRecord {
+            .ok_or("Kinematic command IDs exhausted")?;
+        if current
+            .records
+            .last()
+            .is_some_and(|r| r.id.0 >= next_serial)
+        {
+            return Err("Invalid kinematic command sequence".into());
+        }
+        KinematicCommandId(next_serial)
+    };
+    let state = w.resource_mut::<KinematicCommands<D>>().unwrap();
+    state.serial = id.0;
+    state.records.push(KinematicRecord {
         id,
         target: target.clone(),
         command,
@@ -573,48 +588,59 @@ pub fn enqueue<const D: u8>(
         motion: None,
         recovery: None,
     });
-    validate(&next)?;
-    *w.resource_mut::<KinematicCommands<D>>().unwrap() = next;
     Ok(id)
 }
 pub fn kinematic_command_record<const D: u8>(
     w: &EngineWorld,
     id: KinematicCommandId,
 ) -> Option<&KinematicRecord> {
-    w.resource::<KinematicCommands<D>>()?
-        .records
-        .iter()
-        .find(|r| r.id == id)
+    let records = &w.resource::<KinematicCommands<D>>()?.records;
+    records
+        .binary_search_by_key(&id.0, |r| r.id.0)
+        .ok()
+        .map(|idx| &records[idx])
 }
 pub fn cancel_kinematic_command<const D: u8>(
     w: &mut EngineWorld,
     id: KinematicCommandId,
 ) -> Result<bool, String> {
-    let r = w
-        .resource_mut::<KinematicCommands<D>>()
-        .and_then(|s| s.records.iter_mut().find(|r| r.id == id))
-        .ok_or("Unknown kinematic command")?;
-    if r.outcome.is_some() {
-        return Ok(false);
-    }
-    r.outcome = Some(KinematicOutcome::Cancelled);
+    let idx = {
+        let state = w
+            .resource::<KinematicCommands<D>>()
+            .ok_or("Unknown kinematic command")?;
+        let idx = state
+            .records
+            .binary_search_by_key(&id.0, |r| r.id.0)
+            .map_err(|_| "Unknown kinematic command")?;
+        if state.records[idx].outcome.is_some() {
+            return Ok(false);
+        }
+        idx
+    };
+    w.resource_mut::<KinematicCommands<D>>().unwrap().records[idx].outcome =
+        Some(KinematicOutcome::Cancelled);
     Ok(true)
 }
 pub fn acknowledge_kinematic_command<const D: u8>(
     w: &mut EngineWorld,
     id: KinematicCommandId,
 ) -> Result<(), String> {
-    let s = w
-        .resource_mut::<KinematicCommands<D>>()
-        .ok_or("Missing kinematic commands")?;
-    let i = s
+    let idx = {
+        let state = w
+            .resource::<KinematicCommands<D>>()
+            .ok_or("Missing kinematic commands")?;
+        let idx = state
+            .records
+            .binary_search_by_key(&id.0, |r| r.id.0)
+            .map_err(|_| "Unknown kinematic command")?;
+        if state.records[idx].outcome.is_none() {
+            return Err("Kinematic command is pending".into());
+        }
+        idx
+    };
+    w.resource_mut::<KinematicCommands<D>>()
+        .unwrap()
         .records
-        .iter()
-        .position(|r| r.id == id)
-        .ok_or("Unknown kinematic command")?;
-    if s.records[i].outcome.is_none() {
-        return Err("Kinematic command is pending".into());
-    }
-    s.records.remove(i);
+        .remove(idx);
     Ok(())
 }

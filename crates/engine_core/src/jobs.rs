@@ -495,8 +495,7 @@ fn decode<T: DeserializeOwned + Send + Sync + 'static>(
         // Always decode from immutable transport, including freshly returned
         // progress/output. Seeding this cache from pre-wire Rust values would
         // change behavior for custom or intentionally lossy serde implementations.
-        let value: T =
-            serde_json::from_value(payload.0.value.clone()).map_err(|error| error.to_string())?;
+        let value = T::deserialize(&payload.0.value).map_err(|error| error.to_string())?;
         let _ = payload.0.decoded.set(Arc::new(value));
     }
     payload
@@ -629,11 +628,7 @@ impl EngineBuilder {
             return Err("Job names require 1..128 non-control characters".into());
         }
         validate_wire_numbers(&descriptor)?;
-        if serde_json::to_vec(&descriptor)
-            .map_err(|e| e.to_string())?
-            .len()
-            > DEFAULT_JOB_BYTES
-        {
+        if serialized_len(&descriptor)? > DEFAULT_JOB_BYTES {
             return Err("Job descriptor exceeds 64 KiB".into());
         }
         let registry = self
@@ -703,14 +698,21 @@ fn has_capacity(queue: &RuntimeJobs, limits: &JobLimits) -> Result<bool, String>
     Ok(queue.entries.len() <= limits.max_jobs && bytes <= limits.max_total_bytes)
 }
 
+#[inline]
+fn decimal_digits(value: u64) -> usize {
+    value.max(1).ilog10() as usize + 1
+}
+
+#[inline]
+fn empty_queue_bytes(queue: &RuntimeJobs) -> usize {
+    // Exact byte length of `{"serial":<u64>,"cursor":<u64>,"entries":{}}`.
+    34 + decimal_digits(queue.serial) + decimal_digits(queue.cursor)
+}
+
 fn queue_bytes(queue: &RuntimeJobs, reserve_capacity: bool) -> Result<usize, String> {
     // The empty header already includes the entries object's braces. Each entry
     // then adds its quoted decimal ticket, colon, record and separating comma.
-    let mut bytes = serialized_len(&RuntimeJobs {
-        serial: queue.serial,
-        cursor: queue.cursor,
-        entries: BTreeMap::new(),
-    })?;
+    let mut bytes = empty_queue_bytes(queue);
     for (position, (ticket, record)) in queue.entries.iter().enumerate() {
         let actual = record.serialized_bytes()?;
         let record_bytes = if reserve_capacity {
@@ -718,7 +720,7 @@ fn queue_bytes(queue: &RuntimeJobs, reserve_capacity: bool) -> Result<usize, Str
         } else {
             actual
         };
-        let key_bytes = (*ticket).max(1).ilog10() as usize + 1 + 3;
+        let key_bytes = decimal_digits(*ticket) + 3;
         bytes = bytes
             .checked_add(key_bytes)
             .and_then(|bytes| bytes.checked_add(record_bytes))
@@ -733,12 +735,12 @@ fn validate_capacity(queue: &RuntimeJobs, limits: &JobLimits) -> Result<(), Stri
     }
     Ok(())
 }
-fn validate_record(
+fn validate_record_with_bytes(
     record: &Record,
+    actual: usize,
     limits: &JobLimits,
     binding: &JobBinding,
 ) -> Result<(), String> {
-    let actual = record.serialized_bytes()?;
     if record.reserved_bytes > 0
         && actual
             + if record.state.active() {
@@ -772,6 +774,13 @@ fn validate_record(
     }
     Ok(())
 }
+fn validate_record(
+    record: &Record,
+    limits: &JobLimits,
+    binding: &JobBinding,
+) -> Result<(), String> {
+    validate_record_with_bytes(record, record.serialized_bytes()?, limits, binding)
+}
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let Some(registry) = &world.registry.runtime_jobs else {
         return Ok(());
@@ -779,12 +788,37 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let queue = world
         .resource::<RuntimeJobs>()
         .ok_or("Missing runtime job state")?;
-    validate_capacity(queue, &registry.limits)?;
+    validate_shape(queue)?;
+    if queue.entries.is_empty() {
+        if empty_queue_bytes(queue) > registry.limits.max_total_bytes {
+            return Err("Runtime job total capacity exceeded; acknowledge receipts".into());
+        }
+        return Ok(());
+    }
+    if queue.entries.len() > registry.limits.max_jobs {
+        return Err("Runtime job total capacity exceeded; acknowledge receipts".into());
+    }
+    let mut total_bytes = empty_queue_bytes(queue);
+    let mut entry_bytes = Vec::with_capacity(queue.entries.len());
+    for (position, (ticket, record)) in queue.entries.iter().enumerate() {
+        let actual = record.serialized_bytes()?;
+        let record_bytes = record_charge(record, actual);
+        let key_bytes = decimal_digits(*ticket) + 3;
+        total_bytes = total_bytes
+            .checked_add(key_bytes)
+            .and_then(|bytes| bytes.checked_add(record_bytes))
+            .and_then(|bytes| bytes.checked_add(usize::from(position > 0)))
+            .ok_or("Runtime job capacity arithmetic overflow")?;
+        entry_bytes.push(actual);
+    }
+    if total_bytes > registry.limits.max_total_bytes {
+        return Err("Runtime job total capacity exceeded; acknowledge receipts".into());
+    }
     let generation = world
         .resource::<entity_lifecycle::EntityLifecycle>()
         .unwrap()
         .serial;
-    for record in queue.entries.values() {
+    for (record, actual) in queue.entries.values().zip(entry_bytes) {
         let valid_id = engine_model::is_canonical_uuid(&record.owner.entity_id);
         if !valid_id
             || record.owner.generation > generation
@@ -830,7 +864,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .bindings
             .get(&record.kind)
             .ok_or("Unknown saved runtime job kind")?;
-        validate_record(record, &registry.limits, binding)?;
+        validate_record_with_bytes(record, actual, &registry.limits, binding)?;
     }
     // Stale owners remain restorable. Only the next admitted boundary cancels.
     Ok(())
@@ -1114,9 +1148,15 @@ impl EngineWorld {
         Ok(true)
     }
     pub fn cancel_jobs_owned(&mut self, owner: &EntityLifetime) -> usize {
-        let Some(queue) = self.resource_mut::<RuntimeJobs>() else {
+        if !self.resource::<RuntimeJobs>().is_some_and(|queue| {
+            queue
+                .entries
+                .values()
+                .any(|record| &record.owner == owner && record.state.active())
+        }) {
             return 0;
-        };
+        }
+        let queue = self.resource_mut::<RuntimeJobs>().unwrap();
         let mut count = 0;
         for record in queue
             .entries
@@ -1138,9 +1178,20 @@ pub(crate) fn cancel_scoped(
     scopes: &BTreeSet<ScopeId>,
     reason: &ScopeCancellation,
 ) {
-    let Some(queue) = world.resource_mut::<RuntimeJobs>() else {
+    if scopes.is_empty()
+        || !world.resource::<RuntimeJobs>().is_some_and(|queue| {
+            queue.entries.values().any(|record| {
+                record.state.active()
+                    && record
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| scopes.contains(scope))
+            })
+        })
+    {
         return;
-    };
+    }
+    let queue = world.resource_mut::<RuntimeJobs>().unwrap();
     let reason = match reason {
         ScopeCancellation::Explicit => JobCancellation::Explicit,
         ScopeCancellation::OwnerExpired => JobCancellation::OwnerExpired,
@@ -1287,10 +1338,12 @@ pub(crate) fn advance(world: &mut EngineWorld) -> Result<(), String> {
 fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
     validate_world(world)?;
     let registry = world.registry.runtime_jobs.as_ref().unwrap();
-    if world.resource::<RuntimeJobs>().unwrap().entries.is_empty() {
+    let queue = world.resource::<RuntimeJobs>().unwrap();
+    if !queue.entries.values().any(|record| record.state.active()) {
         return Ok(());
     }
-    let mut candidate = world.resource::<RuntimeJobs>().unwrap().clone();
+    let mut candidate = queue.clone();
+    let mut changed = false;
     // All admission, invalidation and publication precede all work and systems.
     for record in candidate
         .entries
@@ -1301,6 +1354,7 @@ fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
             record.state = State::Cancelled {
                 reason: JobCancellation::OwnerExpired,
             };
+            changed = true;
         } else if record
             .expires_tick
             .is_some_and(|expiry| world.tick >= expiry)
@@ -1308,6 +1362,7 @@ fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
             record.state = State::Cancelled {
                 reason: JobCancellation::DeadlineExpired,
             };
+            changed = true;
         } else if world.is_entity_active(&record.owner.entity_id)
             && let State::Pending { ready_tick, output } = &record.state
             && world.tick >= *ready_tick
@@ -1317,6 +1372,7 @@ fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
                 published_tick: world.tick,
                 output: output.clone(),
             };
+            changed = true;
         }
     }
     let mut eligible: BTreeSet<_> = candidate
@@ -1328,6 +1384,9 @@ fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
         })
         .map(|(id, _)| *id)
         .collect();
+    if !changed && eligible.is_empty() {
+        return Ok(());
+    }
     let mut remaining = registry.limits.work_units_per_tick;
     while remaining > 0 && !eligible.is_empty() {
         let first = next_ticket(&eligible, candidate.cursor);
@@ -1359,7 +1418,7 @@ fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
         }
         // A wave is a prefix of the serial round-robin schedule with no repeated
         // ticket. Continuations depend on the preceding unit, so stop at wrap.
-        let mut tickets = Vec::new();
+        let mut tickets = Vec::with_capacity(wave_limit);
         let mut cursor = candidate.cursor;
         while tickets.len() < wave_limit {
             let ticket = next_ticket(&eligible, cursor);

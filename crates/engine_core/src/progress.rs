@@ -3,8 +3,7 @@
 //! Migration callbacks are trusted, deterministic, side-effect-free Rust. They
 //! transform bounded domain JSON; they never receive an ECS or physical world.
 use crate::{
-    Engine, EngineBuilder, EngineWorld, Registry, ResourceBinding, canonical_hash, catalog,
-    ordered, validate_wire_numbers,
+    Engine, EngineBuilder, EngineWorld, Registry, ResourceBinding, canonical_hash, catalog, ordered,
 };
 use engine_numeric::BigNum;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -159,9 +158,7 @@ impl ProgressSave {
         }
         self.validate_members()?;
         bounded_value(&self.data)?;
-        if serde_json::to_vec(self)
-            .map_err(|e| failure("progress_json", e.to_string()))?
-            .len()
+        if crate::canonical_hash::json_byte_len(self).map_err(|e| failure("progress_json", e))?
             > MAX_PROGRESS_BYTES
         {
             return Err(failure("progress_size", "Progress envelope exceeds 1 MiB"));
@@ -201,10 +198,7 @@ impl ProgressSave {
         }
         let mut total = 0;
         for (name, section) in &self.engine {
-            bounded_value(&section.data)?;
-            let bytes = serde_json::to_vec(&section.data)
-                .map_err(|e| failure("progress_json", e.to_string()))?
-                .len();
+            let bytes = bounded_value_bytes(&section.data)?;
             total += bytes;
             if bytes > MAX_SECTION_BYTES || total > MAX_SECTION_BYTES {
                 return Err(ProgressError::new(
@@ -296,10 +290,7 @@ impl ProgressContract {
                 Version {
                     schema,
                     validate: Arc::new(move |value| {
-                        validate(
-                            &serde_json::from_value::<T>(value.clone())
-                                .map_err(|e| e.to_string())?,
-                        )
+                        validate(&T::deserialize(value).map_err(|e| e.to_string())?)
                     }),
                 },
             )]),
@@ -308,7 +299,7 @@ impl ProgressContract {
                 serde_json::to_value(capture(world)?).map_err(|e| e.to_string())
             }),
             resume: Arc::new(move |value| {
-                resume(&serde_json::from_value::<T>(value.clone()).map_err(|e| e.to_string())?)
+                resume(&T::deserialize(value).map_err(|e| e.to_string())?)
             }),
             summary: None,
         })
@@ -552,7 +543,14 @@ impl EngineBuilder {
             check_resource_seed(binding, &value)?;
             result.insert(name, value);
         }
-        bounded_value(&json!(result))?;
+        let mut pending: Vec<(&Value, usize)> = result.values().map(|v| (v, 1usize)).collect();
+        let mut nodes = 1usize;
+        check_value_tree(&mut pending, &mut nodes)?;
+        if crate::canonical_hash::json_byte_len(&result).map_err(|e| failure("progress_json", e))?
+            > MAX_PROGRESS_BYTES
+        {
+            return Err(failure("progress_size", "Progress JSON exceeds 1 MiB"));
+        }
         Ok(result)
     }
     /// Validate and migrate domain state without constructing an ECS world.
@@ -685,10 +683,7 @@ impl EngineBuilder {
                 ));
             }
             let check = |version: u32, data: &Value| {
-                bounded_value(data)?;
-                let bytes = serde_json::to_vec(data)
-                    .map_err(|e| failure("progress_json", e.to_string()))?
-                    .len();
+                let bytes = bounded_value_bytes(data)?;
                 if bytes > section.max_bytes {
                     return Err(ProgressError::new(
                         "progress_section_oversize",
@@ -835,9 +830,8 @@ impl Engine {
             let data = (section.capture)(&self.world).map_err(|message| {
                 ProgressError::new("progress_capture", message, json!({"section":name}))
             })?;
-            let bytes = serde_json::to_vec(&data)
-                .map_err(|e| failure("progress_json", e.to_string()))?
-                .len();
+            let bytes = crate::canonical_hash::json_byte_len(&data)
+                .map_err(|e| failure("progress_json", e))?;
             if bytes > section.max_bytes {
                 return Err(ProgressError::new(
                     "progress_section_oversize",
@@ -845,7 +839,7 @@ impl Engine {
                     json!({"section":name,"bytes":bytes,"max_bytes":section.max_bytes}),
                 ));
             }
-            bounded_value(&data)?;
+            bounded_value_tree_only(&data)?;
             (section.validate)(section.version, &data).map_err(|message| {
                 ProgressError::new(
                     "progress_data_invalid",
@@ -959,45 +953,64 @@ fn valid_game_id(id: &str) -> bool {
         })
 }
 fn is_hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    engine_model::is_lowercase_sha256(value)
 }
 fn bounded_schema(schema: &Value) -> Result<(), String> {
-    bounded_value(schema).map_err(|e| e.to_string())?;
-    if !schema.is_object()
-        || serde_json::to_vec(schema).map_err(|e| e.to_string())?.len() > 64 * 1024
-    {
+    let bytes = bounded_value_bytes(schema).map_err(|e| e.to_string())?;
+    if !schema.is_object() || bytes > 64 * 1024 {
         return Err("Progress schema requires an object of at most 64 KiB".into());
     }
     Ok(())
 }
-fn bounded_value(value: &Value) -> ProgressResult<()> {
-    let mut pending = vec![(value, 0usize)];
-    let mut nodes = 0usize;
+fn check_value_tree(pending: &mut Vec<(&Value, usize)>, nodes: &mut usize) -> ProgressResult<()> {
+    const SAFE: u64 = 9_007_199_254_740_991;
+    let mut wire_invalid = false;
     while let Some((value, depth)) = pending.pop() {
-        nodes += 1;
-        if depth > 64 || nodes > 32768 {
+        *nodes += 1;
+        if depth > 64 || *nodes > 32768 {
             return Err(failure(
                 "progress_bounds",
                 "Progress JSON exceeds its depth or node bound",
             ));
         }
         match value {
+            Value::Number(number) => {
+                if number.as_u64().is_some_and(|v| v > SAFE)
+                    || number.as_i64().is_some_and(|v| v < -(SAFE as i64))
+                    || number.as_f64().is_some_and(|v| v.abs() > SAFE as f64)
+                {
+                    wire_invalid = true;
+                }
+            }
             Value::Array(values) => pending.extend(values.iter().map(|v| (v, depth + 1))),
             Value::Object(values) => pending.extend(values.values().map(|v| (v, depth + 1))),
             _ => {}
         }
     }
-    validate_wire_numbers(value).map_err(|e| failure("progress_numeric", e))?;
-    if serde_json::to_vec(value)
-        .map_err(|e| failure("progress_json", e.to_string()))?
-        .len()
-        > MAX_PROGRESS_BYTES
-    {
+    if wire_invalid {
+        return Err(failure(
+            "progress_numeric",
+            "Integer exceeds JavaScript safe range; use a decimal-string serde adapter",
+        ));
+    }
+    Ok(())
+}
+fn bounded_value_tree_only(value: &Value) -> ProgressResult<()> {
+    let mut pending = vec![(value, 0usize)];
+    let mut nodes = 0usize;
+    check_value_tree(&mut pending, &mut nodes)
+}
+fn bounded_value_bytes(value: &Value) -> ProgressResult<usize> {
+    bounded_value_tree_only(value)?;
+    let bytes =
+        crate::canonical_hash::json_byte_len(value).map_err(|e| failure("progress_json", e))?;
+    if bytes > MAX_PROGRESS_BYTES {
         return Err(failure("progress_size", "Progress JSON exceeds 1 MiB"));
     }
+    Ok(bytes)
+}
+fn bounded_value(value: &Value) -> ProgressResult<()> {
+    let _ = bounded_value_bytes(value)?;
     Ok(())
 }
 fn diff(
@@ -1017,24 +1030,24 @@ fn diff(
     if let (Some(Value::Object(left)), Some(Value::Object(right))) = (before, after) {
         let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
         for key in keys {
-            diff(
-                &format!("{path}/{}", key.replace('~', "~0").replace('/', "~1")),
-                left.get(key),
-                right.get(key),
-                changes,
-                truncated,
-            );
+            let l = left.get(key);
+            let r = right.get(key);
+            if l == r {
+                continue;
+            }
+            let child_path = if key.contains('~') || key.contains('/') {
+                format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+            } else {
+                format!("{path}/{key}")
+            };
+            diff(&child_path, l, r, changes, truncated);
         }
     } else {
         // Diff payloads are capped separately from the full migrated document.
         let bytes = before
             .into_iter()
             .chain(after)
-            .map(|v| {
-                serde_json::to_vec(v)
-                    .map(|v| v.len())
-                    .unwrap_or(MAX_PROGRESS_BYTES)
-            })
+            .map(|v| crate::canonical_hash::json_byte_len(v).unwrap_or(MAX_PROGRESS_BYTES))
             .sum::<usize>();
         if bytes > 8192 {
             *truncated = true;

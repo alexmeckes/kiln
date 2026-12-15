@@ -286,20 +286,24 @@ impl DependencyIndex {
     }
     fn deformers(world: &EngineWorld) -> BTreeMap<String, BTreeSet<String>> {
         let mut deformers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (owner, skin) in world.iter::<Skin>() {
-            for joint in &skin.joints {
-                deformers
-                    .entry(joint.clone())
-                    .or_default()
-                    .insert(owner.to_owned());
+        if world.has_component_type::<Skin>() {
+            for (owner, skin) in world.iter::<Skin>() {
+                for joint in &skin.joints {
+                    deformers
+                        .entry(joint.clone())
+                        .or_default()
+                        .insert(owner.to_owned());
+                }
             }
         }
-        for (owner, skin) in world.iter::<SpriteSkin2d>() {
-            for bone in &skin.bones {
-                deformers
-                    .entry(bone.entity.clone())
-                    .or_default()
-                    .insert(owner.to_owned());
+        if world.has_component_type::<SpriteSkin2d>() {
+            for (owner, skin) in world.iter::<SpriteSkin2d>() {
+                for bone in &skin.bones {
+                    deformers
+                        .entry(bone.entity.clone())
+                        .or_default()
+                        .insert(owner.to_owned());
+                }
             }
         }
         deformers
@@ -363,10 +367,6 @@ struct DirtySet<'w> {
 }
 
 impl DirtySet<'_> {
-    #[inline]
-    fn contains_all(&self, id: &str) -> bool {
-        self.all.binary_search(&id).is_ok()
-    }
     #[inline]
     fn contains_full(&self, id: &str) -> bool {
         self.full_row.binary_search(&id).is_ok()
@@ -660,7 +660,7 @@ impl OnDemandPresentation {
         }
         if has_graph && !moved.is_empty() {
             let indexes = [Some(&rows.index), changes.index.as_ref()];
-            let mut seen = BTreeSet::new();
+            let mut seen = std::collections::HashSet::with_capacity(moved.len());
             while let Some(id) = moved.pop() {
                 if !seen.insert(id) {
                     continue;
@@ -675,14 +675,20 @@ impl OnDemandPresentation {
                     }
                 }
             }
-            for id in &seen {
-                for index in indexes.iter().flatten() {
-                    if let Some(owners) = index.deformers.get(*id) {
-                        for owner in owners.iter().filter_map(|owner| world.live_id(owner)) {
-                            all.push(owner);
-                            full_row.push(owner);
-                            needs_sort_all = true;
-                            needs_sort_full = true;
+            let has_deformers = indexes
+                .iter()
+                .flatten()
+                .any(|index| !index.deformers.is_empty());
+            if has_deformers {
+                for id in &seen {
+                    for index in indexes.iter().flatten() {
+                        if let Some(owners) = index.deformers.get(*id) {
+                            for owner in owners.iter().filter_map(|owner| world.live_id(owner)) {
+                                all.push(owner);
+                                full_row.push(owner);
+                                needs_sort_all = true;
+                                needs_sort_full = true;
+                            }
                         }
                     }
                 }
@@ -749,6 +755,24 @@ impl OnDemandPresentation {
         {
             return None;
         }
+        let mut entries = world.computed_dirty_entries().peekable();
+        if entries.peek().is_none() {
+            return Some(Ok((
+                0,
+                (
+                    Commit::Patch {
+                        transforms: Vec::new(),
+                        full: Vec::new(),
+                    },
+                    None,
+                    ComputeStats {
+                        transform_patched: 0,
+                        full_rebuilt: 0,
+                        modifiers_run: 0,
+                    },
+                ),
+            )));
+        }
         let select = |name: &str, modifier: &ScopedModifier| match modifier.scope {
             PresentationModifierScope::World { .. } => {
                 changes.world_modifiers.iter().any(|active| active == name)
@@ -783,7 +807,6 @@ impl OnDemandPresentation {
             let mut dirty_count = 0usize;
             let mut full_rebuilt = 0usize;
             let transform_ty = TypeId::of::<Transform>();
-            let mut entries = world.computed_dirty_entries().peekable();
             while let Some((entity, position, ty, _)) = entries.next() {
                 let mut transform_only = ty == transform_ty;
                 while let Some(&(_, next_pos, next_ty, _)) = entries.peek() {
@@ -1072,11 +1095,17 @@ impl OnDemandPresentation {
             } else {
                 // Structural change without a full pass: re-derive the dirty rows as one
                 // slice, reuse every other published row by id.
-                let mut derived: Vec<RenderEntity> = base
-                    .iter()
-                    .filter(|row| dirty.contains_all(row.id.as_str()))
-                    .cloned()
-                    .collect();
+                let mut derived: Vec<RenderEntity> = Vec::with_capacity(dirty.all.len());
+                let mut dirty_idx = 0usize;
+                for row in &base {
+                    while dirty_idx < dirty.all.len() && dirty.all[dirty_idx] < row.id.as_str() {
+                        dirty_idx += 1;
+                    }
+                    if dirty_idx < dirty.all.len() && dirty.all[dirty_idx] == row.id.as_str() {
+                        derived.push(row.clone());
+                        dirty_idx += 1;
+                    }
+                }
                 let ran = if !derived.is_empty() {
                     world.run_presentation_modifiers(&mut derived, select)?
                 } else {
@@ -1156,11 +1185,15 @@ struct StepChanges<'w> {
 impl<'w> StepChanges<'w> {
     fn read(world: &'w EngineWorld, rows: &Rows) -> Self {
         let structural: Vec<_> = world.structural_changes().collect();
+        let has_skin_or_deformers = !rows.index.deformers.is_empty()
+            || world.has_component_type::<Skin>()
+            || world.has_component_type::<SpriteSkin2d>();
         let index = if !structural.is_empty() {
             Some(DependencyIndex::build(world))
-        } else if world
-            .computed_dirty_entries()
-            .any(|(_, _, ty, _)| ty == TypeId::of::<Skin>() || ty == TypeId::of::<SpriteSkin2d>())
+        } else if has_skin_or_deformers
+            && world.computed_dirty_entries().any(|(_, _, ty, _)| {
+                ty == TypeId::of::<Skin>() || ty == TypeId::of::<SpriteSkin2d>()
+            })
         {
             Some(DependencyIndex {
                 children: rows.index.children.clone(),
@@ -1184,7 +1217,7 @@ impl<'w> StepChanges<'w> {
     /// The first `Rows` modifier whose declared names changed this step (the first one on
     /// a structural change).
     fn rows_trigger(&self, world: &EngineWorld) -> Option<String> {
-        let mut changed: Option<BTreeSet<&str>> = None;
+        let mut changed: Option<Vec<&str>> = None;
         for (name, modifier) in &world.registry.presentation_modifiers {
             let PresentationModifierScope::Rows { reads } = &modifier.scope else {
                 continue;
@@ -1196,13 +1229,25 @@ impl<'w> StepChanges<'w> {
                 return Some(name.clone());
             }
             let changed = changed.get_or_insert_with(|| {
-                world
-                    .computed_dirty_entries()
-                    .map(|(_, _, _, component)| component)
-                    .chain(world.touched_resources())
-                    .collect()
+                let mut names: Vec<&str> = Vec::new();
+                let mut last: Option<&str> = None;
+                for (_, _, _, component) in world.computed_dirty_entries() {
+                    if last == Some(component) {
+                        continue;
+                    }
+                    last = Some(component);
+                    if !names.contains(&component) {
+                        names.push(component);
+                    }
+                }
+                for resource in world.touched_resources() {
+                    if !names.contains(&resource) {
+                        names.push(resource);
+                    }
+                }
+                names
             });
-            if reads.iter().any(|read| changed.contains(read.as_str())) {
+            if reads.iter().any(|read| changed.contains(&read.as_str())) {
                 return Some(name.clone());
             }
         }
