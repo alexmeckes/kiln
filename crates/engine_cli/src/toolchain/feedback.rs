@@ -605,7 +605,9 @@ fn collect_failure_summary(cases: &[Value]) -> Vec<Value> {
                 }
             }
         }
-        if let Some(save) = scenario.get("save_continuation")
+        if let Some(save) = scenario
+            .get("continuation")
+            .or_else(|| scenario.get("save_continuation"))
             && save["passed"] == false
             && rows.len() < MAX_FAILURE_SUMMARY_ROWS
         {

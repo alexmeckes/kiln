@@ -291,9 +291,11 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 fn core_token(name: &str) -> &str {
     let without_version = name.split('@').next().unwrap_or(name);
+    if let Some((_, tail)) = without_version.rsplit_once('.') {
+        return tail;
+    }
     without_version
-        .rsplit('.')
-        .next()
+        .strip_prefix("engine_")
         .unwrap_or(without_version)
 }
 
@@ -354,11 +356,20 @@ fn resolve_entry<'a>(
                 .map(|((_, entry_name), _)| entry_name.as_str()),
             5,
         );
-        return Err(error(
-            "discovery_not_found",
-            "Declaration is not registered; list this kind to discover available names",
-            json!({"kind":kind,"name":name,"suggestions":suggestions}),
-        ));
+        let found_in_kinds: Vec<DiscoveryKind> = catalog
+            .entries
+            .keys()
+            .filter(|(entry_kind, entry_name)| *entry_kind != kind && entry_name == name)
+            .map(|(entry_kind, _)| *entry_kind)
+            .collect();
+        let mut details = json!({"kind":kind,"name":name,"suggestions":suggestions});
+        let message = if !found_in_kinds.is_empty() {
+            details["found_in_kinds"] = json!(found_in_kinds);
+            "Declaration is not registered under this kind; retry with one of details.found_in_kinds"
+        } else {
+            "Declaration is not registered; list this kind to discover available names"
+        };
+        return Err(error("discovery_not_found", message, details));
     };
     let Some(value) = entry.descriptor.pointer(pointer) else {
         let (ancestor, value) = nearest_ancestor(&entry.descriptor, pointer);
@@ -689,5 +700,22 @@ mod tests {
         let suggestions = err.details["suggestions"].as_array().unwrap();
         assert!(!suggestions.is_empty());
         assert_eq!(suggestions[0], "engine.transform3d@1");
+
+        // Exact name under a different DiscoveryKind reports found_in_kinds.
+        let wrong_kind = get_with_metadata(
+            &catalog,
+            DiscoveryKind::Component,
+            "physics.step",
+            "",
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(wrong_kind.code, "discovery_not_found");
+        assert_eq!(wrong_kind.details["found_in_kinds"], json!(["system"]));
+
+        // Prefixless MCP tool typos match engine_* names cleanly.
+        let tool_matches = suggest_names("insepct", ["engine_inspect", "engine_export"], 3);
+        assert_eq!(tool_matches, vec!["engine_inspect"]);
     }
 }

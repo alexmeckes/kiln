@@ -16,6 +16,7 @@ struct ToolRegistry {
     compact_definitions: Vec<Value>,
     tools_list_raw: Box<RawValue>,
     compact_tools_list_raw: Box<RawValue>,
+    tool_names: Vec<String>,
     allowed_fields: Vec<Vec<String>>,
     required_fields: Vec<Vec<String>>,
     index: HashMap<String, usize>,
@@ -71,20 +72,55 @@ fn registry() -> &'static ToolRegistry {
                     .collect()
             })
             .collect();
-        let index = definitions
+        let index: HashMap<String, usize> = definitions
             .iter()
             .enumerate()
             .filter_map(|(idx, tool)| tool["name"].as_str().map(|name| (name.to_owned(), idx)))
             .collect();
+        let mut tool_names: Vec<String> = index.keys().cloned().collect();
+        tool_names.sort_unstable();
         ToolRegistry {
             definitions,
             compact_definitions,
             tools_list_raw,
             compact_tools_list_raw,
+            tool_names,
             allowed_fields,
             required_fields,
             index,
         }
+    })
+}
+
+fn unknown_tool_error(name: &str) -> (String, Value) {
+    let suggestions =
+        crate::discovery::suggest_names(name, registry().tool_names.iter().map(String::as_str), 5);
+    let message = if suggestions.is_empty() {
+        format!("Unknown tool '{name}'; call tools/list to inspect available tools")
+    } else {
+        format!(
+            "Unknown tool '{name}'; did you mean: {}?",
+            suggestions.join(", ")
+        )
+    };
+    let data = json!({
+        "tool": name,
+        "suggestions": suggestions,
+        "hint": "Call tools/list to inspect available MCP tool names."
+    });
+    (message, data)
+}
+
+fn unknown_method_data(method: &str) -> Value {
+    json!({
+        "method": method,
+        "supported_methods": [
+            "initialize",
+            "ping",
+            "tools/list",
+            "tools/call",
+            "notifications/initialized"
+        ]
     })
 }
 
@@ -189,17 +225,28 @@ impl McpAdapter {
                 let Some(Value::String(name)) =
                     params.as_object_mut().and_then(|map| map.remove("name"))
                 else {
-                    return Some(rpc_error(id, -32602, "Tool name is required"));
+                    return Some(rpc_error_with_data(
+                        id,
+                        -32602,
+                        "Tool name is required",
+                        json!({"hint": "Pass params.name from tools/list."}),
+                    ));
                 };
                 let Some(&tool_index) = registry().index.get(&name) else {
-                    return Some(rpc_error(id, -32602, "Unknown tool"));
+                    let (msg, data) = unknown_tool_error(&name);
+                    return Some(rpc_error_with_data(id, -32602, &msg, data));
                 };
                 let arguments = params
                     .as_object_mut()
                     .and_then(|map| map.remove("arguments"))
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                 if !arguments.is_object() {
-                    return Some(rpc_error(id, -32602, "Tool arguments must be an object"));
+                    return Some(rpc_error_with_data(
+                        id,
+                        -32602,
+                        "Tool arguments must be an object",
+                        json!({"tool": name, "expected": "object"}),
+                    ));
                 }
                 let (content, is_error) = match self
                     .session
@@ -212,7 +259,14 @@ impl McpAdapter {
                     json!({"content":[{"type":"text","text":serde_json::to_string(&content).expect("tool JSON")}],"structuredContent":content,"isError":is_error}),
                 )
             }
-            _ => Err((-32601, "Method not found")),
+            _ => {
+                return Some(rpc_error_with_data(
+                    id,
+                    -32601,
+                    "Method not found",
+                    unknown_method_data(&method),
+                ));
+            }
         };
         Some(match result {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -266,6 +320,8 @@ impl McpAdapter {
         #[derive(Serialize)]
         struct RpcErrPayload<'a> {
             code: i32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            data: Option<&'a Value>,
             message: &'a str,
         }
         #[derive(Serialize)]
@@ -300,17 +356,29 @@ impl McpAdapter {
             #[serde(rename = "structuredContent")]
             structured_content: &'a RawValue,
         }
-        let write_err = |out: &mut _, id: &Value, code: i32, msg: &str| -> Result<bool, CliError> {
+        let write_err_data = |out: &mut _,
+                              id: &Value,
+                              code: i32,
+                              msg: &str,
+                              data: Option<&Value>|
+         -> Result<bool, CliError> {
             serde_json::to_writer(
                 out,
                 &RpcErr {
-                    error: RpcErrPayload { code, message: msg },
+                    error: RpcErrPayload {
+                        code,
+                        data,
+                        message: msg,
+                    },
                     id,
                     jsonrpc: "2.0",
                 },
             )
             .map_err(crate::serialization_error)?;
             Ok(true)
+        };
+        let write_err = |out: &mut _, id: &Value, code: i32, msg: &str| -> Result<bool, CliError> {
+            write_err_data(out, id, code, msg, None)
         };
 
         let id = message.as_object_mut().and_then(|map| map.remove("id"));
@@ -407,17 +475,26 @@ impl McpAdapter {
                 let Some(Value::String(name)) =
                     params.as_object_mut().and_then(|map| map.remove("name"))
                 else {
-                    return write_err(out, &id, -32602, "Tool name is required");
+                    let data = json!({"hint": "Pass params.name from tools/list."});
+                    return write_err_data(out, &id, -32602, "Tool name is required", Some(&data));
                 };
                 let Some(&tool_index) = registry().index.get(&name) else {
-                    return write_err(out, &id, -32602, "Unknown tool");
+                    let (msg, data) = unknown_tool_error(&name);
+                    return write_err_data(out, &id, -32602, &msg, Some(&data));
                 };
                 let arguments = params
                     .as_object_mut()
                     .and_then(|map| map.remove("arguments"))
                     .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                 if !arguments.is_object() {
-                    return write_err(out, &id, -32602, "Tool arguments must be an object");
+                    let data = json!({"tool": name, "expected": "object"});
+                    return write_err_data(
+                        out,
+                        &id,
+                        -32602,
+                        "Tool arguments must be an object",
+                        Some(&data),
+                    );
                 }
                 let (content_json, is_error) = match self
                     .session
@@ -459,7 +536,10 @@ impl McpAdapter {
                 .map_err(crate::serialization_error)?;
                 Ok(true)
             }
-            _ => write_err(out, &id, -32601, "Method not found"),
+            _ => {
+                let data = unknown_method_data(&method);
+                write_err_data(out, &id, -32601, "Method not found", Some(&data))
+            }
         }
     }
 
@@ -477,17 +557,44 @@ impl McpAdapter {
                 .map(String::as_str)
                 .collect();
             unknown_fields.sort_unstable();
+            let allowed = &reg.allowed_fields[tool_index];
+            let mut did_you_mean = serde_json::Map::new();
+            for &unknown in &unknown_fields {
+                let matches =
+                    crate::discovery::suggest_names(unknown, allowed.iter().map(String::as_str), 3);
+                if !matches.is_empty() {
+                    did_you_mean.insert(unknown.to_owned(), json!(matches));
+                }
+            }
+            let wraps_request = properties.contains_key("request");
+            let mut details = json!({
+                "tool": name,
+                "unknown_fields": unknown_fields,
+                "allowed_fields": allowed
+            });
+            if !did_you_mean.is_empty() {
+                details["did_you_mean"] = Value::Object(did_you_mean);
+            }
+            if wraps_request && let Some(op) = discover_operation_name(name) {
+                details["discover"] = json!({
+                    "operation": "get",
+                    "kind": "operation",
+                    "name": op
+                });
+                details["hint"] = json!(format!(
+                    "Nest operation parameters inside the 'request' object; call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
+                ));
+            } else if !allowed.is_empty() {
+                details["hint"] =
+                    json!(format!("Allowed fields for {name}: {}", allowed.join(", ")));
+            }
             return Err(CliError::new(
                 "invalid_arguments",
                 format!(
                     "Tool arguments contain unknown field(s): {}",
                     unknown_fields.join(", ")
                 ),
-                json!({
-                    "tool": name,
-                    "unknown_fields": unknown_fields,
-                    "allowed_fields": &reg.allowed_fields[tool_index]
-                }),
+                details,
             ));
         }
         let required = &reg.required_fields[tool_index];
@@ -497,17 +604,36 @@ impl McpAdapter {
                 .filter(|field| !args_map.contains_key(*field))
                 .map(String::as_str)
                 .collect();
+            let mut details = json!({
+                "tool": name,
+                "required": required,
+                "missing_fields": missing_fields,
+                "allowed_fields": &reg.allowed_fields[tool_index]
+            });
+            if missing_fields.contains(&"request")
+                && let Some(op) = discover_operation_name(name)
+            {
+                details["discover"] = json!({
+                    "operation": "get",
+                    "kind": "operation",
+                    "name": op
+                });
+                details["hint"] = json!(format!(
+                    "Pass the operation payload under arguments.request; call engine_discover {{\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"{op}\"}} for the exact request schema."
+                ));
+            } else {
+                details["hint"] = json!(format!(
+                    "Provide required field(s) for {name}: {}",
+                    missing_fields.join(", ")
+                ));
+            }
             return Err(CliError::new(
                 "invalid_arguments",
                 format!(
                     "Required tool argument(s) missing: {}",
                     missing_fields.join(", ")
                 ),
-                json!({
-                    "tool": name,
-                    "required": required,
-                    "missing_fields": missing_fields
-                }),
+                details,
             ));
         }
         fn text_ref<'a>(tool: &str, args: &'a Value, field: &str) -> Result<&'a str, CliError> {
@@ -1403,6 +1529,10 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn rpc_error_with_data(id: Value, code: i32, message: &str, data: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message,"data":data}})
+}
+
 pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
     run_stdio_with_options(project, web, false)
 }
@@ -1458,5 +1588,141 @@ pub fn run_stdio_with_options(
         if bytes.capacity() > 64 * 1024 {
             bytes.shrink_to(64 * 1024);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready_adapter(compact: bool) -> (tempfile::TempDir, McpAdapter) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), compact).unwrap();
+        let init = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"}
+            }))
+            .unwrap();
+        assert!(init.get("result").is_some());
+        assert!(
+            adapter
+                .handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .is_none()
+        );
+        (dir, adapter)
+    }
+
+    #[test]
+    fn unknown_tool_and_method_return_structured_suggestions_and_match_writer() {
+        let (_dir, mut adapter) = ready_adapter(true);
+        for (typo, expected) in [
+            ("engine_insepct", "engine_inspect"),
+            ("insepct", "engine_inspect"),
+            ("engine_scenrio", "engine_scenario"),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": typo, "arguments": {}}
+            });
+            let resp = adapter.handle(req.clone()).unwrap();
+            assert_eq!(resp["error"]["code"], -32602);
+            assert!(
+                resp["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected),
+                "expected '{expected}' in message for typo '{typo}': {resp}"
+            );
+            let suggestions = resp["error"]["data"]["suggestions"].as_array().unwrap();
+            assert!(
+                suggestions.iter().any(|v| v == expected),
+                "expected '{expected}' in suggestions for '{typo}': {suggestions:?}"
+            );
+            let mut buf = Vec::new();
+            assert!(adapter.handle_to_writer(req, &mut buf).unwrap());
+            let streamed: Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(streamed, resp);
+        }
+
+        let bad_method = json!({"jsonrpc": "2.0", "id": 11, "method": "tools/unknown"});
+        let resp = adapter.handle(bad_method.clone()).unwrap();
+        assert_eq!(resp["error"]["code"], -32601);
+        assert!(
+            resp["error"]["data"]["supported_methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "tools/call")
+        );
+        let mut buf = Vec::new();
+        assert!(adapter.handle_to_writer(bad_method, &mut buf).unwrap());
+        let streamed: Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(streamed, resp);
+    }
+
+    #[test]
+    fn argument_errors_include_did_you_mean_and_request_nesting_hints() {
+        let (_dir, mut adapter) = ready_adapter(true);
+        // Typo in argument key on engine_inspect suggests the closest allowed key.
+        let typo_arg = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "engine_inspect",
+                    "arguments": {"path": "scene.scene.json", "entity_id": ["e1"]}
+                }
+            }))
+            .unwrap();
+        let err = &typo_arg["result"]["structuredContent"]["error"];
+        assert_eq!(err["code"], "invalid_arguments");
+        assert_eq!(err["details"]["unknown_fields"], json!(["entity_id"]));
+        assert!(
+            err["details"]["did_you_mean"]["entity_id"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "entity_ids")
+        );
+
+        // Passing operation fields at top level on a request-wrapped tool gives nesting hint + discover pointer.
+        let unnested = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "engine_scenario",
+                    "arguments": {"path": "scene.scene.json", "ticks": 1}
+                }
+            }))
+            .unwrap();
+        let err = &unnested["result"]["structuredContent"]["error"];
+        assert_eq!(err["code"], "invalid_arguments");
+        assert_eq!(err["details"]["discover"]["name"], "scenario");
+        assert!(err["details"]["hint"].as_str().unwrap().contains("request"));
+
+        // Missing required 'request' field includes discover pointer and hint.
+        let missing_req = adapter
+            .handle(json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "engine_profile",
+                    "arguments": {}
+                }
+            }))
+            .unwrap();
+        let err = &missing_req["result"]["structuredContent"]["error"];
+        assert_eq!(err["code"], "invalid_arguments");
+        assert_eq!(err["details"]["missing_fields"], json!(["request"]));
+        assert_eq!(err["details"]["discover"]["name"], "profile");
     }
 }

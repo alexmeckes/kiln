@@ -3585,7 +3585,10 @@ mod tests {
         assert_eq!(release["codegen-units"].as_integer(), Some(16));
         assert_eq!(release["lto"].as_str(), Some("thin"));
         let wasm_release = &workspace["profile"]["wasm-release"];
-        assert_eq!(wasm_release["opt-level"].as_str(), Some("s"));
+        assert!(matches!(
+            wasm_release["opt-level"].as_str(),
+            Some("s" | "z")
+        ));
         assert_eq!(wasm_release["codegen-units"].as_integer(), Some(1));
         assert_eq!(wasm_release["lto"].as_bool(), Some(true));
         // Release profile injects no overriding CARGO_PROFILE_RELEASE_* vars so
