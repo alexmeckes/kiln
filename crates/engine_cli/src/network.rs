@@ -535,6 +535,27 @@ pub fn serve_project_with_native(
             server.set_peer_interest(&peer, interest).map_err(failure)?;
         }
     }
+    if let Some(host) = native_host {
+        if proxy.is_some() {
+            return Err(failure(
+                "--proxy applies only to the HTTP transport and cannot be combined with --native-bind",
+            ));
+        }
+        let native_server = host.bind(server, source, 1)?;
+        let local_addr = native_server.local_addr();
+        eprintln!(
+            "Multiplayer native co-op server: {} (max_connections={})",
+            local_addr, host.spec.max_connections
+        );
+        native_server
+            .serve_until(Arc::new(AtomicBool::new(false)))
+            .map_err(failure)?;
+        return Ok(json!({
+            "transport": "native_tcp",
+            "addr": local_addr.to_string(),
+            "max_connections": host.spec.max_connections,
+        }));
+    }
     let mut service = NetworkHttpService::bind(server, source, &web, Some(project), port)?;
     if let Some(path) = proxy {
         let path = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
@@ -552,12 +573,6 @@ pub fn serve_project_with_native(
         "Multiplayer loopback server: http://127.0.0.1:{}/net/bootstrap",
         service.port()
     );
-    if let Some(host) = &native_host {
-        eprintln!(
-            "Multiplayer native co-op host configured: {} (max_connections={})",
-            host.spec.bind, host.spec.max_connections
-        );
-    }
     service.run(Arc::new(AtomicBool::new(false)), None)
 }
 

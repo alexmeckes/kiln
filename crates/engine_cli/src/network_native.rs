@@ -273,6 +273,20 @@ impl PreparedNativeCoopHost {
     pub fn peer_count(&self) -> usize {
         self.tickets.len()
     }
+
+    /// Binds a live persistent-TCP `NativeNetworkHost` using this validated host spec.
+    pub fn bind(
+        &self,
+        network: engine_runtime::network::NetworkServer,
+        source: engine_model::Scene,
+        seed: u64,
+    ) -> Result<engine_runtime::network::transport::NativeNetworkHost, CliError> {
+        let mut config =
+            engine_runtime::network::transport::NativeTransportConfig::new(self.spec.bind);
+        config.max_connections = self.spec.max_connections;
+        engine_runtime::network::transport::NativeNetworkHost::bind(network, source, seed, config)
+            .map_err(|message| CliError::new("network_error", message, json!({})))
+    }
 }
 
 /// Validates and loads the host spec and ticket map for `engine network-serve --native-bind`.

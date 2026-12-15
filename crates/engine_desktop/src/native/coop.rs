@@ -7,7 +7,9 @@ use engine_runtime::{
     Simulation,
     network::{
         Actions, FrameUpdate, InputAdmission, InputPacket, MAX_FUTURE_TICKS, NetworkIdentity,
-        PredictedClient, PredictionReport, ServerFrame, valid_peer,
+        PredictedClient, PredictionReport, ServerFrame,
+        transport::{NativeClientConfig, NativeNetworkClient},
+        valid_peer,
     },
     presentation::PresentationHistory,
 };
@@ -204,6 +206,44 @@ pub trait CoopTransport {
     fn poll(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<ServerFrame>;
 
     fn disconnect(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<()>;
+}
+
+impl CoopTransport for NativeNetworkClient {
+    fn join(&mut self, peer: &str, ticket: &str, identity: NetworkIdentity) -> Result<ServerFrame> {
+        NativeNetworkClient::join(self, peer, ticket, identity)
+    }
+
+    fn send_input(&mut self, ticket: &str, packet: InputPacket) -> Result<InputAdmission> {
+        NativeNetworkClient::send_input(self, ticket, packet).map(|receipt| receipt.admission)
+    }
+
+    fn poll_update(
+        &mut self,
+        peer: &str,
+        ticket: &str,
+        generation: u64,
+        acknowledged: Option<String>,
+    ) -> Result<FrameUpdate> {
+        NativeNetworkClient::poll_update(self, peer, ticket, generation, acknowledged)
+    }
+
+    fn poll(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<ServerFrame> {
+        NativeNetworkClient::poll(self, peer, ticket, generation)
+    }
+
+    fn disconnect(&mut self, peer: &str, ticket: &str, generation: u64) -> Result<()> {
+        NativeNetworkClient::disconnect(self, peer, ticket, generation)
+    }
+}
+
+impl NativeCoopSession<NativeNetworkClient> {
+    /// Connect over persistent `TCP_NODELAY` framing to a live `NativeNetworkHost`
+    /// and bind a predictive native desktop co-op session.
+    pub fn connect_tcp(config: CoopJoinConfig, simulation: Simulation) -> Result<Self> {
+        config.validate()?;
+        let client = NativeNetworkClient::connect(config.addr, NativeClientConfig::default())?;
+        Self::connect(client, config, simulation)
+    }
 }
 
 /// Host-only telemetry for an active or disconnected native co-op session.
@@ -1036,5 +1076,48 @@ mod tests {
         session.transport_mut().force_next_input_tick = Some(0);
         session.step_actions(move_x(1.0)).unwrap();
         assert_eq!(session.stats().late_inputs, 1);
+    }
+
+    #[test]
+    fn tcp_connect_and_step_converges_against_live_native_host() {
+        use engine_runtime::network::transport::{NativeNetworkHost, NativeTransportConfig};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::thread;
+
+        let source = test_scene();
+        let tickets = BTreeMap::from([
+            ("alice".into(), test_ticket("alice")),
+            ("bob".into(), test_ticket("bob")),
+        ]);
+        let network =
+            NetworkServer::new(test_simulation(), "desktop-tcp-coop".into(), tickets).unwrap();
+        let config = NativeTransportConfig::new("127.0.0.1:0".parse().unwrap());
+        let host = NativeNetworkHost::bind(network, source, 42, config).unwrap();
+        let addr = host.local_addr();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let server_thread = thread::spawn(move || host.serve_until(stop_thread));
+
+        let alice_cfg = CoopJoinConfig::new(addr, "alice".into(), test_ticket("alice"), 2).unwrap();
+        let bob_cfg = CoopJoinConfig::new(addr, "bob".into(), test_ticket("bob"), 2).unwrap();
+        let mut alice = NativeCoopSession::connect_tcp(alice_cfg, test_simulation()).unwrap();
+        let mut bob = NativeCoopSession::connect_tcp(bob_cfg, test_simulation()).unwrap();
+
+        for _ in 0..8 {
+            alice.step_actions(move_x(1.0)).unwrap();
+            bob.step_actions(move_x(-1.0)).unwrap();
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(alice.stats().connected);
+        assert!(bob.stats().connected);
+        assert!(alice.stats().server_tick > 0 || alice.stats().predicted_tick > 0);
+
+        alice.disconnect().unwrap();
+        bob.disconnect().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        server_thread.join().unwrap().unwrap();
     }
 }
