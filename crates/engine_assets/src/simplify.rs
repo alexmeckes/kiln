@@ -1,9 +1,13 @@
 //! Deterministic endpoint edge collapses for bounded static triangle primitives.
 //! Open borders and attribute seams stay fixed; topology and face orientation are checked.
+#[cfg(feature = "gltf-3d")]
 use crate::{CharacterAsset, Primitive, Vertex};
+#[cfg(feature = "gltf-3d")]
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "gltf-3d")]
 use serde_json::{Value, json};
+#[cfg(feature = "gltf-3d")]
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,19 +31,23 @@ pub struct SimplifiedMesh {
     pub glb: Vec<u8>,
     pub report: SimplifyReport,
 }
+#[cfg(feature = "gltf-3d")]
 fn normal(vertices: &[Vertex], t: [u32; 3]) -> Vec3 {
     let p = t.map(|i| Vec3::from_array(vertices[i as usize].position));
     (p[1] - p[0]).cross(p[2] - p[0])
 }
+#[cfg(feature = "gltf-3d")]
 fn edge(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
+#[cfg(feature = "gltf-3d")]
 #[derive(Clone, Copy, Default)]
 struct EdgeAdj {
     count: u8,
     opp: [u32; 2],
 }
 
+#[cfg(feature = "gltf-3d")]
 impl EdgeAdj {
     #[inline]
     fn push(&mut self, c: u32) {
@@ -51,6 +59,7 @@ impl EdgeAdj {
 }
 
 /// Zero-alloc check that the sorted neighbor intersection of `a` and `b` equals `{opp[0], opp[1]}`.
+#[cfg(any(feature = "gltf-3d", test))]
 #[inline]
 fn common_neighbors_match(a: &[u32], b: &[u32], opp: [u32; 2]) -> bool {
     let (target_lo, target_hi, distinct) = if opp[0] == opp[1] {
@@ -86,6 +95,7 @@ fn common_neighbors_match(a: &[u32], b: &[u32], opp: [u32; 2]) -> bool {
     found == distinct
 }
 
+#[cfg(feature = "gltf-3d")]
 fn reduce(
     p: &Primitive,
     options: &SimplifyOptions,
@@ -251,6 +261,7 @@ fn reduce(
 }
 /// Prepare an immutable compact GLB containing one selected static primitive.
 /// Material tables and embedded image bytes are preserved; animation is rejected.
+#[cfg(feature = "gltf-3d")]
 pub fn prepare(
     bytes: &[u8],
     node: usize,
@@ -402,6 +413,16 @@ pub fn prepare(
     glb.extend(bin);
     CharacterAsset::parse(&glb).map_err(|e| format!("Simplified candidate invalid: {e:?}"))?;
     Ok(SimplifiedMesh { glb, report })
+}
+
+#[cfg(not(feature = "gltf-3d"))]
+pub fn prepare(
+    _bytes: &[u8],
+    _node: usize,
+    _primitive: usize,
+    _options: &SimplifyOptions,
+) -> Result<SimplifiedMesh, String> {
+    Err("glTF 3D asset parsing is disabled in this build".into())
 }
 
 #[cfg(test)]

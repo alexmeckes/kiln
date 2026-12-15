@@ -21,11 +21,6 @@ fn symphonia_err(error: Error) -> Diagnostic {
     invalid_owned(error.to_string())
 }
 
-pub(super) fn matches(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"ID3")
-        || bytes.starts_with(b"OggS")
-        || (bytes.len() > 1 && bytes[0] == 255 && bytes[1] & 0xe0 == 0xe0)
-}
 pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds32MiB"));

@@ -65,6 +65,7 @@ pub fn morph_vertices(
     Ok(output)
 }
 
+#[cfg(feature = "gltf-3d")]
 pub(crate) fn read(
     primitive: &gltf::Primitive<'_>,
     blob: &[u8],

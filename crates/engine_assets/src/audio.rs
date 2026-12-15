@@ -1,10 +1,12 @@
 //! Immutable audio files and bounded independently decodable stream segments.
 //! Device completion never determines simulation duration. Stream positions are
 //! integer source frames; each segment is a complete WAV or FLAC file.
+#[cfg(feature = "compressed-audio")]
 #[path = "audio_compressed.rs"]
 mod compressed;
 use crate::Diagnostic;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "compressed-audio")]
 use std::io::Cursor;
 
 pub const MAX_AUDIO_BYTES: usize = 32 * 1024 * 1024;
@@ -153,15 +155,38 @@ impl AudioStream {
     }
 }
 
+#[cfg(not(feature = "compressed-audio"))]
+#[cold]
+#[inline(never)]
+fn compressed_disabled() -> Diagnostic {
+    Diagnostic::new(
+        "feature_disabled",
+        "/audio",
+        "Compressed audio support is disabled in this build",
+    )
+}
+
+fn matches_compressed_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"ID3")
+        || bytes.starts_with(b"OggS")
+        || (bytes.len() > 1 && bytes[0] == 255 && bytes[1] & 0xe0 == 0xe0)
+}
+
 pub fn inspect_audio(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds 32 MiB"));
     }
     if bytes.starts_with(b"fLaC") {
+        #[cfg(feature = "compressed-audio")]
         return visit_flac(bytes, None);
+        #[cfg(not(feature = "compressed-audio"))]
+        return Err(compressed_disabled());
     }
-    if compressed::matches(bytes) {
+    if matches_compressed_magic(bytes) {
+        #[cfg(feature = "compressed-audio")]
         return compressed::visit(bytes, None);
+        #[cfg(not(feature = "compressed-audio"))]
+        return Err(compressed_disabled());
     }
     inspect_wav(bytes)
 }
@@ -169,26 +194,43 @@ pub fn inspect_audio(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
 /// Shared device PCM for compressed formats. Samples are interleaved at the
 /// inspected source rate; decoded device audio never becomes simulation state.
 pub fn decode_compressed_audio(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
-    if bytes.starts_with(b"fLaC") {
-        return decode_flac(bytes);
+    #[cfg(feature = "compressed-audio")]
+    {
+        if bytes.starts_with(b"fLaC") {
+            return decode_flac(bytes);
+        }
+        let mut samples = Vec::new();
+        let metadata = compressed::visit(bytes, Some(&mut samples))?;
+        Ok((metadata, samples))
     }
-    let mut samples = Vec::new();
-    let metadata = compressed::visit(bytes, Some(&mut samples))?;
-    Ok((metadata, samples))
+    #[cfg(not(feature = "compressed-audio"))]
+    {
+        let _ = bytes;
+        Err(compressed_disabled())
+    }
 }
 pub fn is_compressed_audio(bytes: &[u8]) -> bool {
-    compressed::matches(bytes)
+    matches_compressed_magic(bytes)
 }
 
 /// FLAC is decoded in Rust on both targets, so device-specific codec support or
 /// untrusted STREAMINFO cannot expand allocation in decodeAudioData. This also
 /// admits compressed chunks on browsers without a native FLAC decoder.
 pub fn decode_flac(bytes: &[u8]) -> Result<(AudioInfo, Vec<f32>), Diagnostic> {
-    let mut samples = Vec::new();
-    let metadata = visit_flac(bytes, Some(&mut samples))?;
-    Ok((metadata, samples))
+    #[cfg(feature = "compressed-audio")]
+    {
+        let mut samples = Vec::new();
+        let metadata = visit_flac(bytes, Some(&mut samples))?;
+        Ok((metadata, samples))
+    }
+    #[cfg(not(feature = "compressed-audio"))]
+    {
+        let _ = bytes;
+        Err(compressed_disabled())
+    }
 }
 
+#[cfg(feature = "compressed-audio")]
 fn visit_flac(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<AudioInfo, Diagnostic> {
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(invalid("Encoded audio exceeds 32 MiB"));
@@ -341,4 +383,71 @@ fn inspect_wav(bytes: &[u8]) -> Result<AudioInfo, Diagnostic> {
         }
     }
     info("wav", rate, channels, (data.len() / align) as u64)
+}
+
+#[cfg(test)]
+mod feature_gate_tests {
+    use super::*;
+
+    fn minimal_wav_pcm16(sample_rate: u32, frames: usize) -> Vec<u8> {
+        let data_len = (frames * 2) as u32;
+        let riff_len = 36 + data_len;
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_len.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.resize(out.len() + data_len as usize, 0);
+        out
+    }
+
+    #[test]
+    fn wav_inspection_and_magic_detection_work_without_compressed_audio() {
+        let wav = minimal_wav_pcm16(48_000, 128);
+        let inspected = inspect_audio(&wav).expect("WAV must always inspect cleanly");
+        assert_eq!(inspected.codec, "wav");
+        assert_eq!(inspected.sample_rate, 48_000);
+        assert_eq!(inspected.channels, 1);
+        assert_eq!(inspected.frames, 128);
+
+        assert!(!is_compressed_audio(&wav));
+        assert!(!is_compressed_audio(b"fLaC\x00\x00"));
+        assert!(is_compressed_audio(b"ID3\x03\x00"));
+        assert!(is_compressed_audio(b"OggS\x00\x02"));
+        assert!(is_compressed_audio(&[0xff, 0xfb, 0x90, 0x00]));
+    }
+
+    #[cfg(not(feature = "compressed-audio"))]
+    #[test]
+    fn compressed_audio_disabled_returns_clean_diagnostic() {
+        for payload in [
+            b"fLaC\x00\x00\x00\x00".as_slice(),
+            b"ID3\x03\x00\x00\x00\x00\x00\x00".as_slice(),
+            b"OggS\x00\x02\x00\x00".as_slice(),
+            &[0xff, 0xfb, 0x90, 0x00],
+        ] {
+            let err = inspect_audio(payload).unwrap_err();
+            assert_eq!(err.code, "feature_disabled");
+            assert_eq!(err.path, "/audio");
+            assert_eq!(
+                err.message,
+                "Compressed audio support is disabled in this build"
+            );
+        }
+        let dec_err = decode_compressed_audio(b"ID3\x03\x00").unwrap_err();
+        assert_eq!(dec_err.code, "feature_disabled");
+        assert_eq!(dec_err.path, "/audio");
+        let flac_err = decode_flac(b"fLaC\x00\x00").unwrap_err();
+        assert_eq!(flac_err.code, "feature_disabled");
+        assert_eq!(flac_err.path, "/audio");
+    }
 }
