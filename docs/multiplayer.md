@@ -126,6 +126,32 @@ engine play --native --coop-join 192.168.1.10:4199 --coop-peer alice \
 JSON peer-to-ticket map (`{"alice":"<32..256>"}`) or a single raw ticket file
 without echoing secrets on validation failures.
 
+### Live desktop window co-op loop
+
+When `engine_desktop` launches with `options.coop = Some(cfg)` (either from
+`engine play --native --coop-join ...` or direct `native::Options`), the live
+window loop (`crates/engine_desktop/src/native/window.rs`) connects
+`NativeCoopSession::connect_tcp(cfg, sim)` into `PlayerRuntime::Coop` on
+startup:
+
+- **Scene-mode requirement**: full-checkpoint desktop co-op requires a
+  single-scene package and returns an explicit startup error if launched against
+  a composed `World` package (matching the browser full-checkpoint rule).
+- **Fixed 60 Hz authoritative step**: each fixed tick feeds mapped logical
+  actions from `NativeInput` into `coop.step_actions(actions)` instead of
+  offline `sim.step(...)`, and renders/interpolates from `coop.presentation()`
+  and `coop.simulation().engine()`.
+- **Offline mutation guards**: while connected to an authoritative co-op
+  session, offline save, load, reset, pause toggle, and scene-replacement
+  actions are rejected rather than diverging locally.
+- **F3 diagnostics HUD**: toggling the F3 performance overlay displays compact
+  live co-op telemetry (`peer`, `server_tick`, `predicted_tick`,
+  `reconciliations`, `late_inputs`) and never displays invitation tickets.
+- **Clean shutdown**: closing the native window explicitly invokes
+  `coop.disconnect()` (also backed by `Drop`), retiring the peer connection
+  cleanly on the host. Offline single-player playback (`options.coop.is_none()`)
+  is unchanged.
+
 ### Scaling horde games past the 512 replicated-entity view cap
 
 Private-view replication caps each peer observation at `512` replicated scene
