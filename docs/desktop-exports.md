@@ -7,7 +7,9 @@ with OS input, audio, UI and save adapters. Neither needs an editor or developme
 service to play. Omitting `--target` still exports for the web.
 
 The [native player guide](native-player.md) covers its build, controls, device
-bounds and fixture. The WebView route retains the browser player's wider device
+bounds and fixture. For shipping native desktop builds on Steam and Steam Deck
+using the engine's zero-SDK-dependency platform boundary, see
+[Steam and Steam Deck integration](steamworks.md). The WebView route retains the browser player's wider device
 surface; native support does not imply all browser capabilities are available.
 
 ## Build and launch
