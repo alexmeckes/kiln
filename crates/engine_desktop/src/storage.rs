@@ -8,7 +8,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::{
     fs,
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -112,10 +112,6 @@ impl SaveStore {
         preferences: &engine_features::InputPreferences,
     ) -> Result<()> {
         reject_symlinks(&self.root)?;
-        let bytes = serde_json::to_vec(preferences).map_err(|e| e.to_string())?;
-        if bytes.len() > 128 * 1024 {
-            return Err("Input preferences exceed byte bound".into());
-        }
         let path = self
             .root
             .join(format!("input-{}.settings", digest(self.prefix.as_bytes())));
@@ -124,7 +120,12 @@ impl SaveStore {
         }
         let mut temporary =
             tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
-        temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+        write_bounded_json(
+            temporary.as_file_mut(),
+            preferences,
+            128 * 1024,
+            "Input preferences exceed byte bound",
+        )?;
         temporary.as_file().sync_all().map_err(|e| e.to_string())?;
         temporary.persist(path).map_err(|e| e.error.to_string())?;
         Ok(())
@@ -303,13 +304,14 @@ impl SaveStore {
                 if existing.len() >= MAX_SLOTS && !existing.iter().any(|entry| entry["id"] == id) {
                     return Err("Application save store is limited to 64 slots".into());
                 }
-                let bytes = serde_json::to_vec(&item).map_err(|e| e.to_string())?;
-                if bytes.len() as u64 > MAX_RECORD_BYTES {
-                    return Err("Encoded save record exceeds 9 MiB".into());
-                }
                 let mut temporary =
                     tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
-                temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+                write_bounded_json(
+                    temporary.as_file_mut(),
+                    &item,
+                    MAX_RECORD_BYTES,
+                    "Encoded save record exceeds 9 MiB",
+                )?;
                 temporary.as_file().sync_all().map_err(|e| e.to_string())?;
                 temporary.persist(path).map_err(|e| e.error.to_string())?;
                 sync_directory(&self.root)?;
@@ -531,7 +533,7 @@ impl SaveStore {
             if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
                 continue;
             }
-            let named = name.len() == 69 && engine_model::is_lowercase_sha256(&name[..64]);
+            let named = name.len() == 69 && is_revision(&name[..64]);
             if !named || self.read_item(&path, None).is_err() {
                 bad.push(path);
             }
@@ -550,7 +552,7 @@ impl SaveStore {
             if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
                 continue;
             }
-            if name.len() != 69 || !engine_model::is_lowercase_sha256(&name[..64]) {
+            if name.len() != 69 || !is_revision(&name[..64]) {
                 return Err("Unrecognized save filename".into());
             }
             // Validate one complete envelope at a time, retaining only bounded
@@ -566,7 +568,10 @@ impl SaveStore {
 }
 
 fn is_revision(value: &str) -> bool {
-    engine_model::is_lowercase_sha256(value)
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Counts serialized bytes without allocating an output buffer.
@@ -580,6 +585,58 @@ impl Write for CountingWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Streams JSON directly to a buffered file while enforcing a hard byte limit,
+/// avoiding multi-megabyte intermediate `Vec<u8>` allocations.
+struct BoundedWriter<W> {
+    inner: W,
+    written: u64,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len() as u64) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("byte limit exceeded"));
+        }
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn write_bounded_json<T: serde::Serialize + ?Sized>(
+    file: &mut fs::File,
+    value: &T,
+    limit: u64,
+    limit_error: &str,
+) -> Result<()> {
+    let mut writer = BoundedWriter {
+        inner: BufWriter::new(file),
+        written: 0,
+        limit,
+        exceeded: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut writer, value) {
+        return Err(if writer.exceeded {
+            limit_error.into()
+        } else {
+            error.to_string()
+        });
+    }
+    writer.flush().map_err(|e| {
+        if writer.exceeded {
+            limit_error.into()
+        } else {
+            e.to_string()
+        }
+    })
 }
 
 /// Borrowed view of a save record's JSON object omitting the `"json"` payload, so

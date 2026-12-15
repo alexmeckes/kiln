@@ -264,12 +264,17 @@ pub(crate) fn world_ui_projections(
     let mut projections: engine_features::UiWorldProjections =
         points.keys().map(|id| (id.clone(), None)).collect();
     if !present.is_empty() {
-        let input: Vec<_> = present.iter().map(|(_, point)| point).collect();
-        let projected: Vec<Option<[f32; 3]>> = serde_json::from_str(
-            &renderer
-                .project_world_points(&serde_json::to_string(&input).map_err(|e| e.to_string())?)?,
-        )
-        .map_err(|e| e.to_string())?;
+        let input: Vec<[f64; 3]> = present
+            .iter()
+            .map(|(_, point)| {
+                [
+                    f64::from(point[0]),
+                    f64::from(point[1]),
+                    f64::from(point[2]),
+                ]
+            })
+            .collect();
+        let projected = renderer.project_world_points_slice(&input)?;
         for ((id, _), point) in present.into_iter().zip(projected) {
             projections.insert(id.clone(), point.map(|p| [p[0], p[1]]));
         }
@@ -277,12 +282,58 @@ pub(crate) fn world_ui_projections(
     Ok(projections)
 }
 
-pub(crate) fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
+pub(crate) fn asset_ref_component_names(engine: &Engine) -> Vec<String> {
+    let registry = engine.model_registry();
+    let catalog = registry.catalog();
+    let Some(components) = catalog
+        .get("components")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    components
+        .keys()
+        .filter(|name| registry.component_has_asset_references(name))
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn declared_assets_for_components(
+    engine: &Engine,
+    components: &[String],
+) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
-    for entity in engine.world().scene()?.entities.values() {
-        for reference in engine
-            .model_registry()
-            .entity_asset_references(entity)
+    if components.is_empty() {
+        return Ok(ids);
+    }
+    let world = engine.world();
+    let entity_ids = world.ids();
+    if entity_ids.is_empty() {
+        return Ok(ids);
+    }
+    let registry = engine.model_registry();
+    let mut entity = engine_model::EntityDef {
+        label: String::new(),
+        parent: None,
+        components: BTreeMap::new(),
+    };
+    for entity_id in &entity_ids {
+        entity.components.clear();
+        for component in components {
+            match world.component_json(entity_id, component) {
+                Ok(Some(value)) => {
+                    entity.components.insert(component.clone(), value);
+                }
+                Ok(None) => {}
+                Err(error) if error.starts_with("Unknown component ") => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if entity.components.is_empty() {
+            continue;
+        }
+        for reference in registry
+            .entity_asset_references(&entity)
             .map_err(|e| format!("{e:?}"))?
         {
             if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
@@ -291,6 +342,11 @@ pub(crate) fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
         }
     }
     Ok(ids)
+}
+
+pub(crate) fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
+    let components = asset_ref_component_names(engine);
+    declared_assets_for_components(engine, &components)
 }
 
 fn validate_asset_index(assets: &[CaptureAsset]) -> Result<()> {
@@ -384,14 +440,28 @@ fn admit_assets(
     {
         return Err("Offscreen declared resource is missing from the admitted source".into());
     }
-    let refs = |kind: &str| {
-        assets
-            .iter()
-            .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
-            .map(|asset| asset.asset_id.clone())
-            .collect::<BTreeSet<_>>()
-    };
-    renderer.retain_render_assets(&json!({"meshes":refs("mesh"),"textures":refs("texture"),"programs":refs("material_program"),"instance_tables":refs("instance_table")}).to_string())?;
+    let mut render_refs = engine_render::RenderAssetRefs::default();
+    for asset in &assets {
+        if !ids.contains(&asset.asset_id) {
+            continue;
+        }
+        match asset.kind.as_str() {
+            "mesh" => {
+                render_refs.meshes.insert(asset.asset_id.clone());
+            }
+            "texture" => {
+                render_refs.textures.insert(asset.asset_id.clone());
+            }
+            "material_program" => {
+                render_refs.programs.insert(asset.asset_id.clone());
+            }
+            "instance_table" => {
+                render_refs.instance_tables.insert(asset.asset_id.clone());
+            }
+            _ => {}
+        }
+    }
+    renderer.retain_render_asset_refs(&render_refs)?;
     let ui_ids = engine_features::ui_texture_ids(engine.world());
     let mut images = BTreeMap::new();
     let mut encoded = 0u64;

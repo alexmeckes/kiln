@@ -185,12 +185,17 @@ impl SceneRenderer {
     /// Host-owned sampled geometry. Validate the full candidate before replacing
     /// it; drawing checks named sources against the selected prepared pipeline.
     pub fn set_ui_views(&mut self, surfaces: Vec<UiViewSurface>) -> Result<(), crate::RenderError> {
+        if surfaces.is_empty() && self.ui_view_surfaces.is_empty() {
+            return Ok(());
+        }
         if surfaces.len() > 4 {
             return Err(crate::error("UI viewport limit is four"));
         }
-        let mut owners = std::collections::BTreeSet::new();
-        for surface in &surfaces {
-            if !owners.insert(&surface.entity) {
+        for (index, surface) in surfaces.iter().enumerate() {
+            if surfaces[..index]
+                .iter()
+                .any(|previous| previous.entity == surface.entity)
+            {
                 return Err(crate::error("Duplicate UI viewport owner"));
             }
             surface.validate().map_err(crate::error)?;

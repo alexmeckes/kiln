@@ -89,14 +89,23 @@ fn required(
     fixed_dt: f64,
     skips: &mut Skips,
 ) -> Result<BTreeSet<String>, String> {
+    let has_source = world.has_component_type::<AudioSource>();
+    let has_mixer = world.has_component_type::<AudioMixer>();
+    if !has_source && !has_mixer {
+        return Ok(BTreeSet::new());
+    }
     let frame = prepare_with(clips, world, fixed_dt, false, 48000, skips)?;
     let mut ids = BTreeSet::new();
-    for id in world.query::<AudioSource>() {
-        ids.insert(world.get::<AudioSource>(&id).unwrap().asset.clone());
+    if has_source {
+        for (_, source) in world.iter::<AudioSource>() {
+            ids.insert(source.asset.clone());
+        }
     }
-    for id in world.query::<AudioMixer>() {
-        for cue in world.get::<AudioMixer>(&id).unwrap().cues.values() {
-            ids.extend(cue.variants.iter().map(|variant| variant.asset.clone()));
+    if has_mixer {
+        for (_, mixer) in world.iter::<AudioMixer>() {
+            for cue in mixer.cues.values() {
+                ids.extend(cue.variants.iter().map(|variant| variant.asset.clone()));
+            }
         }
     }
     for voice in frame.voices {
@@ -154,6 +163,9 @@ impl NativeAudio {
         // Logical windows come from the complete metadata catalog in Resources.
         // This supplemental owner protects every callback-held PCM allocation,
         // including retired voices until their next publication/reset.
+        if !self.mixer_has_voices {
+            return Ok(BTreeSet::new());
+        }
         let mut ids = BTreeSet::new();
         let mixer = self
             .mixer

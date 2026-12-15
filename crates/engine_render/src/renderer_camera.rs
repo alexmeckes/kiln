@@ -107,11 +107,11 @@ impl Camera {
     /// Read-only debug projection through the same matrix used for scene draws.
     /// Keep offscreen X/Y so a presentation layer can clip crossing segments;
     /// behind-camera and near/far-clipped points cannot form a valid segment.
-    pub fn project_points_json(&self, aspect: f32, input: &str) -> Result<String, String> {
-        if input.len() > 128 * 1024 {
-            return Err("Point projection request exceeds 128 KiB".into());
-        }
-        let points: Vec<[f64; 3]> = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    pub fn project_points_slice(
+        &self,
+        aspect: f32,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<[f32; 3]>>, String> {
         if points.len() > 2048 {
             return Err("Point projection supports at most 2048 points".into());
         }
@@ -126,8 +126,8 @@ impl Camera {
             return Err("Projected world coordinates must be finite and within +/-100000".into());
         }
         let matrix = self.matrix(aspect);
-        let projected: Vec<Option<[f32; 3]>> = points
-            .into_iter()
+        Ok(points
+            .iter()
             .map(|point| {
                 let clip = matrix * Vec3::from_array(point.map(|v| v as f32)).extend(1.);
                 if !clip.is_finite() || clip.w <= 0. {
@@ -139,7 +139,15 @@ impl Camera {
                 }
                 Some([ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z])
             })
-            .collect();
+            .collect())
+    }
+    #[cfg(test)]
+    pub fn project_points_json(&self, aspect: f32, input: &str) -> Result<String, String> {
+        if input.len() > 128 * 1024 {
+            return Err("Point projection request exceeds 128 KiB".into());
+        }
+        let points: Vec<[f64; 3]> = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let projected = self.project_points_slice(aspect, &points)?;
         serde_json::to_string(&projected).map_err(|e| e.to_string())
     }
     pub fn pan(&mut self, dx: f32, dy: f32, aspect: f32) {

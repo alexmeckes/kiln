@@ -672,15 +672,22 @@ impl Player {
         self.refresh_pointer_world()?;
         let ui = self.ui.take_input(self.runtime.engine().world())?;
         self.input.set_modal_captured(self.ui.modal_active());
-        let mapped =
-            self.input
-                .sample(self.runtime.engine().world(), ui, self.ui.input_captured())?;
+        let mut mapped = Some(self.input.sample(
+            self.runtime.engine().world(),
+            ui,
+            self.ui.input_captured(),
+        )?);
         let skipped = self.host_paused && self.runtime.engine().player_controls().is_none();
         if !skipped {
             let tick_before = self.runtime.engine().tick();
             let pre_tick_events = count_events_at_tick(&self.runtime, tick_before);
             let tick_start = self.perf_overlay.enabled.then(Instant::now);
-            self.runtime.step(mapped.clone())?;
+            let step_input = if record {
+                mapped.as_ref().expect("input sampled").clone()
+            } else {
+                mapped.take().expect("input sampled")
+            };
+            self.runtime.step(step_input)?;
             if let Some(tick_start) = tick_start {
                 self.perf_overlay
                     .observe_tick(tick_start.elapsed().as_secs_f64() * 1000.0);
@@ -713,7 +720,8 @@ impl Player {
             }
         }
         if record {
-            let mut operation = json!({"op":"step","input":mapped});
+            let mut operation =
+                json!({"op":"step","input":mapped.take().expect("input retained for record")});
             if skipped {
                 operation["host_paused"] = json!(true);
             }

@@ -89,12 +89,15 @@ impl Mixer {
     }
 
     pub fn stream_stats(&self) -> (usize, usize, usize) {
-        let mut clips = BTreeMap::new();
         let voices = self
             .voices
             .iter()
             .filter(|voice| voice.intent.clip.stream.is_some())
             .count();
+        if voices == 0 {
+            return (0, 0, 0);
+        }
+        let mut clips = BTreeMap::new();
         for voice in &self.voices {
             for segment in &voice.intent.segments {
                 clips.insert(
@@ -125,7 +128,7 @@ impl Mixer {
         if frame
             .voices
             .iter()
-            .any(|intent| intent.music_group.is_some())
+            .any(|intent| intent.music_group.is_some() && !intent.window_ready)
         {
             let pending_groups: std::collections::BTreeSet<_> = frame
                 .voices

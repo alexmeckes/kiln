@@ -331,7 +331,14 @@ impl NativeAudio {
         self.clips.insert(clip.id, clip.clip);
         Ok(())
     }
+    #[cfg(any(feature = "native", feature = "mobile"))]
+    pub(crate) fn has_voices(&self) -> bool {
+        self.mixer_has_voices
+    }
     pub(crate) fn resident_bytes(&self) -> Result<usize, String> {
+        if !self.mixer_has_voices {
+            return Ok(self.reserved_bytes);
+        }
         let mut resident = BTreeMap::new();
         for clip in self.clips.values() {
             resident.insert(Arc::as_ptr(clip) as usize, clip.reserved_bytes);
@@ -749,6 +756,11 @@ fn prepare_with(
             .entity_lifetime(&mix.mixer)
             .ok_or("Native audio mixer owner is missing")?
             .generation;
+        let music_group_id = mix
+            .voices
+            .iter()
+            .any(|voice| voice.music_layer.is_some())
+            .then(|| format!("{}:{incarnation}:{}", mix.mixer, mix.source_hash));
         for voice in mix.voices {
             if voice.dsp.reverb.is_some() || voice.speed_q8.is_some() || voice.room.is_some() {
                 return Err(
@@ -770,10 +782,7 @@ fn prepare_with(
                 &listener,
             );
             voices.push(VoiceIntent {
-                music_group: voice
-                    .music_layer
-                    .as_ref()
-                    .map(|_| format!("{}:{incarnation}:{}", mix.mixer, mix.source_hash)),
+                music_group: voice.music_layer.as_ref().and(music_group_id.clone()),
                 window_ready: true,
                 key: format!(
                     "mixer:{}:{incarnation}:{}:{}",
@@ -849,7 +858,11 @@ fn prepare_with(
                 gain: spatial_gains(
                     source.gain,
                     spatial.as_ref(),
-                    world.world_transform(id)?.translation,
+                    if source.spatial {
+                        world.world_transform(id)?.translation
+                    } else {
+                        [0.; 3]
+                    },
                     &listener,
                 ),
                 spatial: source.spatial,

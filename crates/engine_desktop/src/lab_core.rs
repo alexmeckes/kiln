@@ -19,7 +19,12 @@ use crate::Result;
 use engine_core::{TickProfile, ValidationPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, io::Write, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+};
 
 pub const REQUEST_FORMAT: &str = "engine.lab-request@1";
 pub const REPORT_FORMAT: &str = "engine.lab-report@1";
@@ -1411,22 +1416,29 @@ fn r3(value: f64) -> f64 {
 
 /// Write `dir/name` through `dir/name.tmp`: write, fsync, rename. A reader sees the old file or
 /// the new one, never a partial file, and no `.tmp` is left behind.
-pub fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+fn write_atomic_with(
+    dir: &Path,
+    name: &str,
+    write_fn: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
     // The writer thread and the frame loop both write `report.json`: one temporary name, one writer.
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _writing = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temporary = dir.join(format!("{name}.tmp"));
-    let written = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+    let written = (|| -> Result<()> {
+        let mut file = fs::File::create(&temporary)
+            .map_err(|error| format!("Cannot write {name}: {error}"))?;
+        write_fn(&mut file)?;
+        file.sync_all()
+            .map_err(|error| format!("Cannot write {name}: {error}"))?;
         fs::rename(&temporary, dir.join(name))
+            .map_err(|error| format!("Cannot write {name}: {error}"))
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temporary);
-        return Err(format!("Cannot write {name}: {error}"));
+        return Err(error);
     }
     // Best effort: persist the rename itself.
     if let Ok(directory) = fs::File::open(dir) {
@@ -1434,22 +1446,81 @@ pub fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+struct BoundedLabWriter<W> {
+    inner: W,
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for BoundedLabWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("byte limit exceeded"));
+        }
+        let n = self.inner.write(buf)?;
+        self.written += n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(dir, name, |file| {
+        file.write_all(bytes)
+            .map_err(|error| format!("Cannot write {name}: {error}"))
+    })
+}
 /// `dir/full-report.json` of a `headless_profile` run. A headless run has no host runtime to
 /// report, so the full-state report is the run's own `headless` object. It is written before the
 /// final `report.json`, so a puller that sees `complete: true` finds it (`check-lab-report.py`
 /// requires it for every run that completed).
 pub fn write_headless_full_report(dir: &Path, headless: &Value) -> Result<()> {
-    let bytes = serde_json::to_vec(&json!({"mode": "headless_profile", "headless": headless}))
-        .map_err(|e| e.to_string())?;
-    write_atomic_bytes(dir, "full-report.json", &bytes)
+    #[derive(Serialize)]
+    struct HeadlessFullReport<'a> {
+        mode: &'static str,
+        headless: &'a Value,
+    }
+    let payload = HeadlessFullReport {
+        mode: "headless_profile",
+        headless,
+    };
+    write_atomic_with(dir, "full-report.json", |file| {
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &payload).map_err(|e| e.to_string())?;
+        writer
+            .flush()
+            .map_err(|error| format!("Cannot write full-report.json: {error}"))
+    })
 }
 /// `dir/report.json`, at most 4 MiB.
 pub fn write_atomic(dir: &Path, report: &Value) -> Result<()> {
-    let bytes = serde_json::to_vec(report).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_REPORT_BYTES {
-        return Err("Lab report exceeds 4 MiB".into());
-    }
-    write_atomic_bytes(dir, "report.json", &bytes)
+    write_atomic_with(dir, "report.json", |file| {
+        let mut writer = BoundedLabWriter {
+            inner: BufWriter::new(file),
+            written: 0,
+            limit: MAX_REPORT_BYTES,
+            exceeded: false,
+        };
+        if let Err(error) = serde_json::to_writer(&mut writer, report) {
+            return Err(if writer.exceeded {
+                "Lab report exceeds 4 MiB".into()
+            } else {
+                error.to_string()
+            });
+        }
+        writer.flush().map_err(|error| {
+            if writer.exceeded {
+                "Lab report exceeds 4 MiB".into()
+            } else {
+                format!("Cannot write report.json: {error}")
+            }
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

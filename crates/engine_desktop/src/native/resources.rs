@@ -7,8 +7,9 @@ use crate::{
 };
 use engine_assets::resource_loading::{Budget, Request, ResourceLedger, Ticket};
 use engine_core::Engine;
-use engine_render::{PreparedMesh, PreparedTexture, RenderStatus, SceneRenderer};
+use engine_render::{PreparedMesh, PreparedTexture, RenderAssetRefs, RenderStatus, SceneRenderer};
 use serde::Deserialize;
+#[cfg(all(test, feature = "mobile"))]
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,6 +65,10 @@ pub(super) struct Resources {
     degrade: Option<Faults>,
     /// Kinds of ids a frame referenced, for the log line of an id the package does not hold.
     hints: BTreeMap<String, &'static str>,
+    /// Cached component names declaring asset references for the current engine catalog hash.
+    asset_ref_components: Option<(String, Vec<String>)>,
+    /// Incremented whenever `settle_device` settles an upload or worker result.
+    settlement_epoch: u64,
 }
 impl Resources {
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -150,7 +155,13 @@ impl Resources {
             loads: BTreeMap::new(),
             degrade,
             hints: BTreeMap::new(),
+            asset_ref_components: None,
+            settlement_epoch: 0,
         })
+    }
+    #[cfg(feature = "mobile")]
+    pub fn settlement_epoch(&self) -> u64 {
+        self.settlement_epoch
     }
     /// Degrade `id` (F5): record it once, then drop it from every ledger owner so no failed entry
     /// holds readiness false and `ready` cannot fall through to the budget error.
@@ -195,12 +206,18 @@ impl Resources {
     }
     pub fn own_ids(&mut self, owner: &str, mut ids: BTreeSet<String>, priority: u8) -> Result<()> {
         self.drop_unavailable(&mut ids);
-        for id in ids.clone() {
-            if let Some(textures) = self.dependencies.get(&id) {
-                ids.extend(textures.iter().cloned());
+        if !self.dependencies.is_empty() {
+            let mut extra = Vec::new();
+            for id in &ids {
+                if let Some(textures) = self.dependencies.get(id) {
+                    extra.extend(textures.iter().cloned());
+                }
+            }
+            if !extra.is_empty() {
+                ids.extend(extra);
+                self.drop_unavailable(&mut ids);
             }
         }
-        self.drop_unavailable(&mut ids);
         let requests = ids
             .iter()
             .map(|id| self.request(id))
@@ -231,29 +248,49 @@ impl Resources {
         engine: &Engine,
         renderer: &SceneRenderer,
     ) -> Result<()> {
-        let mut ids = declared_assets(engine)?;
+        let catalog_hash = engine.catalog_hash();
+        let cache_hit = self
+            .asset_ref_components
+            .as_ref()
+            .is_some_and(|(hash, _)| hash == catalog_hash);
+        if !cache_hit {
+            self.asset_ref_components = Some((
+                catalog_hash.to_owned(),
+                crate::native_capture::asset_ref_component_names(engine),
+            ));
+        }
+        let components = self
+            .asset_ref_components
+            .as_ref()
+            .map_or(&[][..], |(_, names)| names.as_slice());
+        let mut ids = crate::native_capture::declared_assets_for_components(engine, components)?;
         let mut textures = engine_features::particle_texture_ids(engine.world());
         textures.extend(engine_features::trail_texture_ids(engine.world()));
         textures.extend(engine_features::ui_texture_ids(engine.world()));
         textures.extend(super::sprite_batch_texture_ids(engine));
-        let references: BTreeMap<String, Vec<String>> =
-            serde_json::from_str(&renderer.render_asset_ids(engine.presentation_ref(), textures))
-                .map_err(|e| e.to_string())?;
+        let references = renderer.render_asset_refs(engine.presentation_ref(), textures);
         if self.degrade.is_some() {
             self.hints.clear();
             for (set, kind) in [
-                ("meshes", "mesh"),
-                ("textures", "texture"),
-                ("programs", "material_program"),
-                ("instance_tables", "instance_table"),
+                (&references.meshes, "mesh"),
+                (&references.textures, "texture"),
+                (&references.programs, "material_program"),
+                (&references.instance_tables, "instance_table"),
             ] {
-                for id in references.get(set).into_iter().flatten() {
+                for id in set {
                     self.hints.insert(id.clone(), kind);
                 }
             }
         }
-        ids.extend(references.into_values().flatten());
-        if let Some(mix) = engine_features::extract_audio_mix(engine.world())? {
+        ids.extend(references.meshes);
+        ids.extend(references.textures);
+        ids.extend(references.programs);
+        ids.extend(references.instance_tables);
+        if engine
+            .world()
+            .has_component_type::<engine_features::AudioMixer>()
+            && let Some(mix) = engine_features::extract_audio_mix(engine.world())?
+        {
             if self.degrade.is_some() {
                 for voice in &mix.voices {
                     self.hints.insert(voice.asset.clone(), "audio");
@@ -283,17 +320,33 @@ impl Resources {
     /// callback has moved on; cancellation settles workers before reclaiming bytes.
     #[cfg(any(feature = "native", feature = "mobile"))]
     pub fn own_audio(&mut self, engine: &Engine, audio: &NativeAudio) -> Result<()> {
+        if self.audio_reservations.is_empty()
+            && !audio.has_voices()
+            && self.ledger.ids("audio-output").is_empty()
+        {
+            return Ok(());
+        }
         let mut ids = self.required_audio(engine)?;
         ids.extend(audio.callback_assets()?);
         self.own_ids("audio-output", ids, 0)?;
         self.ledger.trim();
         self.cancel_unowned();
+        if self.audio_reservations.is_empty() {
+            return Ok(());
+        }
         // A decoder may finish while an old callback snapshot still occupies
         // the audio budget. Retry only capacity failures after actual residency
         // plus every already queued/in-flight audio reservation leaves room.
         // Charging each retry immediately prevents competing retries from
         // repeatedly decoding into the same available capacity.
         let entries = self.ledger.status().entries;
+        let has_capacity_retry = entries.iter().any(|entry| {
+            entry.error.as_deref() == Some(crate::native_audio::AUDIO_CAPACITY_ERROR)
+                && self.assets[&entry.id].kind == "audio"
+        });
+        if !has_capacity_retry {
+            return Ok(());
+        }
         let mut available = (crate::native_audio::MAX_NATIVE_AUDIO_BYTES as u64)
             .saturating_sub(audio.resident_bytes()? as u64);
         for entry in &entries {
@@ -486,6 +539,7 @@ impl Resources {
         renderer: &mut SceneRenderer,
         audio: &mut NativeAudio,
     ) -> Result<()> {
+        self.settlement_epoch = self.settlement_epoch.wrapping_add(1);
         let id = &ticket.request.id;
         let kind = &self.assets[id].kind;
         if result.is_err() {
@@ -651,15 +705,30 @@ impl Resources {
         if !force && retained == self.retained {
             return Ok(());
         }
-        let ids = |kind: &str| {
-            retained
-                .iter()
-                .filter(|id| self.assets[*id].kind == kind)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        renderer.retain_render_assets(&json!({"meshes":ids("mesh"),"textures":ids("texture"),"programs":ids("material_program"),"instance_tables":ids("instance_table")}).to_string())?;
-        audio.retain_assets(&ids("audio").into_iter().collect());
+        let mut render_refs = RenderAssetRefs::default();
+        let mut audio_ids = BTreeSet::new();
+        for id in &retained {
+            match self.assets[id].kind.as_str() {
+                "mesh" => {
+                    render_refs.meshes.insert(id.clone());
+                }
+                "texture" => {
+                    render_refs.textures.insert(id.clone());
+                }
+                "material_program" => {
+                    render_refs.programs.insert(id.clone());
+                }
+                "instance_table" => {
+                    render_refs.instance_tables.insert(id.clone());
+                }
+                "audio" => {
+                    audio_ids.insert(id.clone());
+                }
+                _ => {}
+            }
+        }
+        renderer.retain_render_asset_refs(&render_refs)?;
+        audio.retain_assets(&audio_ids);
         self.ui_images.retain(|id, _| retained.contains(id));
         self.retained = retained;
         Ok(())
@@ -675,6 +744,7 @@ fn reserve_audio_retry(error: Option<&str>, decoded: u64, available: &mut u64) -
     true
 }
 
+#[cfg(test)]
 fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
     crate::native_capture::declared_assets(engine)
 }
