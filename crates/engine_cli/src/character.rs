@@ -110,39 +110,33 @@ pub enum CharacterRequest {
 }
 
 pub fn request_schema() -> Value {
-    let identity = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
-    let mut schema = json!({"oneOf":[
-        {"type":"object","additionalProperties":false,"required":["operation","asset_id"],"properties":{
-            "operation":{"const":"inspect"},"asset_id":identity}},
-        {"type":"object","additionalProperties":false,"required":["operation","asset_id","root_id"],"properties":{
-            "operation":{"const":"prepare"},"asset_id":identity,"root_id":{"type":"string","format":"uuid"},
-            "parent":{"type":["string","null"],"format":"uuid"},"transform":{"type":"object","description":"engine.transform3d@1; defaults to identity"},
-            "clips":{"type":"object","maxProperties":32,"description":"Alias to source selection; empty imports all source clips.","additionalProperties":{
-                "type":"object","additionalProperties":false,"required":["source"],"properties":{
-                    "source":{"type":["string","null"],"description":"Exact inspected source clip name, or null for an explicit rest pose"},"looped":{"type":"boolean","default":false}}}},
-            "autoplay":{"type":["string","null"],"description":"Prepared clip alias to play at startup"}
-        }}
-    ]});
-    schema["oneOf"]
-        .as_array_mut()
-        .unwrap()
-        .push(retarget::request_schema());
-    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","source_asset_id","target_asset_id","source_skin","target_skin"],"properties":{"operation":{"const":"map_rig"},"source_asset_id":identity,"target_asset_id":identity,"source_skin":{"type":"integer","minimum":0,"maximum":31},"target_skin":{"type":"integer","minimum":0,"maximum":31}}}));
-    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","asset_id","node","primitive","options"],"properties":{"operation":{"const":"simplify_mesh"},"asset_id":identity,"node":{"type":"integer","minimum":0},"primitive":{"type":"integer","minimum":0},"options":{"type":"object","additionalProperties":false,"required":["target_triangles","max_error"],"properties":{"target_triangles":{"type":"integer","minimum":1,"maximum":4096},"max_error":{"type":"number","minimum":0,"maximum":1000}}}}}));
-    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","scene","rig","document_revision","validation_catalog"],"properties":{"operation":{"const":"fit_ragdoll"},"scene":{"type":"string"},"rig":{"type":"string","format":"uuid"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"options":{"type":"object","additionalProperties":false,"properties":{"total_mass":{"type":"number","minimum":0.1,"maximum":100000,"default":70},"radius_ratio":{"type":"number","minimum":0.01,"maximum":0.5,"default":0.15},"minimum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.03},"maximum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.3},"terminal_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.08},"tails":{"type":"object","maxProperties":32,"additionalProperties":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10,"maximum":10}}}}}}}));
-    schema["oneOf"]
-        .as_array_mut()
-        .unwrap()
-        .extend(controllable::request_schemas());
-    schema["oneOf"]
-        .as_array_mut()
-        .unwrap()
-        .extend(interaction::schemas());
-    schema["oneOf"]
-        .as_array_mut()
-        .unwrap()
-        .extend(game_flow::schemas());
-    schema
+    static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            let identity = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+            let mut schema = json!({"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["operation","asset_id"],"properties":{
+                    "operation":{"const":"inspect"},"asset_id":identity}},
+                {"type":"object","additionalProperties":false,"required":["operation","asset_id","root_id"],"properties":{
+                    "operation":{"const":"prepare"},"asset_id":identity,"root_id":{"type":"string","format":"uuid"},
+                    "parent":{"type":["string","null"],"format":"uuid"},"transform":{"type":"object","description":"engine.transform3d@1; defaults to identity"},
+                    "clips":{"type":"object","maxProperties":32,"description":"Alias to source selection; empty imports all source clips.","additionalProperties":{
+                        "type":"object","additionalProperties":false,"required":["source"],"properties":{
+                            "source":{"type":["string","null"],"description":"Exact inspected source clip name, or null for an explicit rest pose"},"looped":{"type":"boolean","default":false}}}},
+                    "autoplay":{"type":["string","null"],"description":"Prepared clip alias to play at startup"}
+                }}
+            ]});
+            let variants = schema["oneOf"].as_array_mut().unwrap();
+            variants.push(retarget::request_schema());
+            variants.push(json!({"type":"object","additionalProperties":false,"required":["operation","source_asset_id","target_asset_id","source_skin","target_skin"],"properties":{"operation":{"const":"map_rig"},"source_asset_id":identity,"target_asset_id":identity,"source_skin":{"type":"integer","minimum":0,"maximum":31},"target_skin":{"type":"integer","minimum":0,"maximum":31}}}));
+            variants.push(json!({"type":"object","additionalProperties":false,"required":["operation","asset_id","node","primitive","options"],"properties":{"operation":{"const":"simplify_mesh"},"asset_id":identity,"node":{"type":"integer","minimum":0},"primitive":{"type":"integer","minimum":0},"options":{"type":"object","additionalProperties":false,"required":["target_triangles","max_error"],"properties":{"target_triangles":{"type":"integer","minimum":1,"maximum":4096},"max_error":{"type":"number","minimum":0,"maximum":1000}}}}}));
+            variants.push(json!({"type":"object","additionalProperties":false,"required":["operation","scene","rig","document_revision","validation_catalog"],"properties":{"operation":{"const":"fit_ragdoll"},"scene":{"type":"string"},"rig":{"type":"string","format":"uuid"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"options":{"type":"object","additionalProperties":false,"properties":{"total_mass":{"type":"number","minimum":0.1,"maximum":100000,"default":70},"radius_ratio":{"type":"number","minimum":0.01,"maximum":0.5,"default":0.15},"minimum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.03},"maximum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.3},"terminal_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.08},"tails":{"type":"object","maxProperties":32,"additionalProperties":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10,"maximum":10}}}}}}}));
+            variants.extend(controllable::request_schemas());
+            variants.extend(interaction::schemas());
+            variants.extend(game_flow::schemas());
+            schema
+        })
+        .clone()
 }
 
 fn invalid(message: impl Into<String>, details: Value) -> CliError {
@@ -605,17 +599,33 @@ fn baked_clip(source: &engine_assets::AnimationClip, looped: bool) -> RigClip {
                 };
                 // Reduce only exact constant channels; retain every nonconstant 60Hz
                 // sample, including baked STEP/CUBICSPLINE and retargeted endpoints.
-                let constant = track.samples.iter().all(|v| *v == track.samples[0]);
-                let keys = track
-                    .samples
-                    .iter()
-                    .enumerate()
-                    .filter(|(tick, _)| !constant || *tick == 0 || *tick + 1 == track.samples.len())
-                    .map(|(tick, value)| Keyframe {
-                        tick: tick as u32,
-                        value: value[..width].to_vec(),
-                    })
-                    .collect();
+                let keys = if track.samples.is_empty() {
+                    Vec::new()
+                } else if track.samples.iter().all(|v| *v == track.samples[0]) {
+                    let mut out = Vec::with_capacity(track.samples.len().min(2));
+                    out.push(Keyframe {
+                        tick: 0,
+                        value: track.samples[0][..width].to_vec(),
+                    });
+                    if track.samples.len() > 1 {
+                        let last = track.samples.len() - 1;
+                        out.push(Keyframe {
+                            tick: last as u32,
+                            value: track.samples[last][..width].to_vec(),
+                        });
+                    }
+                    out
+                } else {
+                    track
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(tick, value)| Keyframe {
+                            tick: tick as u32,
+                            value: value[..width].to_vec(),
+                        })
+                        .collect()
+                };
                 JointTrack {
                     joint: format!("node_{}", track.node),
                     property,
@@ -742,20 +752,24 @@ fn prepare_rig(
     }
     // Validate a closed fragment; the external attachment parent is checked by
     // the caller's eventual guarded scene transaction, not guessed here.
-    let mut isolated = entities.clone();
-    isolated.get_mut(root_id).unwrap().parent = None;
-    let scene = Scene {
+    let saved_parent = entities.get_mut(root_id).unwrap().parent.take();
+    let mut scene = Scene {
         schema_version: 1,
         id: node_id(root_id, u32::MAX as usize)?,
         label: "Character preparation".into(),
-        entities: isolated,
+        entities,
     };
     let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
-    let mut generic = engine_core::EngineBuilder::new();
-    generic
-        .add_plugin(engine_features::FeaturesTypesPlugin)
-        .map_err(crate::runtime_error)?;
-    let mut diagnostics = scene.validate_with_registry(generic.model_registry());
+    static GENERIC_REGISTRY: std::sync::OnceLock<engine_model::ComponentRegistry> =
+        std::sync::OnceLock::new();
+    let generic_registry = GENERIC_REGISTRY.get_or_init(|| {
+        let mut generic = engine_core::EngineBuilder::new();
+        generic
+            .add_plugin(engine_features::FeaturesTypesPlugin)
+            .expect("built-in FeaturesTypesPlugin registers");
+        generic.model_registry().clone()
+    });
+    let mut diagnostics = scene.validate_with_registry(generic_registry);
     for (id, entity) in &scene.entities {
         for (name, value) in &entity.components {
             for mut error in registry.validate_component(name, value) {
@@ -774,7 +788,8 @@ fn prepare_rig(
             json!({"diagnostics":diagnostics}),
         ));
     }
-    Ok(entities)
+    scene.entities.get_mut(root_id).unwrap().parent = saved_parent;
+    Ok(scene.entities)
 }
 
 struct AuthoredBinding<'a> {
@@ -798,11 +813,13 @@ pub(crate) fn validate_bindings_with(
     // textures and sampled clips) is dropped before parsing the next one.
     let mut groups: BTreeMap<String, Vec<AuthoredBinding<'_>>> = BTreeMap::new();
     for (id, entity) in &scene.entities {
-        let Some(mesh) = entity
-            .components
-            .get("engine.mesh@1")
-            .and_then(|value| serde_json::from_value::<Mesh>(value.clone()).ok())
-        else {
+        let Some(mesh_value) = entity.components.get("engine.mesh@1") else {
+            continue;
+        };
+        if mesh_value.get("node_index").is_none_or(Value::is_null) {
+            continue;
+        }
+        let Ok(mesh) = Mesh::deserialize(mesh_value) else {
             continue;
         };
         let Some(index) = mesh.node_index else {
@@ -811,7 +828,7 @@ pub(crate) fn validate_bindings_with(
         let skin = entity
             .components
             .get("engine.skin@1")
-            .map(|value| serde_json::from_value::<Skin>(value.clone()))
+            .map(Skin::deserialize)
             .transpose()
             .map_err(crate::serialization_error)?;
         groups.entry(mesh.asset).or_default().push(AuthoredBinding {
@@ -821,7 +838,7 @@ pub(crate) fn validate_bindings_with(
             morph_weights: entity
                 .components
                 .get(engine_core::MORPH_WEIGHTS)
-                .map(|value| serde_json::from_value(value.clone()))
+                .map(engine_core::MorphWeights::deserialize)
                 .transpose()
                 .map_err(crate::serialization_error)?,
         });

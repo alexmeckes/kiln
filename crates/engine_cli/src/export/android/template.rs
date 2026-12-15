@@ -697,11 +697,13 @@ mod tests {
                 .files
                 .iter()
                 .filter(|(path, file)| file.bytes != with.files[*path].bytes)
-                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .map(|(path, _)| path.as_path())
                 .collect();
             assert_eq!(
                 changed,
-                ["app/src/main/kotlin/engine/host/GeneratedModules.kt"]
+                [Path::new(
+                    "app/src/main/kotlin/engine/host/GeneratedModules.kt"
+                )]
             );
             let text = String::from_utf8_lossy(file(
                 &with,

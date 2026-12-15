@@ -206,7 +206,34 @@ pub(super) fn resolve_data_dir(path: &Path, cwd: &Path) -> Result<PathBuf, CliEr
             json!({"data_dir":path}),
         )
     };
-    let absolute = cwd.join(path);
+    // Build the target path component-by-component from `path` (before combining
+    // with a Windows `\\?\` verbatim `cwd`, where `Path::components` would treat
+    // `/` literally). Any `..` must traverse out of an existing directory.
+    let mut absolute = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        cwd.to_path_buf()
+    };
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                let canonical = fs::canonicalize(&absolute).map_err(|_| {
+                    invalid(
+                        "--data-dir must be an existing directory followed by new names, without `..`",
+                    )
+                })?;
+                if !canonical.is_dir() {
+                    return Err(invalid(
+                        "--data-dir must be an existing directory followed by new names, without `..`",
+                    ));
+                }
+                absolute = canonical;
+                absolute.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => absolute.push(other.as_os_str()),
+        }
+    }
     let mut existing = absolute.as_path();
     let mut missing = Vec::new();
     // A dangling link exists here and is refused by `canonicalize` below.

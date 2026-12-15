@@ -533,11 +533,11 @@ pub(crate) fn check_frozen(release: &Release, history: &History) -> Result<(), C
         }
         let ios = release.ios.as_ref();
         if let Some(was) = &build.required_device_capabilities {
-            let now = ios.and_then(|i| i.required_device_capabilities.clone());
+            let now = ios.and_then(|i| i.required_device_capabilities.as_deref());
             fn sorted(list: &[String]) -> BTreeSet<&String> {
                 list.iter().collect()
             }
-            if now.as_deref().map(sorted) != Some(sorted(was)) {
+            if now.map(sorted) != Some(sorted(was)) {
                 return Err(frozen(
                     "ios.required_device_capabilities",
                     json!(was),
@@ -546,9 +546,7 @@ pub(crate) fn check_frozen(release: &Release, history: &History) -> Result<(), C
             }
         }
         if let Some(was) = &build.device_family {
-            let now = ios
-                .and_then(|i| i.device_family.clone())
-                .unwrap_or_default();
+            let now = ios.and_then(|i| i.device_family.as_deref()).unwrap_or(&[]);
             if was.iter().any(|f| !now.contains(f)) {
                 return Err(frozen("ios.device_family", json!(was), json!(now)));
             }
@@ -559,46 +557,51 @@ pub(crate) fn check_frozen(release: &Release, history: &History) -> Result<(), C
 
 /// The JSON Schemas `engine schema` publishes for the three release-side formats.
 pub(crate) fn schemas() -> Value {
-    let strings = json!({"type":"array","items":{"type":"string"}});
-    let data_type = json!({"type":"object","additionalProperties":false,
-        "required":["type","purpose","linked","tracking"],
-        "properties":{"type":{"type":"string"},"purpose":strings,"linked":{"type":"boolean"},"tracking":{"type":"string"}}});
-    json!({
-        "engine.release@1":{"type":"object","additionalProperties":false,"required":["app"],"properties":{
-            "format":{"const":FORMAT},
-            "app":{"type":"object","additionalProperties":false,"required":["id","name"],"properties":{
-                "id":{"type":"string"},"name":{"type":"string"},
-                "marketing_version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
-                "orientation":{"enum":["portrait","landscape","any"]}}},
-            "android":{"type":"object","additionalProperties":false,"properties":{
-                "min_sdk":{"type":"integer"},"target_sdk":{"type":"integer"},"category":{"const":"game"},
-                "abis":{"const":["arm64-v8a"]},
-                "backup":{"type":"object","additionalProperties":false,"properties":{"include":strings,"exclude":strings}}}},
-            "ios":{"type":"object","additionalProperties":false,"properties":{
-                "device_family":strings,"minimum_os":{"type":"string"},
-                "required_device_capabilities":strings,"encryption_exempt":{"type":"boolean"}}},
-            "art":{"type":"object","additionalProperties":false,"properties":{
-                "icon":{"type":"string"},
-                "android_adaptive":{"type":"object","additionalProperties":false,"required":["foreground","background"],"properties":{
-                    "foreground":{"type":"string"},"background":{"type":"string"},"monochrome":{"type":"string"}}},
-                "splash":{"type":"object","additionalProperties":false,"required":["background"],"properties":{
-                    "background":{"type":"string"},"image":{"type":"string"}}}}},
-            "modules":{"type":"object","properties":{"enabled":strings},"additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}},
-            "channels":{"type":"object","properties":{"restore":{"enum":["exact_then_progress","progress_only"]}},
-                "propertyNames":{"enum":["lab","panel","internal","store","restore"]},
-                "additionalProperties":{"type":"object","additionalProperties":false,
-                "properties":{"signing":{"type":"string"},"lab":{"type":"boolean"}}}}}},
-        "engine.module@1":{"type":"object","additionalProperties":false,"required":["format","id","version","hosts","channels"],"properties":{
-            "format":{"const":"engine.module@1"},"id":{"type":"string","pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$","maxLength":64},
-            "version":{"type":"integer"},"hosts":strings,"channels":strings,"services":strings,
-            "disclosures":{"type":"object","properties":{"data_types":{"type":"array","items":data_type}}},
-            "licenses":{"type":"object","properties":{"notices":strings}}}},
-        "engine.declared-disclosures@1":{"type":"object","additionalProperties":false,
-            "required":["format","date","data_types","ads","account_deletion"],"properties":{
-            "format":{"const":"engine.declared-disclosures@1"},"date":{"type":"string"},
-            "data_types":{"type":"array","items":data_type},
-            "ads":{"type":"boolean"},"account_deletion":{"type":"boolean"},"notes":{"type":"string"}}},
-    })
+    static SCHEMAS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMAS
+        .get_or_init(|| {
+            let strings = json!({"type":"array","items":{"type":"string"}});
+            let data_type = json!({"type":"object","additionalProperties":false,
+                "required":["type","purpose","linked","tracking"],
+                "properties":{"type":{"type":"string"},"purpose":strings,"linked":{"type":"boolean"},"tracking":{"type":"string"}}});
+            json!({
+                "engine.release@1":{"type":"object","additionalProperties":false,"required":["app"],"properties":{
+                    "format":{"const":FORMAT},
+                    "app":{"type":"object","additionalProperties":false,"required":["id","name"],"properties":{
+                        "id":{"type":"string"},"name":{"type":"string"},
+                        "marketing_version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+                        "orientation":{"enum":["portrait","landscape","any"]}}},
+                    "android":{"type":"object","additionalProperties":false,"properties":{
+                        "min_sdk":{"type":"integer"},"target_sdk":{"type":"integer"},"category":{"const":"game"},
+                        "abis":{"const":["arm64-v8a"]},
+                        "backup":{"type":"object","additionalProperties":false,"properties":{"include":strings,"exclude":strings}}}},
+                    "ios":{"type":"object","additionalProperties":false,"properties":{
+                        "device_family":strings,"minimum_os":{"type":"string"},
+                        "required_device_capabilities":strings,"encryption_exempt":{"type":"boolean"}}},
+                    "art":{"type":"object","additionalProperties":false,"properties":{
+                        "icon":{"type":"string"},
+                        "android_adaptive":{"type":"object","additionalProperties":false,"required":["foreground","background"],"properties":{
+                            "foreground":{"type":"string"},"background":{"type":"string"},"monochrome":{"type":"string"}}},
+                        "splash":{"type":"object","additionalProperties":false,"required":["background"],"properties":{
+                            "background":{"type":"string"},"image":{"type":"string"}}}}},
+                    "modules":{"type":"object","properties":{"enabled":strings},"additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}},
+                    "channels":{"type":"object","properties":{"restore":{"enum":["exact_then_progress","progress_only"]}},
+                        "propertyNames":{"enum":["lab","panel","internal","store","restore"]},
+                        "additionalProperties":{"type":"object","additionalProperties":false,
+                        "properties":{"signing":{"type":"string"},"lab":{"type":"boolean"}}}}}},
+                "engine.module@1":{"type":"object","additionalProperties":false,"required":["format","id","version","hosts","channels"],"properties":{
+                    "format":{"const":"engine.module@1"},"id":{"type":"string","pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$","maxLength":64},
+                    "version":{"type":"integer"},"hosts":strings,"channels":strings,"services":strings,
+                    "disclosures":{"type":"object","properties":{"data_types":{"type":"array","items":data_type}}},
+                    "licenses":{"type":"object","properties":{"notices":strings}}}},
+                "engine.declared-disclosures@1":{"type":"object","additionalProperties":false,
+                    "required":["format","date","data_types","ads","account_deletion"],"properties":{
+                    "format":{"const":"engine.declared-disclosures@1"},"date":{"type":"string"},
+                    "data_types":{"type":"array","items":data_type},
+                    "ads":{"type":"boolean"},"account_deletion":{"type":"boolean"},"notes":{"type":"string"}}},
+            })
+        })
+        .clone()
 }
 
 #[cfg(test)]
