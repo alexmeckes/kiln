@@ -13,39 +13,81 @@ pub(super) struct Receipt {
     offset: [f32; 3],
 }
 
-pub(super) fn resolve(camera: &Camera, height: u32, enabled: bool) -> (Camera, Receipt) {
+#[inline]
+fn ortho_basis(camera: &Camera) -> (Vec3, Vec3, Vec3) {
+    let forward = (camera.target - camera.eye()).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward).normalize();
+    (forward, right, up)
+}
+
+fn resolve_inner(
+    camera: &Camera,
+    height: u32,
+    snap: bool,
+    compensate: bool,
+) -> (Camera, Receipt, [f32; 2]) {
     let mut effective = *camera;
-    let reason = if !enabled {
+    let reason = if !snap {
         "disabled"
     } else if camera.perspective {
         "unsupported_projection"
     } else {
         "orthographic"
     };
-    let applied = enabled && !camera.perspective;
+    let applied = snap && !camera.perspective;
     let step = camera.ortho_height / height.max(1) as f32;
     let mut offset = Vec3::ZERO;
+    let mut residual = [0.; 2];
     if applied {
-        let forward = (camera.target - camera.eye()).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let up = right.cross(forward).normalize();
+        let (forward, right, up) = ortho_basis(camera);
         // World-origin anchored view-plane grid. Camera depth is untouched;
         // rotations and zoom intentionally establish a different grid.
         let x = camera.target.dot(right);
         let y = camera.target.dot(up);
         offset = right * ((x / step).round() * step - x) + up * ((y / step).round() * step - y);
         effective.target += offset;
+        if compensate {
+            let actual = effective.target - camera.target;
+            let inv_step = 1.0 / step;
+            let candidate = [-actual.dot(right) * inv_step, actual.dot(up) * inv_step];
+            let depth_drift = actual.dot(forward) * inv_step;
+            if !depth_drift.is_finite()
+                || depth_drift.abs() > 0.0001
+                || candidate.iter().any(|v| !v.is_finite() || v.abs() > 0.5001)
+            {
+                return (
+                    *camera,
+                    Receipt {
+                        enabled: snap,
+                        applied: false,
+                        reason: "precision_limit",
+                        world_step: None,
+                        offset: [0.; 3],
+                    },
+                    [0.; 2],
+                );
+            }
+            offset = actual;
+            residual = candidate;
+        }
     }
     (
         effective,
         Receipt {
-            enabled,
+            enabled: snap,
             applied,
             reason,
             world_step: applied.then_some(step),
             offset: offset.to_array(),
         },
+        residual,
     )
+}
+
+pub(super) fn resolve(camera: &Camera, height: u32, enabled: bool) -> (Camera, Receipt) {
+    let (effective, receipt, _) = resolve_inner(camera, height, enabled, false);
+    (effective, receipt)
 }
 
 /// Compensation must use the actual representable camera displacement. At
@@ -57,28 +99,7 @@ pub(super) fn resolve_presentation(
     snap: bool,
     compensate: bool,
 ) -> (Camera, Receipt) {
-    let (effective, mut receipt) = resolve(camera, height, snap);
-    if !compensate || !receipt.applied {
-        return (effective, receipt);
-    }
-    let step = camera.ortho_height / height.max(1) as f32;
-    let forward = (camera.target - camera.eye()).normalize();
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward).normalize();
-    let actual = effective.target - camera.target;
-    let residual = [-actual.dot(right) / step, actual.dot(up) / step];
-    let depth_drift = actual.dot(forward) / step;
-    if !depth_drift.is_finite()
-        || depth_drift.abs() > 0.0001
-        || residual.iter().any(|v| !v.is_finite() || v.abs() > 0.5001)
-    {
-        receipt.applied = false;
-        receipt.reason = "precision_limit";
-        receipt.offset = [0.; 3];
-        receipt.world_step = None;
-        return (*camera, receipt);
-    }
-    receipt.offset = actual.to_array();
+    let (effective, receipt, _) = resolve_inner(camera, height, snap, compensate);
     (effective, receipt)
 }
 /// Source-image texel offset; X follows camera right, Y has top-left origin.
@@ -86,16 +107,8 @@ pub(super) fn compensation(camera: &Camera, height: u32, enabled: bool) -> [f32;
     if !enabled || camera.perspective {
         return [0.; 2];
     }
-    let (_, receipt) = resolve_presentation(camera, height, true, true);
-    if !receipt.applied {
-        return [0.; 2];
-    }
-    let step = camera.ortho_height / height.max(1) as f32;
-    let forward = (camera.target - camera.eye()).normalize();
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward).normalize();
-    let offset = Vec3::from_array(receipt.offset);
-    [-offset.dot(right) / step, offset.dot(up) / step]
+    let (_, _, residual) = resolve_inner(camera, height, true, true);
+    residual
 }
 
 /// Pixel mode's snap state: the receipt string and the residual `r = (a - round(a),

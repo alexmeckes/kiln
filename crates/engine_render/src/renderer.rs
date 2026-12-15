@@ -2398,11 +2398,17 @@ impl SceneRenderer {
         {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
-            // Without pixel mode: blend into the composition target, then encode it.
-            // Pixel mode: pixel views, the compose pass, then `rect` views over it.
+            let resolved = post::resolved(live, active.key.surface);
+            // Without pixel mode: direct single-pass encode when the primary view fills the
+            // surface with no secondary views; otherwise blend into the composition target
+            // and encode it. Pixel mode: pixel views, compose pass, then `rect` views.
             let composition_passes = if live.pixel.is_some() {
                 1 + usize::from(live.views.iter().any(|view| view.pixel_rect.is_some()))
                     + usize::from(live.views.iter().any(|view| view.rect.is_some()))
+            } else if live.views.is_empty()
+                && resolved.viewport == [0, 0, active.key.surface[0], active.key.surface[1]]
+            {
+                1
             } else {
                 2
             };
@@ -2410,8 +2416,7 @@ impl SceneRenderer {
             let mut pipeline = engine_model::parse_static_json(CAPABILITIES_RENDER_PIPELINE_JSON);
             pipeline["resolution"] = serde_json::to_value(&live.resolution).expect("resolution");
             pipeline["resolved_resolution"] =
-                serde_json::to_value(post::resolved(live, active.key.surface))
-                    .expect("resolved resolution");
+                serde_json::to_value(resolved).expect("resolved resolution");
             pipeline["transparency"] =
                 serde_json::to_value(live.transparency).expect("transparency");
             pipeline["weighted_transparency_supported"] = self.hdr_supported.into();

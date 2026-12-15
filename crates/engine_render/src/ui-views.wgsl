@@ -19,9 +19,10 @@ fn cross2(a:vec2<f32>,b:vec2<f32>,c:vec2<f32>)->f32 {let u=b-a;let v=c-b;return 
             if dot(q,q)>r*r {discard;}
         } else {
             let q=(p-m.rect.xy)/m.rect.zw;
+            let count=u32(m.data.y);
             let winding=sign(cross2(m.points[0].xy,m.points[1].xy,m.points[2].xy));
-            for(var j=0u;j<u32(m.data.y);j++) {
-                if cross2(m.points[j].xy,m.points[(j+1u)%u32(m.data.y)].xy,q)*winding<0. {discard;}
+            for(var j=0u;j<count;j++) {
+                if cross2(m.points[j].xy,m.points[(j+1u)%count].xy,q)*winding<0. {discard;}
             }
         }
     }

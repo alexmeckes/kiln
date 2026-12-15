@@ -59,13 +59,17 @@ fn select_source(center:vec2<i32>) -> u32 {
     var best_depth=16777216u;
     var best_distance=9;
     for(var y=-4;y<=4;y+=1) {
+        let abs_y = abs(y);
         for(var x=-4;x<=4;x+=1) {
+            if x == 0 && y == 0 { continue; }
+            let abs_x = abs(x);
+            let radius = select(max(abs_x, abs_y), abs_x + abs_y, manhattan);
+            if radius > 4 { continue; }
             let pixel=center+vec2<i32>(x,y);
             if any(pixel<vec2<i32>(0)) || any(pixel>=size) {continue;}
             let id=outline_id(pixel);
             let owner=id>>16u;
             if owner==0u || id==center_id {continue;}
-            let radius=select(max(abs(x),abs(y)),abs(x)+abs(y),manhattan);
             if f32(radius)>style_width(styles.values[owner-1u]) {continue;}
             let depth=outline_depth(pixel);
             if pixel_mode {
@@ -130,11 +134,14 @@ fn oct_decode(encoded:vec2<f32>) -> vec3<f32> {
             if any(pixel<vec2<i32>(0)) || any(pixel>=size) || outline_id(pixel)!=center_id {continue;}
             let position=world_position(pixel,outline_depth(pixel));
             if abs(view_depth(position)-center_view)>tolerance {continue;}
+            if dot(position-center_position,center_normal)>=0. {continue;}
             let normal=oct_decode(textureLoad(normals,pixel,0).rg);
-            if 1.-dot(center_normal,normal)>styles.frame.thresholds.z && dot(position-center_position,center_normal)<0. {
+            if 1.-dot(center_normal,normal)>styles.frame.thresholds.z {
                 marked=true;
+                break;
             }
         }
+        if marked {break;}
     }
     if !marked {discard;}
     return vec4<f32>(crease,crease,crease,0.);

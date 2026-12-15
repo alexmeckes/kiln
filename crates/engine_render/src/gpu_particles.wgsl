@@ -92,24 +92,30 @@ fn cone_velocity(key: u32) -> vec3<f32> {
 fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= source.parameters.x {return;}
-    var key = hash(i ^ source.parameters.w);
-    var phase = phase_tick(i);
+    var key = 0u;
+    var phase = 0u;
     var model = source.model;
+    var matched_batch = false;
     if source.emission.x != 0u {
         // Cohorts are disjoint compact draw ranges, bounded to 64 per owner.
+        let batch_count = source.emission.y;
         for (var b=0u; b<64u; b+=1u) {
-            if b < source.emission.y {
-                let batch=source.batches[b];
-                if i >= batch.range.x && i < batch.range.x+batch.range.y {
-                    let low=batch.range.w+(i-batch.range.x);
-                    let high=batch.serial.x+select(0u,1u,low<batch.range.w);
-                    key=hash(low ^ (high*0x9e3779b9u) ^ source.parameters.w);
-                    phase=batch.range.z;
-                    model=batch.model;
-                    break;
-                }
+            if b >= batch_count { break; }
+            let batch=source.batches[b];
+            if i >= batch.range.x && i < batch.range.x+batch.range.y {
+                let low=batch.range.w+(i-batch.range.x);
+                let high=batch.serial.x+select(0u,1u,low<batch.range.w);
+                key=hash(low ^ (high*0x9e3779b9u) ^ source.parameters.w);
+                phase=batch.range.z;
+                model=batch.model;
+                matched_batch = true;
+                break;
             }
         }
+    }
+    if !matched_batch {
+        key = hash(i ^ source.parameters.w);
+        phase = phase_tick(i);
     }
     let age = f32(phase) / 60.0;
     let fraction = f32(phase) / f32(source.parameters.z);
@@ -128,28 +134,34 @@ fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
         velocity = cone_velocity(key);
     }
     let world = model * vec4<f32>(position + velocity*age + source.acceleration.xyz*(0.5*age*age),1.0);
-    particles[i].position_size = vec4<f32>(world.xyz,scalar_curve(source.size_keys,source.curves.x,fraction,source.extent_size.w));
+    let size = scalar_curve(source.size_keys,source.curves.x,fraction,source.extent_size.w);
     particles[i].color = color_curve(fraction);
-    particles[i].age = vec4<f32>(f32(phase),0.,0.,0.);
     if source.billboard.x != 0.0 {
-        let world_velocity=(model*vec4<f32>(velocity+source.acceleration.xyz*age,0.0)).xyz;
-        let speed_squared=dot(world_velocity,world_velocity);
-        let size=particles[i].position_size.w;
-        let height=min(size+sqrt(speed_squared)*source.billboard.z,source.billboard.w);
-        let angle=scalar_curve(source.rotation_keys,source.curves.z,fraction,0.0);
-        var right=vec2<f32>(1.0,0.0);
-        if angle != 0.0 { right=vec2<f32>(cos(angle),sin(angle)); }
-        if source.billboard.y != 0.0 {
-            let projected=vec2<f32>(dot(world_velocity,source.right.xyz),dot(world_velocity,source.up.xyz));
-            let squared=dot(projected,projected);
-            if squared > 1e-12*max(1.0,speed_squared) {
-                let direction=projected/sqrt(squared);
-                right=vec2<f32>(direction.y,-direction.x)*right.x+direction*right.y;
+        var height = min(size, source.billboard.w);
+        let angle = scalar_curve(source.rotation_keys,source.curves.z,fraction,0.0);
+        var right = vec2<f32>(1.0,0.0);
+        if angle != 0.0 { right = vec2<f32>(cos(angle),sin(angle)); }
+        if source.billboard.z != 0.0 || source.billboard.y != 0.0 {
+            let world_velocity=(model*vec4<f32>(velocity+source.acceleration.xyz*age,0.0)).xyz;
+            let speed_squared=dot(world_velocity,world_velocity);
+            if source.billboard.z != 0.0 {
+                height=min(size+sqrt(speed_squared)*source.billboard.z,source.billboard.w);
+            }
+            if source.billboard.y != 0.0 {
+                let projected=vec2<f32>(dot(world_velocity,source.right.xyz),dot(world_velocity,source.up.xyz));
+                let squared=dot(projected,projected);
+                if squared > 1e-12*max(1.0,speed_squared) {
+                    let direction=projected*inverseSqrt(squared);
+                    right=vec2<f32>(direction.y,-direction.x)*right.x+direction*right.y;
+                }
             }
         }
         // Compute geometry once per particle/view, retaining the 48-byte output.
-        particles[i].position_size.w=size*source.billboard.x;
-        particles[i].age=vec4<f32>(f32(phase),height,right);
+        particles[i].position_size = vec4<f32>(world.xyz, size * source.billboard.x);
+        particles[i].age = vec4<f32>(f32(phase), height, right);
+    } else {
+        particles[i].position_size = vec4<f32>(world.xyz, size);
+        particles[i].age = vec4<f32>(f32(phase), 0., 0., 0.);
     }
 }
 struct VertexOut {
@@ -172,7 +184,11 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32
     } else {
         let angle = scalar_curve(source.rotation_keys,source.curves.z,f32(phase)/f32(source.parameters.z),0.0);
         var rotated = corner;
-        if angle != 0.0 { rotated = vec2<f32>(cos(angle)*corner.x-sin(angle)*corner.y,sin(angle)*corner.x+cos(angle)*corner.y); }
+        if angle != 0.0 {
+            let c = cos(angle);
+            let s = sin(angle);
+            rotated = vec2<f32>(c*corner.x-s*corner.y,s*corner.x+c*corner.y);
+        }
         world=position_size.xyz + (source.right.xyz*rotated.x+source.up.xyz*rotated.y)*position_size.w;
     }
     var output:VertexOut;
@@ -180,16 +196,20 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32
     output.world=world;
     output.uv=corner*2.0;
     output.color=color;
-    let frames=source.atlas.x*source.atlas.y;
-    let frame=phase/source.atlas.z;
-    output.frame=select(min(frame,frames-1u),frame%frames,source.atlas.w != 0u);
+    if source.curves.w != 0u {
+        let frames=source.atlas.x*source.atlas.y;
+        let frame=phase/source.atlas.z;
+        output.frame=select(min(frame,frames-1u),frame%frames,source.atlas.w != 0u);
+    } else {
+        output.frame = 0u;
+    }
     return output;
 }
 @group(1) @binding(0) var atlas_texture: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
 fn shade(input:VertexOut)->vec4<f32> {
-    let fade=_engine_soft_fade(input.clip.xy,input.world,source.right.w);
     if source.curves.w != 0u {
+        let fade=_engine_soft_fade(input.clip.xy,input.world,source.right.w);
         let grid = vec2<f32>(source.atlas.xy);
         let cell = vec2<f32>(f32(input.frame % source.atlas.x),f32(input.frame / source.atlas.x));
         let half_texel = 0.5 / vec2<f32>(textureDimensions(atlas_texture));
@@ -198,8 +218,10 @@ fn shade(input:VertexOut)->vec4<f32> {
         let color=textureSample(atlas_texture,atlas_sampler,uv)*input.color;
         return vec4<f32>(color.rgb,color.a*fade);
     }
-    let radius=length(input.uv);
-    if radius>1.0 {discard;}
+    let dist_sq = dot(input.uv, input.uv);
+    if dist_sq > 1.0 { discard; }
+    let fade=_engine_soft_fade(input.clip.xy,input.world,source.right.w);
+    let radius=sqrt(dist_sq);
     return vec4<f32>(input.color.rgb,input.color.a*(1.0-smoothstep(0.5,1.0,radius))*fade);
 }
 

@@ -49,46 +49,58 @@ fn _engine_cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
     return a.x*b.y-a.y*b.x;
 }
 fn _engine_shadow2d(origin: vec2<f32>, point: vec2<f32>, mask: u32) -> bool {
-    if mask == 0u { return false; }
+    if mask == 0u || _engine_lighting2d.counts.x == 0u { return false; }
     let ray = point-origin;
     // Open ray endpoints avoid surface self-shadow and zero-length rays.
-    let endpoint_bias = min(0.001,0.0001/max(length(ray),0.0001));
+    let endpoint_bias = min(0.001,0.0001*inverseSqrt(max(dot(ray,ray),1e-8)));
+    let max_along = 1.-endpoint_bias;
+    let edge_count = _engine_lighting2d.counts.x;
     for (var index=0u; index<128u; index+=1u) {
-        if index >= _engine_lighting2d.counts.x { break; }
+        if index >= edge_count { break; }
         let edge = _engine_lighting2d.edges[index];
         if (edge.mask.x & mask) == 0u { continue; }
         let direction = edge.endpoints.zw-edge.endpoints.xy;
         let denominator = _engine_cross2(ray,direction);
         if abs(denominator) < 0.0000001 { continue; }
+        let inv_denom = 1./denominator;
         let offset = edge.endpoints.xy-origin;
-        let along_ray = _engine_cross2(offset,direction)/denominator;
-        let along_edge = _engine_cross2(offset,ray)/denominator;
-        if along_ray > endpoint_bias && along_ray < 1.-endpoint_bias && along_edge >= 0. && along_edge <= 1. { return true; }
+        let along_ray = _engine_cross2(offset,direction)*inv_denom;
+        if along_ray <= endpoint_bias || along_ray >= max_along { continue; }
+        let along_edge = _engine_cross2(offset,ray)*inv_denom;
+        if along_edge >= 0. && along_edge <= 1. { return true; }
     }
     return false;
 }
 fn _engine_visibility2d(origin: vec2<f32>, point: vec2<f32>, mask: u32, radius: f32) -> f32 {
+    if mask == 0u || _engine_lighting2d.counts.x == 0u { return 1.; }
     if radius == 0. { return select(1.,0.,_engine_shadow2d(origin,point,mask)); }
     let taps = array<vec2<f32>,8>(vec2(1.,0.),vec2(-1.,0.),vec2(0.,1.),vec2(0.,-1.),vec2(0.70710678,0.70710678),vec2(-0.70710678,0.70710678),vec2(0.70710678,-0.70710678),vec2(-0.70710678,-0.70710678));
     var visible = 0.;
     for(var i=0u;i<8u;i+=1u) { visible += select(1.,0.,_engine_shadow2d(origin+taps[i]*radius,point,mask)); }
-    return visible/8.;
+    return visible*0.125;
 }
 fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f32>) -> vec3<f32> {
     if receiver.x == 0. { return vec3(1.); }
     var light_sum = _engine_lighting2d.ambient_count.rgb;
+    let light_count = u32(_engine_lighting2d.ambient_count.w);
+    let receiver_mask = u32(receiver.y);
     for (var index=0u; index<8u; index+=1u) {
-        if index >= u32(_engine_lighting2d.ambient_count.w) { break; }
+        if index >= light_count { break; }
         let light = _engine_lighting2d.lights[index];
-        if (u32(receiver.y) & u32(light.masks_layers.x)) == 0u || receiver.z < light.masks_layers.z || receiver.z > light.masks_layers.w { continue; }
+        if (receiver_mask & u32(light.masks_layers.x)) == 0u || receiver.z < light.masks_layers.z || receiver.z > light.masks_layers.w { continue; }
         let relative = point-light.position_radius.xy;
-        let distance_fraction = length(relative)/light.position_radius.z;
-        if distance_fraction >= 1. { continue; }
-        let visibility = _engine_visibility2d(light.position_radius.xy,point,u32(light.masks_layers.y),light.shape.y);
+        let radius_sq = light.position_radius.z*light.position_radius.z;
+        let dist_sq = dot(relative,relative);
+        if dist_sq >= radius_sq { continue; }
         var diffuse = 1.;
-        if receiver.w > 0. { diffuse = max(0.,dot(normal,normalize(vec3(-relative,light.shape.x)))); }
-        let falloff = 1.-distance_fraction*distance_fraction;
-        light_sum += light.color_intensity.rgb*light.color_intensity.w*falloff*falloff*visibility*diffuse;
+        if receiver.w > 0. {
+            diffuse = max(0.,dot(normal,normalize(vec3(-relative,light.shape.x))));
+            if diffuse <= 0. { continue; }
+        }
+        let visibility = _engine_visibility2d(light.position_radius.xy,point,u32(light.masks_layers.y),light.shape.y);
+        if visibility <= 0. { continue; }
+        let falloff = 1.-dist_sq/radius_sq;
+        light_sum += light.color_intensity.rgb*(light.color_intensity.w*falloff*falloff*visibility*diffuse);
     }
     return light_sum;
 }
@@ -101,24 +113,26 @@ fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f3
         p = triangle[index];
     }
     let model = mat4x4<f32>(input.model0,input.model1,input.model2,input.model3);
+    let world = model * vec4(p,0.,1.);
     var output: _engine_SpriteOutput;
-    output.clip = _engine_camera.view_projection * model * vec4(p,0.,1.);
+    output.clip = _engine_camera.view_projection * world;
     // Pivot depth: every fragment takes the entity pivot's clip depth, so the sprite
     // is wholly in front of or behind whatever the pivot is.
     if input.pixel.x > 0.5 {
         output.clip.z = input.pixel.y * output.clip.w;
     }
     output.pixel = input.pixel;
-    output.uv = mix(input.uv_rect.xy,input.uv_rect.zw,vec2(p.x,1.-p.y));
     if input.triangle_uv2.z > 0. {
         output.uv = input.triangle_uv01.xy + p.x*(input.triangle_uv01.zw-input.triangle_uv01.xy) + p.y*(input.triangle_uv2.xy-input.triangle_uv01.xy);
+    } else {
+        output.uv = mix(input.uv_rect.xy,input.uv_rect.zw,vec2(p.x,1.-p.y));
     }
     output.uv_rect = input.uv_rect;
     output.tint = input.tint;
     output.lighting = input.lighting;
-    output.world = (model * vec4(p,0.,1.)).xyz;
+    output.world = world.xyz;
     let normal = cross(model[0].xyz,model[1].xyz);
-    output.normal = normal / max(length(normal),0.000001);
+    output.normal = normal * inverseSqrt(max(dot(normal,normal),1e-12));
     return output;
 }
 fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
@@ -126,26 +140,29 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
     let dx = dpdx(input.world); let dy = dpdy(input.world);
     let ux = dpdx(input.uv); let uy = dpdy(input.uv);
     let determinant = ux.x*uy.y-ux.y*uy.x;
+    let frame_min = min(input.uv_rect.xy,input.uv_rect.zw);
+    let frame_max = max(input.uv_rect.xy,input.uv_rect.zw);
+    let frame_half = (frame_max-frame_min)*0.5;
     var normal = input.normal;
-    if input.lighting.w > 0. { normal = vec3(0.,0.,1.); }
-    if input.lighting.w > 0. && abs(determinant) > 0.00000001 {
-        let texel_n = 0.5/vec2<f32>(textureDimensions(_engine_normal_atlas,0));
-        let lo = min(input.uv_rect.xy,input.uv_rect.zw); let hi = max(input.uv_rect.xy,input.uv_rect.zw);
-        let inset_n = min(texel_n,(hi-lo)*0.5);
-        let sampled = textureSampleLevel(_engine_normal_atlas,_engine_normal_sampler,clamp(input.uv,lo+inset_n,hi-inset_n),0.).xyz*2.-1.;
-        let tangent = normalize((dx*uy.y-dy*ux.y)/determinant);
-        let bitangent = normalize((dy*ux.x-dx*uy.x)/determinant);
-        let mapped = tangent*sampled.x-bitangent*sampled.y+vec3(0.,0.,1.)*sampled.z;
-        normal = mapped/max(length(mapped),0.000001);
+    if input.lighting.w > 0. {
+        normal = vec3(0.,0.,1.);
+        if abs(determinant) > 0.00000001 {
+            let texel_n = 0.5/vec2<f32>(textureDimensions(_engine_normal_atlas,0));
+            let inset_n = min(texel_n,frame_half);
+            let sampled = textureSampleLevel(_engine_normal_atlas,_engine_normal_sampler,clamp(input.uv,frame_min+inset_n,frame_max-inset_n),0.).xyz*2.-1.;
+            let inv_det = 1./determinant;
+            let tangent = normalize((dx*uy.y-dy*ux.y)*inv_det);
+            let bitangent = normalize((dy*ux.x-dx*uy.x)*inv_det);
+            let mapped = tangent*sampled.x-bitangent*sampled.y+vec3(0.,0.,1.)*sampled.z;
+            normal = mapped*inverseSqrt(max(dot(mapped,mapped),1e-12));
+        }
     }
     let effect = _engine_material(MaterialInput(input.tint,vec3(0.),normal,input.uv,input.world,_engine_camera.lights_info.z));
     let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
     // Clamp inside the selected frame to prevent adjacent _engine_atlas bleed.
     // Pre-clamp gradients enable trilinear mip selection for linear samplers while
     // nearest samplers clamp lod_max to 0 for crisp mip-0 pixel art.
-    let frame_min = min(input.uv_rect.xy,input.uv_rect.zw);
-    let frame_max = max(input.uv_rect.xy,input.uv_rect.zw);
-    let inset = min(texel,(frame_max-frame_min)*0.5);
+    let inset = min(texel,frame_half);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv)) * effect.base_color;
     let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
