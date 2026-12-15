@@ -3392,6 +3392,151 @@ Omit `--table` for JSON output, or customize `--mode entities|batches|both`,
   2-tick batch interpolation only; excludes GPU submission, windowing, and
   browser frame timing.
 
+### Cumulative Wave 1–8 release benchmark sweep and Wasm baseline (`b6b477b3` + Wave 8 physics2d/numeric, 2026-12-15)
+
+Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
+(`opt-level = 3`, `lto = "thin"`, `codegen-units = 16`, `strip = "debuginfo"`),
+quiet CPU. Commit baseline: `b6b477b3` (Waves 1–7 merged to `main`) plus the
+Wave 8 `engine_physics2d` (`navigation2d_validation`, `navigation2d_dynamic`,
+`navigation2d_budgeted`, `navigation2d_shared`) and `engine_numeric` (`arith`,
+`convert`, `text`, `display`, `transcend`) optimizations. Scope: native CPU
+simulation, validation, math, discovery, and offscreen draw submission only;
+excludes display vsync, GPU frame completion, and browser FPS claims.
+
+Cumulative Waves 1–8 optimization summary:
+
+- **Waves 1–4**: root-entity presentation fast-path & direct flat `TransformPatch`
+  streaming, boxed rare `RenderEntity` fields (`2,928 B → 552 B`), inline
+  `FastLiveKind` built-in validators, 4 KiB buffered `CanonicalEncoder` with
+  direct lexical built-in hash writers, and cached `Scene::validate_registry_values`.
+- **Waves 5–6**: in-place live entity lifecycle (`spawn`, `spawn_batch`, `set_parent`,
+  entity pool acquire/return, leaf `despawn`), 3D/2D spatial query AABB culling
+  with progressive TOI tightening, 3D/2D physics/ragdoll/character/nav caches &
+  bit-exact pose skips, `engine_features` IK/rig/blend/UI/terrain/audio passes,
+  `engine_render` culling/trails/particles/sprites/outline passes, `engine_runtime`
+  `PresentationHistory`/`SortedPoses` & session layer caches, and `engine_cli`
+  `RawValue` IPC + cached schemas.
+- **Wave 7**: `engine_core` jobs/presentation/atomic commands/progress/modifiers/spatial
+  volumes/swept triggers/kinematic commands; `engine_features` particles,
+  sprite/behavior animation, UI widgets/collections/text, camera composition,
+  prefab hashing/resolution, transform constraints, and dense navigation Dijkstra;
+  `engine_render` + `engine_desktop` typed renderer-host handoffs, zero-`Scene`
+  60 Hz native resource ownership, silent audio fast-exits, and bounded streaming
+  storage/lab I/O; `engine_cli` `OnceLock` MCP `RawValue` caches, streaming
+  stdio/export, single-run scenario feedback, and zero-alloc profiler.
+- **Wave 8 (`engine_physics2d`, `engine_numeric`)**:
+  - `engine_physics2d`: O(1) `ValidationContext::has_component` early-exits for
+    navigation agents and dynamic obstacles, zero-alloc `ValidatedGridMapBounds`
+    (no `costs: Vec<u16>` allocation during JSON scene validation), live
+    `runtime_component::<GridMap>` borrowing, single-slot `last_grid` cache,
+    O(1) `has_component_type` restoration fast-exits, `iter_views_with` in
+    `navigation2d_validation::restored`, and skipping steady-state SHA-256
+    certificate map rebuilds in `navigation2d_shared::restored`.
+  - `engine_numeric`: precomputed 64-bit reciprocal `DIV_POW10` table eliminating
+    hardware division from `round_pack`/`checked_add`/`checked_mul`, direct `u64`
+    `d == 0` add and `checked_div` final rounding, trailing-zero `checked_powi`
+    skipping the initial `ONE * base` multiply, stack-buffered zero-alloc
+    `BigNum::from_f64` (removing per-call `format!("{v:e}")` heap allocation),
+    and 40-byte stack canonical/display formatting (`Serialize`, `Deserialize`,
+    `Display`, `Debug`, `to_f64`, `to_canonical`, `display`).
+
+#### Release `bignum_bench` (`engine_numeric`, before vs after Wave 8)
+
+Run `cargo run --release -p engine_numeric --example bignum_bench --locked -j2`.
+Median of 5 trials (1,000 passes × 1,000 pairs per trial), verified bit-exact
+against `every_oracle_vector_matches` and all property tests:
+
+| Operation | Target (`docs/big-numbers.md`) | Before Wave 8 (ns) | After Wave 8 (ns) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| `checked_add` | `<= 60` | `21.3` | `14.5` | `1.47×` (`-31.9%`) |
+| `checked_mul` | `<= 60` | `22.1` | `7.8` | `2.83×` (`-64.7%`) |
+| `checked_div` | `<= 150` | `27.0` | `17.5` | `1.54×` (`-35.2%`) |
+| `checked_powi` (`n = 37`) | `<= 300` | `196.1` | `48.2` | `4.07×` (`-75.4%`) |
+| `pow_f64` | `<= 300` | `411.7` | `227.3` | `1.81×` (`-44.8%`) |
+
+#### Release `navigation2d::validation::scene_validation_benchmark` (`engine_physics2d`)
+
+Run `cargo test --release -p engine_physics2d --lib --locked -j2 -- navigation2d::validation::scene_validation_tests::scene_validation_benchmark --ignored --nocapture --test-threads=1`.
+Seven alternating pairs of 100 calls per arm after 1 warmup pair, sharing one
+`8×66` grid; `complete_diagnostics_equal = true` for every sample:
+
+| Followers | Reference median (ms/call) | Candidate median (ms/call) | Speedup |
+| ---: | ---: | ---: | ---: |
+| 8 | `0.0571` | `0.0033` | `17.2×` |
+| 32 | `0.1727` | `0.0064` | `27.1×` |
+| 64 | `0.3968` | `0.0184` | `21.6×` |
+
+#### Release `horde_bench --mode both` (`engine_features`, 60 warmup + 300 measured ticks)
+
+Run `cargo run --release -p engine_features --example horde_bench --locked -j2 -- --mode both --table`.
+`all_hashes_matched = true` across every count and policy:
+
+| Entities | Validation | Dec 7 `b8310c68` median (ms) | Wave 8 median (ms) | Wave 8 p95 / max (ms) | World val median / max (ms) | Presentation median (ms) | Delta vs Dec 7 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | `full` | `2.942` | `0.150` | `0.274` / `1.172` | `0.067` / `0.391` | `0.027` | `-94.9%` (`19.6×`) |
+| 500 | `periodic_300` | `2.185` | `0.082` | `0.125` / `0.735` | `0.011` / `0.224` | `0.020` | `-96.2%` (`26.6×`, `12,195 Hz`) |
+| 2,000 | `full` | `16.147` | `0.620` | `1.319` / `2.375` | `0.272` / `1.293` | `0.137` | `-96.2%` (`26.0×`) |
+| 2,000 | `periodic_300` | `13.371` | `0.345` | `0.812` / `1.662` | `0.045` / `0.606` | `0.101` | `-97.4%` (`38.8×`) |
+| 4,000 | `full` | `37.073` | `1.631` | `2.866` / `3.845` | `0.804` / `2.297` | `0.345` | `-95.6%` (`22.7×`) |
+| 4,000 | `periodic_300` | `29.670` | `0.687` | `1.439` / `2.859` | `0.087` / `1.444` | `0.204` | `-97.7%` (`43.2×`, `1,456 Hz`) |
+
+Game-owned sprite batches (`engine.sprite_batches@1`, `Periodic { every: 300 }`):
+
+| Batch Sprites | Tick median / p95 / max (ms) | Systems median (ms) | Validation median / max (ms) | Presentation median (ms) | `Interp(0.5)` median / p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | `0.021` / `0.030` / `0.951` | `0.011` | `0.005` / `0.062` | `0.000` | `0.002` / `0.004` |
+| 2,000 | `0.037` / `0.051` / `0.130` | `0.015` | `0.016` / `0.069` | `0.000` | `0.009` / `0.017` |
+| 4,000 | `0.065` / `0.117` / `0.315` | `0.025` | `0.035` / `0.266` | `0.000` | `0.025` / `0.044` |
+| 16,000 | `0.190` / `0.363` / `0.824` | `0.056` | `0.122` / `0.681` | `0.001` | `0.099` / `0.225` |
+| 65,000 | `0.891` / `1.532` / `1.977` | `0.317` | `0.516` / `1.213` | `0.004` | `0.867` / `1.401` |
+
+At `N = 65,000` batch sprites, a full simulate (`0.891 ms`) + 2-tick interpolate
+(`0.867 ms`) completes in **`1.76 ms` total CPU per frame** (down from `2.89 ms`
+on Dec 13, `-39.1%`).
+
+#### Release `runtime_hotpaths_bench` (`engine_features`, `FeaturesPlugin`)
+
+Run `cargo run --release -p engine_features --example runtime_hotpaths_bench --locked -j2 -- --output <dir>`:
+
+| Fixture | `complete_tick` med / p95 (ms) | `world_validation` med (ms) | `presentation` med (ms) | `scene_projection` med (ms) | `checkpoint` med (ms) | `edited_candidate` med (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1` | `0.0241` / `0.0511` | `0.0111` | `0.0006` | `0.0020` | `0.0289` | `0.1565` |
+| `100` | `0.0309` / `0.0885` | `0.0114` | `0.0429` | `0.0677` | `0.1561` | `0.4044` |
+| `1000` (flat) | `0.0983` / `0.1891` | `0.0316` | `0.4402` | `1.3412` | `1.9747` | `7.8073` |
+| `1000_hierarchy` (16-deep) | `0.5539` / `1.1939` | `0.4096` | `0.4601` | `1.6715` | `2.8511` | `11.4344` |
+
+#### Release `render_hotpath_bench` (`engine_render --features native`)
+
+Run `cargo run --release -p engine_render --features native --example render_hotpath_bench --locked -j2 -- <report.json>`.
+96×96 offscreen CPU submission only (readback excluded from timing; Rust
+allocations are benchmark-thread-only):
+
+| Case | Entities / Views / Particles | Submit med / p95 (ms) | Rust allocs / bytes (med) | Material bind reuses / creations | Copied view entities |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `culled_scene` | `512 / 1 / 0` | `0.648` / `1.266` | `139` / `23,143` | `0` / `0` | `0` |
+| `static_effects` | `32 / 1 / 1,024` | `0.755` / `1.099` | `165` / `57,009` | `0` / `0` | `0` |
+| `animated_effects` | `32 / 1 / 1,024` | `0.854` / `1.222` | `301` / `82,537` | `764` / `0` | `0` |
+| `animated_multiview` | `32 / 3 / 1,024` | `1.875` / `2.590` | `508` / `177,235` | `764` / `0` | `0` |
+
+#### Release `discovery_bench` (`engine_cli`, 5 warmups + 30 measured calls)
+
+Run `cargo run --release -p engine_cli --example discovery_bench --locked -j2 -- --output <dir>`:
+
+| Workload | Min (ms) | Median `p50` (ms) | `p95` (ms) |
+| --- | ---: | ---: | ---: |
+| `list-page-100` | `0.179` | `0.241` | `0.573` |
+| `sprite-search` | `0.094` | `0.162` | `0.247` |
+| `sprite-size-field` | `0.028` | `0.045` | `0.398` |
+
+#### `[profile.wasm-release]` `engine_web` Wasm bundle size baseline
+
+Built with `RUSTFLAGS="" cargo build --profile wasm-release --target wasm32-unknown-unknown -p engine_web --locked -j2`
+(raw rustc output before `wasm-opt` / `wasm-bindgen` post-processing):
+
+| Artifact | Raw size | `gzip -9` size |
+| --- | ---: | ---: |
+| `target/wasm32-unknown-unknown/wasm-release/engine_web.wasm` | `30,917,812 B` (`29.49 MiB`) | `8,478,396 B` (`8.09 MiB`) |
+
 ### Measured results after Wave 5 & Wave 6 physics, lifecycle, and runtime optimizations (`5bd1f9c8` + Wave 6 physics, 2026-12-14)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`

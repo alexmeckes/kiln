@@ -19,7 +19,41 @@ pub(crate) const POW10: [u128; 39] = {
     table
 };
 
+/// `(magic, shift)` for exact division of `n < 10^(18 + k)` by `10^k` (`1 <= k <= 19`).
+/// `magic = floor(2^(64 + shift) / 10^k)` with `shift = 63 - (10^k).leading_zeros()`.
+const DIV_POW10: [(u64, u32); 20] = {
+    let mut table = [(0u64, 0u32); 20];
+    let mut k = 1;
+    while k < 20 {
+        let p = POW10[k];
+        let shift = 63 - (p as u64).leading_zeros();
+        let magic = ((1u128 << (64 + shift)) / p) as u64;
+        table[k] = (magic, shift);
+        k += 1;
+    }
+    table
+};
+
+/// Exact `(n / 10^k, n % 10^k)` for `1 <= k <= 19` and `n < 10^(18 + k)`.
+/// Uses precomputed 64-bit reciprocals so hot paths avoid hardware division.
+#[inline(always)]
+pub(crate) fn div_pow10(n: u128, k: usize) -> (u64, u64) {
+    debug_assert!((1..=19).contains(&k));
+    let p = POW10[k] as u64;
+    let (magic, shift) = DIV_POW10[k];
+    let t_lo = ((n as u64 as u128) * (magic as u128)) >> 64;
+    let t_hi = (n >> 64) * (magic as u128) + t_lo;
+    let mut q = (t_hi >> shift) as u64;
+    let mut r = n - (q as u128) * (p as u128);
+    if r >= p as u128 {
+        q += 1;
+        r -= p as u128;
+    }
+    (q, r as u64)
+}
+
 /// Decimal digits of `n` (`n ≥ 1`), from the bit length and one table compare.
+#[inline(always)]
 fn digit_count(n: u128) -> u32 {
     let bits = 128 - n.leading_zeros();
     let t = (bits * 1233) >> 12;
@@ -30,6 +64,7 @@ fn digit_count(n: u128) -> u32 {
 /// `u64`). Hacker's Delight `divlu`: two 64/32-bit digit steps. A hardware
 /// 128/64 divide exists only on x86, so this keeps the hot paths free of the
 /// slow generic `u128` division (`__udivti3`) on Wasm and Arm alike.
+#[inline(always)]
 fn div_wide(hi: u64, lo: u64, d: u64) -> (u64, u64) {
     debug_assert!(hi < d);
     if hi == 0 {
@@ -74,7 +109,20 @@ fn div_wide(hi: u64, lo: u64, d: u64) -> (u64, u64) {
     (q1 * BASE + q0, rem)
 }
 
+/// Range-check a normalized significand with an `i64` exponent.
+#[inline(always)]
+pub(crate) fn finish_i64(sig: u64, exp: i64) -> Result<BigNum, NumError> {
+    if exp > BigNum::MAX_EXP {
+        Err(NumError::Overflow)
+    } else if exp < -BigNum::MAX_EXP {
+        Ok(BigNum::ZERO)
+    } else {
+        Ok(BigNum { sig, exp })
+    }
+}
+
 /// Range-check a normalized significand with a wide exponent.
+#[inline(always)]
 pub(crate) fn finish(sig: u64, exp: i128) -> Result<BigNum, NumError> {
     if exp > BigNum::MAX_EXP as i128 {
         Err(NumError::Overflow)
@@ -109,8 +157,9 @@ pub(crate) fn round_pack(n: u128, e10: i128, sticky: bool) -> Result<BigNum, Num
         debug_assert!(digits >= 19);
         // At most 19 digits are discarded and the quotient is below 10^18, so
         // the divisor and quotient fit a u64 and the high word is below the divisor.
-        let p = POW10[digits as usize - 18] as u64;
-        let (mut q, r) = div_wide((n >> 64) as u64, n as u64, p);
+        let k = digits as usize - 18;
+        let p = POW10[k] as u64;
+        let (mut q, r) = div_pow10(n, k);
         let half = p / 2;
         if r > half || (r == half && (sticky || q & 1 == 1)) {
             q += 1;
@@ -122,6 +171,21 @@ pub(crate) fn round_pack(n: u128, e10: i128, sticky: bool) -> Result<BigNum, Num
         q
     };
     finish(sig, exp)
+}
+
+#[inline(always)]
+fn round_div_pow10(n: u128, k: usize, mut exp: i64) -> Result<BigNum, NumError> {
+    let p = POW10[k] as u64;
+    let (mut q, r) = div_pow10(n, k);
+    let half = p / 2;
+    if r > half || (r == half && (q & 1) == 1) {
+        q += 1;
+        if q == SIG_LIMIT {
+            q = SIG_MIN;
+            exp += 1;
+        }
+    }
+    finish_i64(q, exp)
 }
 
 impl BigNum {
@@ -144,8 +208,27 @@ impl BigNum {
         if d > 19 {
             return Ok(big);
         }
-        let n = big.sig as u128 * POW10[d as usize] + small.sig as u128;
-        round_pack(n, small.exp as i128 - 17, false)
+        if d == 0 {
+            let sum = big.sig + small.sig;
+            if sum < SIG_LIMIT {
+                return Ok(BigNum {
+                    sig: sum,
+                    exp: big.exp,
+                });
+            }
+            let (mut q, r) = (sum / 10, sum % 10);
+            if r > 5 || (r == 5 && (q & 1) == 1) {
+                q += 1;
+            }
+            return finish_i64(q, big.exp + 1);
+        }
+        let d = d as usize;
+        let n = big.sig as u128 * POW10[d] + small.sig as u128;
+        if d < 19 && n >= POW10[18 + d] {
+            round_div_pow10(n, d + 1, big.exp + 1)
+        } else {
+            round_div_pow10(n, d, big.exp)
+        }
     }
 
     /// `self + o`, or [`BigNum::MAX`] on overflow.
@@ -179,15 +262,18 @@ impl BigNum {
     }
 
     /// `self × o`, correctly rounded; `Overflow` above [`BigNum::MAX`].
+    #[inline]
     pub fn checked_mul(self, o: BigNum) -> Result<BigNum, NumError> {
         if self.sig == 0 || o.sig == 0 {
             return Ok(BigNum::ZERO);
         }
-        round_pack(
-            self.sig as u128 * o.sig as u128,
-            self.exp as i128 + o.exp as i128 - 34,
-            false,
-        )
+        let n = self.sig as u128 * o.sig as u128;
+        let base_exp = self.exp + o.exp;
+        if n >= POW10[35] {
+            round_div_pow10(n, 18, base_exp + 1)
+        } else {
+            round_div_pow10(n, 17, base_exp)
+        }
     }
 
     /// `self × o`, or [`BigNum::MAX`] on overflow.
@@ -207,18 +293,23 @@ impl BigNum {
         // digit, with the remainder as the sticky flag. (Scaling by 10^18 alone
         // would leave only 18 digits when `sig_a < sig_b`.)
         let (scale, shift) = if self.sig >= o.sig {
-            (POW10[18], 0)
+            (POW10[18], 0i64)
         } else {
-            (POW10[19], 1)
+            (POW10[19], 1i64)
         };
         let num = self.sig as u128 * scale;
         // The quotient is below 10^19 < 2^64, so the high word is below the divisor.
         let (q, r) = div_wide((num >> 64) as u64, num as u64, o.sig);
-        round_pack(
-            q as u128,
-            self.exp as i128 - o.exp as i128 - 18 - shift,
-            r != 0,
-        )
+        let (mut q18, rem10) = (q / 10, q % 10);
+        let mut exp = self.exp - o.exp - shift;
+        if rem10 > 5 || (rem10 == 5 && (r != 0 || (q18 & 1) == 1)) {
+            q18 += 1;
+            if q18 == SIG_LIMIT {
+                q18 = SIG_MIN;
+                exp += 1;
+            }
+        }
+        finish_i64(q18, exp)
     }
 
     /// `self^n` by right-to-left square-and-multiply, rounding at every step.
@@ -226,17 +317,27 @@ impl BigNum {
     /// See the crate documentation for the exact step order. `x^0` is
     /// [`BigNum::ONE`] for every `x`.
     pub fn checked_powi(self, mut n: u32) -> Result<BigNum, NumError> {
-        let mut acc = BigNum::ONE;
+        if n == 0 || self == BigNum::ONE {
+            return Ok(BigNum::ONE);
+        }
+        if self.sig == 0 {
+            return Ok(BigNum::ZERO);
+        }
         let mut base = self;
+        while n & 1 == 0 {
+            base = base.checked_mul(base)?;
+            n >>= 1;
+        }
+        let mut acc = base;
         loop {
-            if n & 1 == 1 {
-                acc = acc.checked_mul(base)?;
-            }
             n >>= 1;
             if n == 0 {
                 return Ok(acc);
             }
             base = base.checked_mul(base)?;
+            if n & 1 == 1 {
+                acc = acc.checked_mul(base)?;
+            }
         }
     }
 
@@ -333,6 +434,45 @@ mod tests {
                 (n / d as u128, n % d as u128),
                 "{hi} {lo} {d}"
             );
+        }
+    }
+
+    /// `div_pow10` against exact `u128` division across all `k = 1..=19` and boundaries.
+    #[test]
+    fn div_pow10_matches_u128_division() {
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for k in 1..=19 {
+            let p = POW10[k];
+            let max_n = POW10[18 + k] - 1;
+            let boundaries = [
+                0,
+                1,
+                p - 1,
+                p,
+                p + 1,
+                SIG_MIN as u128 * p - 1,
+                SIG_MIN as u128 * p,
+                SIG_MIN as u128 * p + 1,
+                max_n - p,
+                max_n - 1,
+                max_n,
+            ];
+            for n in boundaries {
+                let (q, r) = div_pow10(n, k);
+                assert_eq!((q as u128, r as u128), (n / p, n % p), "k={k} n={n}");
+            }
+            for _ in 0..4_000 {
+                let hi = (next() as u128) << 64 | next() as u128;
+                let n = hi % POW10[18 + k];
+                let (q, r) = div_pow10(n, k);
+                assert_eq!((q as u128, r as u128), (n / p, n % p), "k={k} n={n}");
+            }
         }
     }
 }

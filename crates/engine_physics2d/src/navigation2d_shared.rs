@@ -719,25 +719,28 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Shared field subscriber policy/start/incarnation changed".into());
         }
     }
-    let mut certificates = BTreeMap::<String, Arc<ValidatedNavigationDestinationField2d>>::new();
-    // A retained ready/idle field already has its exact linear certificate.
-    // Served routes borrow that proof; only evicted fields need rebuilding.
-    for f in p.fields.values().filter(|f| f.completed.is_some()) {
-        let key = engine_core::canonical_hash(&route_source(f))?;
-        certificates.insert(key, Arc::clone(f.certificate.get().unwrap()));
-    }
-    for b in p.routes.values() {
-        let key = engine_core::canonical_hash(&b.source)?;
-        if b.certificate.get().is_none() {
-            if let Some(proof) = certificates.get(&key) {
-                let _ = b.certificate.set(proof.clone());
-            } else {
-                restore_route_certificate(world, b)?;
-            }
+    if p.routes.values().any(|b| b.certificate.get().is_none()) {
+        let mut certificates =
+            BTreeMap::<String, Arc<ValidatedNavigationDestinationField2d>>::new();
+        // A retained ready/idle field already has its exact linear certificate.
+        // Served routes borrow that proof; only evicted fields need rebuilding.
+        for f in p.fields.values().filter(|f| f.completed.is_some()) {
+            let key = engine_core::canonical_hash(&route_source(f))?;
+            certificates.insert(key, Arc::clone(f.certificate.get().unwrap()));
         }
-        certificates
-            .entry(key)
-            .or_insert_with(|| b.certificate.get().unwrap().clone());
+        for b in p.routes.values() {
+            let key = engine_core::canonical_hash(&b.source)?;
+            if b.certificate.get().is_none() {
+                if let Some(proof) = certificates.get(&key) {
+                    let _ = b.certificate.set(proof.clone());
+                } else {
+                    restore_route_certificate(world, b)?;
+                }
+            }
+            certificates
+                .entry(key)
+                .or_insert_with(|| b.certificate.get().unwrap().clone());
+        }
     }
     for (id, b) in &p.routes {
         let route = world
@@ -750,12 +753,14 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Shared route differs from its certified reverse field".into());
         }
     }
-    for (id, s) in world.iter::<NavigationAgentState2d>() {
-        if s.status == NavigationStatus2d::Pending
-            && s.reason == NavigationReason2d::Planning
-            && !p.members.contains_key(id)
-        {
-            return Err("Shared Navigation2D pending subscriber has no field binding".into());
+    if world.has_component_type::<NavigationAgentState2d>() {
+        for (id, s) in world.iter::<NavigationAgentState2d>() {
+            if s.status == NavigationStatus2d::Pending
+                && s.reason == NavigationReason2d::Planning
+                && !p.members.contains_key(id)
+            {
+                return Err("Shared Navigation2D pending subscriber has no field binding".into());
+            }
         }
     }
     Ok(())
