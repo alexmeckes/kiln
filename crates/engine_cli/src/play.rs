@@ -66,6 +66,18 @@ pub struct PlayOptions {
     /// Print the ready URL without opening the default browser.
     #[arg(long)]
     pub no_open: bool,
+    /// Native co-op host socket address to join (`HOST:PORT`).
+    #[arg(long)]
+    pub coop_join: Option<String>,
+    /// Native co-op peer slot name (1..=32 ASCII alphanumeric, '_' or '-').
+    #[arg(long)]
+    pub coop_peer: Option<String>,
+    /// Path to a bounded JSON peer-map or single-ticket invitation file.
+    #[arg(long)]
+    pub coop_ticket_file: Option<PathBuf>,
+    /// Client input lead in simulation ticks (1..=7, default 2).
+    #[arg(long)]
+    pub coop_lead: Option<u8>,
 }
 
 fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliError> {
@@ -309,17 +321,30 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
                 json!({}),
             ));
         }
-        return native::run(&root, &scene, &web, &options);
+        let coop = crate::network_native::validate_play_coop_flags(
+            options.coop_join.as_deref(),
+            options.coop_peer.as_deref(),
+            options.coop_ticket_file.as_deref(),
+            options.coop_lead,
+        )?;
+        if let Some(spec) = &coop {
+            let _ = spec.load_ticket()?;
+        }
+        return native::run(&root, &scene, &web, &options, coop.as_ref());
     }
     if options.app_id.is_some()
         || options.app_name.is_some()
         || options.data_dir.is_some()
         || options.script.is_some()
         || options.report.is_some()
+        || options.coop_join.is_some()
+        || options.coop_peer.is_some()
+        || options.coop_ticket_file.is_some()
+        || options.coop_lead.is_some()
     {
         return Err(CliError::new(
             "invalid_play_options",
-            "Native app, save and script options require --target native",
+            "Native app, save, script and co-op options require --target native",
             json!({}),
         ));
     }

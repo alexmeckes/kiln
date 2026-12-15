@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod navigation;
 pub mod navigation2d;
 pub mod network;
+pub mod network_native;
 mod network_proxy;
 pub mod platform;
 pub mod play;
@@ -350,6 +351,9 @@ pub enum Command {
         /// Private HTTPS reverse-proxy configuration (origin and bridge token).
         #[arg(long)]
         proxy: Option<PathBuf>,
+        /// Optional native desktop co-op TCP bind address (loopback or LAN IP:PORT).
+        #[arg(long)]
+        native_bind: Option<String>,
     },
     /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
     CloudProgressServe {
@@ -1082,7 +1086,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             tickets,
             view,
             proxy,
-        } => network::serve_project(
+            native_bind,
+        } => network::serve_project_with_native(
             &project,
             &scene,
             &web,
@@ -1090,6 +1095,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             &tickets,
             view.as_deref(),
             proxy.as_deref(),
+            native_bind.as_deref(),
         ),
         Command::CloudProgressServe {
             store,

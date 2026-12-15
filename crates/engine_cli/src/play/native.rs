@@ -6,6 +6,7 @@ use super::PlayOptions;
 use crate::{
     CliError,
     export::{self, DesktopBackend, ExportOptions, ExportTarget},
+    network_native::NativeCoopJoinSpec,
     project::Project,
     store::digest,
     toolchain::{self, BuildProfile, native_play},
@@ -260,6 +261,7 @@ pub(super) fn run(
     scene: &str,
     web: &Path,
     options: &PlayOptions,
+    coop: Option<&NativeCoopJoinSpec>,
 ) -> Result<Value, CliError> {
     // Other hosts need equivalent child-held package leases and device acceptance
     // before this convenience launcher can safely replace their live packages.
@@ -362,11 +364,15 @@ pub(super) fn run(
     if let Some(path) = &options.report {
         command.arg("--report").arg(path);
     }
+    if let Some(spec) = coop {
+        command.args(spec.player_args());
+    }
     let mut child = cache.spawn(&mut command)?;
-    eprintln!(
-        "{}",
-        json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."})
-    );
+    let mut started = json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."});
+    if let Some(spec) = coop {
+        started["coop"] = spec.redacted_summary();
+    }
+    eprintln!("{started}");
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
@@ -382,9 +388,11 @@ pub(super) fn run(
             json!({"exit_code":status.code(),"exit_status":status.to_string()}),
         ));
     }
-    Ok(
-        json!({"played":true,"target":"native","build_profile":profile,"app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"}),
-    )
+    let mut receipt = json!({"played":true,"target":"native","build_profile":profile,"app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"});
+    if let Some(spec) = coop {
+        receipt["coop"] = spec.redacted_summary();
+    }
+    Ok(receipt)
 }
 
 #[cfg(test)]
