@@ -1,8 +1,11 @@
 //! The standalone validator and renderer share this exact generated prelude.
 //! GLSL translation is a portability gate, not a claim of device execution.
 use super::*;
+#[cfg(feature = "shader-compiler")]
 use naga::{Expression, Handle, Statement};
+#[cfg(feature = "shader-compiler")]
 use std::collections::BTreeMap;
+#[cfg(feature = "shader-compiler")]
 use std::fmt::Write;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -14,6 +17,19 @@ pub struct CompiledMaterialProgram {
     pub texture_bindings: Vec<ProgramTextureBinding>,
     pub stats: ProgramStats,
 }
+
+#[cfg(not(feature = "shader-compiler"))]
+pub(super) fn compile(
+    _program: &MaterialProgram,
+) -> Result<CompiledMaterialProgram, MaterialProgramDiagnostic> {
+    Err(MaterialProgramDiagnostic::new(
+        "feature_disabled",
+        "/source",
+        "Shader compiler is disabled in this build",
+    ))
+}
+
+#[cfg(feature = "shader-compiler")]
 const TYPES: &str = r#"
 struct VertexInput { position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, time_seconds: f32 };
 struct VertexOutput { position: vec3<f32>, normal: vec3<f32> };
@@ -38,6 +54,7 @@ fn material_default(input: MaterialInput) -> MaterialOutput {
     return MaterialOutput(input.base_color, input.emission, input.normal, input.uv);
 }
 "#;
+#[cfg(feature = "shader-compiler")]
 const WRAPPER: &str = r#"
 @fragment fn _engine_program_validate(@location(0) uv: vec2<f32>, @builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let input = MaterialInput(vec4<f32>(1.0), vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), uv, position.xyz, position.w);
@@ -46,6 +63,7 @@ const WRAPPER: &str = r#"
 }
 "#;
 
+#[cfg(feature = "shader-compiler")]
 pub(super) fn compile(
     program: &MaterialProgram,
 ) -> Result<CompiledMaterialProgram, MaterialProgramDiagnostic> {
@@ -311,7 +329,9 @@ pub(super) fn compile(
     })
 }
 
+#[cfg(feature = "shader-compiler")]
 type Cost = (usize, usize);
+#[cfg(feature = "shader-compiler")]
 fn expanded_cost(
     module: &naga::Module,
     handle: Handle<naga::Function>,
@@ -356,6 +376,7 @@ fn expanded_cost(
     cache.insert(handle.index(), cost);
     Ok(cost)
 }
+#[cfg(feature = "shader-compiler")]
 fn visit_block(
     block: &naga::Block,
     cost: &mut usize,
@@ -389,6 +410,7 @@ fn visit_block(
     }
     Ok(())
 }
+#[cfg(feature = "shader-compiler")]
 #[cold]
 #[inline(never)]
 fn at_source(
@@ -399,6 +421,7 @@ fn at_source(
 ) -> MaterialProgramDiagnostic {
     MaterialProgramDiagnostic::source(code, message, &program.source, offset, 1)
 }
+#[cfg(feature = "shader-compiler")]
 #[cold]
 #[inline(never)]
 fn at_source_owned(

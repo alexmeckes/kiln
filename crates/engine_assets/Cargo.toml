@@ -6,18 +6,24 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["compressed-audio", "shader-compiler", "gltf-3d"]
+compressed-audio = ["dep:symphonia", "dep:opus-rs", "dep:claxon"]
+shader-compiler = ["dep:naga"]
+gltf-3d = ["dep:gltf"]
+
 [dependencies]
 ttf-parser = "=0.25.1"
 serde.workspace = true
 serde_json.workspace = true
 glam.workspace = true
 libm.workspace = true
-gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_texture_transform", "extensions"] }
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_texture_transform", "extensions"], optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
-claxon = "=0.4.3"
-symphonia = { version = "=0.5.5", default-features = false, features = ["mp3", "aac"] }
-opus-rs = "=0.1.37"
+naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"], optional = true }
+claxon = { version = "=0.4.3", optional = true }
+symphonia = { version = "=0.5.5", default-features = false, features = ["mp3", "aac"], optional = true }
+opus-rs = { version = "=0.1.37", optional = true }
 
 [dev-dependencies]
 sha2.workspace = true

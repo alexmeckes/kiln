@@ -1,11 +1,13 @@
 //! Bounded source scanning precedes the compiler. It ignores nested comments so
 //! restrictions apply to WGSL tokens rather than incidental prose.
+#[cfg(feature = "shader-compiler")]
 use super::MaterialProgramDiagnostic;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value};
 use std::fmt;
 
+#[cfg(feature = "shader-compiler")]
 pub(super) fn validate(source: &str) -> Result<Vec<(String, usize)>, MaterialProgramDiagnostic> {
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -109,6 +111,7 @@ pub(super) fn validate(source: &str) -> Result<Vec<(String, usize)>, MaterialPro
     }
     Ok(functions)
 }
+#[cfg(feature = "shader-compiler")]
 #[cold]
 #[inline(never)]
 fn error(source: &str, offset: usize, length: usize, message: &str) -> MaterialProgramDiagnostic {
@@ -120,6 +123,7 @@ fn error(source: &str, offset: usize, length: usize, message: &str) -> MaterialP
         length,
     )
 }
+#[cfg(feature = "shader-compiler")]
 #[cold]
 #[inline(never)]
 fn error_owned(

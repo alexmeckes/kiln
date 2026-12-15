@@ -77,11 +77,13 @@ impl MaterialProgramDiagnostic {
             location: None,
         }
     }
+    #[cfg(feature = "shader-compiler")]
     #[cold]
     #[inline(never)]
     fn source(code: &str, message: &str, text: &str, offset: usize, length: usize) -> Self {
         Self::source_owned(code, message.into(), text, offset, length)
     }
+    #[cfg(feature = "shader-compiler")]
     #[cold]
     #[inline(never)]
     fn source_owned(code: &str, message: String, text: &str, offset: usize, length: usize) -> Self {
@@ -128,6 +130,7 @@ impl ProgramParameterKind {
             Self::Vec4 => 4,
         }
     }
+    #[cfg(feature = "shader-compiler")]
     fn wgsl(self) -> &'static str {
         match self {
             Self::Float => "f32",
@@ -405,7 +408,7 @@ fn parameter_values(kind: ProgramParameterKind, value: &Value) -> Option<[f32; 4
     Some(result)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "shader-compiler"))]
 mod parameter_tests {
     use super::*;
     use serde_json::json;
@@ -436,5 +439,25 @@ mod parameter_tests {
             program.resolve_parameters_validated(&invalid),
             program.resolve_parameters(&invalid)
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "shader-compiler")))]
+mod disabled_compiler_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shader_compiler_disabled_returns_clean_diagnostic() {
+        let source = json!({
+            "format": MATERIAL_PROGRAM_FORMAT,
+            "version": 1,
+            "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"
+        })
+        .to_string();
+        let err = MaterialProgram::parse(source.as_bytes()).unwrap_err();
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0].code, "feature_disabled");
+        assert_eq!(err[0].message, "Shader compiler is disabled in this build");
     }
 }

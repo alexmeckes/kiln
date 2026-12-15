@@ -4,6 +4,7 @@
 //! names are display labels, never identity. Matrices use column-major storage.
 //! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
 //! No root normalization or coordinate-system conversion is performed.
+#[cfg(feature = "gltf-3d")]
 mod animation;
 pub mod audio;
 pub mod material_program;
@@ -11,8 +12,11 @@ pub mod resource_loading;
 pub use material_program::*;
 mod morph;
 pub use morph::morph_vertices;
+#[cfg(feature = "gltf-3d")]
 mod geometry;
+#[cfg(feature = "gltf-3d")]
 mod morph_animation;
+#[cfg(feature = "gltf-3d")]
 mod parse;
 pub mod retarget;
 pub mod rig_mapping;
@@ -23,6 +27,7 @@ pub mod atlas;
 pub mod bitmap_font;
 mod texture_inspect;
 pub use texture_inspect::{TextureInspection, inspect_texture, inspect_toon_palette};
+#[cfg(feature = "gltf-3d")]
 mod textures;
 
 mod instances;
@@ -107,6 +112,7 @@ impl Diagnostic {
         }
     }
 
+    #[cfg(feature = "gltf-3d")]
     #[cold]
     #[inline(never)]
     pub(crate) fn primitive(code: &str, mesh: usize, prim: usize, message: &str) -> Self {
@@ -117,6 +123,7 @@ impl Diagnostic {
         }
     }
 
+    #[cfg(feature = "gltf-3d")]
     #[cold]
     #[inline(never)]
     pub(crate) fn primitive_sub(
@@ -133,6 +140,7 @@ impl Diagnostic {
         }
     }
 
+    #[cfg(feature = "gltf-3d")]
     #[cold]
     #[inline(never)]
     pub(crate) fn channel(code: &str, anim: usize, chan: usize, message: &str) -> Self {
@@ -150,6 +158,7 @@ pub(crate) fn is_lowercase_sha256(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+#[cfg(feature = "gltf-3d")]
 pub(crate) type ParseResult<T> = Result<T, Diagnostic>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -417,7 +426,19 @@ pub struct ClipSummary {
 }
 impl CharacterAsset {
     pub fn parse(bytes: &[u8]) -> Result<Self, Vec<Diagnostic>> {
-        parse::parse(bytes).map_err(|diagnostic| vec![diagnostic])
+        #[cfg(feature = "gltf-3d")]
+        {
+            parse::parse(bytes).map_err(|diagnostic| vec![diagnostic])
+        }
+        #[cfg(not(feature = "gltf-3d"))]
+        {
+            let _ = bytes;
+            Err(vec![Diagnostic::new(
+                "feature_disabled",
+                "",
+                "glTF 3D asset parsing is disabled in this build",
+            )])
+        }
     }
     pub fn inspect(&self) -> Inspection {
         Inspection {
@@ -461,3 +482,34 @@ mod sprite_rig;
 pub use sprite_rig::{
     RiggedSpriteVertex, SpriteRigFrame, SpriteRigOptions, SpriteRigPreparation, prepare_sprite_rig,
 };
+
+#[cfg(all(test, not(feature = "gltf-3d")))]
+mod disabled_gltf_tests {
+    use super::*;
+
+    #[test]
+    fn gltf_3d_disabled_returns_clean_diagnostic() {
+        let err = CharacterAsset::parse(b"glTF").unwrap_err();
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0].code, "feature_disabled");
+        assert_eq!(
+            err[0].message,
+            "glTF 3D asset parsing is disabled in this build"
+        );
+        let simplify_err = simplify::prepare(
+            b"glTF",
+            0,
+            0,
+            &simplify::SimplifyOptions {
+                target_triangles: 10,
+                max_error: 0.1,
+            },
+        )
+        .err()
+        .expect("simplify::prepare should report disabled gltf-3d");
+        assert_eq!(
+            simplify_err,
+            "glTF 3D asset parsing is disabled in this build"
+        );
+    }
+}
