@@ -210,11 +210,12 @@ impl Disk {
             flush: job.flush,
         };
         if let Some((save, basis)) = job.progress {
-            if let Some(last) = self.last_auto.clone() {
+            if let Some(last) = self.last_auto.take() {
                 match self.put_progress(PREVIOUS, &last.json, &last.save, generation) {
-                    Ok(()) => done.progress.push((PREVIOUS, last.basis)),
+                    Ok(()) => done.progress.push((PREVIOUS, last.basis.clone())),
                     Err(error) => done.errors.push(format!("progress previous: {error}")),
                 }
+                self.last_auto = Some(last);
             }
             let written = serde_json::to_string(&save)
                 .map_err(|e| e.to_string())

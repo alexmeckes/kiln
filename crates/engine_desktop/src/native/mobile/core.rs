@@ -1600,6 +1600,7 @@ impl Host {
         devices.ui_size = view.size_pt;
         // H6: resource ownership, poll and readiness.
         stage!(self, "H6");
+        let settlement_before = devices.resources.settlement_epoch();
         devices
             .resources
             .own_engine("active", self.runtime.engine(), &devices.renderer)?;
@@ -1616,6 +1617,7 @@ impl Host {
         devices
             .resources
             .poll(&mut devices.renderer, &mut devices.audio)?;
+        let poll_settled = devices.resources.settlement_epoch() != settlement_before;
         if !devices.resources.ready("active")? {
             self.accumulator = 0.;
             self.loading = true;
@@ -1635,7 +1637,9 @@ impl Host {
             self.accumulator = 0.;
         }
         // H7: the tick loop.
+        let mut stepped = false;
         while self.accumulator >= DT {
+            stepped = true;
             stage!(self, "H7");
             stage!(self, "H7.1");
             touch::refresh(devices, &view, self.runtime.paused())?;
@@ -1681,7 +1685,7 @@ impl Host {
             self.accumulator -= DT;
         }
         if !skip {
-            match self.render_frame(&view, effective, t, host_ms)? {
+            match self.render_frame(&view, effective, t, host_ms, stepped || poll_settled)? {
                 None => return Ok(()),
                 Some(changed) => self.ui_changed = Some(changed),
             }
@@ -1717,32 +1721,36 @@ impl Host {
         effective: Effective,
         frame_t: f64,
         host_ms: u64,
+        refresh_resources: bool,
     ) -> Result<Option<bool>> {
         let Some(devices) = self.devices.as_mut() else {
             return Ok(None);
         };
-        // H8: resource start.
+        // H8: resource start. When H7 ran no ticks, H6 settled nothing, and devices are already
+        // admitted, H6 already updated ownership and verified readiness for the identical world.
         stage!(self, "H8");
-        devices
-            .resources
-            .own_engine("active", self.runtime.engine(), &devices.renderer)?;
-        // Until the first frame of these devices is drawn, admission waits for every mixer cue
-        // clip (window.rs does the same through `own_initial_audio` before its first frame).
-        if !devices.admitted {
+        if refresh_resources || !devices.admitted {
             devices
                 .resources
-                .own_initial_audio("active", self.runtime.engine())?;
-        }
-        devices
-            .resources
-            .own_audio(self.runtime.engine(), &devices.audio)?;
-        devices
-            .resources
-            .start(&mut devices.renderer, &mut devices.audio)?;
-        if !devices.resources.ready("active")? {
-            self.accumulator = 0.;
-            self.loading = true;
-            return Ok(None);
+                .own_engine("active", self.runtime.engine(), &devices.renderer)?;
+            // Until the first frame of these devices is drawn, admission waits for every mixer cue
+            // clip (window.rs does the same through `own_initial_audio` before its first frame).
+            if !devices.admitted {
+                devices
+                    .resources
+                    .own_initial_audio("active", self.runtime.engine())?;
+            }
+            devices
+                .resources
+                .own_audio(self.runtime.engine(), &devices.audio)?;
+            devices
+                .resources
+                .start(&mut devices.renderer, &mut devices.audio)?;
+            if !devices.resources.ready("active")? {
+                self.accumulator = 0.;
+                self.loading = true;
+                return Ok(None);
+            }
         }
         let engine = self.runtime.engine();
         let lab = &mut self.diag.lab;

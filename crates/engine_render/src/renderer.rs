@@ -98,6 +98,19 @@ mod status;
 #[path = "renderer_toon.rs"]
 mod toon;
 pub use status::RenderStatus;
+
+/// Content-addressed GPU asset reference sets exchanged between native hosts
+/// and `SceneRenderer` without JSON round-tripping.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderAssetRefs {
+    #[serde(default)]
+    pub instance_tables: BTreeSet<String>,
+    pub meshes: BTreeSet<String>,
+    #[serde(default)]
+    pub programs: BTreeSet<String>,
+    pub textures: BTreeSet<String>,
+}
 #[path = "renderer_diagnostics.rs"]
 mod diagnostics;
 #[path = "renderer_empty_vec.rs"]
@@ -2502,12 +2515,16 @@ impl SceneRenderer {
         self.camera.flat_2d
     }
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
-    /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
+    /// Typed projection of world points to surface-normalized top-left coordinates;
+    /// Z is clip depth. `None` means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.
-    pub fn project_world_points(&self, json: &str) -> Result<String, RenderError> {
-        let projected = self
+    pub fn project_world_points_slice(
+        &self,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<Option<[f32; 3]>>, RenderError> {
+        let mut projected = self
             .effective_camera()
-            .project_points_json(self.aspect(), json)
+            .project_points_slice(self.aspect(), points)
             .map_err(error)?;
         let pixel = self.pixel_state();
         if pixel.is_none()
@@ -2515,33 +2532,69 @@ impl SceneRenderer {
         {
             return Ok(projected);
         }
-        let mut points: serde_json::Value = serde_json::from_str(&projected).map_err(error)?;
         let [x, y, width, height] = self.primary_resolution().viewport;
         let compose = self.primary_compensation();
-        for point in points
-            .as_array_mut()
-            .ok_or_else(|| error("Invalid projected point array"))?
-        {
-            if let Some(values) = point.as_array_mut() {
-                let (px, py) = (values[0].as_f64().unwrap(), values[1].as_f64().unwrap());
-                let [sx, sy] = if let Some((_, fit)) = &pixel {
-                    // The target frame, including overscan, to the displayed surface.
-                    fit.surface_coordinate(
-                        [self.config.width, self.config.height],
-                        [px, py],
-                        compose,
-                    )
-                } else {
-                    [
-                        (x as f64 + px * width as f64) / self.config.width as f64,
-                        (y as f64 + py * height as f64) / self.config.height as f64,
-                    ]
-                };
-                values[0] = serde_json::json!(sx);
-                values[1] = serde_json::json!(sy);
-            }
+        for point in projected.iter_mut().flatten() {
+            let [sx, sy] = if let Some((_, fit)) = &pixel {
+                fit.surface_coordinate(
+                    [self.config.width, self.config.height],
+                    [f64::from(point[0]), f64::from(point[1])],
+                    compose,
+                )
+            } else {
+                [
+                    (x as f64 + f64::from(point[0]) * width as f64) / self.config.width as f64,
+                    (y as f64 + f64::from(point[1]) * height as f64) / self.config.height as f64,
+                ]
+            };
+            point[0] = sx as f32;
+            point[1] = sy as f32;
         }
-        Ok(points.to_string())
+        Ok(projected)
+    }
+    /// Project world points through the current camera into normalized surface
+    /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
+    /// This observes the render camera only and never reads or writes gameplay.
+    pub fn project_world_points(&self, json: &str) -> Result<String, RenderError> {
+        if json.len() > 128 * 1024 {
+            return Err(error("Point projection request exceeds 128 KiB"));
+        }
+        let input: Vec<[f64; 3]> = serde_json::from_str(json).map_err(error)?;
+        let projected = self
+            .effective_camera()
+            .project_points_slice(self.aspect(), &input)
+            .map_err(error)?;
+        let pixel = self.pixel_state();
+        if pixel.is_none()
+            && self.primary_resolution().viewport == [0, 0, self.config.width, self.config.height]
+        {
+            return serde_json::to_string(&projected).map_err(error);
+        }
+        let [x, y, width, height] = self.primary_resolution().viewport;
+        let compose = self.primary_compensation();
+        let remapped: Vec<Option<[f64; 3]>> = projected
+            .into_iter()
+            .map(|point| {
+                point.map(|[px, py, pz]| {
+                    let (px, py) = (f64::from(px), f64::from(py));
+                    let [sx, sy] = if let Some((_, fit)) = &pixel {
+                        // The target frame, including overscan, to the displayed surface.
+                        fit.surface_coordinate(
+                            [self.config.width, self.config.height],
+                            [px, py],
+                            compose,
+                        )
+                    } else {
+                        [
+                            (x as f64 + px * width as f64) / self.config.width as f64,
+                            (y as f64 + py * height as f64) / self.config.height as f64,
+                        ]
+                    };
+                    [sx, sy, f64::from(pz)]
+                })
+            })
+            .collect();
+        serde_json::to_string(&remapped).map_err(error)
     }
     pub fn set_camera(&mut self, json: &str) -> Result<(), RenderError> {
         self.camera = Camera::parse(json).map_err(error)?;
@@ -3054,13 +3107,13 @@ impl SceneRenderer {
         self.pending_upload = Some(upload::PendingUpload::texture(asset_id, metadata, prepared));
         Ok(())
     }
-    /// Reference sets let the host retain old + candidate assets during admission,
-    /// then release unreachable GPU/CPU caches after commit or cancellation.
-    pub fn render_asset_ids(
+    /// Typed reference sets for native hosts to avoid JSON serialize/parse
+    /// round-trips on every simulation tick.
+    pub fn render_asset_refs(
         &self,
         entities: &[RenderEntity],
         particle_textures: Vec<String>,
-    ) -> String {
+    ) -> RenderAssetRefs {
         let mut meshes = self.mesh_lod_references(entities);
         meshes.extend(entities.iter().flat_map(|e| {
             e.instance_set
@@ -3068,11 +3121,11 @@ impl SceneRenderer {
                 .map(|s| s.mesh.clone())
                 .chain(e.instance_burst.iter().map(|s| s.mesh.clone()))
         }));
-        let instance_tables: BTreeSet<_> = entities
+        let instance_tables: BTreeSet<String> = entities
             .iter()
-            .filter_map(|e| e.instance_set.as_ref().map(|s| &s.table))
+            .filter_map(|e| e.instance_set.as_ref().map(|s| s.table.clone()))
             .collect();
-        let mut textures: BTreeSet<_> = entities
+        let mut textures: BTreeSet<String> = entities
             .iter()
             .flat_map(|e| {
                 [
@@ -3140,7 +3193,22 @@ impl SceneRenderer {
                 .filter_map(|l| l.texture.as_ref())
                 .map(|t| t.asset.clone()),
         );
-        serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs,"instance_tables":instance_tables}).to_string()
+        RenderAssetRefs {
+            instance_tables,
+            meshes,
+            programs,
+            textures,
+        }
+    }
+    /// Reference sets let the host retain old + candidate assets during admission,
+    /// then release unreachable GPU/CPU caches after commit or cancellation.
+    pub fn render_asset_ids(
+        &self,
+        entities: &[RenderEntity],
+        particle_textures: Vec<String>,
+    ) -> String {
+        let refs = self.render_asset_refs(entities, particle_textures);
+        serde_json::to_string(&refs).unwrap_or_else(|_| "{}".into())
     }
 
     /// Retained CPU/GPU payload charge, excluding allocator/driver overhead.
@@ -3172,21 +3240,10 @@ impl SceneRenderer {
         }
     }
 
-    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct References {
-            meshes: BTreeSet<String>,
-            textures: BTreeSet<String>,
-            #[serde(default)]
-            programs: BTreeSet<String>,
-            #[serde(default)]
-            instance_tables: BTreeSet<String>,
-        }
-        if references_json.len() > 1024 * 1024 {
-            return Err(error("Asset references exceed 1 MiB"));
-        }
-        let references: References = serde_json::from_str(references_json).map_err(error)?;
+    pub fn retain_render_asset_refs(
+        &mut self,
+        references: &RenderAssetRefs,
+    ) -> Result<(), RenderError> {
         if references
             .meshes
             .iter()
@@ -3221,6 +3278,13 @@ impl SceneRenderer {
         self.textures
             .retain(|id, _| references.textures.contains(id));
         Ok(())
+    }
+    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {
+        if references_json.len() > 1024 * 1024 {
+            return Err(error("Asset references exceed 1 MiB"));
+        }
+        let references: RenderAssetRefs = serde_json::from_str(references_json).map_err(error)?;
+        self.retain_render_asset_refs(&references)
     }
     pub fn remove_texture(&mut self, asset_id: &str) {
         self.materials.clear();

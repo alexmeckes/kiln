@@ -289,15 +289,21 @@ fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
         return None;
     }
     // `c_char` is `u8` or `i8` by target.
-    #[allow(clippy::unnecessary_cast)]
-    let id: Vec<u8> = sample
-        .boot_id
-        .iter()
-        .take_while(|c| **c != 0)
-        .map(|c| *c as u8)
-        .collect();
+    let mut id_buf = [0u8; 64];
+    let mut id_len = 0usize;
+    for &c in &sample.boot_id {
+        if c == 0 {
+            break;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        {
+            id_buf[id_len] = c as u8;
+        }
+        id_len += 1;
+    }
+    let id = &id_buf[..id_len];
     let boot = (!id.is_empty()).then(|| {
-        let digest = Sha256::digest(&id);
+        let digest = Sha256::digest(id);
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
         uuid::Builder::from_custom_bytes(bytes).into_uuid()

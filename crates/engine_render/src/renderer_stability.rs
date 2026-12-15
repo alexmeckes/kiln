@@ -131,11 +131,14 @@ pub(super) fn snap_entities<'a>(
     receipt.groups = groups.len();
     receipt.groups_missing = missing.len();
     receipt.snapped = deltas.len();
-    if deltas.is_empty() {
+    if deltas.is_empty() || deltas.iter().all(|(_, delta)| *delta == DVec3::ZERO) {
         return (Cow::Borrowed(entities), receipt);
     }
     let mut moved = entities.to_vec();
     for (index, delta) in deltas {
+        if delta == DVec3::ZERO {
+            continue;
+        }
         let entity = &mut moved[index];
         let shift = |value: [f32; 3]| {
             let moved = DVec3::from_array(value.map(f64::from)) + delta;
