@@ -440,6 +440,8 @@ struct Entry {
     owner: EntityLifetime,
     center: [f32; 3],
     geometry: Geometry,
+    min: V,
+    max: V,
     layers: u32,
     active: bool,
 }
@@ -583,6 +585,7 @@ impl<'world> SpatialVolumeIndex<'world> {
         if excluded != Some(&entry.owner)
             && entry.layers & filter.layers != 0
             && (!filter.active_only || entry.active)
+            && (0..n).all(|i| entry.max[i] >= min[i] && entry.min[i] <= max[i])
             && overlaps(&entry.geometry, query, n)
         {
             if hits.len() == limit {
@@ -602,42 +605,54 @@ impl<'world> SpatialVolumeIndex<'world> {
         Ok(())
     }
 }
-fn sample_entry(
+fn sample_entry_with_volume(
     world: &EngineWorld,
     id: &str,
+    volume: &SpatialVolume,
     dimensions: SpatialDimensions,
-) -> Result<Entry, String> {
-    let volume = world
-        .get::<SpatialVolume>(id)
-        .ok_or("Spatial volume owner is missing")?;
+) -> Result<(Entry, [[f32; 3]; 3]), String> {
     finite(volume.offset)?;
     let matrix = world.world_matrix(id)?;
     let center = matrix
         .transform_point3(Vec3::from_array(volume.offset))
         .to_array();
-    let basis = [
-        matrix.x_axis.truncate().to_array().map(f64::from),
-        matrix.y_axis.truncate().to_array().map(f64::from),
-        matrix.z_axis.truncate().to_array().map(f64::from),
+    let linear = [
+        matrix.x_axis.truncate().to_array(),
+        matrix.y_axis.truncate().to_array(),
+        matrix.z_axis.truncate().to_array(),
     ];
-    Ok(Entry {
-        owner: world
-            .entity_lifetime(id)
-            .ok_or("Spatial volume owner is missing")?,
-        center,
-        geometry: geometry(center, &volume.shape, basis, dimensions)?,
-        layers: volume.layers,
-        active: world.is_entity_active(id),
-    })
+    let basis = [
+        linear[0].map(f64::from),
+        linear[1].map(f64::from),
+        linear[2].map(f64::from),
+    ];
+    let geom = geometry(center, &volume.shape, basis, dimensions)?;
+    let (min, max) = geom.bounds();
+    Ok((
+        Entry {
+            owner: world
+                .entity_lifetime(id)
+                .ok_or("Spatial volume owner is missing")?,
+            center,
+            geometry: geom,
+            min,
+            max,
+            layers: volume.layers,
+            active: world.is_entity_active(id),
+        },
+        linear,
+    ))
 }
 impl VolumeData {
     fn sample(world: &EngineWorld, dimensions: SpatialDimensions) -> Result<Self, String> {
         let mut entries = Vec::new();
-        for id in world.query::<SpatialVolume>() {
-            if entries.len() == MAX_SPATIAL_VOLUME_ENTRIES {
-                return Err("Spatial volume index entry capacity exceeded".into());
+        if world.has_component_type::<SpatialVolume>() {
+            for (id, volume) in world.iter::<SpatialVolume>() {
+                if entries.len() == MAX_SPATIAL_VOLUME_ENTRIES {
+                    return Err("Spatial volume index entry capacity exceeded".into());
+                }
+                entries.push(sample_entry_with_volume(world, id, volume, dimensions)?.0);
             }
-            entries.push(sample_entry(world, &id, dimensions)?);
         }
         let mut data = Self {
             dimensions,
@@ -658,6 +673,7 @@ impl VolumeData {
             .map(|(i, e)| (e.owner.entity_id.clone(), i))
             .collect();
         self.nodes.clear();
+        self.nodes.reserve(self.entries.len());
         self.entry_nodes = vec![0; self.entries.len()];
         let mut order: Vec<_> = (0..self.entries.len()).collect();
         self.root = self.build(&mut order, None);
@@ -669,10 +685,10 @@ impl VolumeData {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for &i in order.iter() {
-            let (a, b) = self.entries[i].geometry.bounds();
+            let entry = &self.entries[i];
             for j in 0..3 {
-                min[j] = min[j].min(a[j]);
-                max[j] = max[j].max(b[j]);
+                min[j] = min[j].min(entry.min[j]);
+                max[j] = max[j].max(entry.max[j]);
             }
         }
         let axis = (0..axes(self.dimensions))
@@ -722,8 +738,12 @@ impl VolumeData {
                 node = self.nodes[index].parent;
             }
         }
+        if dirty.is_empty() {
+            return 0;
+        }
         for &i in dirty.iter().rev() {
-            let (mut min, mut max) = self.entries[self.nodes[i].entry].geometry.bounds();
+            let entry = &self.entries[self.nodes[i].entry];
+            let (mut min, mut max) = (entry.min, entry.max);
             for child in self.nodes[i].children.into_iter().flatten() {
                 for axis in 0..3 {
                     min[axis] = min[axis].min(self.nodes[child].min[axis]);
@@ -834,98 +854,113 @@ impl RetainedSpatialVolumeIndex {
         };
         if let Some(batch) = batch {
             stats.journal_records = batch.records.len();
-            let mut dirty: BTreeMap<String, DirtyEntry> = BTreeMap::new();
-            let mut activation_roots = BTreeSet::new();
-            for record in batch.records {
-                let Some(id) = record.entity_id else {
-                    continue;
-                };
-                match record.change {
-                    ChangeKind::WorldTransformInvalidated => {
-                        dirty.entry(id).or_default().volume = true
-                    }
-                    ChangeKind::EntityAdded
-                    | ChangeKind::EntityRemoved
-                    | ChangeKind::EntityChanged => {
-                        dirty.entry(id.clone()).or_default().volume = true;
-                        activation_roots.insert(id);
-                    }
-                    ChangeKind::ParentChanged => {
-                        activation_roots.insert(id);
-                    }
-                    ChangeKind::ComponentAdded { component }
-                    | ChangeKind::ComponentChanged { component }
-                    | ChangeKind::ComponentRemoved { component } => {
-                        if component == SPATIAL_VOLUME || component == "engine.transform3d@1" {
-                            dirty.entry(id.clone()).or_default().volume = true;
+            if !batch.records.is_empty() {
+                let mut dirty: BTreeMap<String, DirtyEntry> = BTreeMap::new();
+                let mut activation_roots = BTreeSet::new();
+                for record in batch.records {
+                    let Some(id) = record.entity_id else {
+                        continue;
+                    };
+                    match record.change {
+                        ChangeKind::WorldTransformInvalidated => {
+                            dirty.entry(id).or_default().volume = true
                         }
-                        if component == crate::activation::ACTIVATION {
+                        ChangeKind::EntityAdded
+                        | ChangeKind::EntityRemoved
+                        | ChangeKind::EntityChanged => {
+                            dirty.entry(id.clone()).or_default().volume = true;
                             activation_roots.insert(id);
                         }
-                    }
-                    ChangeKind::ResourceChanged { .. } => {}
-                }
-            }
-            for id in world.subtree_ids(&activation_roots) {
-                dirty.entry(id).or_default().activation = true;
-            }
-            let data = self.data.as_ref().unwrap();
-            // Stage every fallible volume read before touching retained state.
-            let mut updates = Vec::new();
-            let mut structural = false;
-            let mut next_len = data.entries.len();
-            for (id, dirty) in dirty {
-                let old = data.by_id.get(&id).map(|&i| &data.entries[i]);
-                let present = world.get::<SpatialVolume>(&id).is_some();
-                let entry = if present && (dirty.volume || old.is_none()) {
-                    stats.volumes_recomputed += 1;
-                    stats.activations_refreshed += 1;
-                    Some(sample_entry(world, &id, self.dimensions)?)
-                } else if present && dirty.activation {
-                    let mut entry = old.unwrap().clone();
-                    entry.active = world.is_entity_active(&id);
-                    stats.activations_refreshed += 1;
-                    Some(entry)
-                } else if !present {
-                    None
-                } else {
-                    continue;
-                };
-                if old.is_some() != entry.is_some() {
-                    structural = true;
-                    if entry.is_some() {
-                        next_len += 1;
-                    } else {
-                        next_len -= 1;
+                        ChangeKind::ParentChanged => {
+                            activation_roots.insert(id);
+                        }
+                        ChangeKind::ComponentAdded { component }
+                        | ChangeKind::ComponentChanged { component }
+                        | ChangeKind::ComponentRemoved { component } => {
+                            if component == SPATIAL_VOLUME || component == "engine.transform3d@1" {
+                                dirty.entry(id.clone()).or_default().volume = true;
+                            }
+                            if component == crate::activation::ACTIVATION {
+                                activation_roots.insert(id);
+                            }
+                        }
+                        ChangeKind::ResourceChanged { .. } => {}
                     }
                 }
-                if old.is_some() || entry.is_some() {
-                    updates.push((id, entry));
-                }
-            }
-            if next_len > MAX_SPATIAL_VOLUME_ENTRIES {
-                return Err("Spatial volume index entry capacity exceeded".into());
-            }
-            let data = self.data.as_mut().unwrap();
-            if structural {
-                let updates: BTreeMap<_, _> = updates.into_iter().collect();
-                data.entries
-                    .retain(|entry| !updates.contains_key(&entry.owner.entity_id));
-                data.entries.extend(updates.into_values().flatten());
-                data.rebuild_tree();
-                stats.tree_rebuilt = true;
-                stats.nodes_refit = data.nodes.len();
-            } else {
-                let mut moved = Vec::new();
-                for (id, entry) in updates {
-                    let index = data.by_id[&id];
-                    let entry = entry.unwrap();
-                    if entry.geometry != data.entries[index].geometry {
-                        moved.push(index);
+                if !activation_roots.is_empty() {
+                    for id in world.subtree_ids(&activation_roots) {
+                        dirty.entry(id).or_default().activation = true;
                     }
-                    data.entries[index] = entry;
                 }
-                stats.nodes_refit = data.refit(moved.into_iter());
+                if !dirty.is_empty() {
+                    let data = self.data.as_ref().unwrap();
+                    // Stage every fallible volume read before touching retained state.
+                    let mut updates = Vec::new();
+                    let mut structural = false;
+                    let mut next_len = data.entries.len();
+                    for (id, dirty) in dirty {
+                        let old = data.by_id.get(&id).map(|&i| &data.entries[i]);
+                        let volume = world.get::<SpatialVolume>(&id);
+                        let entry = if let Some(volume) = volume {
+                            if dirty.volume || old.is_none() {
+                                stats.volumes_recomputed += 1;
+                                stats.activations_refreshed += 1;
+                                Some(
+                                    sample_entry_with_volume(world, &id, volume, self.dimensions)?
+                                        .0,
+                                )
+                            } else if dirty.activation
+                                && let Some(old_entry) = old
+                            {
+                                let mut entry = old_entry.clone();
+                                entry.active = world.is_entity_active(&id);
+                                stats.activations_refreshed += 1;
+                                Some(entry)
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            None
+                        };
+                        if old.is_some() != entry.is_some() {
+                            structural = true;
+                            if entry.is_some() {
+                                next_len += 1;
+                            } else {
+                                next_len -= 1;
+                            }
+                        }
+                        if old.is_some() || entry.is_some() {
+                            updates.push((id, entry));
+                        }
+                    }
+                    if next_len > MAX_SPATIAL_VOLUME_ENTRIES {
+                        return Err("Spatial volume index entry capacity exceeded".into());
+                    }
+                    let data = self.data.as_mut().unwrap();
+                    if structural {
+                        let updates: BTreeMap<_, _> = updates.into_iter().collect();
+                        data.entries
+                            .retain(|entry| !updates.contains_key(&entry.owner.entity_id));
+                        data.entries.extend(updates.into_values().flatten());
+                        data.rebuild_tree();
+                        stats.tree_rebuilt = true;
+                        stats.nodes_refit = data.nodes.len();
+                    } else if !updates.is_empty() {
+                        let mut moved = Vec::new();
+                        for (id, entry) in updates {
+                            let index = data.by_id[&id];
+                            let entry = entry.unwrap();
+                            if entry.geometry != data.entries[index].geometry {
+                                moved.push(index);
+                            }
+                            data.entries[index] = entry;
+                        }
+                        if !moved.is_empty() {
+                            stats.nodes_refit = data.refit(moved.into_iter());
+                        }
+                    }
+                }
             }
         } else {
             let data = VolumeData::sample(world, self.dimensions)?;
@@ -945,25 +980,30 @@ impl RetainedSpatialVolumeIndex {
     }
 }
 
+pub(crate) struct SampledSweptTarget<'a> {
+    pub(crate) owner: EntityLifetime,
+    pub(crate) shape: crate::swept_geometry::SweptWorldShape,
+    pub(crate) layers: u32,
+    pub(crate) active: bool,
+    pub(crate) linear: [[f32; 3]; 3],
+    pub(crate) volume: &'a SpatialVolume,
+}
+
 /// Complete validated geometry for saved continuous trigger observations.
-pub(crate) fn sample_swept_targets(
-    world: &EngineWorld,
+pub(crate) fn sample_swept_targets<'a>(
+    world: &'a EngineWorld,
     dimensions: SpatialDimensions,
-) -> Result<
-    Vec<(
-        EntityLifetime,
-        crate::swept_geometry::SweptWorldShape,
-        u32,
-        bool,
-    )>,
-    String,
-> {
+) -> Result<Vec<SampledSweptTarget<'a>>, String> {
+    if !world.has_component_type::<SpatialVolume>() {
+        return Ok(Vec::new());
+    }
     let mut targets = Vec::new();
-    for id in world.query::<SpatialVolume>() {
+    // `world.iter` visits `world.entities` (`BTreeMap`) in ascending entity_id order.
+    for (id, volume) in world.iter::<SpatialVolume>() {
         if targets.len() == MAX_SPATIAL_VOLUME_ENTRIES {
             return Err("Swept target capacity exceeded".into());
         }
-        let entry = sample_entry(world, &id, dimensions)?;
+        let (entry, linear) = sample_entry_with_volume(world, id, volume, dimensions)?;
         let shape = match entry.geometry {
             Geometry::Sphere { center, radius } => {
                 crate::swept_geometry::SweptWorldShape::Sphere { center, radius }
@@ -972,9 +1012,15 @@ pub(crate) fn sample_swept_targets(
                 crate::swept_geometry::SweptWorldShape::Box { center, edges }
             }
         };
-        targets.push((entry.owner, shape, entry.layers, entry.active));
+        targets.push(SampledSweptTarget {
+            owner: entry.owner,
+            shape,
+            layers: entry.layers,
+            active: entry.active,
+            linear,
+            volume,
+        });
     }
-    targets.sort_by(|a, b| a.0.entity_id.cmp(&b.0.entity_id));
     Ok(targets)
 }
 

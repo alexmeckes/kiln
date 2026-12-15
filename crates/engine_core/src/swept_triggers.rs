@@ -205,6 +205,9 @@ fn validate_shape(s: &SweptTriggers) -> Result<(), String> {
     {
         return Err("Swept trigger state exceeds bounds".into());
     }
+    if s.watches.is_empty() && s.targets.is_empty() {
+        return Ok(());
+    }
     let mut previous: Option<(u8, &str)> = None;
     let mut target_counts = [0; 2];
     for t in &s.targets {
@@ -218,8 +221,8 @@ fn validate_shape(s: &SweptTriggers) -> Result<(), String> {
         if !t.linear.iter().flatten().all(|v| v.is_finite()) {
             return Err("Invalid swept target frame".into());
         }
-        let volume: crate::spatial_volumes::SpatialVolume =
-            serde_json::from_value(t.authored.clone()).map_err(|e| e.to_string())?;
+        let volume = crate::spatial_volumes::SpatialVolume::deserialize(&t.authored)
+            .map_err(|e| e.to_string())?;
         if volume.layers != t.layers || !volume.offset.iter().all(|v| v.is_finite()) {
             return Err("Invalid swept authored target".into());
         }
@@ -284,13 +287,14 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     {
         return Err("Swept history exceeds entity generations".into());
     }
+    let scene_uuid = uuid::Uuid::parse_str(world.scene_id()).ok();
     messages::validate_retained_payloads::<SweptTriggerEvent>(world, |e| {
         e.validate()?;
         if e.owner.generation > generation
             || e.target.generation > generation
             || e.watch.serial > s.serial
             || e.sample_sequence > s.sample_sequence
-            || e.watch.scene_id.to_string() != world.scene_id()
+            || Some(e.watch.scene_id) != scene_uuid
         {
             return Err("Swept event exceeds saved history".into());
         }
@@ -373,7 +377,7 @@ impl EngineWorld {
         Ok(())
     }
     fn swept_watch_mut(&mut self, id: SweptTriggerId) -> Result<&mut Watch, String> {
-        if id.scene_id.to_string() != self.scene_id() {
+        if uuid::Uuid::parse_str(self.scene_id()).ok() != Some(id.scene_id) {
             return Err("Foreign swept trigger watch".into());
         }
         let w = self
@@ -386,7 +390,7 @@ impl EngineWorld {
         Ok(w)
     }
     pub fn cancel_swept_trigger(&mut self, id: SweptTriggerId) -> bool {
-        if id.scene_id.to_string() != self.scene_id() {
+        if uuid::Uuid::parse_str(self.scene_id()).ok() != Some(id.scene_id) {
             return false;
         }
         let Some(w) = self
@@ -480,35 +484,64 @@ fn sample_system(world: &mut EngineWorld, _: &TickContext) -> Result<(), String>
         !w.pending_cancel && world.entity_lifetime(&w.owner.entity_id).as_ref() == Some(&w.owner)
     });
     let mut targets = Vec::new();
+    let mut xy_end = 0usize;
     for dimensions in [SpatialDimensions::Xy, SpatialDimensions::Xyz] {
         if !next.watches.values().any(|w| w.dimensions == dimensions) {
+            if dimensions == SpatialDimensions::Xy {
+                xy_end = targets.len();
+            }
             continue;
         }
-        for (owner, shape, layers, active) in
-            crate::spatial_volumes::sample_swept_targets(world, dimensions)?
-        {
-            let m = world.world_matrix(&owner.entity_id)?;
-            let linear = [
-                m.x_axis.truncate().to_array(),
-                m.y_axis.truncate().to_array(),
-                m.z_axis.truncate().to_array(),
-            ];
-            let authored = serde_json::to_value(
-                world
-                    .get::<crate::spatial_volumes::SpatialVolume>(&owner.entity_id)
-                    .unwrap(),
-            )
-            .map_err(|e| e.to_string())?;
+        for sampled in crate::spatial_volumes::sample_swept_targets(world, dimensions)? {
+            let authored = serde_json::to_value(sampled.volume).map_err(|e| e.to_string())?;
             targets.push(Target {
                 dimensions,
-                owner,
-                shape,
-                layers,
-                active,
-                linear,
+                owner: sampled.owner,
+                shape: sampled.shape,
+                layers: sampled.layers,
+                active: sampled.active,
+                linear: sampled.linear,
                 authored,
             });
         }
+        if dimensions == SpatialDimensions::Xy {
+            xy_end = targets.len();
+        }
+    }
+    // Pre-match sorted `targets` against sorted `old.targets` once via O(N + M) merge
+    // and precompute target broadphase extents once instead of per watch.
+    let mut target_prev: Vec<Option<usize>> = Vec::with_capacity(targets.len());
+    let mut target_extents: Vec<[f64; 3]> = Vec::with_capacity(targets.len());
+    let mut old_idx = 0usize;
+    for t in &targets {
+        let key = (dim_key(t.dimensions), t.owner.entity_id.as_str());
+        while old_idx < old.targets.len()
+            && (
+                dim_key(old.targets[old_idx].dimensions),
+                old.targets[old_idx].owner.entity_id.as_str(),
+            ) < key
+        {
+            old_idx += 1;
+        }
+        let prev = if old_idx < old.targets.len()
+            && (
+                dim_key(old.targets[old_idx].dimensions),
+                old.targets[old_idx].owner.entity_id.as_str(),
+            ) == key
+        {
+            let p = &old.targets[old_idx];
+            let bridgeable = p.owner == t.owner
+                && p.linear == t.linear
+                && p.authored == t.authored
+                && p.layers == t.layers
+                && p.active == t.active
+                && p.shape.same_frame(&t.shape);
+            bridgeable.then_some(old_idx)
+        } else {
+            None
+        };
+        target_prev.push(prev);
+        target_extents.push(shape_extent(&t.shape));
     }
     let scene_id = uuid::Uuid::parse_str(world.scene_id()).map_err(|_| "Invalid scene identity")?;
     let mut events = Vec::new();
@@ -517,9 +550,24 @@ fn sample_system(world: &mut EngineWorld, _: &TickContext) -> Result<(), String>
     for (id, w) in &mut next.watches {
         let source = sample_source(world, w)?;
         if source.active {
-            for t in &targets {
-                if t.dimensions != w.dimensions
-                    || t.owner.entity_id == w.owner.entity_id
+            let watch_can_bridge = !w.reset
+                && w.prior_filter.is_some_and(|f| {
+                    f.layers == w.filter.layers && f.active_only == w.filter.active_only
+                })
+                && w.prior.as_ref().is_some_and(|p| {
+                    p.active && p.linear == source.linear && p.shape.same_frame(&source.shape)
+                });
+            let source_ext = shape_extent(&source.shape);
+            let prior_shape = w.prior.as_ref().map(|p| &p.shape);
+            let prior_ext = prior_shape.map(shape_extent);
+            let range = if w.dimensions == SpatialDimensions::Xy {
+                0..xy_end
+            } else {
+                xy_end..targets.len()
+            };
+            for target_idx in range {
+                let t = &targets[target_idx];
+                if t.owner.entity_id == w.owner.entity_id
                     || t.layers & w.filter.layers == 0
                     || (w.filter.active_only && !t.active)
                 {
@@ -529,35 +577,30 @@ fn sample_system(world: &mut EngineWorld, _: &TickContext) -> Result<(), String>
                 if pairs > MAX_SWEPT_TRIGGER_PAIRS {
                     return Err("Swept work bound exceeded".into());
                 }
-                let previous = old
-                    .targets
-                    .binary_search_by(|p| {
-                        (dim_key(p.dimensions), p.owner.entity_id.as_str())
-                            .cmp(&(dim_key(t.dimensions), t.owner.entity_id.as_str()))
-                    })
-                    .ok()
-                    .map(|i| &old.targets[i]);
-                let bridge = !w.reset
-                    && w.prior_filter.is_some_and(|f| {
-                        f.layers == w.filter.layers && f.active_only == w.filter.active_only
-                    })
-                    && w.prior.as_ref().is_some_and(|p| {
-                        p.active && p.linear == source.linear && p.shape.same_frame(&source.shape)
-                    })
-                    && previous.is_some_and(|p| {
-                        p.owner == t.owner
-                            && p.linear == t.linear
-                            && p.authored == t.authored
-                            && p.layers == t.layers
-                            && p.active == t.active
-                            && p.shape.same_frame(&t.shape)
-                    });
-                let (start, ts) = if bridge {
-                    (&w.prior.as_ref().unwrap().shape, &previous.unwrap().shape)
+                let prev_idx = if watch_can_bridge {
+                    target_prev[target_idx]
                 } else {
-                    (&source.shape, &t.shape)
+                    None
                 };
-                if !swept_bounds_overlap(start, &source.shape, ts, &t.shape, w.dimensions) {
+                let bridge = prev_idx.is_some();
+                let (start, qe, ts) = if let Some(prev_idx) = prev_idx {
+                    (
+                        prior_shape.unwrap(),
+                        prior_ext.unwrap(),
+                        &old.targets[prev_idx].shape,
+                    )
+                } else {
+                    (&source.shape, source_ext, &t.shape)
+                };
+                if !swept_bounds_overlap_with_extents(
+                    start,
+                    qe,
+                    &source.shape,
+                    ts,
+                    target_extents[target_idx],
+                    &t.shape,
+                    w.dimensions,
+                ) {
                     continue;
                 }
                 narrowphase += 1;
@@ -602,28 +645,28 @@ fn sample_system(world: &mut EngineWorld, _: &TickContext) -> Result<(), String>
 fn dim_key(d: SpatialDimensions) -> u8 {
     if d == SpatialDimensions::Xy { 0 } else { 1 }
 }
-fn swept_bounds_overlap(
+fn shape_extent(s: &SweptWorldShape) -> [f64; 3] {
+    match s {
+        SweptWorldShape::Sphere { radius, .. } => [*radius; 3],
+        SweptWorldShape::Capsule {
+            radius, half_axis, ..
+        } => half_axis.map(|v| (v.abs() + radius).next_up()),
+        SweptWorldShape::Box { edges, .. } => std::array::from_fn(|i| {
+            edges
+                .iter()
+                .fold(0f64, |sum, e| (sum + e[i].abs()).next_up())
+        }),
+    }
+}
+fn swept_bounds_overlap_with_extents(
     q0: &SweptWorldShape,
+    qe: [f64; 3],
     q1: &SweptWorldShape,
     t0: &SweptWorldShape,
+    te: [f64; 3],
     t1: &SweptWorldShape,
     d: SpatialDimensions,
 ) -> bool {
-    fn extent(s: &SweptWorldShape) -> [f64; 3] {
-        match s {
-            SweptWorldShape::Sphere { radius, .. } => [*radius; 3],
-            SweptWorldShape::Capsule {
-                radius, half_axis, ..
-            } => half_axis.map(|v| (v.abs() + radius).next_up()),
-            SweptWorldShape::Box { edges, .. } => std::array::from_fn(|i| {
-                edges
-                    .iter()
-                    .fold(0f64, |sum, e| (sum + e[i].abs()).next_up())
-            }),
-        }
-    }
-    let qe = extent(q0);
-    let te = extent(t0);
     let a = q0.center();
     let b = q1.center();
     let c = t0.center();
@@ -632,6 +675,16 @@ fn swept_bounds_overlap(
         (a[i].min(b[i]) - qe[i]).next_down() <= (c[i].max(e[i]) + te[i]).next_up()
             && (c[i].min(e[i]) - te[i]).next_down() <= (a[i].max(b[i]) + qe[i]).next_up()
     })
+}
+#[cfg(test)]
+fn swept_bounds_overlap(
+    q0: &SweptWorldShape,
+    q1: &SweptWorldShape,
+    t0: &SweptWorldShape,
+    t1: &SweptWorldShape,
+    d: SpatialDimensions,
+) -> bool {
+    swept_bounds_overlap_with_extents(q0, shape_extent(q0), q1, t0, shape_extent(t0), t1, d)
 }
 
 #[cfg(test)]

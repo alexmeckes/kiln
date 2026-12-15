@@ -229,9 +229,10 @@ fn validate_name(name: &str) -> Result<(), String> {
                 && prefix
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-                && version
-                    .parse::<u32>()
-                    .is_ok_and(|n| n > 0 && n.to_string() == version)
+                && !version.is_empty()
+                && !version.starts_with('0')
+                && version.bytes().all(|b| b.is_ascii_digit())
+                && version.parse::<u32>().is_ok_and(|n| n > 0)
         });
     if valid {
         Ok(())
@@ -297,7 +298,9 @@ fn validate(values: &Values) -> Result<(), String> {
     {
         return Err("Scalar value or modifier capacity/counter exceeded".into());
     }
-    let mut counts = BTreeMap::<u64, usize>::new();
+    if values.values.is_empty() && values.modifiers.is_empty() {
+        return Ok(());
+    }
     for (id, value) in &values.values {
         if *id == 0
             || *id > values.value_serial
@@ -309,19 +312,22 @@ fn validate(values: &Values) -> Result<(), String> {
         }
         validate_name(&value.kind)?;
     }
-    for (id, modifier) in &values.modifiers {
-        if *id == 0
-            || *id > values.modifier_serial
-            || !values.values.contains_key(&modifier.value)
-            || !valid_owner(&modifier.scope_owner)
-            || !modifier_is_canonical(modifier.modifier)
-        {
-            return Err("Invalid scalar modifier identity, target or canonical operand".into());
-        }
-        let count = counts.entry(modifier.value).or_default();
-        *count += 1;
-        if *count > MAX_MODIFIERS_PER_VALUE {
-            return Err("Per-value modifier capacity exceeded".into());
+    if !values.modifiers.is_empty() {
+        let mut counts = std::collections::HashMap::<u64, usize>::new();
+        for (id, modifier) in &values.modifiers {
+            if *id == 0
+                || *id > values.modifier_serial
+                || !values.values.contains_key(&modifier.value)
+                || !valid_owner(&modifier.scope_owner)
+                || !modifier_is_canonical(modifier.modifier)
+            {
+                return Err("Invalid scalar modifier identity, target or canonical operand".into());
+            }
+            let count = counts.entry(modifier.value).or_default();
+            *count += 1;
+            if *count > MAX_MODIFIERS_PER_VALUE {
+                return Err("Per-value modifier capacity exceeded".into());
+            }
         }
     }
     struct Bounded(usize);
@@ -357,6 +363,11 @@ fn saturate(value: f64) -> f64 {
     let value = value.clamp(-MAX_SCALAR_MAGNITUDE, MAX_SCALAR_MAGNITUDE);
     if value == 0. { 0. } else { value }
 }
+#[inline]
+fn clamp_resolved(value: f64, spec: ScalarValueSpec) -> f64 {
+    let result = value.clamp(spec.resolved_min, spec.resolved_max);
+    if result == 0. { 0. } else { result }
+}
 /// Stable ordered arithmetic, independent of insertion/removal history. Saturated
 /// intermediates are finite: each operand is <=MAX_SCALAR_MAGNITUDE, so even the
 /// largest pre-clamp product is far below f64 overflow.
@@ -366,18 +377,47 @@ fn resolve(
     spec: ScalarValueSpec,
     modifiers: &BTreeMap<u64, ModifierRecord>,
 ) -> (f64, Option<u64>) {
-    let contributions: Vec<_> = modifiers
-        .iter()
-        .filter(|(_, m)| m.value == value)
-        .map(|(id, modifier)| (*id, modifier))
-        .collect();
-    resolve_ordered(base, spec, &contributions)
+    if modifiers.is_empty() {
+        return (clamp_resolved(base, spec), None);
+    }
+    let mut result = base;
+    let mut multiplies: Vec<f64> = Vec::new();
+    let mut winner: Option<(u64, i32, f64)> = None;
+    for (&id, modifier) in modifiers {
+        if modifier.value != value {
+            continue;
+        }
+        match modifier.modifier {
+            ScalarModifier::Add { amount } => {
+                result = saturate(result + amount);
+            }
+            ScalarModifier::Multiply { factor } => {
+                multiplies.push(factor);
+            }
+            ScalarModifier::Override { value, priority } => {
+                if winner.is_none_or(|(_, old_priority, _)| priority > old_priority) {
+                    winner = Some((id, priority, value));
+                }
+            }
+        }
+    }
+    if let Some((id, _, override_value)) = winner {
+        (clamp_resolved(override_value, spec), Some(id))
+    } else {
+        for factor in multiplies {
+            result = saturate(result * factor);
+        }
+        (clamp_resolved(result, spec), None)
+    }
 }
 fn resolve_ordered(
     base: f64,
     spec: ScalarValueSpec,
     modifiers: &[(u64, &ModifierRecord)],
 ) -> (f64, Option<u64>) {
+    if modifiers.is_empty() {
+        return (clamp_resolved(base, spec), None);
+    }
     let mut result = base;
     for (_, modifier) in modifiers {
         if let ScalarModifier::Add { amount } = modifier.modifier {
@@ -398,16 +438,12 @@ fn resolve_ordered(
             winner = Some((*id, priority));
         }
     }
-    let result = result.clamp(spec.resolved_min, spec.resolved_max);
-    (
-        if result == 0. { 0. } else { result },
-        winner.map(|(id, _)| id),
-    )
+    (clamp_resolved(result, spec), winner.map(|(id, _)| id))
 }
 fn grouped(
     modifiers: &BTreeMap<u64, ModifierRecord>,
-) -> BTreeMap<u64, Vec<(u64, &ModifierRecord)>> {
-    let mut groups = BTreeMap::<u64, Vec<_>>::new();
+) -> std::collections::HashMap<u64, Vec<(u64, &ModifierRecord)>> {
+    let mut groups = std::collections::HashMap::<u64, Vec<_>>::new();
     // BTreeMap iteration keeps each target's contributions in global ID order.
     for (id, modifier) in modifiers {
         groups
@@ -425,7 +461,11 @@ fn recompute_one(values: &mut Values, registry: &ValueRegistry, id: u64) {
     }
 }
 fn recompute_affected(values: &mut Values, registry: &ValueRegistry, affected: &BTreeSet<u64>) {
-    let groups = grouped(&values.modifiers);
+    let groups = if values.modifiers.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        grouped(&values.modifiers)
+    };
     for id in affected {
         if let Some(value) = values.values.get_mut(id)
             && let Some(kind) = registry.kinds.get(&value.kind)
@@ -456,7 +496,11 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .resource::<entity_lifecycle::EntityLifecycle>()
         .unwrap()
         .serial;
-    let groups = grouped(&values.modifiers);
+    let groups = if values.modifiers.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        grouped(&values.modifiers)
+    };
     for (id, value) in &values.values {
         let kind = registry
             .kinds
@@ -525,7 +569,7 @@ impl EngineWorld {
             marker: PhantomData,
         };
         candidate.value_serial = serial;
-        let resolved = resolve(serial, base, registered.spec, &candidate.modifiers).0;
+        let resolved = clamp_resolved(base, registered.spec);
         candidate.values.insert(
             serial,
             ScalarRecord {
@@ -576,29 +620,35 @@ impl EngineWorld {
         let Some(value) = self.scalar_record(id)? else {
             return Ok(None);
         };
-        let (_, registered) = kind::<K>(&self.registry)?;
         let values = self.resource::<Values>().unwrap();
-        let winner = resolve(id.serial, value.base, registered.spec, &values.modifiers).1;
+        let mut contributions = Vec::new();
+        let mut winner: Option<(u64, i32)> = None;
+        for (&serial, m) in &values.modifiers {
+            if m.value != id.serial {
+                continue;
+            }
+            if let ScalarModifier::Override { priority, .. } = m.modifier
+                && winner.is_none_or(|(_, old_priority)| priority > old_priority)
+            {
+                winner = Some((serial, priority));
+            }
+            contributions.push(ValueModifierObservation {
+                id: ValueModifierId {
+                    scene_id: self.scene_id.clone(),
+                    serial,
+                },
+                scope: m.scope.clone(),
+                scope_owner: m.scope_owner.clone(),
+                modifier: m.modifier,
+            });
+        }
         Ok(Some(ScalarValueObservation {
             owner: value.owner.clone(),
             kind: value.kind.clone(),
             base: value.base,
             resolved: value.resolved,
-            contributions: values
-                .modifiers
-                .iter()
-                .filter(|(_, m)| m.value == id.serial)
-                .map(|(serial, m)| ValueModifierObservation {
-                    id: ValueModifierId {
-                        scene_id: self.scene_id.clone(),
-                        serial: *serial,
-                    },
-                    scope: m.scope.clone(),
-                    scope_owner: m.scope_owner.clone(),
-                    modifier: m.modifier,
-                })
-                .collect(),
-            winning_override: winner.map(|serial| ValueModifierId {
+            contributions,
+            winning_override: winner.map(|(serial, _)| ValueModifierId {
                 scene_id: self.scene_id.clone(),
                 serial,
             }),
@@ -692,16 +742,20 @@ impl EngineWorld {
         if id.scene_id != self.scene_id || id.serial == 0 || id.serial > MAX_TICK {
             return Err("Scalar modifier ID is malformed or belongs to another scene".into());
         }
-        let registry = self
-            .registry
-            .value_modifiers
-            .as_ref()
-            .ok_or("ValueModifiersPlugin is not installed")?
-            .clone();
-        let values = self.resource_mut::<Values>().unwrap();
-        let Some(modifier) = values.modifiers.remove(&id.serial) else {
+        if !installed(&self.registry) {
+            return Err("ValueModifiersPlugin is not installed".into());
+        }
+        if !self
+            .resource::<Values>()
+            .unwrap()
+            .modifiers
+            .contains_key(&id.serial)
+        {
             return Ok(false);
-        };
+        }
+        let registry = self.registry.value_modifiers.as_ref().unwrap().clone();
+        let values = self.resource_mut::<Values>().unwrap();
+        let modifier = values.modifiers.remove(&id.serial).unwrap();
         recompute_one(values, &registry, modifier.value);
         Ok(true)
     }
@@ -712,21 +766,28 @@ pub(crate) fn cancel_scoped(
     scopes: &BTreeSet<ScopeId>,
     _: &ScopeCancellation,
 ) {
-    let Some(registry) = world.registry.value_modifiers.clone() else {
+    if scopes.is_empty() || !installed(&world.registry) {
         return;
+    }
+    let affected: BTreeSet<_> = {
+        let Some(values) = world.resource::<Values>() else {
+            return;
+        };
+        if values.modifiers.is_empty() {
+            return;
+        }
+        values
+            .modifiers
+            .values()
+            .filter(|m| scopes.contains(&m.scope))
+            .map(|m| m.value)
+            .collect()
     };
-    let Some(values) = world.resource_mut::<Values>() else {
-        return;
-    };
-    let affected: BTreeSet<_> = values
-        .modifiers
-        .values()
-        .filter(|m| scopes.contains(&m.scope))
-        .map(|m| m.value)
-        .collect();
     if affected.is_empty() {
         return;
     }
+    let registry = world.registry.value_modifiers.clone().unwrap();
+    let values = world.resource_mut::<Values>().unwrap();
     values.modifiers.retain(|_, m| !scopes.contains(&m.scope));
     recompute_affected(values, &registry, &affected);
 }
@@ -742,17 +803,20 @@ pub(crate) fn expire(world: &mut EngineWorld) {
     let Some(values) = world.resource::<Values>() else {
         return;
     };
-    let expired: BTreeSet<_> = values
-        .values
-        .iter()
-        .filter(|(_, value)| {
-            world.entity_lifetime(&value.owner.entity_id).as_ref() != Some(&value.owner)
-        })
-        .map(|(serial, _)| *serial)
-        .collect();
-    if expired.is_empty() {
+    if values.values.is_empty() {
         return;
     }
+    let mut expired: Option<std::collections::HashSet<u64>> = None;
+    for (&serial, value) in &values.values {
+        if world.entity_lifetime(&value.owner.entity_id).as_ref() != Some(&value.owner) {
+            expired
+                .get_or_insert_with(std::collections::HashSet::new)
+                .insert(serial);
+        }
+    }
+    let Some(expired) = expired else {
+        return;
+    };
     let values = world.resource_mut::<Values>().unwrap();
     values.values.retain(|serial, _| !expired.contains(serial));
     values
@@ -1102,7 +1166,11 @@ mod tests {
         recompute_affected(&mut values, &registry, &BTreeSet::from([2]));
         assert_eq!(values.values[&1].resolved, 5.);
         assert_eq!(values.values[&2].resolved, 6.);
-        let groups = grouped(&values.modifiers);
+        let groups = if values.modifiers.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            grouped(&values.modifiers)
+        };
         for (id, value) in &values.values {
             assert_eq!(
                 resolve(*id, value.base, spec(), &values.modifiers),

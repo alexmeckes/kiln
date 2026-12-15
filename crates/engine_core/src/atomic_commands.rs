@@ -247,7 +247,7 @@ impl AtomicCommandBatch {
         self.check_resource_key(name)?;
         canonical_resource(&world.registry, name, &expected.value)?;
         let replacement = serde_json::to_value(replacement).map_err(|e| e.to_string())?;
-        let (_, replacement) = decode_resource(&world.registry, name, replacement)?;
+        let (_, replacement) = decode_resource(&world.registry, name, &replacement)?;
         self.resources.push(ResourceCas {
             resource: name.into(),
             expected: expected.value.clone(),
@@ -400,7 +400,7 @@ impl EngineWorld {
     ) -> Result<AtomicResourceObservation<T>, String> {
         let name = resource_name::<T>(&self.registry)?;
         let wire = self.resource_json(name)?;
-        let (_, value) = decode_resource(&self.registry, name, wire)?;
+        let (_, value) = decode_resource(&self.registry, name, &wire)?;
         Ok(AtomicResourceObservation {
             scene_id: self.scene_id.clone(),
             resource: name.into(),
@@ -500,14 +500,14 @@ fn value_bytes(value: &Value) -> Result<(), String> {
 fn decode_resource(
     reg: &Registry,
     name: &str,
-    value: Value,
+    value: &Value,
 ) -> Result<(PreparedResource, Value), String> {
     if !registry(reg)?.resources.contains(name) {
         return Err("Resource has not opted into atomic commands".into());
     }
-    value_bytes(&value)?;
+    value_bytes(value)?;
     let binding = &reg.resources[name];
-    let decoded = (binding.decode)(&value)?;
+    let decoded = (binding.decode)(value)?;
     (binding.validate)(decoded.as_ref())?;
     let canonical = (binding.encode)(decoded.as_ref())?;
     value_bytes(&canonical)?;
@@ -518,7 +518,7 @@ fn canonical_resource(
     name: &str,
     value: &Value,
 ) -> Result<PreparedResource, String> {
-    let (decoded, canonical) = decode_resource(reg, name, value.clone())?;
+    let (decoded, canonical) = decode_resource(reg, name, value)?;
     if !json_equivalent(&canonical, value) {
         return Err("Atomic resource payload is not codec-canonical".into());
     }
@@ -532,7 +532,18 @@ pub(crate) fn validate_shape(
     components::validate_shape(&payload.components, batch, removed)?;
     components::validate_read_shape(&payload.component_guards, &payload.components)?;
     reservation_guards::validate_shape(&payload.reservation_guards)?;
-    if payload.sources.keys().cloned().collect::<BTreeSet<_>>() != source_ids(batch, removed)
+    let expected_sources = batch.replace.len()
+        + removed
+            .iter()
+            .filter(|id| !batch.replace.contains_key(*id))
+            .count();
+    let sources_match = payload.sources.len() == expected_sources
+        && batch
+            .replace
+            .keys()
+            .all(|id| payload.sources.contains_key(id))
+        && removed.iter().all(|id| payload.sources.contains_key(id));
+    if !sources_match
         || payload.resources.len() + payload.resource_guards.len() > MAX_ATOMIC_RESOURCE_WRITES
         || payload.messages.len() > MAX_ATOMIC_PUBLICATIONS
     {
@@ -559,9 +570,7 @@ pub(crate) fn validate_shape(
             return Err("Invalid atomic message channel name".into());
         }
         validate_wire_numbers(&message.payload)?;
-        if serde_json::to_vec(&message.payload)
-            .map_err(|e| e.to_string())?
-            .len()
+        if crate::canonical_hash::json_byte_len(&message.payload)?
             > crate::messages::MAX_PAYLOAD_BYTES
         {
             return Err("Atomic message payload exceeds 4 KiB".into());
@@ -621,8 +630,8 @@ fn validate_source_entity(
         || entity.components.len() > engine_model::MAX_COMPONENTS_PER_ENTITY
         || entity
             .parent
-            .as_ref()
-            .is_some_and(|id| !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id))
+            .as_deref()
+            .is_some_and(|id| !engine_model::is_canonical_uuid(id))
     {
         return Err("Invalid atomic source entity label, parent or component capacity".into());
     }
@@ -662,11 +671,28 @@ fn source_entity(world: &EngineWorld, id: &str) -> Result<Option<EntityDef>, Str
     let Some(meta) = world.entities.get(id) else {
         return Ok(None);
     };
+    let entity_ref = world.ecs.entity(meta.entity);
+    let mut present: Vec<&str> = entity_ref
+        .archetype()
+        .components()
+        .iter()
+        .copied()
+        .filter_map(|component_id| {
+            let ty = world.ecs.components().get_info(component_id)?.type_id()?;
+            world
+                .registry
+                .component_names_by_type
+                .get(&ty)
+                .map(String::as_str)
+        })
+        .collect();
+    present.sort_unstable();
     let mut components = BTreeMap::new();
-    for (name, binding) in &world.registry.components {
+    for name in present {
+        let binding = &world.registry.components[name];
         if let Some(value) = (binding.encode)(&world.ecs, meta.entity)? {
             validate_wire_numbers(&value)?;
-            components.insert(name.clone(), value);
+            components.insert(name.to_owned(), value);
         }
     }
     Ok(Some(EntityDef {
@@ -755,10 +781,7 @@ pub(crate) fn apply(
     let prepared = prepare_entities(world, &batch, &payload)?;
     if prepared
         .as_ref()
-        .map(|p| &p.removed)
-        .cloned()
-        .unwrap_or_default()
-        != *removed
+        .map_or(!removed.is_empty(), |p| p.removed != *removed)
     {
         return Err("Atomic destruction subtree changed".into());
     }
