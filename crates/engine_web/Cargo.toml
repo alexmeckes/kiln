@@ -9,17 +9,21 @@ crate-type = ["cdylib", "rlib"]
 [features]
 physics3d = ["engine_runtime/physics3d"]
 physics2d = ["engine_runtime/physics2d"]
+compressed-audio = ["engine_assets/compressed-audio"]
+shader-compiler = ["engine_assets/shader-compiler", "engine_render/shader-compiler"]
+gltf-3d = ["engine_assets/gltf-3d", "engine_render/gltf-3d"]
+text-shaping = ["engine_features/text-shaping", "engine_runtime/text-shaping"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["physics3d", "physics2d", "webgpu", "bundled-arena"]
+default = ["physics3d", "physics2d", "compressed-audio", "shader-compiler", "gltf-3d", "text-shaping", "webgpu", "bundled-arena"]
 webgpu = ["engine_render/webgpu"]
 webgl = ["engine_render/webgl"]
 
 [dependencies]
 engine_legacy.workspace = true
-engine_assets.workspace = true
+engine_assets = { path = "../engine_assets", default-features = false }
 engine_model = { path = "../engine_model" }
 engine_core.workspace = true
-engine_features.workspace = true
+engine_features = { path = "../engine_features", default-features = false }
 engine_runtime = { path = "../engine_runtime", default-features = false }
 engine_platform.workspace = true
 engine_platform_host.workspace = true

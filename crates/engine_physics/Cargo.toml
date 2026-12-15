@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-engine_features.workspace = true
+engine_features = { path = "../engine_features", default-features = false }
 engine_core.workspace = true
 engine_model.workspace = true
 glam.workspace = true

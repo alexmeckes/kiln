@@ -3466,6 +3466,22 @@ builders reduced `engine_web.wasm` (`wasm32-unknown-unknown`,
 | 2D-only ship (`--no-default-features --features physics2d,webgpu`) | `22,490,773 B` (`21.45 MiB`) | `-8.04 MiB` (`-27.3%`) | `6,383,249 B` (`6.09 MiB`) | `-2.00 MiB` (`-24.7%`) |
 | 3D-only ship (`--no-default-features --features physics3d,webgpu`) | `23,496,067 B` (`22.41 MiB`) | `-7.08 MiB` (`-24.0%`) | `6,621,772 B` (`6.32 MiB`) | `-1.77 MiB` (`-21.9%`) |
 
+### Wave 10 deep 2D Wasm feature gates (`compressed-audio`, `shader-compiler`, `gltf-3d`, `text-shaping`, 2026-12-15)
+
+Gating `compressed-audio` (`symphonia`/`opus-rs`/`claxon`), `shader-compiler`
+(`naga`), and `gltf-3d` (`gltf`) in `engine_assets` / `engine_render` and
+`text-shaping` (`rustybuzz`/`unicode-bidi`/`unicode-script`) in
+`engine_features` (all default-on for full compatibility) removes all 10 heavy
+optional crates (`0` hits in `cargo tree`) from lean 2D WebGPU builds
+(`scripts/build-web.sh --2d` / `--2d-webgpu`):
+
+| `engine_web` feature set (`--profile wasm-release`, pre-`wasm-opt`) | Raw `.wasm` | Delta vs Wave 8 | `gzip -9` | Delta vs Wave 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Wave 8 baseline (`opt-level = "s"`, default) | `30,917,812 B` (`29.49 MiB`) | — | `8,478,396 B` (`8.09 MiB`) | — |
+| Default (`opt-level = "z"`, all features) | `26,976,876 B` (`25.73 MiB`) | `-3.76 MiB` (`-12.7%`) | `7,585,642 B` (`7.23 MiB`) | `-872 KiB` (`-10.5%`) |
+| Lean 2D WebGPU+WebGL (`--no-default-features --features physics2d,webgpu,webgl`) | `21,793,566 B` (`20.78 MiB`) | `-8.70 MiB` (`-29.5%`) | `6,118,916 B` (`5.84 MiB`) | `-2.25 MiB` (`-27.8%`) |
+| Ultra-lean 2D WebGPU (`--no-default-features --features physics2d,webgpu`) | `19,478,746 B` (`18.58 MiB`) | `-10.91 MiB` (`-37.0%`) | `5,409,738 B` (`5.16 MiB`) | `-2.93 MiB` (`-36.2%`) |
+
 ### Cumulative Wave 1–8 release benchmark sweep and Wasm baseline (`b6b477b3` + Wave 8 physics2d/numeric, 2026-12-15)
 
 Host: Windows x86_64 (AMD Ryzen 7 5700G, 8 cores / 16 threads), `[profile.release]`
