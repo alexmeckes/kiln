@@ -397,6 +397,7 @@ impl WorldSession {
                 crate::network::NetworkPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics3d")]
                 engine_physics::PhysicsPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
@@ -413,12 +414,15 @@ impl WorldSession {
                 engine_features::PerceptionPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics3d")]
                 engine_physics::PhysicsCharacterEnvironmentPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics3d")]
                 engine_physics::PhysicsRagdollPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                #[cfg(feature = "physics3d")]
                 engine_physics::PhysicsBehaviorPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
@@ -429,6 +433,7 @@ impl WorldSession {
                 // A dormant layer may be the first source of navigation agents.
                 // Choose the optional bridge from the whole pinned bundle so
                 // loading it never changes catalog or checkpoint identity.
+                #[cfg(feature = "physics3d")]
                 if bundle.scenes.values().any(|scene| {
                     scene
                         .entities

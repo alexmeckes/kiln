@@ -7,9 +7,10 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [features]
+physics3d = ["engine_runtime/physics3d"]
 physics2d = ["engine_runtime/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["physics2d", "webgpu", "bundled-arena"]
+default = ["physics3d", "physics2d", "webgpu", "bundled-arena"]
 webgpu = ["engine_render/webgpu"]
 webgl = ["engine_render/webgl"]
 

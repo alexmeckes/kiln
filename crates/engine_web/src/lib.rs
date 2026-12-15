@@ -31,18 +31,35 @@ mod renderer;
 #[cfg(target_arch = "wasm32")]
 pub use renderer::ArenaRenderer;
 
-fn error(message: impl ToString) -> JsValue {
-    JsValue::from_str(&message.to_string())
+#[cold]
+#[inline(never)]
+fn js_error(message: &str) -> JsValue {
+    JsValue::from_str(message)
 }
 
+#[cold]
+#[inline(never)]
+fn error_display(message: &dyn std::fmt::Display) -> JsValue {
+    js_error(&message.to_string())
+}
+
+#[cold]
+fn error(message: impl std::fmt::Display) -> JsValue {
+    error_display(&message)
+}
+
+#[cold]
+#[inline(never)]
 fn scene_error(diagnostics: Vec<engine_model::Diagnostic>) -> JsValue {
-    error(
-        diagnostics
-            .into_iter()
-            .map(|d| format!("{} at {}: {}", d.code, d.path, d.message))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let mut out = String::new();
+    for (i, d) in diagnostics.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        use std::fmt::Write;
+        let _ = write!(out, "{} at {}: {}", d.code, d.path, d.message);
+    }
+    js_error(&out)
 }
 
 #[wasm_bindgen]

@@ -11,7 +11,8 @@ crate-type = ["cdylib"]
 engine_desktop = { workspace = true, features = ["mobile"] }
 
 [features]
-default = ["bundled-arena", "physics2d"]
+default = ["bundled-arena", "physics3d", "physics2d"]
+physics3d = ["engine_desktop/physics3d"]
 physics2d = ["engine_desktop/physics2d"]
 bundled-arena = ["engine_desktop/bundled-arena"]
 lab = ["engine_desktop/lab"]

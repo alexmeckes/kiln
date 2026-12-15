@@ -59,7 +59,7 @@ strip = "debuginfo"
 # symbols/unwinding intact while stripping Wasm symbol/name overhead and enabling fat LTO.
 [profile.wasm-release]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = "symbols"

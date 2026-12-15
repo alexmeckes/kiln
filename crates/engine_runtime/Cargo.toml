@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 [features]
-default = ["physics2d"]
+default = ["physics3d", "physics2d"]
+physics3d = ["dep:engine_physics"]
 physics2d = ["dep:engine_physics2d"]
 bundled-arena = ["dep:game_arena"]
 
@@ -16,7 +17,7 @@ bevy_ecs.workspace = true
 engine_model.workspace = true
 engine_core.workspace = true
 engine_features.workspace = true
-engine_physics.workspace = true
+engine_physics = { workspace = true, optional = true }
 engine_physics2d = { workspace = true, optional = true }
 game_arena = { workspace = true, optional = true }
 serde.workspace = true
