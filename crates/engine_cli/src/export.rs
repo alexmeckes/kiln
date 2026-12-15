@@ -263,39 +263,49 @@ pub struct ExportOptions {
 }
 
 pub fn targets() -> Value {
-    let host = std::env::consts::OS;
-    json!({
-        "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
-        "targets":[
-            {"target":"ios","label":"iOS native app","available":host == "macos","runtime_requirement":"iOS 16+, arm64 Metal; single scene","signing":"ad-hoc Simulator app or unsigned device app; device installation requires Apple signing"},
-            {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
-            {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
-            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
-            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
-        ],
-        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
-    })
+    static TARGETS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TARGETS
+        .get_or_init(|| {
+            let host = std::env::consts::OS;
+            json!({
+                "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
+                "targets":[
+                    {"target":"ios","label":"iOS native app","available":host == "macos","runtime_requirement":"iOS 16+, arm64 Metal; single scene","signing":"ad-hoc Simulator app or unsigned device app; device installation requires Apple signing"},
+                    {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
+                    {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
+                    {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
+                    {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
+                ],
+                "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
+            })
+        })
+        .clone()
 }
 
 pub fn options_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"properties":{
-        "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
-        "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
-        "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
-        "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
-        "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package."},
-        "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
-        "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
-        "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
-        "no_debuggable":{"type":"boolean","default":false,"description":"Android only, with package aab and channel lab: render the lab build type with debuggable false. Lab reports are pulled from external files."},
-        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
-        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
-        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
-        "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
-        "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
-        "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
-        "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
-    }})
+    static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
+                "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
+                "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
+                "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
+                "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package."},
+                "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
+                "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
+                "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
+                "no_debuggable":{"type":"boolean","default":false,"description":"Android only, with package aab and channel lab: render the lab build type with debuggable false. Lab reports are pulled from external files."},
+                "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
+                "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
+                "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
+                "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
+                "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
+                "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
+                "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
+            }})
+        })
+        .clone()
 }
 
 /// JSON Schemas of `engine.release@1`, `engine.module@1` and `engine.declared-disclosures@1`.
@@ -679,9 +689,11 @@ pub(crate) fn package_desktop(
         // Staging has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
-        if config.backend == engine_desktop::RendererBackend::Native {
-            prepare_native_content(&player, &web_export)?;
-        }
+        let prepared_payloads = if config.backend == engine_desktop::RendererBackend::Native {
+            Some(prepare_native_content(&player, &web_export)?)
+        } else {
+            None
+        };
 
         let source = PathBuf::from(shell["executable"].as_str().ok_or_else(|| {
             CliError::new(
@@ -692,25 +704,40 @@ pub(crate) fn package_desktop(
         })?);
         let profile = serde_json::from_value(shell["profile"].clone()).unwrap_or_default();
         let executable_limit = crate::toolchain::executable_limit(profile);
-        let bytes = read_bounded(&source, executable_limit)?;
-        if shell["sha256"] != digest(&bytes) {
-            return Err(CliError::new(
-                "desktop_build_changed",
-                "Shell executable changed after compilation",
-                json!({"path":source}),
-            ));
-        }
+        let expected_sha = shell["sha256"].as_str();
         let executable_path = staging.join(&executable);
         fs::create_dir_all(executable_path.parent().expect("executable parent"))
             .map_err(|error| CliError::io(&executable_path, error))?;
-        atomic_write_new(&executable_path, &bytes)?;
+        let (actual_sha, _) = crate::store::atomic_copy_and_hash_new(
+            &source,
+            &executable_path,
+            executable_limit,
+            expected_sha,
+            || {
+                CliError::new(
+                    "desktop_build_changed",
+                    "Shell executable changed after compilation",
+                    json!({"path": source}),
+                )
+            },
+        )?;
+        if shell["sha256"] != actual_sha {
+            return Err(CliError::new(
+                "desktop_build_changed",
+                "Shell executable changed after compilation",
+                json!({"path": source}),
+            ));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&executable_path, fs::Permissions::from_mode(0o755))
                 .map_err(|error| CliError::io(&executable_path, error))?;
         }
-        config.payloads = payload_index(&player)?;
+        config.payloads = match prepared_payloads {
+            Some(payloads) => payloads,
+            None => payload_index(&player)?,
+        };
         config
             .validate()
             .map_err(|message| CliError::new("invalid_desktop_package", message, json!({})))?;
@@ -790,7 +817,10 @@ fn portable_path(path: &Path) -> String {
         .join("/")
 }
 
-fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliError> {
+fn prepare_native_content(
+    player: &Path,
+    web_export: &Value,
+) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
     // The common exporter has already admitted the complete content and
     // application. Native delivery retains content, not a browser runtime.
     for entry in fs::read_dir(player).map_err(|e| CliError::io(player, e))? {
@@ -819,21 +849,34 @@ fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliEr
             .map_err(|e| CliError::io(&path, e))?;
         }
     }
+    let mut all_payloads = payload_index(player)?;
     let mut content = web_export["manifest"].clone();
     content["package_kind"] = json!("native_content");
     content.as_object_mut().unwrap().remove("entrypoint");
     content["payloads"] = serde_json::to_value(
-        payload_index(player)?
-            .into_iter()
+        all_payloads
+            .iter()
             .filter(|p| p.path != "export-manifest.json")
             .collect::<Vec<_>>(),
     )
     .map_err(crate::serialization_error)?;
-    crate::store::atomic_write(
-        &player.join("export-manifest.json"),
-        &serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?,
-    )?;
-    Ok(())
+    let manifest_bytes = serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?;
+    crate::store::atomic_write(&player.join("export-manifest.json"), &manifest_bytes)?;
+    let manifest_entry = engine_desktop::DesktopPayload {
+        path: "export-manifest.json".into(),
+        sha256: digest(&manifest_bytes),
+        bytes: manifest_bytes.len() as u64,
+    };
+    if let Some(existing) = all_payloads
+        .iter_mut()
+        .find(|p| p.path == "export-manifest.json")
+    {
+        *existing = manifest_entry;
+    } else {
+        let pos = all_payloads.partition_point(|p| p.path.as_str() < "export-manifest.json");
+        all_payloads.insert(pos, manifest_entry);
+    }
+    Ok(all_payloads)
 }
 
 /// Per-file bound for every package file except the player executable, and the

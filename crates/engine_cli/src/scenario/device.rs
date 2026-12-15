@@ -136,15 +136,22 @@ pub(crate) fn input_at(
 ) -> Result<InputState, CliError> {
     match samples {
         Some(samples) => {
-            let sample = samples.get(index).cloned().unwrap_or_default();
+            let default_sample;
+            let sample = match samples.get(index) {
+                Some(sample) => sample,
+                None => {
+                    default_sample = InputSample::default();
+                    &default_sample
+                }
+            };
             if !world.has_component_type::<InputMap>() {
-                return engine_features::map_inputs(&[], &sample).map_err(runtime_error);
+                return engine_features::map_inputs(&[], sample).map_err(runtime_error);
             }
             let maps: Vec<_> = world
                 .iter::<InputMap>()
                 .map(|(_, map)| map.clone())
                 .collect();
-            engine_features::map_inputs(&maps, &sample).map_err(runtime_error)
+            engine_features::map_inputs(&maps, sample).map_err(runtime_error)
         }
         None => Ok(actions.get(index).cloned().unwrap_or_default()),
     }

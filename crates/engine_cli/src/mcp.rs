@@ -4,15 +4,20 @@ use crate::CliError;
 use crate::project::{Project, confined_path};
 use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema};
 use crate::toolchain::operation_session::OperationSession;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{Value, json, value::RawValue};
 use std::collections::HashMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 struct ToolRegistry {
     definitions: Vec<Value>,
     compact_definitions: Vec<Value>,
+    tools_list_raw: Box<RawValue>,
+    compact_tools_list_raw: Box<RawValue>,
+    allowed_fields: Vec<Vec<String>>,
+    required_fields: Vec<Vec<String>>,
     index: HashMap<String, usize>,
 }
 
@@ -21,7 +26,51 @@ static TOOL_REGISTRY: OnceLock<ToolRegistry> = OnceLock::new();
 fn registry() -> &'static ToolRegistry {
     TOOL_REGISTRY.get_or_init(|| {
         let definitions = build_tool_definitions();
-        let compact_definitions = definitions.iter().map(compact_tool_definition).collect();
+        let compact_definitions: Vec<Value> =
+            definitions.iter().map(compact_tool_definition).collect();
+        #[derive(Serialize)]
+        struct ToolsList<'a> {
+            tools: &'a [Value],
+        }
+        let tools_list_raw = RawValue::from_string(
+            serde_json::to_string(&ToolsList {
+                tools: &definitions,
+            })
+            .expect("tool definitions JSON"),
+        )
+        .expect("valid tool list JSON");
+        let compact_tools_list_raw = RawValue::from_string(
+            serde_json::to_string(&ToolsList {
+                tools: &compact_definitions,
+            })
+            .expect("compact tool definitions JSON"),
+        )
+        .expect("valid compact tool list JSON");
+        let allowed_fields = definitions
+            .iter()
+            .map(|tool| {
+                let mut fields: Vec<String> = tool["inputSchema"]["properties"]
+                    .as_object()
+                    .expect("tool properties")
+                    .keys()
+                    .cloned()
+                    .collect();
+                fields.sort_unstable();
+                fields
+            })
+            .collect();
+        let required_fields = definitions
+            .iter()
+            .map(|tool| {
+                tool["inputSchema"]["required"]
+                    .as_array()
+                    .expect("required fields")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect();
         let index = definitions
             .iter()
             .enumerate()
@@ -30,6 +79,10 @@ fn registry() -> &'static ToolRegistry {
         ToolRegistry {
             definitions,
             compact_definitions,
+            tools_list_raw,
+            compact_tools_list_raw,
+            allowed_fields,
+            required_fields,
             index,
         }
     })
@@ -72,7 +125,7 @@ impl McpAdapter {
 
     pub fn handle(&mut self, mut message: Value) -> Option<Value> {
         let id = message.as_object_mut().and_then(|map| map.remove("id"));
-        if message.get("jsonrpc") != Some(&json!("2.0"))
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
             || !message.get("method").is_some_and(Value::is_string)
         {
             return Some(rpc_error(
@@ -103,36 +156,13 @@ impl McpAdapter {
         let mut params = message
             .as_object_mut()
             .and_then(|map| map.remove("params"))
-            .unwrap_or_else(|| json!({}));
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
         let result = match method.as_str() {
-            "initialize" => {
-                if self.initialized {
-                    return Some(rpc_error(id, -32600, "Already initialized"));
-                }
-                if !params.get("protocolVersion").is_some_and(Value::is_string) {
-                    return Some(rpc_error(id, -32602, "protocolVersion is required"));
-                }
-                self.initialized = true;
-                let instructions = if self.compact_schemas {
-                    "Compact tool schemas are active: call engine_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand. Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
-                } else {
-                    "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
-                };
-                Ok(json!({
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": false
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "rust-game-engine",
-                        "version": env!("CARGO_PKG_VERSION")
-                    },
-                    "instructions": instructions
-                }))
-            }
-            "ping" => Ok(json!({})),
+            "initialize" => match self.handle_initialize(&params) {
+                Ok(value) => Ok(value),
+                Err((code, msg)) => return Some(rpc_error(id, code, msg)),
+            },
+            "ping" => Ok(Value::Object(serde_json::Map::new())),
             _ if !self.ready => {
                 return Some(rpc_error(
                     id,
@@ -167,7 +197,7 @@ impl McpAdapter {
                 let arguments = params
                     .as_object_mut()
                     .and_then(|map| map.remove("arguments"))
-                    .unwrap_or_else(|| json!({}));
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                 if !arguments.is_object() {
                     return Some(rpc_error(id, -32602, "Tool arguments must be an object"));
                 }
@@ -190,22 +220,263 @@ impl McpAdapter {
         })
     }
 
+    fn handle_initialize(&mut self, params: &Value) -> Result<Value, (i32, &'static str)> {
+        if self.initialized {
+            return Err((-32600, "Already initialized"));
+        }
+        if !params.get("protocolVersion").is_some_and(Value::is_string) {
+            return Err((-32602, "protocolVersion is required"));
+        }
+        self.initialized = true;
+        let instructions = if self.compact_schemas {
+            "Compact tool schemas are active: call engine_discover {\"operation\":\"get\",\"kind\":\"operation\",\"name\":\"<op>\"} to fetch full request schemas on demand. Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+        } else {
+            "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+        };
+        Ok(json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {
+                "tools": {
+                    "listChanged": false
+                }
+            },
+            "serverInfo": {
+                "name": "rust-game-engine",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "instructions": instructions
+        }))
+    }
+
+    /// Streaming stdio variant of [`Self::handle`] that avoids deep-cloning the
+    /// static tool registry on `tools/list` and serializes `tools/call` payloads
+    /// once (reusing the exact JSON bytes for both `content[0].text` and
+    /// `structuredContent`).
+    fn handle_to_writer(
+        &mut self,
+        mut message: Value,
+        out: &mut impl Write,
+    ) -> Result<bool, CliError> {
+        #[derive(Serialize)]
+        struct RpcOk<'a, T: Serialize> {
+            id: &'a Value,
+            jsonrpc: &'static str,
+            result: T,
+        }
+        #[derive(Serialize)]
+        struct RpcErrPayload<'a> {
+            code: i32,
+            message: &'a str,
+        }
+        #[derive(Serialize)]
+        struct RpcErr<'a> {
+            error: RpcErrPayload<'a>,
+            id: &'a Value,
+            jsonrpc: &'static str,
+        }
+        #[derive(Serialize)]
+        struct EmptyObject {}
+        #[derive(Serialize)]
+        struct OkContent<'a> {
+            ok: bool,
+            result: &'a Value,
+        }
+        #[derive(Serialize)]
+        struct ErrContent<'a> {
+            error: &'a CliError,
+            ok: bool,
+        }
+        #[derive(Serialize)]
+        struct TextPart<'a> {
+            text: &'a str,
+            #[serde(rename = "type")]
+            kind: &'static str,
+        }
+        #[derive(Serialize)]
+        struct CallResult<'a> {
+            content: [TextPart<'a>; 1],
+            #[serde(rename = "isError")]
+            is_error: bool,
+            #[serde(rename = "structuredContent")]
+            structured_content: &'a RawValue,
+        }
+        let write_err = |out: &mut _, id: &Value, code: i32, msg: &str| -> Result<bool, CliError> {
+            serde_json::to_writer(
+                out,
+                &RpcErr {
+                    error: RpcErrPayload { code, message: msg },
+                    id,
+                    jsonrpc: "2.0",
+                },
+            )
+            .map_err(crate::serialization_error)?;
+            Ok(true)
+        };
+
+        let id = message.as_object_mut().and_then(|map| map.remove("id"));
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || !message.get("method").is_some_and(Value::is_string)
+        {
+            let id = id.unwrap_or(Value::Null);
+            return write_err(out, &id, -32600, "Invalid JSON-RPC request");
+        }
+        let Some(Value::String(method)) =
+            message.as_object_mut().and_then(|map| map.remove("method"))
+        else {
+            unreachable!("validated string method")
+        };
+        if id.is_none() {
+            if method == "notifications/initialized" && self.initialized {
+                self.ready = true;
+            }
+            return Ok(false);
+        }
+        let id = id.unwrap();
+        if !id.is_string() && !id.is_i64() && !id.is_u64() {
+            return write_err(
+                out,
+                &Value::Null,
+                -32600,
+                "Request ID must be a string or integer",
+            );
+        }
+        let mut params = message
+            .as_object_mut()
+            .and_then(|map| map.remove("params"))
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        match method.as_str() {
+            "initialize" => match self.handle_initialize(&params) {
+                Ok(result) => {
+                    serde_json::to_writer(
+                        out,
+                        &RpcOk {
+                            id: &id,
+                            jsonrpc: "2.0",
+                            result,
+                        },
+                    )
+                    .map_err(crate::serialization_error)?;
+                    Ok(true)
+                }
+                Err((code, msg)) => write_err(out, &id, code, msg),
+            },
+            "ping" => {
+                serde_json::to_writer(
+                    out,
+                    &RpcOk {
+                        id: &id,
+                        jsonrpc: "2.0",
+                        result: EmptyObject {},
+                    },
+                )
+                .map_err(crate::serialization_error)?;
+                Ok(true)
+            }
+            _ if !self.ready => write_err(
+                out,
+                &id,
+                -32002,
+                "Initialize and send notifications/initialized before using tools",
+            ),
+            "tools/list" => {
+                if params.get("cursor").is_some() {
+                    return write_err(
+                        out,
+                        &id,
+                        -32602,
+                        "This bounded tool list has no pagination cursor",
+                    );
+                }
+                let raw: &RawValue = if self.compact_schemas {
+                    &registry().compact_tools_list_raw
+                } else {
+                    &registry().tools_list_raw
+                };
+                serde_json::to_writer(
+                    out,
+                    &RpcOk {
+                        id: &id,
+                        jsonrpc: "2.0",
+                        result: raw,
+                    },
+                )
+                .map_err(crate::serialization_error)?;
+                Ok(true)
+            }
+            "tools/call" => {
+                let Some(Value::String(name)) =
+                    params.as_object_mut().and_then(|map| map.remove("name"))
+                else {
+                    return write_err(out, &id, -32602, "Tool name is required");
+                };
+                let Some(&tool_index) = registry().index.get(&name) else {
+                    return write_err(out, &id, -32602, "Unknown tool");
+                };
+                let arguments = params
+                    .as_object_mut()
+                    .and_then(|map| map.remove("arguments"))
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                if !arguments.is_object() {
+                    return write_err(out, &id, -32602, "Tool arguments must be an object");
+                }
+                let (content_json, is_error) = match self
+                    .session
+                    .with_active(|| self.call(&name, tool_index, arguments))
+                {
+                    Ok(result) => (
+                        serde_json::to_string(&OkContent {
+                            ok: true,
+                            result: &result,
+                        })
+                        .expect("tool JSON"),
+                        false,
+                    ),
+                    Err(error) => (
+                        serde_json::to_string(&ErrContent {
+                            error: &error,
+                            ok: false,
+                        })
+                        .expect("tool JSON"),
+                        true,
+                    ),
+                };
+                let raw = RawValue::from_string(content_json).expect("valid tool JSON");
+                serde_json::to_writer(
+                    out,
+                    &RpcOk {
+                        id: &id,
+                        jsonrpc: "2.0",
+                        result: CallResult {
+                            content: [TextPart {
+                                text: raw.get(),
+                                kind: "text",
+                            }],
+                            is_error,
+                            structured_content: &raw,
+                        },
+                    },
+                )
+                .map_err(crate::serialization_error)?;
+                Ok(true)
+            }
+            _ => write_err(out, &id, -32601, "Method not found"),
+        }
+    }
+
     fn call(&self, name: &str, tool_index: usize, mut args: Value) -> Result<Value, CliError> {
-        let definition = &registry().definitions[tool_index];
+        let reg = registry();
+        let definition = &reg.definitions[tool_index];
         let properties = definition["inputSchema"]["properties"]
             .as_object()
             .expect("tool properties");
-        let mut unknown_fields: Vec<&str> = args
-            .as_object()
-            .expect("object arguments")
-            .keys()
-            .filter(|key| !properties.contains_key(*key))
-            .map(String::as_str)
-            .collect();
-        if !unknown_fields.is_empty() {
+        let args_map = args.as_object().expect("object arguments");
+        if args_map.keys().any(|key| !properties.contains_key(key)) {
+            let mut unknown_fields: Vec<&str> = args_map
+                .keys()
+                .filter(|key| !properties.contains_key(*key))
+                .map(String::as_str)
+                .collect();
             unknown_fields.sort_unstable();
-            let mut allowed_fields: Vec<&str> = properties.keys().map(String::as_str).collect();
-            allowed_fields.sort_unstable();
             return Err(CliError::new(
                 "invalid_arguments",
                 format!(
@@ -215,19 +486,17 @@ impl McpAdapter {
                 json!({
                     "tool": name,
                     "unknown_fields": unknown_fields,
-                    "allowed_fields": allowed_fields
+                    "allowed_fields": &reg.allowed_fields[tool_index]
                 }),
             ));
         }
-        let required = definition["inputSchema"]["required"]
-            .as_array()
-            .expect("required fields");
-        let missing_fields: Vec<&str> = required
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|field| args.get(*field).is_none())
-            .collect();
-        if !missing_fields.is_empty() {
+        let required = &reg.required_fields[tool_index];
+        if required.iter().any(|field| !args_map.contains_key(field)) {
+            let missing_fields: Vec<&str> = required
+                .iter()
+                .filter(|field| !args_map.contains_key(*field))
+                .map(String::as_str)
+                .collect();
             return Err(CliError::new(
                 "invalid_arguments",
                 format!(
@@ -241,18 +510,16 @@ impl McpAdapter {
                 }),
             ));
         }
-        let text = |args: &Value, field: &str| {
-            args.get(field)
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    CliError::new(
-                        "invalid_arguments",
-                        format!("{field} must be a string"),
-                        json!({"tool": name, "field": field}),
-                    )
-                })
-        };
+        fn text_ref<'a>(tool: &str, args: &'a Value, field: &str) -> Result<&'a str, CliError> {
+            args.get(field).and_then(Value::as_str).ok_or_else(|| {
+                CliError::new(
+                    "invalid_arguments",
+                    format!("{field} must be a string"),
+                    json!({"tool": tool, "field": field}),
+                )
+            })
+        }
+        let text = |args: &Value, field: &str| text_ref(name, args, field).map(str::to_owned);
         let take_field =
             |args: &mut Value, field: &str| args.as_object_mut().and_then(|map| map.remove(field));
         let take_request = |args: &mut Value| take_field(args, "request").unwrap_or(Value::Null);
@@ -433,15 +700,18 @@ impl McpAdapter {
                 )
             }
             "engine_undo" => self.project.undo(
-                &text(&args, "path")?,
-                &text(&args, "transaction_id")?,
+                text_ref(name, &args, "path")?,
+                text_ref(name, &args, "transaction_id")?,
                 text(&args, "request_id")?,
             ),
-            "engine_scene_create" => self
-                .project
-                .create_scene(&text(&args, "path")?, &text(&args, "template")?),
+            "engine_scene_create" => self.project.create_scene(
+                text_ref(name, &args, "path")?,
+                text_ref(name, &args, "template")?,
+            ),
             "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
-            "engine_asset_import" => self.project.import_asset_path(&text(&args, "path")?),
+            "engine_asset_import" => self
+                .project
+                .import_asset_path(text_ref(name, &args, "path")?),
             "engine_feedback_batch" => self.project.feedback_batch(
                 serde_json::from_value(take_request(&mut args))
                     .map_err(|e| req_err("invalid_arguments", "feedback-batch", e))?,
@@ -1146,9 +1416,10 @@ pub fn run_stdio_with_options(
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let stdout = std::io::stdout();
-    let mut output = stdout.lock();
+    let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    let mut bytes = Vec::with_capacity(4096);
     loop {
-        let mut bytes = Vec::new();
+        bytes.clear();
         let count = Read::by_ref(&mut input)
             .take(MAX_DOCUMENT_BYTES + 1)
             .read_until(b'\n', &mut bytes)
@@ -1170,16 +1441,22 @@ pub fn run_stdio_with_options(
             .and_then(|source| {
                 engine_model::parse_unique_json(source, MAX_DOCUMENT_BYTES as usize)
             });
-        let response = match message {
-            Ok(message) => adapter.handle(message),
-            Err(_) => Some(rpc_error(Value::Null, -32700, "Invalid JSON")),
+        let wrote = match message {
+            Ok(message) => adapter.handle_to_writer(message, &mut output)?,
+            Err(_) => {
+                serde_json::to_writer(&mut output, &rpc_error(Value::Null, -32700, "Invalid JSON"))
+                    .map_err(crate::serialization_error)?;
+                true
+            }
         };
-        if let Some(response) = response {
-            serde_json::to_writer(&mut output, &response).map_err(crate::serialization_error)?;
+        if wrote {
             output
                 .write_all(b"\n")
                 .and_then(|_| output.flush())
                 .map_err(|e| CliError::new("stdio_write", e.to_string(), json!({})))?;
+        }
+        if bytes.capacity() > 64 * 1024 {
+            bytes.shrink_to(64 * 1024);
         }
     }
 }

@@ -8,8 +8,7 @@ mod source;
 pub use source::ScenarioSource;
 
 use crate::scenario::{
-    PreparedScenario, ScenarioMode, ScenarioRequest, ScenarioRuntime, activate_session,
-    session_fault,
+    PreparedScenario, ScenarioMode, ScenarioRequest, ScenarioRuntime, session_fault,
 };
 use crate::{CliError, project::Project};
 use engine_core::{
@@ -206,6 +205,7 @@ pub fn request_schema() -> Value {
 #[derive(Default)]
 struct Measurements {
     series: BTreeMap<String, Vec<f64>>,
+    key_buf: String,
     values: usize,
     slow_ticks: Vec<SlowTick>,
     clock_valid: bool,
@@ -254,16 +254,31 @@ impl PresentationStats {
         self.dirty_rows.push(receipt.dirty_rows_last_step as f64);
         if receipt.full_passes > full_passes_before {
             self.full_pass_steps += 1;
-            let reason = match receipt.last_full_reason {
-                Some(engine_core::FullPresentationReason::Modifier(name)) => {
-                    format!("modifier:{name}")
+            let static_reason = match &receipt.last_full_reason {
+                Some(engine_core::FullPresentationReason::Build) => Some("build"),
+                Some(engine_core::FullPresentationReason::Restore) => Some("restore"),
+                Some(engine_core::FullPresentationReason::Edit) => Some("edit"),
+                Some(engine_core::FullPresentationReason::ReplaceResources) => {
+                    Some("replace_resources")
                 }
-                other => serde_json::to_value(other)
-                    .ok()
-                    .and_then(|value| value["kind"].as_str().map(str::to_owned))
-                    .unwrap_or_default(),
+                Some(engine_core::FullPresentationReason::Discontinuity) => Some("discontinuity"),
+                Some(engine_core::FullPresentationReason::WorldSwapped) => Some("world_swapped"),
+                Some(engine_core::FullPresentationReason::ModeChange) => Some("mode_change"),
+                Some(engine_core::FullPresentationReason::PerTick) => Some("per_tick"),
+                Some(engine_core::FullPresentationReason::Modifier(_)) => None,
+                None => Some(""),
             };
-            *self.reasons.entry(reason).or_default() += 1;
+            if let Some(reason) = static_reason {
+                if let Some(count) = self.reasons.get_mut(reason) {
+                    *count += 1;
+                } else {
+                    self.reasons.insert(reason.to_owned(), 1);
+                }
+            } else if let Some(engine_core::FullPresentationReason::Modifier(name)) =
+                receipt.last_full_reason
+            {
+                *self.reasons.entry(format!("modifier:{name}")).or_default() += 1;
+            }
         }
     }
     fn report(&mut self, mode: PresentationMode) -> Value {
@@ -306,21 +321,36 @@ impl ValidationStats {
         let receipt = engine.validation_receipt();
         if receipt.full_steps > before.0 {
             self.full_steps += 1;
-            let reason = match receipt.last_reason {
-                ForcedValidation::Watermark(name) => format!("watermark:{name}"),
-                other => serde_json::to_value(other)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
+            let static_reason = match &receipt.last_reason {
+                ForcedValidation::Policy => Some("policy"),
+                ForcedValidation::Schedule => Some("schedule"),
+                ForcedValidation::HostMessage => Some("host_message"),
+                ForcedValidation::Watermark(_) => None,
+                ForcedValidation::Admission => Some("admission"),
+                ForcedValidation::Startup => Some("startup"),
+                ForcedValidation::Restore => Some("restore"),
+                ForcedValidation::Explicit => Some("explicit"),
             };
-            *self.reasons.entry(reason).or_default() += 1;
+            if let Some(reason) = static_reason {
+                if let Some(count) = self.reasons.get_mut(reason) {
+                    *count += 1;
+                } else {
+                    self.reasons.insert(reason.to_owned(), 1);
+                }
+            } else if let ForcedValidation::Watermark(name) = receipt.last_reason {
+                *self.reasons.entry(format!("watermark:{name}")).or_default() += 1;
+            }
         } else if receipt.partial_steps > before.1 {
             self.partial_steps += 1;
             let check = engine.last_component_check();
             self.changed_components.push(check.components as f64);
             self.component_values = self.component_values.max(check.component_values);
             for name in &check.resources {
-                *self.resource_runs.entry(name.clone()).or_default() += 1;
+                if let Some(count) = self.resource_runs.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    self.resource_runs.insert(name.clone(), 1);
+                }
             }
             if check.world_swapped {
                 self.swap_steps += 1;
@@ -382,14 +412,24 @@ impl Measurements {
             ..Self::default()
         }
     }
-    fn add(&mut self, name: String, duration: f64) -> Result<(), CliError> {
+    fn add(&mut self, name: &str, duration: f64) -> Result<(), CliError> {
         if !duration.is_finite() || duration < 0. {
             self.clock_valid = false;
             return Ok(());
         }
-        if self.values >= MAX_TIMING_VALUES
-            || (!self.series.contains_key(&name) && self.series.len() >= MAX_SERIES)
-        {
+        if self.values >= MAX_TIMING_VALUES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        if let Some(values) = self.series.get_mut(name) {
+            self.values += 1;
+            values.push(duration);
+            return Ok(());
+        }
+        if self.series.len() >= MAX_SERIES {
             return Err(CliError::new(
                 "profile_limit",
                 "Measured timing data exceeds the bounded report workspace",
@@ -397,7 +437,76 @@ impl Measurements {
             ));
         }
         self.values += 1;
-        self.series.entry(name).or_default().push(duration);
+        self.series.insert(name.to_owned(), vec![duration]);
+        Ok(())
+    }
+    fn add_prefixed(&mut self, prefix: &str, suffix: &str, duration: f64) -> Result<(), CliError> {
+        self.key_buf.clear();
+        self.key_buf.push_str(prefix);
+        self.key_buf.push_str(suffix);
+        if !duration.is_finite() || duration < 0. {
+            self.clock_valid = false;
+            return Ok(());
+        }
+        if self.values >= MAX_TIMING_VALUES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        if let Some(values) = self.series.get_mut(self.key_buf.as_str()) {
+            self.values += 1;
+            values.push(duration);
+            return Ok(());
+        }
+        if self.series.len() >= MAX_SERIES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        self.values += 1;
+        self.series.insert(self.key_buf.clone(), vec![duration]);
+        Ok(())
+    }
+    fn add_scene_validator(
+        &mut self,
+        scene: &str,
+        validator: &str,
+        duration: f64,
+    ) -> Result<(), CliError> {
+        self.key_buf.clear();
+        self.key_buf.push_str("restore_validator.");
+        self.key_buf.push_str(scene);
+        self.key_buf.push('.');
+        self.key_buf.push_str(validator);
+        if !duration.is_finite() || duration < 0. {
+            self.clock_valid = false;
+            return Ok(());
+        }
+        if self.values >= MAX_TIMING_VALUES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        if let Some(values) = self.series.get_mut(self.key_buf.as_str()) {
+            self.values += 1;
+            values.push(duration);
+            return Ok(());
+        }
+        if self.series.len() >= MAX_SERIES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        self.values += 1;
+        self.series.insert(self.key_buf.clone(), vec![duration]);
         Ok(())
     }
     fn tick(
@@ -410,43 +519,58 @@ impl Measurements {
         max_samples: usize,
     ) -> Result<(), CliError> {
         self.clock_valid &= tick.clock_valid;
-        self.add("tick.total".into(), tick.total_ms)?;
+        self.add("tick.total", tick.total_ms)?;
         for phase in &tick.phases {
-            self.add(format!("phase.{}", phase.name), phase.duration_ms)?;
+            self.add_prefixed("phase.", &phase.name, phase.duration_ms)?;
         }
         for stage in &tick.world_validation_stages {
-            self.add(
-                format!("world_validation.{}", stage.name),
-                stage.duration_ms,
-            )?;
+            self.add_prefixed("world_validation.", &stage.name, stage.duration_ms)?;
         }
         for validator in &tick.restore_validators {
             // A session's scenes can install different validators at the same index.
-            let key = match scene_id.as_ref() {
+            match scene_id.as_deref() {
                 Some(scene) if validator.name.starts_with('#') => {
-                    format!("restore_validator.{scene}.{}", validator.name)
+                    self.add_scene_validator(scene, &validator.name, validator.duration_ms)?;
                 }
-                _ => format!("restore_validator.{}", validator.name),
-            };
-            self.add(key, validator.duration_ms)?;
+                _ => {
+                    self.add_prefixed(
+                        "restore_validator.",
+                        &validator.name,
+                        validator.duration_ms,
+                    )?;
+                }
+            }
         }
         for system in &tick.systems {
-            self.add(format!("system.{}", system.name), system.duration_ms)?;
+            self.add_prefixed("system.", &system.name, system.duration_ms)?;
         }
         if max_samples > 0 {
-            self.slow_ticks.push(SlowTick {
-                run,
-                input_index,
-                scene_id,
-                tick_before: tick.tick_before,
-                tick_after: tick.tick_after,
-                session_tick,
-                duration_ms: tick.total_ms,
-                failed_phase: tick.failed_phase.clone(),
-            });
-            self.slow_ticks
-                .sort_by(|a, b| b.duration_ms.total_cmp(&a.duration_ms));
-            self.slow_ticks.truncate(max_samples);
+            let qualifies = self.slow_ticks.len() < max_samples
+                || self
+                    .slow_ticks
+                    .last()
+                    .is_none_or(|last| tick.total_ms.total_cmp(&last.duration_ms).is_gt());
+            if qualifies {
+                let pos = self
+                    .slow_ticks
+                    .partition_point(|row| row.duration_ms.total_cmp(&tick.total_ms).is_ge());
+                if pos < max_samples {
+                    self.slow_ticks.insert(
+                        pos,
+                        SlowTick {
+                            run,
+                            input_index,
+                            scene_id,
+                            tick_before: tick.tick_before,
+                            tick_after: tick.tick_after,
+                            session_tick,
+                            duration_ms: tick.total_ms,
+                            failed_phase: tick.failed_phase.clone(),
+                        },
+                    );
+                    self.slow_ticks.truncate(max_samples);
+                }
+            }
         }
         Ok(())
     }
@@ -665,21 +789,18 @@ fn measure_session_step(
     let (result, profile) = session.step_profiled_with_options(input, clock, location.options);
     let status_after = session.status();
     measurements.clock_valid &= profile.clock_valid;
-    measurements.add("session.step_total".into(), profile.total_ms)?;
-    measurements.add("session.admission".into(), profile.admission_ms)?;
-    measurements.add("session.context".into(), profile.context_ms)?;
+    measurements.add("session.step_total", profile.total_ms)?;
+    measurements.add("session.admission", profile.admission_ms)?;
+    measurements.add("session.context", profile.context_ms)?;
     // Preserve the original per-step series, including zero/no-op samples.
-    measurements.add(
-        "session.transition_prepare".into(),
-        profile.transition_prepare_ms,
-    )?;
+    measurements.add("session.transition_prepare", profile.transition_prepare_ms)?;
     if status_after.epoch != epoch_before {
         measurements
             .transition_events
             .prepare
             .record(result.is_ok());
         measurements.add(
-            "session.transition_prepare_event".into(),
+            "session.transition_prepare_event",
             profile.transition_prepare_ms,
         )?;
     }
@@ -698,18 +819,22 @@ fn measure_session_step(
         Ok(()) => {
             let activation_requested = status_after.pending.is_some();
             let start = Instant::now();
-            let activated = activate_session(session);
+            let activated = if activation_requested {
+                session.activate_pending().map_err(session_fault)
+            } else {
+                Ok(())
+            };
             let duration_ms = elapsed(start);
             // Activation is outside Engine::step, not part of the requesting
             // system. Its event sample uses the same observation as the legacy
             // per-step series, without a second call or a second timer.
-            measurements.add("session.activation".into(), duration_ms)?;
+            measurements.add("session.activation", duration_ms)?;
             if activation_requested {
                 measurements
                     .transition_events
                     .activation
                     .record(activated.is_ok());
-                measurements.add("session.activation_event".into(), duration_ms)?;
+                measurements.add("session.activation_event", duration_ms)?;
             }
             Ok(activated)
         }
@@ -746,16 +871,13 @@ fn measure_run(
             .engine_mut()
             .set_presentation_mode(request.presentation);
     }
-    measurements.add(
-        "outside_tick.initialization".into(),
-        elapsed(initialization),
-    )?;
+    measurements.add("outside_tick.initialization", elapsed(initialization))?;
     let clock_start = Instant::now();
     let mut clock = || elapsed(clock_start);
     for input_index in 0..prepared.request.ticks as usize {
         let mapping = Instant::now();
         let input = run.runtime.input_at(&prepared.request, input_index)?;
-        measurements.add("outside_tick.input_mapping".into(), elapsed(mapping))?;
+        measurements.add("outside_tick.input_mapping", elapsed(mapping))?;
         let location = SampleLocation {
             run: run_index,
             input_index: input_index as u32,
@@ -793,7 +915,7 @@ fn measure_run(
         };
         let admission = Instant::now();
         let result = result.and_then(|()| run.admit_pages());
-        measurements.add("outside_tick.source_pages".into(), elapsed(admission))?;
+        measurements.add("outside_tick.source_pages", elapsed(admission))?;
         if !run.accept_step(result) {
             break;
         }
@@ -806,7 +928,7 @@ fn measure_run(
         reference_presentation_hash,
     )?;
     measurements.add(
-        "outside_tick.observation_and_assertions".into(),
+        "outside_tick.observation_and_assertions",
         elapsed(observation),
     )?;
     Ok(result)
@@ -887,11 +1009,23 @@ fn run_pinned(
         let replay_start = Instant::now();
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
+        let run_evidence = if matches
+            && result["fault"].is_null()
+            && reference["fault"].is_null()
+            && result["passed"] == reference["passed"]
+            && result["tick"] == reference["tick"]
+            && result["state_hash"] == reference["state_hash"]
+            && result["assertions"] == reference["assertions"]
+        {
+            reference_evidence.clone()
+        } else {
+            evidence(&result)?
+        };
         let mut run_row = json!({
             "run": run_index,
             "matches_reference": matches,
             "wall_ms": wall_ms,
-            "result": evidence(&result)?
+            "result": run_evidence
         });
         if let Some((cpu_user_ms, cpu_sys_ms, cpu_ms, cpu_share)) =
             cpu_delta(cpu_before, cpu_after, wall_ms)
@@ -906,10 +1040,7 @@ fn run_pinned(
             cpu_available = false;
         }
         runs.push(run_row);
-        measurements.add(
-            "outside_tick.replay_and_evidence".into(),
-            elapsed(replay_start),
-        )?;
+        measurements.add("outside_tick.replay_and_evidence", elapsed(replay_start))?;
     }
     let verification = Instant::now();
     let build_after = selected_identity(project)?;
@@ -1144,7 +1275,7 @@ mod tests {
     fn exact_statistics_and_storage_limits_do_not_silently_drop_samples() {
         let mut measured = Measurements::new();
         for value in [4., 1., 3., 2.] {
-            measured.add("system.example".into(), value).unwrap();
+            measured.add("system.example", value).unwrap();
         }
         let statistics = measured.statistics();
         let result = &statistics["system.example"];
@@ -1153,14 +1284,14 @@ mod tests {
         assert_eq!(result.p95_ms, 4.);
         assert_eq!(result.total_ms, 10.);
         for index in 1..MAX_SERIES {
-            measured.add(format!("system.{index}"), 0.).unwrap();
+            measured.add(&format!("system.{index}"), 0.).unwrap();
         }
         assert_eq!(
-            measured.add("system.too_many".into(), 0.).unwrap_err().code,
+            measured.add("system.too_many", 0.).unwrap_err().code,
             "profile_limit"
         );
         assert_eq!(measured.series.len(), MAX_SERIES);
-        measured.add("system.example".into(), f64::NAN).unwrap();
+        measured.add("system.example", f64::NAN).unwrap();
         assert!(!measured.clock_valid);
         assert_eq!(measured.series["system.example"].len(), 4);
     }

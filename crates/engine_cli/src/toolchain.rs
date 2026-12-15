@@ -420,13 +420,14 @@ fn walk_source_files(
 ) -> Result<(), CliError> {
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
-        let name = entry.file_name().to_string_lossy().to_string();
+        let raw_name = entry.file_name();
+        let name = raw_name.to_string_lossy();
         // Code-bearing files outside these output directories are build inputs,
         // even when they are verification helpers or exported player copies.
         // Export under exports/ (or outside the project) to avoid making the
         // just-published application stale by adding its own generated sources.
         if name.starts_with('.')
-            || ["target", "node_modules", "exports", "dist", "pkg"].contains(&name.as_str())
+            || ["target", "node_modules", "exports", "dist", "pkg"].contains(&name.as_ref())
         {
             continue;
         }
@@ -1800,12 +1801,12 @@ fn call_application(
         })
         .spawn()
         .map_err(|e| CliError::io(native, e))?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&serde_json::to_vec(args).unwrap())
-        .map_err(|e| CliError::new("application_input", e.to_string(), json!({})))?;
+    {
+        let mut stdin = std::io::BufWriter::with_capacity(64 * 1024, child.stdin.take().unwrap());
+        serde_json::to_writer(&mut stdin, args)
+            .and_then(|()| stdin.flush().map_err(serde_json::Error::io))
+            .map_err(|e| CliError::new("application_input", e.to_string(), json!({})))?;
+    }
     let result = child
         .wait_with_output()
         .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
@@ -1826,6 +1827,17 @@ fn call_application(
             e["details"].clone(),
         ))
     }
+}
+
+fn current_exe_canonical() -> Option<&'static PathBuf> {
+    static CURRENT_EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CURRENT_EXE
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| fs::canonicalize(p).ok())
+        })
+        .as_ref()
 }
 
 fn dispatch_operation(
@@ -1849,9 +1861,7 @@ fn dispatch_operation(
     {
         return None;
     }
-    let current_executable = std::env::current_exe()
-        .ok()
-        .and_then(|p| fs::canonicalize(p).ok());
+    let current_executable = current_exe_canonical();
     let saved = saved_status(root);
     if !read_only
         && operation != "export"
@@ -1859,6 +1869,7 @@ fn dispatch_operation(
         && saved["native"]
             .as_str()
             .and_then(|p| fs::canonicalize(p).ok())
+            .as_ref()
             == current_executable
     {
         return None;
@@ -1892,10 +1903,8 @@ fn dispatch_operation(
                 json!({}),
             )
         })?);
-        if std::env::current_exe()
-            .ok()
-            .and_then(|p| fs::canonicalize(p).ok())
-            == fs::canonicalize(&native).ok()
+        if current_executable.is_some()
+            && fs::canonicalize(&native).ok().as_ref() == current_executable
         {
             return Ok(None);
         }
@@ -2079,16 +2088,19 @@ pub(super) fn execute_bridge_bytes(
         }
         _ => {}
     }
-    let args: Value = serde_json::from_slice(bytes)
+    let mut args: Value = serde_json::from_slice(bytes)
         .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
     let project = Project::open(root)?;
-    let text = |name: &str| {
+    fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, CliError> {
         args[name]
             .as_str()
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
-    };
+    }
     match operation {
-        "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
+        "prefab" => {
+            let op = text(&args, "operation")?.to_owned();
+            project.prefab_operation(&op, args["arguments"].take())
+        }
         "schema" => execute(Cli {
             command: Command::Schema,
         }),
@@ -2104,28 +2116,33 @@ pub(super) fn execute_bridge_bytes(
                 })?,
                 None => true,
             };
-            project.inspect_with_runtime(text("path")?, include_runtime)
+            project.inspect_with_runtime(text(&args, "path")?, include_runtime)
         }
-        "inspect_source" => project.inspect_source(text("path")?),
+        "inspect_source" => project.inspect_source(text(&args, "path")?),
         "transaction" => {
             let _guard = project.authored_guard()?;
-            crate::store::SceneStore::open(&project.scene_path(text("path")?)?)?
-                .transaction(text("request_id")?)
+            crate::store::SceneStore::open(&project.scene_path(text(&args, "path")?)?)?
+                .transaction(text(&args, "request_id")?)
         }
-        "apply" => project.apply(
-            text("path")?,
-            serde_json::from_value(args["request"].clone()).map_err(crate::serialization_error)?,
-        ),
+        "apply" => {
+            let path = text(&args, "path")?.to_owned();
+            let request = serde_json::from_value(args["request"].take())
+                .map_err(crate::serialization_error)?;
+            project.apply(&path, request)
+        }
         "undo" => project.undo(
-            text("path")?,
-            text("transaction_id")?,
-            text("request_id")?.into(),
+            text(&args, "path")?,
+            text(&args, "transaction_id")?,
+            text(&args, "request_id")?.into(),
         ),
-        "create" => project.create_scene(text("path")?, text("template")?),
+        "create" => project.create_scene(text(&args, "path")?, text(&args, "template")?),
         "simulate" => {
+            let path = text(&args, "path")?.to_owned();
+            let ticks = args["ticks"].as_u64().unwrap_or(0) as u32;
+            let seed = args["seed"].as_u64().unwrap_or(1);
             let paths: Vec<String> = args
-                .get("paths")
-                .cloned()
+                .get_mut("paths")
+                .map(Value::take)
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(crate::serialization_error)?
@@ -2134,37 +2151,36 @@ pub(super) fn execute_bridge_bytes(
                 .get("no_checkpoint")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            project.simulate_with_options(
-                text("path")?,
-                args["ticks"].as_u64().unwrap_or(0) as u32,
-                args["seed"].as_u64().unwrap_or(1),
-                serde_json::from_value(args["inputs"].clone())
-                    .map_err(crate::serialization_error)?,
-                &paths,
-                no_checkpoint,
-            )
+            let inputs = serde_json::from_value(args["inputs"].take())
+                .map_err(crate::serialization_error)?;
+            project.simulate_with_options(&path, ticks, seed, inputs, &paths, no_checkpoint)
         }
         "test_scenarios" => test_suite::execute(&project, &args),
         "dev_web_play_package" => web_play::stage_pinned(
             &project,
-            text("path")?,
+            text(&args, "path")?,
             crate::project::package::Destination::DevPlay,
-            text("build_id")?,
+            text(&args, "build_id")?,
         ),
         "dev_web_play" => web_play::stage_pinned(
             &project,
-            text("path")?,
-            crate::project::package::Destination::Directory(Path::new(text("output")?)),
-            text("build_id")?,
+            text(&args, "path")?,
+            crate::project::package::Destination::Directory(Path::new(text(&args, "output")?)),
+            text(&args, "build_id")?,
         ),
         "native_play_content" => native_play::execute_content(&project, &args),
-        "export" => project.export_with_options(
-            text("path")?,
-            Path::new(text("web")?),
-            Path::new(text("output")?),
-            serde_json::from_value(args.get("options").cloned().unwrap_or_else(|| json!({})))
-                .map_err(crate::serialization_error)?,
-        ),
+        "export" => {
+            let path = text(&args, "path")?.to_owned();
+            let web = PathBuf::from(text(&args, "web")?);
+            let output = PathBuf::from(text(&args, "output")?);
+            let options = serde_json::from_value(
+                args.get_mut("options")
+                    .map(Value::take)
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+            )
+            .map_err(crate::serialization_error)?;
+            project.export_with_options(&path, &web, &output, options)
+        }
         _ => Err(CliError::new(
             "unknown_operation",
             "Unknown application operation",

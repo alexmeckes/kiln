@@ -481,7 +481,7 @@ fn execute_build(
             Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
         )
     };
-    let result =
+    let mut result =
         raw_result.map_err(|error| attach_timeout_progress(error, progress_file.as_deref()))?;
     drop(progress_temp);
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
@@ -517,7 +517,18 @@ fn execute_build(
         }
     }
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
-    let mut response = json!({"passed":result["passed"],
+    let validation_echo = applied_echo(&result);
+    let passed = result["passed"].take();
+    let failure_summary = if passed != true {
+        result["cases"]
+            .as_array()
+            .map(|cases_array| collect_failure_summary(cases_array))
+            .filter(|summary| !summary.is_empty())
+    } else {
+        None
+    };
+    let worker_timings = result["timings_ms"].take();
+    let mut response = json!({"passed":passed,
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
         "native_sha256":executable_hash,"cargo_output":build.cargo_output,"build_cache_seed":build.build_cache_seed,
@@ -525,29 +536,24 @@ fn execute_build(
         "worker_launch":if build.publication_id.is_some() {"publication"} else if link.is_some() {"verified_link"} else {"cargo_artifact"},
         "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
-            "worker":result["timings_ms"],
+            "worker":worker_timings,
             "scenario":execution_started.elapsed().as_secs_f64()*1000.,"total":started.elapsed().as_secs_f64()*1000.}});
     // The policy the worker applied; a worker without EN-32 reports none and ran Full.
-    response["validation"] = applied_echo(&result);
+    response["validation"] = validation_echo;
     if let Some(id) = &build.publication_id {
         response["build_id"] = json!(id);
     }
-    if result["passed"] != true
-        && let Some(cases_array) = result["cases"].as_array()
-    {
-        let summary = collect_failure_summary(cases_array);
-        if !summary.is_empty() {
-            response["failure_summary"] = Value::Array(summary);
-        }
+    if let Some(summary) = failure_summary {
+        response["failure_summary"] = Value::Array(summary);
     }
     if batch {
-        response["cases"] = result["cases"].clone();
+        response["cases"] = result["cases"].take();
         response["case_count"] = json!(worker.cases.len());
     } else {
-        response["scenario"] = result["cases"][0]["result"].clone();
+        response["scenario"] = result["cases"][0]["result"].take();
         if !worker.captures.is_empty() {
-            response["captures"] = result["captures"].clone();
-            response["renderer_capabilities"] = result["renderer_capabilities"].clone();
+            response["captures"] = result["captures"].take();
+            response["renderer_capabilities"] = result["renderer_capabilities"].take();
         }
     }
     Ok(response)
@@ -723,21 +729,31 @@ impl WorkerProgressWriter {
         }
     }
 
-    fn write_payload(&self, payload: &Value) {
+    fn write_payload<T: Serialize>(&self, payload: &T) {
         let Some(path) = &self.path else {
             return;
         };
-        if let Ok(bytes) = serde_json::to_vec(payload) {
-            let _ = std::fs::write(path, bytes);
+        if let Ok(file) = std::fs::File::create(path) {
+            let mut writer = std::io::BufWriter::new(file);
+            let _ = serde_json::to_writer(&mut writer, payload);
         }
     }
 
     fn stage(&self, stage: &str, completed_cases: usize) {
-        self.write_payload(&json!({
-            "stage": stage,
-            "case_count": self.case_count,
-            "completed_cases": completed_cases,
-        }));
+        #[derive(Serialize)]
+        struct StagePayload<'a> {
+            stage: &'a str,
+            case_count: usize,
+            completed_cases: usize,
+        }
+        if self.path.is_none() {
+            return;
+        }
+        self.write_payload(&StagePayload {
+            stage,
+            case_count: self.case_count,
+            completed_cases,
+        });
     }
 
     fn tick(
@@ -749,6 +765,16 @@ impl WorkerProgressWriter {
         requested_ticks: u32,
         force: bool,
     ) {
+        #[derive(Serialize)]
+        struct TickPayload<'a> {
+            stage: &'static str,
+            case_index: usize,
+            case_id: &'a str,
+            case_count: usize,
+            completed_cases: usize,
+            completed_ticks: u32,
+            requested_ticks: u32,
+        }
         if self.path.is_none() {
             return;
         }
@@ -759,15 +785,15 @@ impl WorkerProgressWriter {
             return;
         }
         self.last_tick_write = Instant::now();
-        self.write_payload(&json!({
-            "stage": "executing",
-            "case_index": case_index,
-            "case_id": case_id,
-            "case_count": self.case_count,
-            "completed_cases": completed_cases,
-            "completed_ticks": completed_ticks,
-            "requested_ticks": requested_ticks,
-        }));
+        self.write_payload(&TickPayload {
+            stage: "executing",
+            case_index,
+            case_id,
+            case_count: self.case_count,
+            completed_cases,
+            completed_ticks,
+            requested_ticks,
+        });
     }
 }
 
@@ -968,11 +994,7 @@ fn execute_single_batch_case(
     compact_passing: bool,
 ) -> Result<Value, CliError> {
     if compact_passing {
-        match scenario.execute_compact_default() {
-            Ok(value) if value["passed"] == true => Ok(value),
-            Ok(_) => scenario.execute_selected(),
-            Err(error) => Err(error),
-        }
+        scenario.execute_compact_if_passing()
     } else {
         scenario.execute_selected()
     }
@@ -1161,36 +1183,20 @@ fn execute_cases_observed_with_workers(
         // authored evidence so diagnostics are never truncated.
         let use_compact_fast_path = batch && compact_passing && observer.is_disabled();
         let result = if use_compact_fast_path {
-            match scenario.execute_compact_default() {
-                Ok(value) if value["passed"] == true => {
+            if progress_writer.path.is_none() {
+                scenario.execute_compact_if_passing()
+            } else {
+                scenario.execute_compact_if_passing_observed(&mut |boundary, _runtime| {
                     progress_writer.tick(
                         case_index,
                         &case.id,
                         completed_cases,
-                        requested_ticks,
+                        boundary,
                         requested_ticks,
                         false,
                     );
-                    Ok(value)
-                }
-                Ok(_) => {
-                    if progress_writer.path.is_none() {
-                        scenario.execute_selected()
-                    } else {
-                        scenario.execute_selected_observed(&mut |boundary, _runtime| {
-                            progress_writer.tick(
-                                case_index,
-                                &case.id,
-                                completed_cases,
-                                boundary,
-                                requested_ticks,
-                                false,
-                            );
-                            Ok(())
-                        })
-                    }
-                }
-                Err(error) => Err(error),
+                    Ok(())
+                })
             }
         } else if observer.is_disabled() && progress_writer.path.is_none() {
             scenario.execute_selected()
