@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Release performance regression smoke gate for core CPU and numeric hot paths.
+
+Runs three fast [profile.release] microbenchmarks with --locked:
+  1. horde_bench (--mode entities --counts 500,4000)
+  2. runtime_hotpaths_bench (1, 100, 1000 flat, 1000 16-deep hierarchy)
+  3. bignum_bench (checked_add, checked_mul, checked_div, checked_powi, pow_f64)
+
+Timing budgets are intentionally generous (roughly 2x-8x above quiet-CPU Wave 8
+medians) so normal host jitter does not flake while 2x-5x+ regressions fail
+loudly. Deterministic structural gates (matching full vs periodic state hashes,
+zero unrequested presentation modifiers, zero full presentation rebuilds) are
+checked exactly.
+
+Optional --check-wasm-size inspects the [profile.wasm-release] engine_web.wasm
+artifact (when present under CARGO_TARGET_DIR or <repo>/target) and checks its
+raw and gzip -9 sizes.
+
+Zero external dependencies (Python 3 stdlib only). Works on Windows, macOS, and
+Linux, inheriting CARGO_TARGET_DIR and RUSTFLAGS from the caller's environment.
+"""
+import argparse
+import gzip
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Generous CI-safe timing ceilings (calibrated against Wave 8 quiet-CPU medians).
+DEFAULT_BUDGETS = {
+    "horde.500.full.tick_ms": ("ms", 1.00),
+    "horde.500.periodic_300.tick_ms": ("ms", 0.60),
+    "horde.4000.full.tick_ms": ("ms", 6.00),
+    "horde.4000.periodic_300.tick_ms": ("ms", 3.00),
+    "horde.4000.periodic_300.presentation_ms": ("ms", 1.50),
+    "runtime.1000.complete_tick_ms": ("ms", 0.50),
+    "runtime.1000.world_validation_ms": ("ms", 0.25),
+    "runtime.1000_hierarchy.complete_tick_ms": ("ms", 2.50),
+    "bignum.checked_add_ns": ("ns", 60.0),
+    "bignum.checked_mul_ns": ("ns", 60.0),
+    "bignum.checked_div_ns": ("ns", 150.0),
+    "bignum.checked_powi_ns": ("ns", 250.0),
+    "bignum.pow_f64_ns": ("ns", 450.0),
+}
+
+DEFAULT_WASM_MAX_RAW_BYTES = 35 * 1024 * 1024   # 35 MiB raw ceiling
+DEFAULT_WASM_MAX_GZIP_BYTES = 10 * 1024 * 1024  # 10 MiB gzip -9 ceiling
+
+
+def cargo_run_json(cmd, cwd):
+    """Run a cargo benchmark command and parse its stdout JSON payload."""
+    started = time.monotonic()
+    completed = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=os.environ.copy(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    elapsed_s = round(time.monotonic() - started, 3)
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"Command failed (exit {completed.returncode}): {' '.join(cmd)}\n"
+            f"--- stderr ---\n{completed.stderr.strip()}\n"
+            f"--- stdout ---\n{completed.stdout.strip()}"
+        )
+    text = completed.stdout.strip()
+    if not text:
+        return None, elapsed_s
+    try:
+        return json.loads(text), elapsed_s
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Failed to parse JSON stdout from {' '.join(cmd)}: {exc}\n"
+            f"--- stdout ---\n{text[:1000]}"
+        ) from exc
+
+
+def extract_horde_metrics(report):
+    """Extract timing metrics and deterministic structural assertions from horde_bench."""
+    metrics = {}
+    invariants = []
+    passed_flag = bool(report.get("passed"))
+    invariants.append({
+        "name": "horde.hashes_matched",
+        "passed": passed_flag,
+        "detail": f"passed={passed_flag}",
+    })
+    by_key = {}
+    for case in report.get("cases", []):
+        key = (int(case["entities"]), str(case["policy_label"]))
+        by_key[key] = case
+        receipt = case.get("presentation_receipt", {})
+        modifiers = int(receipt.get("modifiers_run_last_step", -1))
+        rebuilt = int(receipt.get("full_rebuilt_last_step", -1))
+        matched = bool(case.get("matches_full_state", False))
+        invariants.append({
+            "name": f"horde.{key[0]}.{key[1]}.structural",
+            "passed": matched and modifiers == 0 and rebuilt == 0,
+            "detail": (
+                f"matches_full_state={matched}, "
+                f"modifiers_run={modifiers}, full_rebuilt={rebuilt}"
+            ),
+        })
+
+    required = [
+        ((500, "full"), "horde.500.full.tick_ms", ("tick_ms", "median_ms")),
+        ((500, "periodic_300"), "horde.500.periodic_300.tick_ms", ("tick_ms", "median_ms")),
+        ((4000, "full"), "horde.4000.full.tick_ms", ("tick_ms", "median_ms")),
+        ((4000, "periodic_300"), "horde.4000.periodic_300.tick_ms", ("tick_ms", "median_ms")),
+        (
+            (4000, "periodic_300"),
+            "horde.4000.periodic_300.presentation_ms",
+            ("phases_ms", "presentation", "median_ms"),
+        ),
+    ]
+    for case_key, metric_name, path in required:
+        if case_key not in by_key:
+            raise RuntimeError(f"Missing horde_bench case {case_key}")
+        node = by_key[case_key]
+        for segment in path:
+            node = node[segment]
+        metrics[metric_name] = float(node)
+    return metrics, invariants
+
+
+def extract_runtime_metrics(report):
+    """Extract timing metrics from runtime_hotpaths_bench report.json."""
+    results = report.get("results", {})
+    flat = results.get("1000")
+    hier = results.get("1000_hierarchy")
+    if flat is None or hier is None:
+        raise RuntimeError("runtime_hotpaths_bench report missing '1000' or '1000_hierarchy'")
+    return {
+        "runtime.1000.complete_tick_ms": float(flat["complete_tick"]["median_ms"]),
+        "runtime.1000.world_validation_ms": float(
+            flat["profiled_phases"]["world_validation"]["median_ms"]
+        ),
+        "runtime.1000_hierarchy.complete_tick_ms": float(hier["complete_tick"]["median_ms"]),
+    }
+
+
+def extract_bignum_metrics(report):
+    """Extract ns/op medians from bignum_bench stdout JSON."""
+    mapping = {
+        "checked_add": "bignum.checked_add_ns",
+        "checked_mul": "bignum.checked_mul_ns",
+        "checked_div": "bignum.checked_div_ns",
+        "checked_powi": "bignum.checked_powi_ns",
+        "pow_f64": "bignum.pow_f64_ns",
+    }
+    metrics = {}
+    for src, dst in mapping.items():
+        if src not in report:
+            raise RuntimeError(f"bignum_bench output missing key '{src}'")
+        metrics[dst] = float(report[src])
+    return metrics
+
+
+def evaluate_checks(metrics, invariants, budget_scale=1.0, budgets=None):
+    """Evaluate all timing metrics against scaled budgets and merge structural checks."""
+    active_budgets = budgets if budgets is not None else DEFAULT_BUDGETS
+    rows = []
+    all_passed = True
+    for name, (unit, base_budget) in active_budgets.items():
+        if name not in metrics:
+            raise RuntimeError(f"Missing required metric '{name}'")
+        measured = metrics[name]
+        ceiling = round(base_budget * budget_scale, 4)
+        ok = measured <= ceiling
+        if not ok:
+            all_passed = False
+        rows.append({
+            "metric": name,
+            "measured": round(measured, 4),
+            "budget": ceiling,
+            "unit": unit,
+            "headroom_x": round(ceiling / measured, 2) if measured > 0 else None,
+            "passed": ok,
+        })
+    for inv in invariants:
+        if not inv["passed"]:
+            all_passed = False
+    return rows, all_passed
+
+
+def resolve_wasm_path(explicit_path=None):
+    """Locate engine_web.wasm under an explicit path, CARGO_TARGET_DIR, or repo target."""
+    if explicit_path:
+        return Path(explicit_path)
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    base = Path(target_dir) if target_dir else (ROOT / "target")
+    return base / "wasm32-unknown-unknown" / "wasm-release" / "engine_web.wasm"
+
+
+def inspect_wasm_size(wasm_path, max_raw_bytes, max_gzip_bytes, require_wasm=False):
+    """Inspect raw and gzip -9 sizes of engine_web.wasm if present."""
+    path = Path(wasm_path)
+    if not path.is_file():
+        return {
+            "status": "failed" if require_wasm else "skipped",
+            "passed": not require_wasm,
+            "path": str(path),
+            "reason": (
+                "engine_web.wasm not found; build with: "
+                "RUSTFLAGS=\"\" cargo build --profile wasm-release "
+                "--target wasm32-unknown-unknown -p engine_web --locked -j2"
+            ),
+        }
+    data = path.read_bytes()
+    raw_bytes = len(data)
+    gzip_bytes = len(gzip.compress(data, compresslevel=9))
+    raw_ok = raw_bytes <= max_raw_bytes
+    gzip_ok = gzip_bytes <= max_gzip_bytes
+    passed = raw_ok and gzip_ok
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "path": str(path),
+        "raw_bytes": raw_bytes,
+        "raw_mib": round(raw_bytes / (1024 * 1024), 2),
+        "raw_budget_bytes": max_raw_bytes,
+        "gzip9_bytes": gzip_bytes,
+        "gzip9_mib": round(gzip_bytes / (1024 * 1024), 2),
+        "gzip9_budget_bytes": max_gzip_bytes,
+    }
+
+
+def format_table(rows, invariants, wasm_report, timings_s, passed):
+    """Render a concise ASCII summary table for terminal output."""
+    lines = []
+    lines.append("Release Performance Smoke Gate")
+    lines.append("=" * 84)
+    lines.append(
+        f"{'Metric':<42} {'Measured':>12} {'Budget':>12} {'Headroom':>10} {'Status':>6}"
+    )
+    lines.append("-" * 84)
+    for row in rows:
+        unit = row["unit"]
+        meas_str = f"{row['measured']:.4f} {unit}" if unit == "ms" else f"{row['measured']:.1f} {unit}"
+        bud_str = f"{row['budget']:.2f} {unit}" if unit == "ms" else f"{row['budget']:.1f} {unit}"
+        headroom = f"{row['headroom_x']:.2f}x" if row["headroom_x"] is not None else "inf"
+        status = "PASS" if row["passed"] else "FAIL"
+        lines.append(
+            f"{row['metric']:<42} {meas_str:>12} {bud_str:>12} {headroom:>10} {status:>6}"
+        )
+    lines.append("-" * 84)
+    for inv in invariants:
+        status = "PASS" if inv["passed"] else "FAIL"
+        lines.append(f"[invariant] {inv['name']:<32} {inv['detail']:<33} {status:>6}")
+    if wasm_report is not None:
+        lines.append("-" * 84)
+        if wasm_report["status"] == "skipped":
+            lines.append(f"[wasm-size] SKIP ({wasm_report['path']} not found)")
+        elif "raw_bytes" in wasm_report:
+            status = "PASS" if wasm_report["passed"] else "FAIL"
+            raw_mib = wasm_report["raw_mib"]
+            gz_mib = wasm_report["gzip9_mib"]
+            raw_lim = wasm_report["raw_budget_bytes"] / (1024 * 1024)
+            gz_lim = wasm_report["gzip9_budget_bytes"] / (1024 * 1024)
+            lines.append(
+                f"[wasm-size] raw={wasm_report['raw_bytes']:,} B ({raw_mib:.2f} / {raw_lim:.1f} MiB), "
+                f"gzip-9={wasm_report['gzip9_bytes']:,} B ({gz_mib:.2f} / {gz_lim:.1f} MiB)  {status}"
+            )
+        else:
+            lines.append(f"[wasm-size] FAIL ({wasm_report.get('reason', 'missing')})")
+    lines.append("=" * 84)
+    timing_parts = ", ".join(f"{k}={v:.1f}s" for k, v in timings_s.items())
+    overall = "PASS" if passed else "FAIL"
+    lines.append(f"Result: {overall} ({timing_parts})")
+    return "\n".join(lines)
+
+
+def run_benchmarks(jobs):
+    """Execute the three release microbenchmarks and collect parsed metrics."""
+    timings_s = {}
+
+    horde_cmd = [
+        "cargo", "run", "--release", "-p", "engine_features",
+        "--example", "horde_bench", "--locked", f"-j{jobs}",
+        "--", "--mode", "entities", "--counts", "500,4000",
+    ]
+    horde_json, timings_s["horde_bench"] = cargo_run_json(horde_cmd, ROOT)
+    horde_metrics, invariants = extract_horde_metrics(horde_json)
+
+    with tempfile.TemporaryDirectory(prefix="perf-smoke-runtime-") as tmp_root:
+        out_dir = Path(tmp_root) / "report"
+        runtime_cmd = [
+            "cargo", "run", "--release", "-p", "engine_features",
+            "--example", "runtime_hotpaths_bench", "--locked", f"-j{jobs}",
+            "--", "--output", str(out_dir),
+        ]
+        _, timings_s["runtime_hotpaths_bench"] = cargo_run_json(runtime_cmd, ROOT)
+        runtime_report_path = out_dir / "report.json"
+        if not runtime_report_path.is_file():
+            raise RuntimeError(f"Expected runtime report at {runtime_report_path}")
+        runtime_json = json.loads(runtime_report_path.read_text(encoding="utf-8"))
+        runtime_metrics = extract_runtime_metrics(runtime_json)
+
+    bignum_cmd = [
+        "cargo", "run", "--release", "-p", "engine_numeric",
+        "--example", "bignum_bench", "--locked", f"-j{jobs}",
+    ]
+    bignum_json, timings_s["bignum_bench"] = cargo_run_json(bignum_cmd, ROOT)
+    bignum_metrics = extract_bignum_metrics(bignum_json)
+
+    metrics = {}
+    metrics.update(horde_metrics)
+    metrics.update(runtime_metrics)
+    metrics.update(bignum_metrics)
+    return metrics, invariants, timings_s
+
+
+def self_test():
+    """Verify parsers, budget checks, and Wasm size inspection without invoking Cargo."""
+    sample_horde = {
+        "passed": True,
+        "cases": [
+            {
+                "entities": 500,
+                "policy_label": "full",
+                "tick_ms": {"median_ms": 0.15},
+                "phases_ms": {"presentation": {"median_ms": 0.027}},
+                "presentation_receipt": {"modifiers_run_last_step": 0, "full_rebuilt_last_step": 0},
+                "matches_full_state": True,
+            },
+            {
+                "entities": 500,
+                "policy_label": "periodic_300",
+                "tick_ms": {"median_ms": 0.082},
+                "phases_ms": {"presentation": {"median_ms": 0.020}},
+                "presentation_receipt": {"modifiers_run_last_step": 0, "full_rebuilt_last_step": 0},
+                "matches_full_state": True,
+            },
+            {
+                "entities": 4000,
+                "policy_label": "full",
+                "tick_ms": {"median_ms": 1.631},
+                "phases_ms": {"presentation": {"median_ms": 0.345}},
+                "presentation_receipt": {"modifiers_run_last_step": 0, "full_rebuilt_last_step": 0},
+                "matches_full_state": True,
+            },
+            {
+                "entities": 4000,
+                "policy_label": "periodic_300",
+                "tick_ms": {"median_ms": 0.687},
+                "phases_ms": {"presentation": {"median_ms": 0.204}},
+                "presentation_receipt": {"modifiers_run_last_step": 0, "full_rebuilt_last_step": 0},
+                "matches_full_state": True,
+            },
+        ],
+    }
+    sample_runtime = {
+        "results": {
+            "1000": {
+                "complete_tick": {"median_ms": 0.0983},
+                "profiled_phases": {"world_validation": {"median_ms": 0.0316}},
+            },
+            "1000_hierarchy": {
+                "complete_tick": {"median_ms": 0.5539},
+            },
+        }
+    }
+    sample_bignum = {
+        "checked_add": 14.5,
+        "checked_mul": 7.8,
+        "checked_div": 17.5,
+        "checked_powi": 48.2,
+        "pow_f64": 227.3,
+    }
+    h_metrics, invariants = extract_horde_metrics(sample_horde)
+    metrics = {
+        **h_metrics,
+        **extract_runtime_metrics(sample_runtime),
+        **extract_bignum_metrics(sample_bignum),
+    }
+    rows, ok = evaluate_checks(metrics, invariants)
+    assert ok and len(rows) == len(DEFAULT_BUDGETS), "Healthy sample must pass"
+
+    regressed = dict(metrics)
+    regressed["horde.4000.periodic_300.tick_ms"] = 4.5
+    _, ok_bad = evaluate_checks(regressed, invariants)
+    assert not ok_bad, "Regressed horde metric must fail"
+
+    with tempfile.TemporaryDirectory() as td:
+        missing = inspect_wasm_size(Path(td) / "missing.wasm", 1024, 1024, require_wasm=False)
+        assert missing["status"] == "skipped" and missing["passed"]
+        missing_req = inspect_wasm_size(Path(td) / "missing.wasm", 1024, 1024, require_wasm=True)
+        assert missing_req["status"] == "failed" and not missing_req["passed"]
+        fake = Path(td) / "engine_web.wasm"
+        fake.write_bytes(b"\x00asm\x01\x00\x00\x00" + b"A" * 2048)
+        present = inspect_wasm_size(fake, 4096, 512, require_wasm=True)
+        assert present["passed"] and present["raw_bytes"] == 2056
+        over = inspect_wasm_size(fake, 100, 512, require_wasm=True)
+        assert not over["passed"]
+
+    print("check-perf-smoke self-test: PASS")
+    return 0
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Run release microbenchmark regression smoke gate."
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON report on stdout instead of a table.",
+    )
+    parser.add_argument(
+        "--check-wasm-size",
+        action="store_true",
+        help="Report and check raw + gzip -9 size of engine_web.wasm if present.",
+    )
+    parser.add_argument(
+        "--require-wasm",
+        action="store_true",
+        help="With --check-wasm-size, fail if engine_web.wasm has not been built.",
+    )
+    parser.add_argument(
+        "--wasm-path",
+        type=str,
+        default=None,
+        help="Explicit path to engine_web.wasm for --check-wasm-size.",
+    )
+    parser.add_argument(
+        "--wasm-max-raw-bytes",
+        type=int,
+        default=DEFAULT_WASM_MAX_RAW_BYTES,
+        help=f"Maximum raw Wasm size in bytes (default: {DEFAULT_WASM_MAX_RAW_BYTES}).",
+    )
+    parser.add_argument(
+        "--wasm-max-gzip-bytes",
+        type=int,
+        default=DEFAULT_WASM_MAX_GZIP_BYTES,
+        help=f"Maximum gzip -9 Wasm size in bytes (default: {DEFAULT_WASM_MAX_GZIP_BYTES}).",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=2,
+        help="Cargo -j parallelism passed to release builds (default: 2).",
+    )
+    parser.add_argument(
+        "--budget-scale",
+        type=float,
+        default=1.0,
+        help="Multiplier applied to all timing budgets (default: 1.0).",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run built-in parser/budget unit checks without running Cargo.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.jobs < 1:
+        print("Error: --jobs must be >= 1", file=sys.stderr)
+        return 2
+    if args.budget_scale <= 0:
+        print("Error: --budget-scale must be > 0", file=sys.stderr)
+        return 2
+
+    try:
+        metrics, invariants, timings_s = run_benchmarks(args.jobs)
+        rows, passed = evaluate_checks(metrics, invariants, budget_scale=args.budget_scale)
+    except Exception as exc:
+        print(f"check-perf-smoke error: {exc}", file=sys.stderr)
+        return 1
+
+    wasm_report = None
+    if args.check_wasm_size:
+        wasm_path = resolve_wasm_path(args.wasm_path)
+        wasm_report = inspect_wasm_size(
+            wasm_path,
+            max_raw_bytes=args.wasm_max_raw_bytes,
+            max_gzip_bytes=args.wasm_max_gzip_bytes,
+            require_wasm=args.require_wasm,
+        )
+        if not wasm_report["passed"]:
+            passed = False
+
+    if args.json:
+        payload = {
+            "passed": passed,
+            "profile": "release",
+            "budget_scale": args.budget_scale,
+            "checks": rows,
+            "invariants": invariants,
+            "timings_s": timings_s,
+        }
+        if wasm_report is not None:
+            payload["wasm_size"] = wasm_report
+        print(json.dumps(payload, indent=2))
+    else:
+        print(format_table(rows, invariants, wasm_report, timings_s, passed))
+
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
