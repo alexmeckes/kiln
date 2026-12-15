@@ -942,41 +942,43 @@ pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
     // archive whose session resource moved on) entries may be missing or stale; the next
     // boundary's step 1 reconciles them.
     let synced = owners.synced_with(state.boundary);
-    let mut entries = owners.owners.keys().peekable();
-    for (id, record) in &state.requests.records {
-        if synced {
-            if entries.next_if(|owner| **owner < *id).is_some() {
-                return Err(format!("owner entry without a request record before {id}"));
-            }
-            let has_entry = entries.next_if(|owner| **owner == *id).is_some();
-            if has_entry && !record.owned {
-                return Err(format!("request {id}: owner entry on an unowned record"));
-            }
-            if record.owned && !has_entry {
-                return Err(format!("request {id}: owned record without an owner entry"));
-            }
-        }
-        match &record.request {
-            PlatformRequest::AdsShow { placement, .. } if record.pending() => {
-                if !declared_one(placement, &index.placements) {
-                    return Err(format!("request {id}: undeclared placement"));
+    if !state.requests.records.is_empty() || (synced && !owners.owners.is_empty()) {
+        let mut entries = owners.owners.keys().peekable();
+        for (id, record) in &state.requests.records {
+            if synced {
+                if entries.next_if(|owner| **owner < *id).is_some() {
+                    return Err(format!("owner entry without a request record before {id}"));
+                }
+                let has_entry = entries.next_if(|owner| **owner == *id).is_some();
+                if has_entry && !record.owned {
+                    return Err(format!("request {id}: owner entry on an unowned record"));
+                }
+                if record.owned && !has_entry {
+                    return Err(format!("request {id}: owned record without an owner entry"));
                 }
             }
-            PlatformRequest::PurchasesBuy { product, .. } if record.pending() => {
-                if !declared_one(product, &index.products) {
-                    return Err(format!("request {id}: undeclared product"));
+            match &record.request {
+                PlatformRequest::AdsShow { placement, .. } if record.pending() => {
+                    if !declared_one(placement, &index.placements) {
+                        return Err(format!("request {id}: undeclared placement"));
+                    }
                 }
+                PlatformRequest::PurchasesBuy { product, .. } if record.pending() => {
+                    if !declared_one(product, &index.products) {
+                        return Err(format!("request {id}: undeclared product"));
+                    }
+                }
+                PlatformRequest::ShareImage { url: Some(url), .. }
+                    if record.pending() && !declared_one(url, &index.urls) =>
+                {
+                    return Err(format!("request {id}: undeclared url key"));
+                }
+                _ => {}
             }
-            PlatformRequest::ShareImage { url: Some(url), .. }
-                if record.pending() && !declared_one(url, &index.urls) =>
-            {
-                return Err(format!("request {id}: undeclared url key"));
-            }
-            _ => {}
         }
-    }
-    if synced && entries.next().is_some() {
-        return Err("owner entry without a request record".into());
+        if synced && entries.next().is_some() {
+            return Err("owner entry without a request record".into());
+        }
     }
 
     for entry in &state.facts.ads_availability {

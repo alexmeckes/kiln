@@ -707,6 +707,7 @@ struct Registry {
 struct RegisteredSystem {
     descriptor: SystemDescriptor,
     run: system_access::SystemRunner,
+    access: Option<Arc<system_access::AccessIndex>>,
 }
 
 /// Source identities explicitly bound by the selected application factory.
@@ -1487,6 +1488,7 @@ impl EngineBuilder {
         self.systems.push(RegisteredSystem {
             descriptor,
             run: system_access::SystemRunner::Trusted(run),
+            access: None,
         });
         Ok(self)
     }
@@ -1505,6 +1507,7 @@ impl EngineBuilder {
         self.startup.push(RegisteredSystem {
             descriptor,
             run: system_access::SystemRunner::Trusted(run),
+            access: None,
         });
         Ok(self)
     }
@@ -1526,6 +1529,7 @@ impl EngineBuilder {
         self.reconcile.push(RegisteredSystem {
             descriptor,
             run: system_access::SystemRunner::Trusted(run),
+            access: None,
         });
         Ok(self)
     }
@@ -4533,8 +4537,13 @@ impl Engine {
             input,
         };
         for system in &self.systems {
-            processing::validate_system(&self.world, &system.descriptor)
-                .inspect_err(|error| self.fault = Some(error.clone()))?;
+            if system.descriptor.input_context.is_some()
+                || system.descriptor.processing.is_some()
+                || system.descriptor.owner.is_some()
+            {
+                processing::validate_system(&self.world, &system.descriptor)
+                    .inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
             let Some(context) = processing::sample(
                 &system.descriptor,
                 &self.world,

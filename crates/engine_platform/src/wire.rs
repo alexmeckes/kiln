@@ -1075,10 +1075,17 @@ impl HostMessage {
             Self::PurchasesFinished(d) => to(d),
             Self::PurchasesRevoked(d) => to(d),
             Self::JournalFloor(d) => to(d),
-            Self::RequestResult { request, outcome } => to(&ResultData {
-                request: *request,
-                outcome: outcome.clone(),
-            }),
+            Self::RequestResult { request, outcome } => {
+                #[derive(Serialize)]
+                struct ResultDataRef<'a> {
+                    request: u64,
+                    outcome: &'a Outcome,
+                }
+                to(&ResultDataRef {
+                    request: *request,
+                    outcome,
+                })
+            }
         }
     }
     /// The envelope for this message. `granting` is `(instance, seq)` and is attached only
@@ -1101,11 +1108,31 @@ impl HostMessage {
     /// The lane message a host appends: channel `engine.platform@1`, addressed to the nil
     /// entity.
     pub fn to_input_message(&self, session: Uuid, granting: Option<(Uuid, u64)>) -> InputMessage {
+        let kind = self.kind();
+        let (instance, seq) = match granting {
+            Some((instance, seq)) if kind.granting() => (Some(instance), Some(seq)),
+            _ => (None, None),
+        };
+        let mut map = serde_json::Map::with_capacity(
+            4 + usize::from(instance.is_some()) + usize::from(seq.is_some()),
+        );
+        map.insert(
+            "v".into(),
+            Value::Number(u64::from(PROTOCOL_VERSION).into()),
+        );
+        map.insert("session".into(), Value::String(session.to_string()));
+        map.insert("kind".into(), Value::String(kind.name().to_owned()));
+        if let Some(instance) = instance {
+            map.insert("instance".into(), Value::String(instance.to_string()));
+        }
+        if let Some(seq) = seq {
+            map.insert("seq".into(), Value::Number(seq.into()));
+        }
+        map.insert("data".into(), self.data());
         InputMessage {
             channel: PLATFORM_CHANNEL.to_owned(),
             entity: HOST_ENTITY.to_owned(),
-            payload: serde_json::to_value(self.to_envelope(session, granting))
-                .unwrap_or(Value::Null),
+            payload: Value::Object(map),
         }
     }
 }
@@ -1142,6 +1169,30 @@ impl std::io::Write for Counter {
     }
 }
 
+pub(crate) fn json_byte_len(value: &impl Serialize) -> Option<usize> {
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).ok()?;
+    Some(counter.0)
+}
+
+pub(crate) fn parse_canonical_uuid(s: &str) -> Option<Uuid> {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return None;
+    }
+    for (i, &ch) in b.iter().enumerate() {
+        let hyphen = matches!(i, 8 | 13 | 18 | 23);
+        if hyphen {
+            if ch != b'-' {
+                return None;
+            }
+        } else if !(ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch)) {
+            return None;
+        }
+    }
+    Uuid::parse_str(s).ok()
+}
+
 /// Decode one lane message. Never panics: a size failure is `oversize`; every shape,
 /// kind, bound or granting-field failure is `malformed`.
 pub fn decode(message: &InputMessage) -> Result<Decoded, ReceiptCode> {
@@ -1153,25 +1204,52 @@ pub fn decode_detailed(message: &InputMessage) -> Result<Decoded, DecodeFailure>
     if message.channel != PLATFORM_CHANNEL || message.entity != HOST_ENTITY {
         return Err(failure(ReceiptCode::Malformed, "wrong channel", None));
     }
-    let mut counter = Counter(0);
-    if serde_json::to_writer(&mut counter, &message.payload).is_err() {
+    let Some(bytes) = json_byte_len(&message.payload) else {
         return Err(failure(ReceiptCode::Malformed, "unserializable", None));
-    }
-    if counter.0 > MAX_ENVELOPE_BYTES {
+    };
+    if bytes > MAX_ENVELOPE_BYTES {
         return Err(failure(ReceiptCode::Oversize, "envelope over 16 KiB", None));
     }
-    // serde accepts a positional array wherever a struct is expected and a `null` for an
-    // absent optional field. The wire is objects with absent optionals, so a typed value
-    // must serialize back to exactly the value that was received.
-    let envelope = Envelope::deserialize(&message.payload)
-        .ok()
-        .filter(|envelope| serde_json::to_value(envelope).is_ok_and(|v| v == message.payload))
-        .ok_or_else(|| failure(ReceiptCode::Malformed, "envelope shape", None))?;
-    if envelope.v != PROTOCOL_VERSION {
+    // Validate the outer envelope directly without cloning `data: Value` twice.
+    // The wire is objects with absent optionals and canonical lowercase hyphenated UUIDs.
+    let shape_err = || failure(ReceiptCode::Malformed, "envelope shape", None);
+    let obj = message.payload.as_object().ok_or_else(shape_err)?;
+    let v = obj
+        .get("v")
+        .and_then(Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(shape_err)?;
+    let session = obj
+        .get("session")
+        .and_then(Value::as_str)
+        .and_then(parse_canonical_uuid)
+        .ok_or_else(shape_err)?;
+    let kind_str = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(shape_err)?;
+    let data = obj.get("data").ok_or_else(shape_err)?;
+    let instance = match obj.get("instance") {
+        None => None,
+        Some(val) => Some(
+            val.as_str()
+                .and_then(parse_canonical_uuid)
+                .ok_or_else(shape_err)?,
+        ),
+    };
+    let seq = match obj.get("seq") {
+        None => None,
+        Some(val) => Some(val.as_u64().ok_or_else(shape_err)?),
+    };
+    let expected_fields = 4 + usize::from(instance.is_some()) + usize::from(seq.is_some());
+    if obj.len() != expected_fields {
+        return Err(shape_err());
+    }
+    if v != PROTOCOL_VERSION {
         return Err(failure(ReceiptCode::Malformed, "unsupported version", None));
     }
-    let Some(kind) = HostKind::from_name(&envelope.kind) else {
-        let detail = if RESERVED_KINDS.contains(&envelope.kind.as_str()) {
+    let Some(kind) = HostKind::from_name(kind_str) else {
+        let detail = if RESERVED_KINDS.contains(&kind_str) {
             "reserved kind"
         } else {
             "unknown kind"
@@ -1180,23 +1258,23 @@ pub fn decode_detailed(message: &InputMessage) -> Result<Decoded, DecodeFailure>
     };
     let bad = |detail| failure(ReceiptCode::Malformed, detail, Some(kind));
     if kind.granting() {
-        let (Some(_), Some(seq)) = (envelope.instance, envelope.seq) else {
+        let (Some(_), Some(seq)) = (instance, seq) else {
             return Err(bad("granting kinds need instance and seq"));
         };
         if !(1..=MAX_INT).contains(&seq) {
             return Err(bad("seq out of range"));
         }
-    } else if envelope.instance.is_some() || envelope.seq.is_some() {
+    } else if instance.is_some() || seq.is_some() {
         return Err(bad("instance and seq only on granting kinds"));
     }
-    let message = decode_data(kind, &envelope.data).map_err(bad)?;
-    if message.data() != envelope.data {
+    let message = decode_data(kind, data).map_err(bad)?;
+    if message.data() != *data {
         return Err(bad("data shape"));
     }
     Ok(Decoded {
-        session: envelope.session,
-        instance: envelope.instance,
-        seq: envelope.seq,
+        session,
+        instance,
+        seq,
         message,
     })
 }

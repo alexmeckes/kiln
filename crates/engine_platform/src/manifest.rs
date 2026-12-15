@@ -514,7 +514,7 @@ fn worst_config_value(ty: &ConfigType) -> Value {
     }
 }
 fn json_len(text: &str) -> usize {
-    serde_json::to_string(text).map_or(0, |encoded| encoded.len())
+    crate::wire::json_byte_len(&text).unwrap_or(0)
 }
 
 /// Serialized size of an envelope carrying `data`, exactly as the wire encodes it.
@@ -527,7 +527,7 @@ fn envelope_size(kind: &str, data: Value) -> usize {
         seq: None,
         data,
     };
-    serde_json::to_vec(&envelope).map_or(usize::MAX, |bytes| bytes.len())
+    crate::wire::json_byte_len(&envelope).unwrap_or(usize::MAX)
 }
 
 /// Sorted key lists of a manifest, for the per-tick membership merges.

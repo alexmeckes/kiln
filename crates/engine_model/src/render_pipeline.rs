@@ -247,16 +247,16 @@ impl RenderPipeline {
 
 fn validate_authored_numbers(value: &Value) -> Result<(), String> {
     if let Some(environment) = value.get("environment").filter(|v| !v.is_null()) {
-        for (field, low, high) in [
-            ("light_direction", -1., 1.),
-            ("light_color", 0., 100.),
-            ("ambient", 0., 100.),
-            ("fog_color", 0., 1.),
-            ("clear_color", 0., 1.),
+        for (field, path, low, high) in [
+            ("light_direction", "/environment/light_direction", -1., 1.),
+            ("light_color", "/environment/light_color", 0., 100.),
+            ("ambient", "/environment/ambient", 0., 100.),
+            ("fog_color", "/environment/fog_color", 0., 1.),
+            ("clear_color", "/environment/clear_color", 0., 1.),
         ] {
             if let Some(numbers) = environment.get(field).and_then(Value::as_array) {
                 for number in numbers {
-                    authored_number(Some(number), low, high, &format!("/environment/{field}"))?;
+                    authored_number(Some(number), low, high, path)?;
                 }
             }
         }
@@ -283,7 +283,7 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
             1.,
             "/environment/fog_density",
         )?;
-        if let Some(bounds) = environment.pointer("/shadow/bounds") {
+        if let Some(bounds) = environment.get("shadow").and_then(|s| s.get("bounds")) {
             if let Some(center) = bounds.get("center").and_then(Value::as_array) {
                 for number in center {
                     authored_number(
@@ -302,20 +302,22 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
             )?;
         }
     }
-    for (path, low, high) in [
-        ("/post/exposure", 0., 16.),
-        ("/post/saturation", 0., 4.),
-        ("/post/contrast", 0., 4.),
-        ("/post/bloom/strength", 0., 4.),
-        ("/post/bloom/threshold", 0., 64.),
-        ("/post/bloom/radius", 0.5, 8.),
-        ("/post/lut/blend", 0., 1.),
-    ] {
-        authored_number(value.pointer(path), low, high, path)?;
-    }
-    if let Some(tint) = value.pointer("/post/tint").and_then(Value::as_array) {
-        for number in tint {
-            authored_number(Some(number), 0., 4., "/post/tint")?;
+    if let Some(post) = value.get("post") {
+        authored_number(post.get("exposure"), 0., 16., "/post/exposure")?;
+        authored_number(post.get("saturation"), 0., 4., "/post/saturation")?;
+        authored_number(post.get("contrast"), 0., 4., "/post/contrast")?;
+        if let Some(bloom) = post.get("bloom") {
+            authored_number(bloom.get("strength"), 0., 4., "/post/bloom/strength")?;
+            authored_number(bloom.get("threshold"), 0., 64., "/post/bloom/threshold")?;
+            authored_number(bloom.get("radius"), 0.5, 8., "/post/bloom/radius")?;
+        }
+        if let Some(lut) = post.get("lut") {
+            authored_number(lut.get("blend"), 0., 1., "/post/lut/blend")?;
+        }
+        if let Some(tint) = post.get("tint").and_then(Value::as_array) {
+            for number in tint {
+                authored_number(Some(number), 0., 4., "/post/tint")?;
+            }
         }
     }
     if let Some(pixel) = value.get("pixel").filter(|v| !v.is_null()) {
@@ -330,61 +332,76 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
                 authored_number(Some(number), 0., 1., "/pixel/backdrop")?;
             }
         }
-        for (field, high) in [
-            ("depth_threshold", 100.),
-            ("depth_slope", 1.),
-            ("normal_threshold", 2.),
-        ] {
-            authored_number(
-                pixel.pointer(&format!("/outlines/{field}")),
-                0.,
-                high,
-                &format!("/pixel/outlines/{field}"),
-            )?;
+        if let Some(outlines) = pixel.get("outlines") {
+            for (field, path, high) in [
+                ("depth_threshold", "/pixel/outlines/depth_threshold", 100.),
+                ("depth_slope", "/pixel/outlines/depth_slope", 1.),
+                ("normal_threshold", "/pixel/outlines/normal_threshold", 2.),
+            ] {
+                authored_number(outlines.get(field), 0., high, path)?;
+            }
         }
     }
     if let Some(views) = value.get("views").and_then(Value::as_array) {
         for (index, view) in views.iter().enumerate() {
-            let path = format!("/views/{index}");
-            authored_number(view.get("opacity"), 0., 1., &format!("{path}/opacity"))?;
+            authored_number_lazy(view.get("opacity"), 0., 1., || {
+                format!("/views/{index}/opacity")
+            })?;
             if let Some(rect) = view.get("rect").and_then(Value::as_array) {
                 for number in rect {
-                    authored_number(Some(number), 0., 1., &format!("{path}/rect"))?;
+                    authored_number_lazy(Some(number), 0., 1., || format!("/views/{index}/rect"))?;
                 }
                 if rect.len() == 4
                     && (rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() > 1.
                         || rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() > 1.)
                 {
-                    return Err(format!("{path}/rect exceeds the normalized view bounds"));
+                    return Err(format!(
+                        "/views/{index}/rect exceeds the normalized view bounds"
+                    ));
                 }
             }
-            for (field, low, high) in [
-                ("yaw", -100000., 100000.),
-                ("pitch", -1.54, 1.54),
-                ("distance", 0.1, 1800.),
-                ("ortho_height", 0.1, 4000.),
-                ("fov_y", 0.1, 2.5),
-                ("near", 0.001, 10.),
-                ("far", 0.001, 100000.),
-            ] {
-                authored_number(
-                    view.pointer(&format!("/camera/{field}")),
-                    low,
-                    high,
-                    &format!("{path}/camera/{field}"),
-                )?;
-            }
-            if let Some(target) = view.pointer("/camera/target").and_then(Value::as_array) {
-                for number in target {
-                    authored_number(
-                        Some(number),
-                        -100000.,
-                        100000.,
-                        &format!("{path}/camera/target"),
-                    )?;
+            if let Some(camera) = view.get("camera") {
+                for (field, low, high) in [
+                    ("yaw", -100000., 100000.),
+                    ("pitch", -1.54, 1.54),
+                    ("distance", 0.1, 1800.),
+                    ("ortho_height", 0.1, 4000.),
+                    ("fov_y", 0.1, 2.5),
+                    ("near", 0.001, 10.),
+                    ("far", 0.001, 100000.),
+                ] {
+                    authored_number_lazy(camera.get(field), low, high, || {
+                        format!("/views/{index}/camera/{field}")
+                    })?;
+                }
+                if let Some(target) = camera.get("target").and_then(Value::as_array) {
+                    for number in target {
+                        authored_number_lazy(Some(number), -100000., 100000., || {
+                            format!("/views/{index}/camera/target")
+                        })?;
+                    }
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn authored_number_lazy(
+    value: Option<&Value>,
+    low: f64,
+    high: f64,
+    path: impl FnOnce() -> String,
+) -> Result<(), String> {
+    if value.is_some_and(|value| {
+        !value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && (low..=high).contains(&number))
+    }) {
+        return Err(format!(
+            "{} requires a finite authored number within {low}..{high}",
+            path()
+        ));
     }
     Ok(())
 }
@@ -602,7 +619,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         "fields":{"resolution":{"description":"Optional primary world target policy; UI and secondary view composition remain full-surface. Omission preserves legacy rendering.","size":"optional integer [width,height], each 16..4096; requires scale 1","scale":"0.125..1 default 1; multiplies surface dimensions when size is absent","filter":"linear (default) or nearest","fit":"stretch (default), contain or integer; contain/integer require size; integer falls back to contain below 1x","backdrop":"sRGB float3 0..1 default [0,0,0]; letterbox fill","overscan":"integer 0..4 default 0; extra internal texels on each side, excluded from visible dimensions and included in target budgets","subpixel_compensation":"bool default false; requires snap_camera and overscan >=1; compensate the supported primary camera residual during composition without changing simulation","snap_camera":"bool default false; snap primary orthographic/2d presentation camera in its view plane to internal-pixel world steps; perspective unsupported and unchanged, reported by viewport mapping; does not snap objects"},"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool,shadow:optional {bounds:{center:float3 within +-10000 metres,radius:0.1..1000 metres},map_size:512|1024|2048 part of the allocation key,snap:bool default true} a fixed light-space box centred on bounds.center whose light-space translation snaps to shadow texels (2*radius/map_size); absent keeps the per-frame scene refit and the 2048 map}; defaults match host environment","transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"effects":"ordered array, at most4 {program:material_program SHA-256 with domain post, parameters:typed overrides}; preceding linear color and original normalized opaque depth, before tone/UI; omission preserves rendering","tone_mapping":"aces|none default aces; none is clamp(color*exposure*tint) with saturation and contrast in the usual order, no curve","exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse","lut":"optional {texture:sha256 texture asset of an N*N by N PNG strip,size:16|32,filter:nearest|linear default nearest,blend_to:optional sha256 texture of a second strip,blend:0..1 default0 and needs blend_to,blend_mode:dither|mix default dither}; the strip texel for sRGB channel indices (r,g,b) is x=b*N+r,y=g with row0 at the top; applied after tone mapping on each view's display image; dither picks one strip per internal pixel by a 4x4 Bayer threshold with blend quantized to 1/16, so a palette both strips map into is preserved; mix interpolates; both textures are declared references even while dormant"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}","pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false"},
         "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
     }), |value, path| {
-        RenderPipeline::parse_value(value.clone()).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
+        RenderPipeline::parse_value_ref(value).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
     }).expect("unique render pipeline contract");
     // A LUT used only at night is still a dependency: validation and export list both strips.
     let lut = |field| {

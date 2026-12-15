@@ -358,16 +358,20 @@ pub(crate) fn expire(world: &mut EngineWorld) {
     let Some(scopes) = world.resource::<Scopes>() else {
         return;
     };
-    let expired: BTreeSet<_> = scopes
-        .entries
-        .values()
-        .filter(|scope| {
-            scope.status == ScopeStatus::Active
-                && world.entity_lifetime(&scope.owner.entity_id).as_ref() != Some(&scope.owner)
-        })
-        .map(|s| s.id.clone())
-        .collect();
-    if !expired.is_empty() {
+    if scopes.entries.is_empty() {
+        return;
+    }
+    let mut expired: Option<BTreeSet<ScopeId>> = None;
+    for scope in scopes.entries.values() {
+        if scope.status == ScopeStatus::Active
+            && world.entity_lifetime(&scope.owner.entity_id).as_ref() != Some(&scope.owner)
+        {
+            expired
+                .get_or_insert_with(BTreeSet::new)
+                .insert(scope.id.clone());
+        }
+    }
+    if let Some(expired) = expired {
         cancel_set(world, &expired, ScopeCancellation::OwnerExpired);
     }
 }

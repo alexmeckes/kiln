@@ -44,8 +44,8 @@ pub(crate) fn validate_system(w: &EngineWorld, s: &SystemDescriptor) -> Result<(
         ));
     }
     if s.owner
-        .as_ref()
-        .is_some_and(|id| !uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id))
+        .as_deref()
+        .is_some_and(|id| !engine_model::is_canonical_uuid(id))
     {
         return Err("System processing owner must be a canonical UUID".into());
     }

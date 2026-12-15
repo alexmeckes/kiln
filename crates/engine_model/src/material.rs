@@ -352,10 +352,31 @@ fn bounded(value: f32, low: f32, high: f32) -> bool {
     value.is_finite() && (low..=high).contains(&value)
 }
 fn asset(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::is_lowercase_sha256(value)
+}
+fn is_known_material_field(name: &str) -> bool {
+    matches!(
+        name,
+        "shading"
+            | "toon"
+            | "outline"
+            | "color"
+            | "roughness"
+            | "metallic"
+            | "color_texture"
+            | "normal_texture"
+            | "metallic_roughness_texture"
+            | "emissive_texture"
+            | "emissive"
+            | "normal_scale"
+            | "opacity"
+            | "alpha_mode"
+            | "alpha_cutoff"
+            | "double_sided"
+            | "occlusion_texture"
+            | "occlusion_strength"
+            | "texture_transforms"
+    )
 }
 /// Validate authored numbers before f32 conversion so out-of-range values cannot
 /// become valid through rounding. Field paths let authoring agents repair one value.
@@ -368,30 +389,9 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         )];
     };
     let mut errors = Vec::new();
-    let fields = [
-        "shading",
-        "toon",
-        "outline",
-        "color",
-        "roughness",
-        "metallic",
-        "color_texture",
-        "normal_texture",
-        "metallic_roughness_texture",
-        "emissive_texture",
-        "emissive",
-        "normal_scale",
-        "opacity",
-        "alpha_mode",
-        "alpha_cutoff",
-        "double_sided",
-        "occlusion_texture",
-        "occlusion_strength",
-        "texture_transforms",
-    ];
     for name in object
         .keys()
-        .filter(|name| !fields.contains(&name.as_str()))
+        .filter(|name| !is_known_material_field(name.as_str()))
     {
         errors.push(Diagnostic::new(
             "unknown_field",
@@ -501,7 +501,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                     })
                 })
         });
-        let result = serde_json::from_value::<ToonShading>(value.clone())
+        let result = ToonShading::deserialize(value)
             .map_err(|e| e.to_string())
             .and_then(|toon| toon.validate());
         if !raw_valid || result.is_err() {
@@ -531,7 +531,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 .is_none_or(|v| v.is_null() || number_in(v, 0., 1.))
                 && fields.get("crease").is_none_or(|v| number_in(v, 0., 1.))
         });
-        let result = serde_json::from_value::<MaterialOutline>(value.clone())
+        let result = MaterialOutline::deserialize(value)
             .map_err(|e| e.to_string())
             .and_then(|outline| outline.validate());
         if !raw_valid || result.is_err() {
@@ -588,7 +588,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 "UV offset/scale/rotation must be finite authored numbers within +/-10000",
             ));
         }
-        let parsed = serde_json::from_value::<MaterialTextureTransforms>(value.clone());
+        let parsed = MaterialTextureTransforms::deserialize(value);
         let result = parsed
             .map_err(|e| e.to_string())
             .and_then(|maps| maps.maps().iter().try_for_each(TextureTransform::validate));
@@ -609,8 +609,11 @@ fn number_in(value: &serde_json::Value, low: f64, high: f64) -> bool {
 }
 
 pub(crate) fn register(registry: &mut ComponentRegistry) {
-    let mut material = crate::parse_static_json(
-        r#"{
+    static MATERIAL_SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let material = MATERIAL_SCHEMA
+        .get_or_init(|| {
+            let mut material = crate::parse_static_json(
+                r#"{
         "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
             "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
@@ -634,13 +637,20 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
     }"#,
-    );
-    material["fields"]["toon"]["fields"]["light_scale"]["default"] = toon_light_scale().into();
+            );
+            material["fields"]["toon"]["fields"]["light_scale"]["default"] =
+                toon_light_scale().into();
+            material
+        })
+        .clone();
     registry
         .register_raw("engine.material@1", material, validate_material)
         .expect("unique material registration");
-    let mut light = crate::parse_static_json(
-        r#"{
+    static LIGHT_SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let light = LIGHT_SCHEMA
+        .get_or_init(|| {
+            let mut light = crate::parse_static_json(
+                r#"{
         "requires":["engine.transform3d@1"],
         "description":"Point/spot/rect light with optional shadow maps. Rectangles emit along -Z using four fixed quadrature samples. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
         "fields":{
@@ -655,52 +665,43 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one, rect four. Shadowed spot outer_cone must be 0.01..1.55."}
         }
     }"#,
-    );
-    light["fields"]["inner_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
-    light["fields"]["outer_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
-    light["fields"]["outer_cone"]["default"] = std::f32::consts::FRAC_PI_4.into();
+            );
+            light["fields"]["inner_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
+            light["fields"]["outer_cone"]["maximum"] = std::f32::consts::FRAC_PI_2.into();
+            light["fields"]["outer_cone"]["default"] = std::f32::consts::FRAC_PI_4.into();
+            light
+        })
+        .clone();
     registry
         .register::<LightDefinition>("engine.light@1", light, LightDefinition::validate)
         .expect("unique light registration");
     registry
         .register_scene_validator("engine.light.capacity@1", |scene| {
-            let active =
-                scene
-                    .entities
-                    .values()
-                    .filter(|entity| {
-                        entity.components.get("engine.light@1").is_some_and(|v| {
-                            v.get("enabled").and_then(|x| x.as_bool()) != Some(false)
-                        }) && entity
-                            .components
-                            .get("engine.presentation@1")
-                            .is_none_or(|v| {
-                                v.get("active").and_then(|x| x.as_bool()) != Some(false)
-                            })
-                    })
-                    .count();
-            let shadow_faces: usize = scene
-                .entities
-                .values()
-                .filter(|entity| {
-                    entity
-                        .components
-                        .get("engine.presentation@1")
-                        .is_none_or(|v| v.get("active").and_then(|x| x.as_bool()) != Some(false))
-                })
-                .filter_map(|entity| entity.components.get("engine.light@1"))
-                .filter(|v| {
-                    v.get("enabled").and_then(|x| x.as_bool()) != Some(false)
-                        && v.get("cast_shadows").and_then(|x| x.as_bool()) == Some(true)
-                })
-                .map(|v| {
-                    match v.get("kind").and_then(|x| x.as_str()) {
+            let mut active = 0usize;
+            let mut shadow_faces = 0usize;
+            for entity in scene.entities.values() {
+                let Some(light) = entity.components.get("engine.light@1") else {
+                    continue;
+                };
+                if light.get("enabled").and_then(|x| x.as_bool()) == Some(false) {
+                    continue;
+                }
+                if entity
+                    .components
+                    .get("engine.presentation@1")
+                    .is_some_and(|v| v.get("active").and_then(|x| x.as_bool()) == Some(false))
+                {
+                    continue;
+                }
+                active += 1;
+                if light.get("cast_shadows").and_then(|x| x.as_bool()) == Some(true) {
+                    shadow_faces += match light.get("kind").and_then(|x| x.as_str()) {
                         Some("point") => 6,
                         Some("rect") => 4,
                         _ => 1,
-                    }
-                })
-                .sum();
+                    };
+                }
+            }
             if shadow_faces > 12 {
                 vec![Diagnostic::new(
                     "shadow_capacity",
