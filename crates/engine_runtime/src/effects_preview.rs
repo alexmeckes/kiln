@@ -27,6 +27,7 @@ pub fn effects_preview(scene: Scene, ticks: u32, seed: u64) -> Result<Simulation
     let mut builder = EngineBuilder::new();
     builder.set_application_identity(&engine_core::canonical_hash(&"engine.effects_preview@1")?)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
+    #[cfg(feature = "physics3d")]
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     #[cfg(feature = "physics2d")]
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;

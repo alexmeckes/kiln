@@ -1490,6 +1490,7 @@ mod tests {
         assert!(!previous.camera_continuous(&current));
     }
 
+    #[cfg(feature = "physics3d")]
     #[test]
     fn final_camera_protection_holds_completed_view_across_activation_disable_restore_and_cuts() {
         use engine_core::{EngineBuilder, InputState, SystemDescriptor};

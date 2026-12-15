@@ -6,8 +6,9 @@ publish = false
 autotests = false
 
 [features]
+physics3d = ["engine_runtime?/physics3d"]
 physics2d = ["engine_runtime?/physics2d"]
-default = ["physics2d", "bundled-arena"]
+default = ["physics3d", "physics2d", "bundled-arena"]
 bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]

@@ -38,7 +38,7 @@ if [[ "$profile" == "release" ]]; then
 fi
 "$bindgen" "$target_dir/wasm32-unknown-unknown/$artifact_dir/engine_web.wasm" "${bindgen_args[@]}"
 if [[ "$profile" == "release" ]] && command -v wasm-opt >/dev/null 2>&1; then
-  if wasm-opt -Os \
+  if wasm-opt -Oz \
     --enable-bulk-memory \
     --enable-nontrapping-float-to-int \
     --enable-sign-ext \
