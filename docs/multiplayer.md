@@ -74,7 +74,81 @@ and editor admission; use private views for the world travel flow below.
 Rendering/audio consume the resulting state through ordinary host admission.
 Load declared assets normally; replication does not distribute executable code.
 
+## Native co-op transport
+
+For native desktop co-op without a browser or HTTP polling loop,
+`engine_runtime::network::transport` (non-`wasm32` targets, pure `std::net`)
+provides `NativeNetworkHost` and `NativeNetworkClient` over persistent
+`TCP_NODELAY` connections:
+
+- **Bounded framing**: each message is a `u32` big-endian byte length followed
+  by UTF-8 JSON, capped at `2 MiB` per wire frame (`MAX_WIRE_FRAME_BYTES`) with
+  configurable read/write timeouts and bounded concurrent peer connections
+  (default `16`).
+- **Loopback and LAN binding**: `NativeNetworkHost::bind` accepts any
+  `SocketAddr`, including loopback (`127.0.0.1:0` / `127.0.0.1:<port>`) and
+  direct LAN interfaces (`0.0.0.0:<port>`). The host drives fixed 60 Hz
+  authoritative stepping (`step_and_pump` / `serve_until`) over the same
+  `NetworkServer` contract.
+- **Full protocol parity**: the wire layer supports `Bootstrap`, `Join`,
+  `JoinView`, `Input`, `Poll`, `PollUpdate` (exact acknowledged deltas),
+  `PollView`, `PreparedWorldView`, `ReadyForWorld`, and `Disconnect`, so both
+  full-checkpoint `PredictedClient` and private-view `ViewClient` share identical
+  validation, ownership epochs, leases, and determinism.
+- **Private ticket hygiene**: `Bootstrap` returns only `session_id`, initial
+  `source` scene (in full-checkpoint mode), `seed`, `identity`, and `view_mode`.
+  Private invitation tickets never appear in bootstrap payloads, checkpoints,
+  `Debug` formatting, error messages, logs, or CLI receipts.
+- **Scope limits**: native TCP transport is intended for loopback and trusted
+  LAN sessions. It does **not** terminate TLS or provide NAT traversal,
+  hole-punching, accounts, matchmaking, or relay servers; cross-Internet hosting
+  still requires an external encrypted tunnel/VPN or the HTTPS proxy mode below.
+
+### Native desktop host and CLI workflow
+
+Host a native TCP co-op session via `engine network-serve --native-bind`:
+
+```sh
+engine network-serve --project ROOT --scene scenes/main.scene.json \
+  --tickets /absolute/private/invitations.json --native-bind 0.0.0.0:4199
+```
+
+Join from a native desktop player (`engine_desktop` `NativeCoopSession` /
+`CoopJoinConfig`):
+
+```sh
+engine play --native --coop-join 192.168.1.10:4199 --coop-peer alice \
+  --coop-ticket-file /absolute/private/invitations.json --coop-lead 3
+```
+
+`--coop-peer` accepts 1–32 ASCII identifier characters, `--coop-lead` accepts
+`1..=7` ticks, and `--coop-ticket-file` (`<= 64 KiB`) accepts either the shared
+JSON peer-to-ticket map (`{"alice":"<32..256>"}`) or a single raw ticket file
+without echoing secrets on validation failures.
+
+### Scaling horde games past the 512 replicated-entity view cap
+
+Private-view replication caps each peer observation at `512` replicated scene
+entities (and `2 MiB` encoded JSON) so per-entity ECS projection stays bounded.
+Horde-scale games with 4,000–65,000 active sprites or projectiles should not
+model each horde actor as an individual replicated scene entity; instead, store
+dense visual/simulation pools in compact game-owned typed resources such as
+`engine.sprite_batches@1` (`EngineBuilder::enable_sprite_batches()`). That
+keeps deterministic simulation, acknowledged delta updates (`PollUpdate`), and
+explicit private-view resource projections well inside the 512 scene-entity cap
+and 2 MiB wire frame limit.
+
 ## Verification
+
+- `cargo test -p engine_runtime --test it --locked -- network_transport`: real
+  loopback TCP `NativeNetworkHost` / `NativeNetworkClient` lifecycle, framing
+  bounds, two-peer convergence, delta `PollUpdate`, ticket redaction, and clean
+  disconnect.
+- `cargo test -p engine_desktop --features native --lib --locked -- coop`:
+  `NativeCoopSession` deterministic convergence, delta reconciliation, config
+  validation, and ticket redaction in `Debug`.
+- `cargo test -p engine_cli --lib --locked -- network_native`: native co-op CLI
+  host/join spec validation, ticket-file loading, and secret redaction.
 
 - `node scripts/check-network-lifecycle.mjs test-results/NEW`: the combined
   preload/travel/save/return fixture compares native authority with Chromium and
