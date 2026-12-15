@@ -779,13 +779,40 @@ fn entities_mut(scene: &mut Value) -> Result<&mut serde_json::Map<String, Value>
 }
 
 fn entity_mut<'a>(scene: &'a mut Value, id: &str) -> Result<&'a mut Value, CliError> {
-    entities_mut(scene)?.get_mut(id).ok_or_else(|| {
-        CliError::new(
-            "entity_not_found",
-            "Entity does not exist",
-            json!({ "entity_id": id }),
-        )
-    })
+    let entities = entities_mut(scene)?;
+    if entities.contains_key(id) {
+        return Ok(entities.get_mut(id).expect("checked entity key"));
+    }
+    let matching_labels: Vec<&str> = entities
+        .iter()
+        .filter(|(_, entity)| {
+            entity
+                .get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|label| label.eq_ignore_ascii_case(id))
+        })
+        .take(5)
+        .map(|(uuid, _)| uuid.as_str())
+        .collect();
+    let mut details = json!({
+        "entity_id": id,
+        "entity_count": entities.len(),
+    });
+    if !matching_labels.is_empty() {
+        details["matching_label_entity_ids"] = json!(matching_labels);
+        details["hint"] = json!(
+            "entity_id must be the entity UUID, not its label; use one of matching_label_entity_ids."
+        );
+    } else {
+        details["hint"] = json!(
+            "Inspect the scene with summary:true (engine_inspect) to list valid entity UUIDs."
+        );
+    }
+    Err(CliError::new(
+        "entity_not_found",
+        "Entity does not exist",
+        details,
+    ))
 }
 
 fn components_mut<'a>(
@@ -923,13 +950,24 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
             ..
         } => {
             let components = components_mut(candidate, entity_id)?;
-            let actual = components.get(component).ok_or_else(|| {
-                CliError::new(
+            let Some(actual) = components.get(component) else {
+                let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                let suggestions =
+                    crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                let mut details = json!({
+                    "entity_id": entity_id,
+                    "component": component,
+                    "present_components": present,
+                });
+                if !suggestions.is_empty() {
+                    details["suggestions"] = json!(suggestions);
+                }
+                return Err(CliError::new(
                     "component_not_found",
                     "Component does not exist",
-                    json!({ "component": component }),
-                )
-            })?;
+                    details,
+                ));
+            };
             expect_value(actual, expected)?;
             components.remove(component);
         }
@@ -945,11 +983,75 @@ fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Res
                 return Err(CliError::new(
                     "invalid_pointer",
                     "Pointer must address an existing component field",
-                    json!({ "pointer": pointer }),
+                    json!({
+                        "pointer": pointer,
+                        "hint": "Use a leading '/' JSON pointer relative to the component value (for example '/translation/0')."
+                    }),
                 ));
             }
-            let target = components_mut(candidate, entity_id)?.get_mut(component).and_then(|component| component.pointer_mut(pointer))
-                .ok_or_else(|| CliError::new("field_not_found", "Component or field does not exist", json!({ "entity_id": entity_id, "component": component, "pointer": pointer })))?;
+            let components = components_mut(candidate, entity_id)?;
+            let Some(comp_val) = components.get_mut(component) else {
+                let present: Vec<&str> = components.keys().map(String::as_str).collect();
+                let suggestions =
+                    crate::discovery::suggest_names(component, present.iter().copied(), 5);
+                let mut details = json!({
+                    "entity_id": entity_id,
+                    "component": component,
+                    "pointer": pointer,
+                    "reason": "component_not_found",
+                    "present_components": present,
+                });
+                if !suggestions.is_empty() {
+                    details["suggestions"] = json!(suggestions);
+                }
+                return Err(CliError::new(
+                    "field_not_found",
+                    "Component or field does not exist",
+                    details,
+                ));
+            };
+            if comp_val.pointer(pointer).is_none() {
+                let mut ancestor = pointer.as_str();
+                let mut missing_segment = "";
+                while comp_val.pointer(ancestor).is_none() {
+                    if let Some((parent, seg)) = ancestor.rsplit_once('/') {
+                        missing_segment = seg;
+                        ancestor = parent;
+                    } else {
+                        ancestor = "";
+                        break;
+                    }
+                }
+                let mut details = json!({
+                    "entity_id": entity_id,
+                    "component": component,
+                    "pointer": pointer,
+                    "reason": "pointer_not_found",
+                    "ancestor_pointer": ancestor,
+                });
+                if let Some(ancestor_val) = comp_val.pointer(ancestor) {
+                    if let Some(obj) = ancestor_val.as_object() {
+                        let keys: Vec<&str> = obj.keys().take(16).map(String::as_str).collect();
+                        let suggestions = crate::discovery::suggest_names(
+                            missing_segment,
+                            obj.keys().map(String::as_str),
+                            5,
+                        );
+                        details["available_keys"] = json!(keys);
+                        if !suggestions.is_empty() {
+                            details["suggestions"] = json!(suggestions);
+                        }
+                    } else if let Some(arr) = ancestor_val.as_array() {
+                        details["array_length"] = json!(arr.len());
+                    }
+                }
+                return Err(CliError::new(
+                    "field_not_found",
+                    "Component or field does not exist",
+                    details,
+                ));
+            }
+            let target = comp_val.pointer_mut(pointer).expect("checked pointer");
             expect_value(target, expected)?;
             *target = value.clone();
         }
@@ -1391,7 +1493,11 @@ impl SceneStore {
             return Err(CliError::new(
                 "revision_conflict",
                 "Scene bytes changed since this request was prepared",
-                json!({ "expected": expected_revision, "actual": loaded.document_revision }),
+                json!({
+                    "expected": expected_revision,
+                    "actual": loaded.document_revision,
+                    "hint": "Re-inspect the scene (engine_inspect) to read the current document_revision and state before retrying with a new request_id."
+                }),
             ));
         }
         let catalog = catalog_revision();
@@ -1404,7 +1510,10 @@ impl SceneStore {
             return Err(CliError::new(
                 "catalog_conflict",
                 "Validation catalog does not match this engine build",
-                json!({ "actual": catalog }),
+                json!({
+                    "actual": catalog,
+                    "hint": "Re-inspect the scene or call engine_discover to obtain the current validation_catalog."
+                }),
             ));
         }
         if request.params.operations.is_empty() || request.params.operations.len() > MAX_OPERATIONS
@@ -1936,5 +2045,115 @@ mod contextual_recovery_tests {
         );
         let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn apply_operation_errors_include_label_component_and_pointer_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hero.scene.json");
+        let doc_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let entity_uuid = "11111111-1111-4111-8111-111111111111";
+        let scene_json = json!({
+            "schema_version": 1,
+            "id": doc_id,
+            "label": "Hero scene",
+            "entities": {
+                entity_uuid: {
+                    "label": "Hero",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        }
+                    }
+                }
+            }
+        });
+        fs::write(&path, serde_json::to_vec_pretty(&scene_json).unwrap()).unwrap();
+        let mut store = SceneStore::open(&path).unwrap();
+        let loaded = store.read_scene().unwrap();
+        let make_request = |req_id: &str, ops: Vec<AuthoringOperation>| ApplyRequest {
+            protocol_version: "1.0".into(),
+            request_id: req_id.into(),
+            method: "project.apply".into(),
+            params: ApplyParams {
+                documents: BTreeMap::from([(
+                    loaded.document_id.clone(),
+                    loaded.document_revision.clone(),
+                )]),
+                validation_catalog: None,
+                operations: ops,
+                dry_run: true,
+            },
+        };
+
+        // Passing an entity label instead of its UUID surfaces matching_label_entity_ids.
+        let err = store
+            .apply(make_request(
+                "label-instead-of-uuid",
+                vec![AuthoringOperation::EntityRename {
+                    document_id: loaded.document_id.clone(),
+                    entity_id: "hero".into(),
+                    expected: "Hero".into(),
+                    value: "Player".into(),
+                }],
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "entity_not_found");
+        assert!(
+            err.details["matching_label_entity_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == entity_uuid)
+        );
+
+        // ComponentSet with a typoed field pointer reports ancestor_pointer, available_keys, and suggestions.
+        let err = store
+            .apply(make_request(
+                "typo-pointer",
+                vec![AuthoringOperation::ComponentSet {
+                    document_id: loaded.document_id.clone(),
+                    entity_id: entity_uuid.into(),
+                    component: "engine.transform3d@1".into(),
+                    pointer: "/translaton".into(),
+                    expected: json!([0.0, 0.0, 0.0]),
+                    value: json!([1.0, 0.0, 0.0]),
+                }],
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "field_not_found");
+        assert_eq!(err.details["reason"], "pointer_not_found");
+        assert_eq!(err.details["ancestor_pointer"], "");
+        assert!(
+            err.details["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "translation")
+        );
+
+        // ComponentRemove with a typoed component name reports present_components and suggestions.
+        let err = store
+            .apply(make_request(
+                "typo-component",
+                vec![AuthoringOperation::ComponentRemove {
+                    document_id: loaded.document_id.clone(),
+                    entity_id: entity_uuid.into(),
+                    component: "engine.transfom3d@1".into(),
+                    expected: json!({}),
+                }],
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "component_not_found");
+        assert!(
+            err.details["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "engine.transform3d@1")
+        );
     }
 }

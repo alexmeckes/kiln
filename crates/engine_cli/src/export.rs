@@ -1345,15 +1345,16 @@ mod tests {
             .map(|payload| payload["path"].as_str().unwrap())
             .collect();
         assert!(listed.contains(&"ship/ship.js") && !listed.contains(&"playtest-panel.js"));
+        let size = &ship_result["manifest"]["size_summary"];
+        assert!(size["wasm_raw_bytes"].as_u64().is_some_and(|n| n > 0));
+        assert!(size["total_bytes"].as_u64().is_some_and(|n| n > 0));
+        assert!(size["logical_bytes"].as_u64().is_some_and(|n| n > 0));
+        assert!(size["web_payload_bytes"].as_u64().is_some_and(|n| n > 0));
+        assert!(size["scene_bytes"].as_u64().is_some_and(|n| n > 0));
         assert!(
-            ship_result["manifest"]["size_summary"]["wasm_raw_bytes"]
-                .as_u64()
-                .is_some_and(|n| n > 0)
-        );
-        assert!(
-            ship_result["manifest"]["size_summary"]["total_bytes"]
-                .as_u64()
-                .is_some_and(|n| n > 0)
+            size["wasm_share_percent"]
+                .as_f64()
+                .is_some_and(|p| (0.0..=100.0).contains(&p))
         );
     }
 

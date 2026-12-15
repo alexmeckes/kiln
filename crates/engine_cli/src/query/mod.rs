@@ -132,7 +132,11 @@ impl Project {
                     return Err(error(
                         "invalid_query",
                         "Component filter is not registered by the selected application",
-                        json!({"component":component,"suggestions":suggestions}),
+                        json!({
+                            "component": component,
+                            "suggestions": suggestions,
+                            "hint": "Call engine_discover {\"operation\":\"list\",\"kind\":\"component\"} to list registered component types."
+                        }),
                     ));
                 }
             }
