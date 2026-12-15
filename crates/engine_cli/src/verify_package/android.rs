@@ -180,9 +180,7 @@ fn run(command: &mut Command) -> Result<String, String> {
 }
 
 fn file_digest(path: &Path) -> Result<String, String> {
-    std::fs::read(path)
-        .map(|bytes| digest(&bytes))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    crate::store::file_digest(path).map_err(|e| format!("{}: {}", path.display(), e.message))
 }
 
 // ---- pure parsers over tool output (unit-tested on recorded outputs) ----
@@ -832,19 +830,33 @@ pub(super) fn verify(
     let mut hashes = vec![
         (
             "game.aab",
-            bundle.clone(),
-            manifest["bundle_sha256"].clone(),
+            bundle.as_path(),
+            manifest["bundle_sha256"].as_str(),
         ),
-        ("symbols", symbols, manifest["build"]["sha256"].clone()),
+        (
+            "symbols",
+            symbols.as_path(),
+            manifest["build"]["sha256"].as_str(),
+        ),
     ];
     if let Some(apk) = &apk {
-        hashes.push(("game.apk", apk.clone(), manifest["sha256"].clone()));
+        hashes.push(("game.apk", apk.as_path(), manifest["sha256"].as_str()));
     }
-    let mismatched: Vec<_> = hashes
-        .iter()
-        .filter(|(_, path, recorded)| file_digest(path).ok().as_deref() != recorded.as_str())
-        .map(|(name, ..)| *name)
-        .collect();
+    let mismatched: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = hashes
+            .iter()
+            .map(|&(name, path, recorded)| {
+                scope.spawn(move || (name, file_digest(path).ok().as_deref() != recorded))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| {
+                let (name, bad) = handle.join().unwrap_or(("payload", true));
+                bad.then_some(name)
+            })
+            .collect()
+    });
     checks.push(Check::from(
         "payload_hashes",
         if mismatched.is_empty() {
@@ -899,21 +911,24 @@ pub(super) fn verify(
             .and_then(|text| parse_badging(&text).ok_or("unreadable badging".to_string()))
             .and_then(|found| check_identity(&found, &expected)),
         ));
+        let xmltree = run(Command::new(&tools.aapt2)
+            .args(["dump", "xmltree", "--file", "AndroidManifest.xml"])
+            .arg(apk));
         checks.push(Check::from(
             "app_category",
-            run(Command::new(&tools.aapt2)
-                .args(["dump", "xmltree", "--file", "AndroidManifest.xml"])
-                .arg(apk))
-            .and_then(|text| check_game_category(&text)),
+            xmltree
+                .as_deref()
+                .map_err(Clone::clone)
+                .and_then(check_game_category),
         ));
         checks.push(storage_check("apk_storage", apk));
         checks.push(sixteen_kb_check("apk_alignment", "--apk", apk));
         checks.push(Check::from(
             "apk_manifest_flags",
-            run(Command::new(&tools.aapt2)
-                .args(["dump", "xmltree", "--file", "AndroidManifest.xml"])
-                .arg(apk))
-            .and_then(|text| check_manifest_flags(&text, expected.lab)),
+            xmltree
+                .as_deref()
+                .map_err(Clone::clone)
+                .and_then(|text| check_manifest_flags(text, expected.lab)),
         ));
         checks.push(Check::from(
             "apk_signature",

@@ -153,7 +153,12 @@ pub(super) fn try_lease(records: &Records, id: &str) -> Result<Option<File>, Cli
         .map_err(|e| CliError::io(&path, e))?;
     match fs2::FileExt::try_lock_exclusive(&file) {
         Ok(()) => Ok(Some(file)),
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(CliError::io(&path, e)),
     }
 }

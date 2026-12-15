@@ -20,7 +20,10 @@ use std::io::Read;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 #[cfg(any(unix, test))]
 use std::thread;
 use std::thread::JoinHandle;
@@ -31,7 +34,40 @@ const POST_EXIT_DRAIN: Duration = Duration::from_millis(250);
 #[cfg(any(unix, test))]
 const READ_POLL: Duration = Duration::from_millis(10);
 
-type DrainDeadline = Arc<Mutex<Option<Instant>>>;
+struct DrainSignal {
+    active: AtomicBool,
+    deadline: Mutex<Option<Instant>>,
+}
+
+impl DrainSignal {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            deadline: Mutex::new(None),
+        }
+    }
+
+    fn set(&self, deadline: Instant) {
+        *self
+            .deadline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(deadline);
+        self.active.store(true, Ordering::Release);
+    }
+
+    #[cfg(any(unix, test))]
+    fn is_expired(&self) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        self.deadline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+}
+
+type DrainDeadline = Arc<DrainSignal>;
 
 #[derive(Clone, Copy)]
 pub(super) enum ServiceMode {
@@ -226,7 +262,7 @@ impl ServiceChild {
             stdout: None,
             stderr: None,
             exit: None,
-            drain_deadline: Arc::new(Mutex::new(None)),
+            drain_deadline: Arc::new(DrainSignal::new()),
             capture_supported: cfg!(unix),
         };
         #[cfg(not(unix))]
@@ -321,10 +357,7 @@ impl ServiceChild {
         // child does not imply EOF, so cancel draining after a short absolute
         // deadline. Nonblocking readers stop and are joined; none are detached,
         // and we never signal a process we do not own.
-        *self
-            .drain_deadline
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(Instant::now() + POST_EXIT_DRAIN);
+        self.drain_deadline.set(Instant::now() + POST_EXIT_DRAIN);
         let stdout = join_reader(self.stdout.take(), self.capture_supported);
         let stderr = join_reader(self.stderr.take(), self.capture_supported);
         let (child_error, child_protocol_error) = match parse_child_error(&stdout.output) {
@@ -387,12 +420,10 @@ fn capture_stream_until<R: Read, W: Write>(
     let read_error = loop {
         // Check before every read, including repeated EINTR or a descendant
         // continuously writing. Neither can extend the post-exit drain window.
-        if deadline.as_ref().is_some_and(|deadline| {
-            deadline
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_some_and(|deadline| Instant::now() >= deadline)
-        }) {
+        if deadline
+            .as_ref()
+            .is_some_and(|deadline| deadline.is_expired())
+        {
             break Some(
                 "Service output did not reach EOF within 250ms after direct child exit".into(),
             );
@@ -460,7 +491,7 @@ fn parse_child_error(output: &CapturedOutput) -> Result<Option<ChildError>, Stri
     if output.text.trim().is_empty() {
         return Err("Child exited without a stdout envelope".into());
     }
-    let envelope: Value = serde_json::from_str(&output.text)
+    let mut envelope: Value = serde_json::from_str(&output.text)
         .map_err(|error| format!("Child stdout is not one JSON envelope: {error}"))?;
     match envelope.get("ok").and_then(Value::as_bool) {
         Some(true)
@@ -471,7 +502,7 @@ fn parse_child_error(output: &CapturedOutput) -> Result<Option<ChildError>, Stri
         Some(true) => {
             Err("Successful service envelope must contain result:null and no error".into())
         }
-        Some(false) => serde_json::from_value::<ChildError>(envelope["error"].clone())
+        Some(false) => serde_json::from_value::<ChildError>(envelope["error"].take())
             .map(Some)
             .map_err(|error| format!("Child error envelope is malformed: {error}")),
         None => Err("Child stdout envelope has no boolean ok field".into()),
@@ -579,7 +610,7 @@ mod tests {
             fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
                 self.reads += 1;
                 assert_eq!(self.reads, 1, "No read may start after drain cancellation");
-                *self.deadline.lock().unwrap() = Some(Instant::now());
+                self.deadline.set(Instant::now());
                 if self.interrupt {
                     Err(io::ErrorKind::Interrupted.into())
                 } else {
@@ -589,7 +620,7 @@ mod tests {
             }
         }
         for interrupt in [false, true] {
-            let deadline = Arc::new(Mutex::new(None));
+            let deadline = Arc::new(DrainSignal::new());
             let reader = RepeatingReader {
                 interrupt,
                 deadline: deadline.clone(),

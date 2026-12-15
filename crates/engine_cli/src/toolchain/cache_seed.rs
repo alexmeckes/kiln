@@ -10,9 +10,9 @@ use super::{
 use crate::{CliError, store::read_bounded};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     time::Instant,
@@ -330,9 +330,32 @@ impl CopyPlan {
         max_bytes: u64,
         max_files: usize,
     ) -> Result<(), CliError> {
-        self.walk(source, relative, excluded, max_bytes, max_files, true)
+        let mut directory = source.to_path_buf();
+        for component in relative.components() {
+            directory.push(component);
+            plain_directory(&directory)?;
+        }
+        #[cfg(unix)]
+        let source_device = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(source)
+                .map_err(|error| CliError::io(source, error))?
+                .dev()
+        };
+        #[cfg(not(unix))]
+        let source_device = 0_u64;
+        self.walk(
+            source,
+            relative,
+            excluded,
+            max_bytes,
+            max_files,
+            true,
+            source_device,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
         source: &Path,
@@ -341,17 +364,12 @@ impl CopyPlan {
         max_bytes: u64,
         max_files: usize,
         slice_root: bool,
+        source_device: u64,
     ) -> Result<(), CliError> {
-        let path = source.join(relative);
         if relative.components().count() > MAX_DEPTH {
             return Err(skip("cache_seed_scan_budget"));
         }
-        let mut directory = source.to_path_buf();
-        for component in relative.components() {
-            directory.push(component);
-            plain_directory(&directory)?;
-        }
-        let source_device = fs::metadata(source).map_err(|error| CliError::io(source, error))?;
+        let path = source.join(relative);
         for entry in fs::read_dir(&path).map_err(|error| CliError::io(&path, error))? {
             let entry = entry.map_err(|error| CliError::io(&path, error))?;
             self.entries += 1;
@@ -368,17 +386,25 @@ impl CopyPlan {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                if source_device.dev() != metadata.dev() {
+                if source_device != metadata.dev() {
                     return Err(skip("cache_seed_mounted_directory"));
                 }
             }
             #[cfg(not(unix))]
-            let _ = &source_device;
+            let _ = source_device;
             if metadata.file_type().is_symlink() {
                 return Err(skip("cache_seed_symlink"));
             }
             if metadata.is_dir() {
-                self.walk(source, &relative, excluded, max_bytes, max_files, false)?;
+                self.walk(
+                    source,
+                    &relative,
+                    excluded,
+                    max_bytes,
+                    max_files,
+                    false,
+                    source_device,
+                )?;
             } else if metadata.is_file() {
                 self.bytes = self
                     .bytes
@@ -396,14 +422,21 @@ impl CopyPlan {
     }
 
     fn copy(&self, source: &Path, destination: &Path) -> Result<(), CliError> {
-        for (relative, length) in &self.files {
+        let mut created_dirs = HashSet::new();
+        for (relative, _) in &self.files {
+            if let Some(parent) = relative.parent()
+                && created_dirs.insert(parent)
+            {
+                let dir = destination.join(parent);
+                fs::create_dir_all(&dir).map_err(|error| CliError::io(&dir, error))?;
+            }
+        }
+        let copy_one = |relative: &Path, length: u64, buf: &mut [u8]| -> Result<(), CliError> {
             let from = source.join(relative);
             let to = destination.join(relative);
-            fs::create_dir_all(to.parent().expect("cache files have parent directories"))
-                .map_err(|error| CliError::io(&to, error))?;
             let metadata =
                 fs::symlink_metadata(&from).map_err(|error| CliError::io(&from, error))?;
-            if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != *length
+            if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != length
             {
                 return Err(skip("cache_seed_changed_file"));
             }
@@ -415,14 +448,24 @@ impl CopyPlan {
                 .map_err(|error| CliError::io(&to, error))?;
             // Bound actual writes to the admitted length even if raw Cargo
             // changes a file outside the cooperating donor lock.
-            let copied = std::io::copy(&mut reader.by_ref().take(*length), &mut file)
-                .map_err(|error| CliError::io(&to, error))?;
+            let mut remaining = length;
+            while remaining > 0 {
+                let want = (remaining as usize).min(buf.len());
+                let n = reader
+                    .read(&mut buf[..want])
+                    .map_err(|error| CliError::io(&from, error))?;
+                if n == 0 {
+                    return Err(skip("cache_seed_changed_file"));
+                }
+                file.write_all(&buf[..n])
+                    .map_err(|error| CliError::io(&to, error))?;
+                remaining -= n as u64;
+            }
             let mut extra = [0u8; 1];
-            if copied != *length
-                || reader
-                    .read(&mut extra)
-                    .map_err(|error| CliError::io(&from, error))?
-                    != 0
+            if reader
+                .read(&mut extra)
+                .map_err(|error| CliError::io(&from, error))?
+                != 0
             {
                 return Err(skip("cache_seed_changed_file"));
             }
@@ -433,6 +476,61 @@ impl CopyPlan {
                 .map_err(|error| CliError::io(&from, error))?;
             file.set_times(fs::FileTimes::new().set_modified(modified))
                 .map_err(|error| CliError::io(&to, error))?;
+            Ok(())
+        };
+        let workers = if self.files.len() >= 16 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get().min(8))
+                .min(self.files.len())
+        } else {
+            1
+        };
+        if workers <= 1 {
+            let mut buf = vec![0_u8; 128 * 1024];
+            for (relative, length) in &self.files {
+                copy_one(relative, *length, &mut buf)?;
+            }
+            return Ok(());
+        }
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let files = &self.files;
+        let copy_ref = &copy_one;
+        let results: Vec<Result<(), CliError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let next_ref = &next;
+                    let failed_ref = &failed;
+                    scope.spawn(move || {
+                        let mut buf = vec![0_u8; 128 * 1024];
+                        loop {
+                            if failed_ref.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= files.len() {
+                                return Ok(());
+                            }
+                            let (ref relative, length) = files[idx];
+                            if let Err(err) = copy_ref(relative, length, &mut buf) {
+                                failed_ref.store(true, Ordering::Relaxed);
+                                return Err(err);
+                            }
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(skip("cache_seed_worker_panic")))
+                })
+                .collect()
+        });
+        for res in results {
+            res?;
         }
         Ok(())
     }

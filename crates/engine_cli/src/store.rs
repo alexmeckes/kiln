@@ -487,6 +487,25 @@ fn atomic_write_with(
         // never sees an active handle during publication.
         drop(file);
         if replace {
+            #[cfg(windows)]
+            {
+                let mut attempts = 0_u32;
+                loop {
+                    match fs::rename(&temporary, path) {
+                        Ok(()) => break,
+                        Err(error)
+                            if attempts < 6 && matches!(error.raw_os_error(), Some(5 | 32)) =>
+                        {
+                            attempts += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                5 * u64::from(attempts),
+                            ));
+                        }
+                        Err(error) => return Err(CliError::io(path, error)),
+                    }
+                }
+            }
+            #[cfg(not(windows))]
             fs::rename(&temporary, path).map_err(|error| CliError::io(path, error))?;
         } else {
             fs::hard_link(&temporary, path).map_err(|error| {
