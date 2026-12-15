@@ -41,6 +41,10 @@ fn command_defaults_and_explicit_project_entry_selection() {
         port: 0,
         web: None,
         no_open: true,
+        coop_join: None,
+        coop_peer: None,
+        coop_ticket_file: None,
+        coop_lead: None,
     };
     let (root, scene, web) = selection(&options).unwrap();
     assert_eq!(root, fs::canonicalize(&options.project).unwrap());
@@ -65,6 +69,10 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         port: 0,
         web: None,
         no_open: true,
+        coop_join: None,
+        coop_peer: None,
+        coop_ticket_file: None,
+        coop_lead: None,
     };
     assert_eq!(selection(&options).unwrap_err().code, "play_scene_required");
     options.scene = Some("main.scene.json".into());

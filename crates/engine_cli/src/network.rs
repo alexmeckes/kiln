@@ -442,9 +442,33 @@ pub fn serve_project(
     view: Option<&Path>,
     proxy: Option<&Path>,
 ) -> Result<Value, CliError> {
+    serve_project_with_native(root, scene, web, port, tickets, view, proxy, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn serve_project_with_native(
+    root: &Path,
+    scene: &str,
+    web: &Path,
+    port: u16,
+    tickets: &Path,
+    view: Option<&Path>,
+    proxy: Option<&Path>,
+    native_bind: Option<&str>,
+) -> Result<Value, CliError> {
+    if let Some(bind) = native_bind {
+        crate::network_native::NativeCoopHostSpec::parse(bind, tickets.to_path_buf(), None)?;
+    }
     if crate::toolchain::has_manifest(root) && !engine_runtime::has_application() {
-        return crate::toolchain::serve_network_project(
-            root, scene, port, tickets, view, proxy, web,
+        return crate::toolchain::serve_network_project_with_native(
+            root,
+            scene,
+            port,
+            tickets,
+            view,
+            proxy,
+            web,
+            native_bind,
         );
     }
     let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
@@ -454,12 +478,18 @@ pub fn serve_project(
             "Invitation file must be outside the static web root",
         ));
     }
-    let bytes = crate::store::read_bounded(&tickets_path, 4096)?;
-    let value =
-        engine_model::parse_unique_json(std::str::from_utf8(&bytes).map_err(failure)?, 4096)
-            .map_err(failure)?;
-    let tickets: BTreeMap<String, String> =
-        serde_json::from_value(value).map_err(crate::serialization_error)?;
+    let native_host = native_bind
+        .map(|bind| crate::network_native::prepare_native_host(bind, &tickets_path, &web, None))
+        .transpose()?;
+    let tickets: BTreeMap<String, String> = if let Some(host) = &native_host {
+        host.tickets().clone()
+    } else {
+        let bytes = crate::store::read_bounded(&tickets_path, 4096)?;
+        let value =
+            engine_model::parse_unique_json(std::str::from_utf8(&bytes).map_err(failure)?, 4096)
+                .map_err(failure)?;
+        serde_json::from_value(value).map_err(crate::serialization_error)?
+    };
     let project = Project::open(root)?;
     let path = project.scene_path(scene)?;
     let text = crate::store::read_bounded(&path, crate::store::MAX_DOCUMENT_BYTES)?;
@@ -522,6 +552,12 @@ pub fn serve_project(
         "Multiplayer loopback server: http://127.0.0.1:{}/net/bootstrap",
         service.port()
     );
+    if let Some(host) = &native_host {
+        eprintln!(
+            "Multiplayer native co-op host configured: {} (max_connections={})",
+            host.spec.bind, host.spec.max_connections
+        );
+    }
     service.run(Arc::new(AtomicBool::new(false)), None)
 }
 

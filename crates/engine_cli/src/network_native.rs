@@ -1,0 +1,831 @@
+//! Native desktop co-op host/client CLI configuration and secret-hygienic ticket loading.
+//!
+//! Private invitation tickets remain out-of-band transport credentials: they are
+//! bounded on read, validated without echoing secret bytes, and redacted from
+//! `Debug`, `Display`, logs, error messages, and JSON receipts.
+use crate::CliError;
+use crate::store::read_bounded;
+use engine_runtime::network::{MAX_PEERS, valid_peer};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+/// Maximum ticket file size accepted on disk (64 KiB).
+pub const MAX_TICKET_FILE_BYTES: usize = 64 * 1024;
+/// Minimum invitation ticket length in bytes, matching `engine_runtime::network`.
+pub const MIN_TICKET_BYTES: usize = 32;
+/// Maximum invitation ticket length in bytes, matching `engine_runtime::network`.
+pub const MAX_TICKET_BYTES: usize = 256;
+/// Maximum peer identifier length in bytes, matching `engine_runtime::network`.
+pub const MAX_PEER_LEN: usize = 32;
+/// Minimum client prediction/input lead in simulation ticks.
+pub const MIN_COOP_LEAD: u8 = 1;
+/// Maximum client prediction/input lead in simulation ticks.
+pub const MAX_COOP_LEAD: u8 = 7;
+/// Default client prediction/input lead when `--coop-lead` is omitted.
+pub const DEFAULT_COOP_LEAD: u8 = 2;
+/// Default concurrent TCP connection limit for native co-op hosting.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 16;
+/// Upper bound on concurrent TCP connections for native co-op hosting.
+pub const MAX_CONNECTIONS_LIMIT: usize = 64;
+
+/// A validated private invitation ticket whose formatting always redacts its value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedactedTicket(String);
+
+impl RedactedTicket {
+    pub fn new(raw: String) -> Result<Self, CliError> {
+        validate_ticket(&raw)?;
+        Ok(Self(raw))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for RedactedTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RedactedTicket([REDACTED])")
+    }
+}
+
+impl fmt::Display for RedactedTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Validated configuration for hosting a native TCP co-op session (`--native-bind`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeCoopHostSpec {
+    pub bind: SocketAddr,
+    pub tickets_path: PathBuf,
+    pub max_connections: usize,
+}
+
+impl fmt::Debug for NativeCoopHostSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeCoopHostSpec")
+            .field("bind", &self.bind)
+            .field("tickets_path", &self.tickets_path)
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
+}
+
+impl NativeCoopHostSpec {
+    pub fn parse(
+        bind: &str,
+        tickets_path: PathBuf,
+        max_connections: Option<usize>,
+    ) -> Result<Self, CliError> {
+        let bind = bind.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_coop_host",
+                "Native co-op --native-bind must be a valid IP:PORT socket address (e.g. 127.0.0.1:7777 or 0.0.0.0:7777)",
+                json!({ "bind": bind }),
+            )
+        })?;
+        let spec = Self {
+            bind,
+            tickets_path,
+            max_connections: max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        validate_max_connections(self.max_connections)?;
+        if self.tickets_path.as_os_str().is_empty() {
+            return Err(CliError::new(
+                "invalid_coop_host",
+                "Native co-op hosting requires a non-empty invitation ticket file path",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Canonicalizes `tickets_path` and confirms it lives outside the static web root.
+    pub fn canonicalize_outside_web(&self, web_root: &Path) -> Result<PathBuf, CliError> {
+        let tickets_path = fs::canonicalize(&self.tickets_path)
+            .map_err(|e| CliError::io(&self.tickets_path, e))?;
+        if tickets_path.starts_with(web_root) {
+            return Err(CliError::new(
+                "network",
+                "Invitation file must be outside the static web root",
+                json!({ "tickets_path": self.tickets_path }),
+            ));
+        }
+        Ok(tickets_path)
+    }
+
+    pub fn load_tickets(&self) -> Result<BTreeMap<String, String>, CliError> {
+        load_tickets_map(&self.tickets_path)
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        json!({
+            "bind": self.bind.to_string(),
+            "tickets_path": self.tickets_path,
+            "max_connections": self.max_connections,
+        })
+    }
+}
+
+/// Validated configuration for joining a native TCP co-op session via `engine play`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeCoopJoinSpec {
+    pub addr: SocketAddr,
+    pub peer: String,
+    pub ticket_file: PathBuf,
+    pub lead: u8,
+}
+
+impl fmt::Debug for NativeCoopJoinSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeCoopJoinSpec")
+            .field("addr", &self.addr)
+            .field("peer", &self.peer)
+            .field("ticket_file", &self.ticket_file)
+            .field("lead", &self.lead)
+            .finish()
+    }
+}
+
+impl NativeCoopJoinSpec {
+    pub fn parse(
+        addr: &str,
+        peer: String,
+        ticket_file: PathBuf,
+        lead: Option<u8>,
+    ) -> Result<Self, CliError> {
+        let addr = addr.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_coop_addr",
+                "Native co-op --coop-join must be a valid IP:PORT socket address (e.g. 127.0.0.1:7777 or 192.168.1.20:7777)",
+                json!({ "addr": addr }),
+            )
+        })?;
+        let spec = Self {
+            addr,
+            peer,
+            ticket_file,
+            lead: lead.unwrap_or(DEFAULT_COOP_LEAD),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        if self.addr.port() == 0 {
+            return Err(CliError::new(
+                "invalid_coop_addr",
+                "Native co-op --coop-join requires a nonzero server port",
+                json!({ "addr": self.addr.to_string() }),
+            ));
+        }
+        if self.addr.ip().is_unspecified() {
+            return Err(CliError::new(
+                "invalid_coop_addr",
+                "Native co-op --coop-join requires a concrete host address, not an unspecified wildcard address",
+                json!({ "addr": self.addr.to_string() }),
+            ));
+        }
+        validate_peer_id(&self.peer)?;
+        validate_lead(self.lead)?;
+        if self.ticket_file.as_os_str().is_empty() {
+            return Err(CliError::new(
+                "invalid_coop_ticket_file",
+                "Native co-op --coop-ticket-file requires a non-empty file path",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Loads and validates this peer's ticket without exposing secret bytes.
+    pub fn load_ticket(&self) -> Result<RedactedTicket, CliError> {
+        let ticket = load_peer_ticket(&self.ticket_file, &self.peer)?;
+        RedactedTicket::new(ticket)
+    }
+
+    /// Command-line arguments forwarded to the native desktop player binary.
+    /// Passes `--coop-ticket-file` (never raw secret bytes on argv).
+    pub fn player_args(&self) -> Vec<OsString> {
+        vec![
+            OsString::from("--coop-join"),
+            OsString::from(self.addr.to_string()),
+            OsString::from("--coop-peer"),
+            OsString::from(&self.peer),
+            OsString::from("--coop-ticket-file"),
+            self.ticket_file.as_os_str().to_os_string(),
+            OsString::from("--coop-lead"),
+            OsString::from(self.lead.to_string()),
+        ]
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        json!({
+            "addr": self.addr.to_string(),
+            "peer": self.peer,
+            "ticket_file": self.ticket_file,
+            "lead": self.lead,
+        })
+    }
+}
+
+/// Validated native co-op host state prepared for `engine network-serve --native-bind`.
+///
+/// The coordinator binds `engine_runtime::network::transport::NativeNetworkHost`
+/// against `spec.bind` and `spec.max_connections` while keeping `tickets` redacted.
+pub struct PreparedNativeCoopHost {
+    pub spec: NativeCoopHostSpec,
+    tickets: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for PreparedNativeCoopHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let peers: Vec<&str> = self.tickets.keys().map(String::as_str).collect();
+        f.debug_struct("PreparedNativeCoopHost")
+            .field("spec", &self.spec)
+            .field("peers", &peers)
+            .field("tickets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PreparedNativeCoopHost {
+    pub fn tickets(&self) -> &BTreeMap<String, String> {
+        &self.tickets
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.tickets.len()
+    }
+}
+
+/// Validates and loads the host spec and ticket map for `engine network-serve --native-bind`.
+pub fn prepare_native_host(
+    bind: &str,
+    tickets_path: &Path,
+    web_root: &Path,
+    max_connections: Option<usize>,
+) -> Result<PreparedNativeCoopHost, CliError> {
+    let mut spec = NativeCoopHostSpec::parse(bind, tickets_path.to_path_buf(), max_connections)?;
+    spec.tickets_path = spec.canonicalize_outside_web(web_root)?;
+    let tickets = spec.load_tickets()?;
+    Ok(PreparedNativeCoopHost { spec, tickets })
+}
+
+/// Validates `--coop-*` flags passed to `engine play`.
+///
+/// Returns `Ok(None)` if no co-op flags are present. Rejects partial flag combinations
+/// before any build, export, or native launch begins.
+pub fn validate_play_coop_flags(
+    join: Option<&str>,
+    peer: Option<&str>,
+    ticket_file: Option<&Path>,
+    lead: Option<u8>,
+) -> Result<Option<NativeCoopJoinSpec>, CliError> {
+    if join.is_none() && peer.is_none() && ticket_file.is_none() && lead.is_none() {
+        return Ok(None);
+    }
+    let (Some(join), Some(peer), Some(ticket_file)) = (join, peer, ticket_file) else {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "Native co-op play requires --coop-join, --coop-peer, and --coop-ticket-file together",
+            json!({
+                "has_coop_join": join.is_some(),
+                "has_coop_peer": peer.is_some(),
+                "has_coop_ticket_file": ticket_file.is_some(),
+                "has_coop_lead": lead.is_some(),
+            }),
+        ));
+    };
+    let spec = NativeCoopJoinSpec::parse(join, peer.to_owned(), ticket_file.to_path_buf(), lead)?;
+    Ok(Some(spec))
+}
+
+pub fn validate_peer_id(peer: &str) -> Result<(), CliError> {
+    if !valid_peer(peer) {
+        return Err(CliError::new(
+            "invalid_coop_peer",
+            "Co-op peer name must be 1..=32 ASCII alphanumeric, '_' or '-' characters",
+            json!({ "length": peer.len(), "maximum": MAX_PEER_LEN }),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_ticket(ticket: &str) -> Result<(), CliError> {
+    if !(MIN_TICKET_BYTES..=MAX_TICKET_BYTES).contains(&ticket.len())
+        || !ticket.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(CliError::new(
+            "invalid_coop_ticket",
+            "Invitation ticket must be 32..=256 printable ASCII bytes without whitespace or control characters",
+            json!({
+                "length": ticket.len(),
+                "minimum": MIN_TICKET_BYTES,
+                "maximum": MAX_TICKET_BYTES,
+            }),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_lead(lead: u8) -> Result<u8, CliError> {
+    if !(MIN_COOP_LEAD..=MAX_COOP_LEAD).contains(&lead) {
+        return Err(CliError::new(
+            "invalid_coop_lead",
+            "Native co-op --coop-lead must be within 1..=7 ticks",
+            json!({
+                "lead": lead,
+                "minimum": MIN_COOP_LEAD,
+                "maximum": MAX_COOP_LEAD,
+            }),
+        ));
+    }
+    Ok(lead)
+}
+
+pub fn validate_max_connections(max_connections: usize) -> Result<usize, CliError> {
+    if !(1..=MAX_CONNECTIONS_LIMIT).contains(&max_connections) {
+        return Err(CliError::new(
+            "invalid_coop_host",
+            "Native co-op max_connections must be within 1..=64",
+            json!({
+                "max_connections": max_connections,
+                "minimum": 1,
+                "maximum": MAX_CONNECTIONS_LIMIT,
+            }),
+        ));
+    }
+    Ok(max_connections)
+}
+
+/// Loads a JSON peer-to-ticket invitation map (`{"peer": "<ticket>"}`) from disk,
+/// enforcing the 64 KiB file bound, peer count/name rules, distinctness, and ticket syntax
+/// without ever echoing secret values on failure.
+pub fn load_tickets_map(path: &Path) -> Result<BTreeMap<String, String>, CliError> {
+    let raw = read_ticket_file_utf8(path)?;
+    let map = parse_ticket_json_map(path, &raw)?;
+    if map.is_empty() || map.len() > MAX_PEERS {
+        return Err(CliError::new(
+            "invalid_coop_ticket_file",
+            "Invitation file must contain between 1 and 8 peer tickets",
+            json!({ "path": path, "peers": map.len(), "maximum": MAX_PEERS }),
+        ));
+    }
+    let mut distinct = BTreeSet::new();
+    for (peer, ticket) in &map {
+        validate_peer_id(peer)?;
+        validate_ticket(ticket)?;
+        if !distinct.insert(ticket.as_str()) {
+            return Err(CliError::new(
+                "invalid_coop_ticket",
+                "Invitation file must assign a distinct ticket to every peer",
+                json!({ "path": path, "peer": peer }),
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// Loads a single peer's invitation ticket from either:
+/// - a JSON peer-to-ticket object (`{"alice": "<ticket>", "bob": "<ticket>"}`), or
+/// - a raw single-ticket file containing one 32..=256 byte printable ASCII ticket
+///   (optional trailing `\r`/`\n` stripped).
+///
+/// Enforces the 64 KiB file bound and never echoes ticket bytes into error messages.
+pub fn load_peer_ticket(path: &Path, peer: &str) -> Result<String, CliError> {
+    validate_peer_id(peer)?;
+    let raw = read_ticket_file_utf8(path)?;
+    if raw.trim_start().starts_with('{') {
+        let map = parse_ticket_json_map(path, &raw)?;
+        let ticket = map.get(peer).ok_or_else(|| {
+            CliError::new(
+                "coop_ticket_missing_peer",
+                "Invitation file does not contain a ticket for the requested peer",
+                json!({ "path": path, "peer": peer }),
+            )
+        })?;
+        validate_ticket(ticket)?;
+        return Ok(ticket.clone());
+    }
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    validate_ticket(trimmed)?;
+    Ok(trimmed.to_owned())
+}
+
+fn read_ticket_file_utf8(path: &Path) -> Result<String, CliError> {
+    let bytes = read_bounded(path, MAX_TICKET_FILE_BYTES as u64)?;
+    String::from_utf8(bytes).map_err(|_| {
+        CliError::new(
+            "invalid_coop_ticket_file",
+            "Invitation ticket file must be valid UTF-8",
+            json!({ "path": path }),
+        )
+    })
+}
+
+fn parse_ticket_json_map(path: &Path, raw: &str) -> Result<BTreeMap<String, String>, CliError> {
+    // Sanitize all parse failures so raw ticket fragments never appear in error strings.
+    let value = engine_model::parse_unique_json(raw, MAX_TICKET_FILE_BYTES).map_err(|_| {
+        CliError::new(
+            "invalid_coop_ticket_file",
+            "Invitation ticket file is not a valid unique-key JSON document",
+            json!({ "path": path }),
+        )
+    })?;
+    serde_json::from_value::<BTreeMap<String, String>>(value).map_err(|_| {
+        CliError::new(
+            "invalid_coop_ticket_file",
+            "Invitation ticket file must be a JSON object mapping peer names to string tickets",
+            json!({ "path": path }),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cli, Command};
+    use clap::Parser;
+
+    fn sample_ticket(tag: &str) -> String {
+        format!("secret_coop_ticket_{tag}_0123456789abcdef0123456789")
+    }
+
+    #[test]
+    fn load_peer_ticket_supports_json_map_and_raw_ticket_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = sample_ticket("alice");
+        let bob = sample_ticket("bob");
+
+        let json_path = dir.path().join("tickets.json");
+        fs::write(
+            &json_path,
+            serde_json::to_string(&json!({ "alice": alice, "bob": bob })).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load_peer_ticket(&json_path, "alice").unwrap(), alice);
+        assert_eq!(load_peer_ticket(&json_path, "bob").unwrap(), bob);
+
+        let raw_lf = dir.path().join("alice.ticket");
+        fs::write(&raw_lf, format!("{alice}\n")).unwrap();
+        assert_eq!(load_peer_ticket(&raw_lf, "alice").unwrap(), alice);
+
+        let raw_crlf = dir.path().join("bob.ticket");
+        fs::write(&raw_crlf, format!("{bob}\r\n")).unwrap();
+        assert_eq!(load_peer_ticket(&raw_crlf, "bob").unwrap(), bob);
+    }
+
+    #[test]
+    fn load_peer_ticket_rejects_bad_inputs_and_never_leaks_secret_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let leaked_marker = "TOPSECRET_DO_NOT_LEAK_998877665544332211";
+
+        // Missing peer in JSON map.
+        let json_path = dir.path().join("tickets.json");
+        fs::write(
+            &json_path,
+            serde_json::to_string(&json!({ "alice": leaked_marker })).unwrap(),
+        )
+        .unwrap();
+        let err = load_peer_ticket(&json_path, "charlie").unwrap_err();
+        assert_eq!(err.code, "coop_ticket_missing_peer");
+        assert!(!format!("{err:?}").contains(leaked_marker));
+
+        // Short ticket (< 32 bytes).
+        let short_secret = "SHORT_SECRET_VALUE";
+        let short_path = dir.path().join("short.ticket");
+        fs::write(&short_path, format!("{short_secret}\n")).unwrap();
+        let err = load_peer_ticket(&short_path, "alice").unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket");
+        assert!(!format!("{err:?}").contains(short_secret));
+
+        // Too long ticket (> 256 bytes).
+        let long_secret = "X".repeat(257);
+        let long_path = dir.path().join("long.ticket");
+        fs::write(&long_path, &long_secret).unwrap();
+        let err = load_peer_ticket(&long_path, "alice").unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket");
+        assert!(!format!("{err:?}").contains(&long_secret));
+
+        // Ticket with whitespace / control character.
+        let space_secret = format!("{leaked_marker} trailing");
+        let space_path = dir.path().join("space.ticket");
+        fs::write(&space_path, &space_secret).unwrap();
+        let err = load_peer_ticket(&space_path, "alice").unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket");
+        assert!(!format!("{err:?}").contains(leaked_marker));
+
+        // Malformed JSON containing secret must not echo secret in error.
+        let bad_json_path = dir.path().join("broken.json");
+        fs::write(&bad_json_path, format!("{{\"alice\": \"{leaked_marker}\"")).unwrap();
+        let err = load_peer_ticket(&bad_json_path, "alice").unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket_file");
+        assert!(!format!("{err:?}").contains(leaked_marker));
+
+        // Non-string JSON value containing secret must not echo secret.
+        let wrong_type_path = dir.path().join("wrong_type.json");
+        fs::write(
+            &wrong_type_path,
+            format!("{{\"alice\": [\"{leaked_marker}\"]}}"),
+        )
+        .unwrap();
+        let err = load_peer_ticket(&wrong_type_path, "alice").unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket_file");
+        assert!(!format!("{err:?}").contains(leaked_marker));
+
+        // Oversized ticket file (> 64 KiB).
+        let oversized_path = dir.path().join("oversized.ticket");
+        fs::write(&oversized_path, vec![b'a'; MAX_TICKET_FILE_BYTES + 1]).unwrap();
+        let err = load_peer_ticket(&oversized_path, "alice").unwrap_err();
+        assert_eq!(err.code, "size_limit");
+    }
+
+    #[test]
+    fn redacted_ticket_and_prepared_host_never_expose_secrets_in_debug_or_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web = fs::canonicalize(&web).unwrap();
+
+        let secret = sample_ticket("host_redaction");
+        let tickets_path = dir.path().join("tickets.json");
+        fs::write(
+            &tickets_path,
+            serde_json::to_string(&json!({ "p1": secret })).unwrap(),
+        )
+        .unwrap();
+
+        let redacted = RedactedTicket::new(secret.clone()).unwrap();
+        assert_eq!(redacted.as_str(), secret);
+        assert!(!format!("{redacted:?}").contains(&secret));
+        assert!(!format!("{redacted}").contains(&secret));
+        assert!(format!("{redacted:?}").contains("[REDACTED]"));
+
+        let prepared = prepare_native_host("127.0.0.1:0", &tickets_path, &web, None).unwrap();
+        let debug_str = format!("{prepared:?}");
+        assert!(!debug_str.contains(&secret));
+        assert!(debug_str.contains("[REDACTED]"));
+        let summary_str = prepared.spec.redacted_summary().to_string();
+        assert!(!summary_str.contains(&secret));
+        assert_eq!(prepared.peer_count(), 1);
+    }
+
+    #[test]
+    fn host_and_join_specs_validate_addresses_peers_leads_and_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let tickets = dir.path().join("tickets.json");
+
+        // Host accepts loopback and LAN addresses, including ephemeral port 0.
+        let host_loopback =
+            NativeCoopHostSpec::parse("127.0.0.1:0", tickets.clone(), None).unwrap();
+        assert_eq!(host_loopback.max_connections, DEFAULT_MAX_CONNECTIONS);
+        let host_lan =
+            NativeCoopHostSpec::parse("192.168.1.42:7777", tickets.clone(), Some(8)).unwrap();
+        assert_eq!(host_lan.bind.port(), 7777);
+        assert_eq!(host_lan.max_connections, 8);
+        let host_v6 = NativeCoopHostSpec::parse("[::1]:7778", tickets.clone(), Some(64)).unwrap();
+        assert_eq!(host_v6.bind.port(), 7778);
+
+        assert_eq!(
+            NativeCoopHostSpec::parse("not-an-addr", tickets.clone(), None)
+                .unwrap_err()
+                .code,
+            "invalid_coop_host"
+        );
+        assert_eq!(
+            NativeCoopHostSpec::parse("127.0.0.1:7777", tickets.clone(), Some(0))
+                .unwrap_err()
+                .code,
+            "invalid_coop_host"
+        );
+        assert_eq!(
+            NativeCoopHostSpec::parse("127.0.0.1:7777", tickets.clone(), Some(65))
+                .unwrap_err()
+                .code,
+            "invalid_coop_host"
+        );
+
+        // Join accepts loopback and LAN concrete IP:PORT, defaults lead to 2, accepts lead 1..=7.
+        let join =
+            NativeCoopJoinSpec::parse("127.0.0.1:7777", "player_1-a".into(), tickets.clone(), None)
+                .unwrap();
+        assert_eq!(join.lead, DEFAULT_COOP_LEAD);
+        let join_lan =
+            NativeCoopJoinSpec::parse("10.0.0.5:9001", "p2".into(), tickets.clone(), Some(7))
+                .unwrap();
+        assert_eq!(join_lan.lead, 7);
+
+        // Player args pass file path, never ticket secret.
+        let args = join.player_args();
+        assert_eq!(args[0], "--coop-join");
+        assert_eq!(args[1], "127.0.0.1:7777");
+        assert_eq!(args[2], "--coop-peer");
+        assert_eq!(args[3], "player_1-a");
+        assert_eq!(args[4], "--coop-ticket-file");
+        assert_eq!(args[5], tickets.as_os_str());
+        assert_eq!(args[6], "--coop-lead");
+        assert_eq!(args[7], "2");
+
+        // Reject port 0 and unspecified wildcard IP on client join.
+        assert_eq!(
+            NativeCoopJoinSpec::parse("127.0.0.1:0", "p1".into(), tickets.clone(), None)
+                .unwrap_err()
+                .code,
+            "invalid_coop_addr"
+        );
+        assert_eq!(
+            NativeCoopJoinSpec::parse("0.0.0.0:7777", "p1".into(), tickets.clone(), None)
+                .unwrap_err()
+                .code,
+            "invalid_coop_addr"
+        );
+        // Reject bad peers and out-of-range leads.
+        for bad_peer in ["", "bad peer", "bad.peer", "peer\n1", &"a".repeat(33)] {
+            assert_eq!(
+                NativeCoopJoinSpec::parse("127.0.0.1:7777", bad_peer.into(), tickets.clone(), None)
+                    .unwrap_err()
+                    .code,
+                "invalid_coop_peer"
+            );
+        }
+        for bad_lead in [0u8, 8u8, 255u8] {
+            assert_eq!(
+                NativeCoopJoinSpec::parse(
+                    "127.0.0.1:7777",
+                    "p1".into(),
+                    tickets.clone(),
+                    Some(bad_lead)
+                )
+                .unwrap_err()
+                .code,
+                "invalid_coop_lead"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_parses_and_validates_play_coop_and_network_serve_native_bind_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let ticket_file = dir.path().join("p1.ticket");
+        fs::write(&ticket_file, format!("{}\n", sample_ticket("cli_test"))).unwrap();
+
+        // `engine play` co-op flags parse cleanly.
+        let cli = Cli::try_parse_from([
+            "engine",
+            "play",
+            "--coop-join",
+            "127.0.0.1:7777",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_file.to_str().unwrap(),
+            "--coop-lead",
+            "3",
+        ])
+        .unwrap();
+        let Command::Play(opts) = cli.command else {
+            panic!("expected Play command");
+        };
+        assert_eq!(opts.coop_join.as_deref(), Some("127.0.0.1:7777"));
+        assert_eq!(opts.coop_peer.as_deref(), Some("alice"));
+        assert_eq!(
+            opts.coop_ticket_file.as_deref(),
+            Some(ticket_file.as_path())
+        );
+        assert_eq!(opts.coop_lead, Some(3));
+
+        // Partial co-op flags reject before any export/build.
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for flags in [
+            vec!["--coop-join", "127.0.0.1:7777"],
+            vec!["--coop-peer", "alice"],
+            vec!["--coop-lead", "2"],
+            vec![
+                "--target",
+                "web",
+                "--coop-join",
+                "127.0.0.1:7777",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_file.to_str().unwrap(),
+            ],
+        ] {
+            let mut args = vec![
+                "engine",
+                "play",
+                "--project",
+                sdk.to_str().unwrap(),
+                "--scene",
+                "examples/physics.scene.json",
+            ];
+            args.extend(flags);
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(
+                crate::execute(cli).unwrap_err().code,
+                "invalid_play_options"
+            );
+        }
+
+        // Invalid lead on `engine play` rejects before platform availability check.
+        let cli = Cli::try_parse_from([
+            "engine",
+            "play",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+            "--coop-join",
+            "127.0.0.1:7777",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_file.to_str().unwrap(),
+            "--coop-lead",
+            "9",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(cli).unwrap_err().code, "invalid_coop_lead");
+
+        // `engine network-serve --native-bind` parses cleanly and rejects invalid addresses early.
+        let cli = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_file.to_str().unwrap(),
+            "--native-bind",
+            "127.0.0.1:7777",
+        ])
+        .unwrap();
+        let Command::NetworkServe { native_bind, .. } = cli.command else {
+            panic!("expected NetworkServe command");
+        };
+        assert_eq!(native_bind.as_deref(), Some("127.0.0.1:7777"));
+
+        let bad_serve = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_file.to_str().unwrap(),
+            "--native-bind",
+            "invalid-socket-addr",
+        ])
+        .unwrap();
+        assert_eq!(
+            crate::execute(bad_serve).unwrap_err().code,
+            "invalid_coop_host"
+        );
+    }
+
+    #[test]
+    fn load_tickets_map_rejects_duplicates_and_tickets_inside_web_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web_canon = fs::canonicalize(&web).unwrap();
+
+        let dup_ticket = sample_ticket("duplicate_secret");
+        let dup_path = dir.path().join("dup.json");
+        fs::write(
+            &dup_path,
+            serde_json::to_string(&json!({ "p1": dup_ticket, "p2": dup_ticket })).unwrap(),
+        )
+        .unwrap();
+        let err = load_tickets_map(&dup_path).unwrap_err();
+        assert_eq!(err.code, "invalid_coop_ticket");
+        assert!(!format!("{err:?}").contains(&dup_ticket));
+
+        let web_ticket_path = web.join("tickets.json");
+        fs::write(
+            &web_ticket_path,
+            serde_json::to_string(&json!({ "p1": sample_ticket("inside_web") })).unwrap(),
+        )
+        .unwrap();
+        let err =
+            prepare_native_host("127.0.0.1:0", &web_ticket_path, &web_canon, None).unwrap_err();
+        assert_eq!(err.code, "network");
+    }
+}

@@ -210,6 +210,7 @@ impl ServiceChild {
         tickets: &Path,
         view: Option<&Path>,
         proxy: Option<&Path>,
+        native_bind: Option<&str>,
     ) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
         command
@@ -230,6 +231,9 @@ impl ServiceChild {
         }
         if let Some(proxy) = proxy {
             command.arg("--proxy").arg(proxy);
+        }
+        if let Some(native_bind) = native_bind {
+            command.arg("--native-bind").arg(native_bind);
         }
         Self::spawn_command(command, ServiceMode::Serve, io::stderr())
     }
