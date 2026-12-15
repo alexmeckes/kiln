@@ -369,13 +369,16 @@ impl<'a> Tree<'a> {
             crate::ui_popup::validate_source(source.ui_source(), ui_ids)?;
         }
         let mut nodes = BTreeMap::new();
+        #[cfg(feature = "text-shaping")]
         let mut fonts = BTreeMap::new();
         let mut themes = crate::ui_visual::UiThemes::new();
         let mut bitmap_fonts: BTreeMap<String, Rc<PreparedBitmapFont<'a>>> = BTreeMap::new();
         let mut bound_resources = BTreeMap::<String, serde_json::Value>::new();
         let mut image_sizes = BTreeMap::new();
         let mut image_bytes = 0u64;
+        #[cfg(feature = "text-shaping")]
         let mut shaped_labels = 0;
+        #[cfg(feature = "text-shaping")]
         let mut shaped_bytes = 0;
         for node in source.layout_nodes(ui_ids) {
             let id = node?;
@@ -594,6 +597,7 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
+            #[cfg(feature = "text-shaping")]
             let font = if let Some(options) = text.as_ref().and_then(|t| t.shaping.as_ref()) {
                 shaped_labels += 1;
                 shaped_bytes += if text.as_ref().unwrap().spans.is_empty() {
@@ -635,6 +639,13 @@ impl<'a> Tree<'a> {
             } else {
                 None
             };
+            #[cfg(not(feature = "text-shaping"))]
+            let font: Option<(String, std::sync::Arc<Vec<u8>>)> =
+                if text.as_ref().and_then(|t| t.shaping.as_ref()).is_some() {
+                    return Err(crate::ui_shaping::TEXT_SHAPING_DISABLED_ERROR.into());
+                } else {
+                    None
+                };
 
             if text.as_ref().is_some_and(|text| !text.spans.is_empty()) && ui.binding.is_some() {
                 return Err(format!(
@@ -1043,9 +1054,18 @@ fn measure_text(
 ) -> Result<crate::UiTextReport, String> {
     if let Some(bitmap) = bitmap_font {
         bitmap.measure_size(text, plain, color, width)
-    } else if let Some((hash, bytes)) = font {
-        let face = rustybuzz::Face::from_slice(bytes, 0).ok_or("Invalid shaping font")?;
-        crate::ui_shaping::measure_shaped_with_face(text, plain, size, color, width, &face, hash)
+    } else if let Some((_hash, _bytes)) = font {
+        #[cfg(feature = "text-shaping")]
+        {
+            let face = rustybuzz::Face::from_slice(_bytes, 0).ok_or("Invalid shaping font")?;
+            crate::ui_shaping::measure_shaped_with_face(
+                text, plain, size, color, width, &face, _hash,
+            )
+        }
+        #[cfg(not(feature = "text-shaping"))]
+        {
+            Err(crate::ui_shaping::TEXT_SHAPING_DISABLED_ERROR.into())
+        }
     } else {
         measure_ui_text(text, plain, size, color, width)
     }

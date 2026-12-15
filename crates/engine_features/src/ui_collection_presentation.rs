@@ -284,6 +284,11 @@ pub(crate) fn present(
     // Labels are literal per-item strings. Owner rich spans must not replace them.
     options.spans.clear();
     options.wrap = UiTextWrap::None;
+    #[cfg(not(feature = "text-shaping"))]
+    if options.shaping.is_some() {
+        return Err(crate::ui_shaping::TEXT_SHAPING_DISABLED_ERROR.into());
+    }
+    #[cfg(feature = "text-shaping")]
     let font = if let Some(shaping) = &options.shaping {
         let packet: Cow<'_, UiFont> = match source {
             UiSource::World(w) => Cow::Borrowed(
@@ -304,6 +309,7 @@ pub(crate) fn present(
     } else {
         None
     };
+    #[cfg(feature = "text-shaping")]
     let font_face = font
         .as_ref()
         .map(|(hash, bytes)| {
@@ -418,24 +424,37 @@ pub(crate) fn present(
             }
             let report = if let Some(bitmap) = &bitmap_font {
                 bitmap.measure(&options, text_label, paint.color.unwrap(), text_rect[2])?
-            } else if let Some((hash, face)) = &font_face {
-                crate::ui_shaping::measure_shaped_with_face(
-                    &options,
-                    text_label,
-                    font_size,
-                    paint.color.unwrap(),
-                    text_rect[2],
-                    face,
-                    hash,
-                )?
             } else {
-                measure_ui_text(
-                    &options,
-                    text_label,
-                    font_size,
-                    paint.color.unwrap(),
-                    text_rect[2],
-                )?
+                #[cfg(feature = "text-shaping")]
+                if let Some((hash, face)) = &font_face {
+                    crate::ui_shaping::measure_shaped_with_face(
+                        &options,
+                        text_label,
+                        font_size,
+                        paint.color.unwrap(),
+                        text_rect[2],
+                        face,
+                        hash,
+                    )?
+                } else {
+                    measure_ui_text(
+                        &options,
+                        text_label,
+                        font_size,
+                        paint.color.unwrap(),
+                        text_rect[2],
+                    )?
+                }
+                #[cfg(not(feature = "text-shaping"))]
+                {
+                    measure_ui_text(
+                        &options,
+                        text_label,
+                        font_size,
+                        paint.color.unwrap(),
+                        text_rect[2],
+                    )?
+                }
             };
             glyphs += report.shaped.as_ref().map_or_else(
                 || {
