@@ -121,13 +121,15 @@ fn decode_dynamic_image(
     ))
 }
 
+#[cold]
+#[inline(never)]
 fn decode_error(error: image::ImageError) -> Diagnostic {
     let code = if matches!(error, image::ImageError::Limits(_)) {
         "image_dimensions"
     } else {
         "image_decode"
     };
-    Diagnostic::new(code, "/image", error.to_string())
+    Diagnostic::with_message(code, "/image", error.to_string())
 }
 
 #[cfg(test)]

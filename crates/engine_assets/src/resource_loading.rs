@@ -107,11 +107,7 @@ impl ResourceLedger {
         }
         let mut selected = BTreeMap::new();
         for request in requests {
-            if request.id.len() != 64
-                || !request
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            if !crate::is_lowercase_sha256(&request.id)
                 || request.encoded == 0
                 || request.encoded > self.budget.encoded
                 || request.decoded > self.budget.decoded

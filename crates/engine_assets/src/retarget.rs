@@ -91,17 +91,30 @@ pub struct RetargetResult {
     pub diagnostics_omitted: usize,
 }
 type Result<T> = std::result::Result<T, Diagnostic>;
-fn error(code: &str, path: impl Into<String>, message: impl Into<String>) -> Diagnostic {
+#[cold]
+#[inline(never)]
+fn error(code: &str, path: &str, message: &str) -> Diagnostic {
     Diagnostic::new(code, path, message)
+}
+#[cold]
+#[inline(never)]
+fn error_path(code: &str, path: String, message: &str) -> Diagnostic {
+    Diagnostic::with_path(code, path, message)
+}
+#[cold]
+#[inline(never)]
+fn error_owned(code: &str, path: String, message: String) -> Diagnostic {
+    Diagnostic::owned(code, path, message)
 }
 fn name_valid(name: &str) -> bool {
     !name.is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
 }
+fn policy_is_valid(policy: &TranslationPolicy) -> bool {
+    !matches!(policy, TranslationPolicy::ScaledDelta { scale } if !scale.is_finite() || !(0. ..=1000.).contains(scale))
+}
 fn policy_valid(policy: &TranslationPolicy, path: impl FnOnce() -> String) -> Result<()> {
-    if let TranslationPolicy::ScaledDelta { scale } = policy
-        && (!scale.is_finite() || !(0. ..=1000.).contains(scale))
-    {
-        return Err(error(
+    if !policy_is_valid(policy) {
+        return Err(error_path(
             "retarget_translation_scale",
             path(),
             "Translation scale must be finite in [0,1000]",
@@ -109,8 +122,8 @@ fn policy_valid(policy: &TranslationPolicy, path: impl FnOnce() -> String) -> Re
     }
     Ok(())
 }
-fn transform_valid(value: &NodeTransform, path: impl FnOnce() -> String) -> Result<()> {
-    if value
+fn transform_is_valid(value: &NodeTransform) -> bool {
+    !(value
         .translation
         .iter()
         .any(|v| !v.is_finite() || v.abs() > 100000.)
@@ -119,9 +132,11 @@ fn transform_valid(value: &NodeTransform, path: impl FnOnce() -> String) -> Resu
             .iter()
             .any(|v| !v.is_finite() || !(0.001..=1000.).contains(v))
         || value.rotation.iter().any(|v| !v.is_finite())
-        || (value.rotation.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
-    {
-        return Err(error(
+        || (value.rotation.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001)
+}
+fn transform_valid(value: &NodeTransform, path: impl FnOnce() -> String) -> Result<()> {
+    if !transform_is_valid(value) {
+        return Err(error_path(
             "retarget_transform_bounds",
             path(),
             "Retarget transforms require translation ±100000, positive scale [0.001,1000] and a normalized finite XYZW quaternion",
@@ -139,7 +154,7 @@ pub(crate) fn nodes_valid(nodes: &[AssetNode], path: &str) -> Result<()> {
     }
     for (index, node) in nodes.iter().enumerate() {
         if node.index != index || node.parent.is_some_and(|p| p >= nodes.len()) {
-            return Err(error(
+            return Err(error_path(
                 "retarget_node_identity",
                 format!("{path}/{index}"),
                 "Node indices must be contiguous source indices and parents must exist",
@@ -153,7 +168,7 @@ pub(crate) fn nodes_valid(nodes: &[AssetNode], path: &str) -> Result<()> {
             depth += 1;
             let duplicate = current < MAX_RETARGET_NODES && seen[current];
             if duplicate || depth > crate::MAX_DEPTH {
-                return Err(error(
+                return Err(error_path(
                     "retarget_hierarchy",
                     format!("{path}/{index}/parent"),
                     "Skeleton hierarchy must be acyclic with at most 64 levels",
@@ -188,15 +203,13 @@ fn canonical(rotation: Quat) -> Quat {
         q
     }
 }
-fn sample_valid(
+fn sample_check(
     value: [f32; 4],
     property: TransformProperty,
-    path: impl FnOnce() -> String,
-) -> Result<()> {
+) -> Option<(&'static str, &'static str)> {
     if property != TransformProperty::Rotation && value[3] != 0. {
-        return Err(error(
+        return Some((
             "retarget_channel_dimensions",
-            path(),
             "XYZ channels require a zero reserved fourth value",
         ));
     }
@@ -213,11 +226,20 @@ fn sample_valid(
         }
     };
     if !valid {
-        return Err(error(
+        return Some((
             "retarget_transform_bounds",
-            path(),
             "Retarget transforms require translation ±100000, positive scale [0.001,1000] and a normalized finite XYZW quaternion",
         ));
+    }
+    None
+}
+fn sample_valid(
+    value: [f32; 4],
+    property: TransformProperty,
+    path: impl FnOnce() -> String,
+) -> Result<()> {
+    if let Some((code, msg)) = sample_check(value, property) {
+        return Err(error_path(code, path(), msg));
     }
     Ok(())
 }
@@ -443,16 +465,18 @@ fn retarget(
     let mut targets = BTreeSet::new();
     for (index, entry) in request.mapping.iter().enumerate() {
         if entry.source_node >= source.nodes.len() || entry.target_node >= target.len() {
-            return Err(error(
+            return Err(Diagnostic::indexed(
                 "retarget_missing_node",
-                format!("/mapping/{index}"),
+                "mapping",
+                index,
                 "Mapping indices must exist in the inspected source and target",
             ));
         }
         if mapping.contains_key(&entry.source_node) || !targets.insert(entry.target_node) {
-            return Err(error(
+            return Err(Diagnostic::indexed(
                 "retarget_duplicate_mapping",
-                format!("/mapping/{index}"),
+                "mapping",
+                index,
                 "Each source and target node may appear only once",
             ));
         }
@@ -467,16 +491,14 @@ fn retarget(
         let source_parent = nearest_mapped(&source.nodes, *source_node, &sources);
         let target_parent = nearest_mapped(target, entry.target_node, &targets);
         if source_parent.map(|parent| mapping[&parent].target_node) != target_parent {
-            return Err(error(
+            return Err(Diagnostic::indexed(
                 "retarget_mapping_hierarchy",
-                format!(
-                    "/mapping/{}",
-                    request
-                        .mapping
-                        .iter()
-                        .position(|entry| entry.source_node == *source_node)
-                        .unwrap()
-                ),
+                "mapping",
+                request
+                    .mapping
+                    .iter()
+                    .position(|entry| entry.source_node == *source_node)
+                    .unwrap(),
                 "Nearest mapped ancestors must correspond; mapping cannot swap parent/child authority",
             ));
         }
@@ -525,9 +547,9 @@ fn retarget(
                 "Source clip names must be nonempty bounded names",
             ));
         }
-        let alias_path = alias.replace('~', "~0").replace('/', "~1");
         let clip = source_clips.get(name.as_str()).ok_or_else(|| {
-            error(
+            let alias_path = alias.replace('~', "~0").replace('/', "~1");
+            error_owned(
                 "retarget_missing_clip",
                 format!("/clips/{alias_path}/source"),
                 format!("No source clip named {name}"),
@@ -538,7 +560,7 @@ fn retarget(
             || clip.tracks.is_empty()
             || clip.tracks.len() > MAX_RETARGET_NODES * 3
         {
-            return Err(error(
+            return Err(error_path(
                 "retarget_clip_bounds",
                 format!("/source/clips/{}", clip.index),
                 "Invalid source clip duration or track count",
@@ -551,7 +573,7 @@ fn retarget(
                 || !channels.insert((track.node, track.property))
                 || track.samples.len() != clip.duration_ticks as usize + 1
             {
-                return Err(error(
+                return Err(error_path(
                     "retarget_channel_shape",
                     format!("/source/clips/{}/tracks/{index}", clip.index),
                     "Tracks require unique existing node/property targets and one sample for every tick including endpoint",
@@ -563,7 +585,7 @@ fn retarget(
                 })?;
             }
             let Some(entry) = mapping.get(&track.node) else {
-                warn(error(
+                warn(error_owned(
                     "retarget_unmapped_channel",
                     format!("/source/clips/{}/tracks/{index}", clip.index),
                     format!(
@@ -576,7 +598,7 @@ fn retarget(
             if track.property == TransformProperty::Translation
                 && matches!(entry.translation, Some(TranslationPolicy::Rest))
             {
-                warn(error(
+                warn(error_path(
                     "retarget_translation_held",
                     format!("/source/clips/{}/tracks/{index}", clip.index),
                     "Translation policy holds target rest; source translation channel is omitted",
@@ -599,7 +621,7 @@ fn retarget(
                 )
             })?;
         if count > MAX_RETARGET_SAMPLES {
-            return Err(error(
+            return Err(Diagnostic::with_message(
                 "retarget_sample_budget",
                 "/clips",
                 format!("Baked output needs {count} samples; maximum is {MAX_RETARGET_SAMPLES}"),

@@ -70,7 +70,7 @@ pub(super) fn validate(source: &str) -> Result<Vec<(String, usize)>, MaterialPro
                 || token.starts_with("workgroup")
                 || token.starts_with("subgroup")
             {
-                return Err(error(
+                return Err(error_owned(
                     source,
                     start,
                     i - start,
@@ -109,13 +109,26 @@ pub(super) fn validate(source: &str) -> Result<Vec<(String, usize)>, MaterialPro
     }
     Ok(functions)
 }
-fn error(
+#[cold]
+#[inline(never)]
+fn error(source: &str, offset: usize, length: usize, message: &str) -> MaterialProgramDiagnostic {
+    MaterialProgramDiagnostic::source(
+        "material_source_restricted",
+        message,
+        source,
+        offset,
+        length,
+    )
+}
+#[cold]
+#[inline(never)]
+fn error_owned(
     source: &str,
     offset: usize,
     length: usize,
-    message: impl Into<String>,
+    message: String,
 ) -> MaterialProgramDiagnostic {
-    MaterialProgramDiagnostic::source(
+    MaterialProgramDiagnostic::source_owned(
         "material_source_restricted",
         message,
         source,

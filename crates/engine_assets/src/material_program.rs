@@ -6,7 +6,7 @@ mod source;
 pub use compiler::CompiledMaterialProgram;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub const MATERIAL_PROGRAM_FORMAT: &str = "engine-material-program";
 pub const MAX_MATERIAL_PROGRAM_BYTES: usize = 64 * 1024;
@@ -37,7 +37,9 @@ pub struct MaterialProgramDiagnostic {
     pub location: Option<ProgramSourceLocation>,
 }
 impl MaterialProgramDiagnostic {
-    fn new(code: &str, path: impl Into<String>, message: impl Into<String>) -> Self {
+    #[cold]
+    #[inline(never)]
+    fn new(code: &str, path: &str, message: &str) -> Self {
         Self {
             code: code.into(),
             path: path.into(),
@@ -45,13 +47,44 @@ impl MaterialProgramDiagnostic {
             location: None,
         }
     }
-    fn source(
-        code: &str,
-        message: impl Into<String>,
-        text: &str,
-        offset: usize,
-        length: usize,
-    ) -> Self {
+    #[cold]
+    #[inline(never)]
+    fn with_path(code: &str, path: String, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path,
+            message: message.into(),
+            location: None,
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn with_message(code: &str, path: &str, message: String) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            message,
+            location: None,
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn owned(code: &str, path: String, message: String) -> Self {
+        Self {
+            code: code.into(),
+            path,
+            message,
+            location: None,
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn source(code: &str, message: &str, text: &str, offset: usize, length: usize) -> Self {
+        Self::source_owned(code, message.into(), text, offset, length)
+    }
+    #[cold]
+    #[inline(never)]
+    fn source_owned(code: &str, message: String, text: &str, offset: usize, length: usize) -> Self {
         // Compiler spans are byte offsets. Clamp defensively so diagnostics for
         // malformed Unicode never panic while slicing the original source.
         let mut offset = offset.min(text.len());
@@ -66,7 +99,7 @@ impl MaterialProgramDiagnostic {
         Self {
             code: code.into(),
             path: "/source".into(),
-            message: message.into(),
+            message,
             location: Some(ProgramSourceLocation {
                 line: prefix.bytes().filter(|b| *b == b'\n').count() as u32 + 1,
                 column: (offset - prefix.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1,
@@ -193,14 +226,14 @@ impl MaterialProgram {
             )]);
         }
         let unique: source::UniqueJson = serde_json::from_slice(bytes).map_err(|e| {
-            vec![MaterialProgramDiagnostic::new(
+            vec![MaterialProgramDiagnostic::with_message(
                 "material_program_json",
                 "",
                 e.to_string(),
             )]
         })?;
         let program: Self = serde_json::from_value(unique.0).map_err(|e| {
-            vec![MaterialProgramDiagnostic::new(
+            vec![MaterialProgramDiagnostic::with_message(
                 "material_program_contract",
                 "",
                 e.to_string(),
@@ -246,7 +279,7 @@ impl MaterialProgram {
         }
         for name in overrides.keys() {
             if !self.parameters.contains_key(name) {
-                errors.push(MaterialProgramDiagnostic::new(
+                errors.push(MaterialProgramDiagnostic::with_path(
                     "material_parameter_unknown",
                     format!("/parameters/{name}"),
                     "Parameter is not declared by this material program",
@@ -260,7 +293,7 @@ impl MaterialProgram {
                 overrides.get(name).unwrap_or(&parameter.default),
             ) {
                 Some(value) => packed[index] = value,
-                None => errors.push(MaterialProgramDiagnostic::new(
+                None => errors.push(MaterialProgramDiagnostic::owned(
                     "material_parameter_type",
                     format!("/parameters/{name}"),
                     format!("Expected {:?}, finite within +/-10000", parameter.kind),
@@ -274,12 +307,10 @@ impl MaterialProgram {
         }
     }
     pub fn texture_dependencies(&self) -> Vec<String> {
-        self.textures
-            .values()
-            .map(|t| t.asset.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        let mut deps: Vec<String> = self.textures.values().map(|t| t.asset.clone()).collect();
+        deps.sort_unstable();
+        deps.dedup();
+        deps
     }
     fn validate_contract(&self) -> MaterialProgramResult<()> {
         let mut errors = Vec::new();
@@ -333,18 +364,12 @@ impl MaterialProgram {
         }
         for (name, parameter) in &self.parameters {
             if !identifier(name) || parameter_values(parameter.kind, &parameter.default).is_none() {
-                errors.push(MaterialProgramDiagnostic::new("material_parameter", format!("/parameters/{name}"), "Parameters need 1..32 ASCII identifier names and a matching finite scalar/vector default within +/-10000"));
+                errors.push(MaterialProgramDiagnostic::with_path("material_parameter", format!("/parameters/{name}"), "Parameters need 1..32 ASCII identifier names and a matching finite scalar/vector default within +/-10000"));
             }
         }
         for (name, texture) in &self.textures {
-            if !identifier(name)
-                || texture.asset.len() != 64
-                || !texture
-                    .asset
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                errors.push(MaterialProgramDiagnostic::new("material_texture", format!("/textures/{name}"), "Textures need 1..32 ASCII identifier names and lowercase SHA256 image asset IDs"));
+            if !identifier(name) || !crate::is_lowercase_sha256(&texture.asset) {
+                errors.push(MaterialProgramDiagnostic::with_path("material_texture", format!("/textures/{name}"), "Textures need 1..32 ASCII identifier names and lowercase SHA256 image asset IDs"));
             }
         }
         if errors.is_empty() {

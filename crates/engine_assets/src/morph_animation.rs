@@ -9,7 +9,8 @@ pub(crate) struct Channel {
     times: Vec<f32>,
     values: Vec<f32>,
     interpolation: Interpolation,
-    path: String,
+    anim_index: usize,
+    channel_index: usize,
 }
 impl Channel {
     pub fn read(
@@ -17,7 +18,8 @@ impl Channel {
         blob: &[u8],
         nodes: &[AssetNode],
         keys: &mut usize,
-        path: &str,
+        anim_index: usize,
+        channel_index: usize,
     ) -> ParseResult<Self> {
         let target = channel.target().node();
         let node = target.index();
@@ -30,9 +32,10 @@ impl Channel {
         let output = sampler.output();
         let cubic = sampler.interpolation() == Interpolation::CubicSpline;
         if !nodes[node].active || width == 0 || width > MAX_MORPH_TARGETS {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "morph_animation_target",
-                path,
+                anim_index,
+                channel_index,
                 "Weight channels require an active mesh with 1..32 morph targets",
             ));
         }
@@ -48,26 +51,40 @@ impl Channel {
             || output.data_type() != gltf::accessor::DataType::F32
             || expected != Some(output.count())
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "morph_animation_accessor",
-                path,
+                anim_index,
+                channel_index,
                 "Weight channels require float scalar times and target-count scalar outputs per key (three sets per cubic key)",
             ));
         }
         *keys = keys.checked_add(input.count() * width).ok_or_else(|| {
-            Diagnostic::new("animation_key_budget", path, "Morph animation key overflow")
+            Diagnostic::channel(
+                "animation_key_budget",
+                anim_index,
+                channel_index,
+                "Morph animation key overflow",
+            )
         })?;
         if *keys > MAX_ANIMATION_KEYS {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_key_budget",
-                path,
+                anim_index,
+                channel_index,
                 "Asset exceeds 250000 source animation keys/weights",
             ));
         }
         let reader = channel.reader(|_| Some(blob));
         let times: Vec<f32> = reader
             .read_inputs()
-            .ok_or_else(|| Diagnostic::new("animation_input", path, "Missing weight times"))?
+            .ok_or_else(|| {
+                Diagnostic::channel(
+                    "animation_input",
+                    anim_index,
+                    channel_index,
+                    "Missing weight times",
+                )
+            })?
             .collect();
         if times.len() != input.count()
             || times.is_empty()
@@ -76,25 +93,28 @@ impl Channel {
                 !t.is_finite() || *t < 0. || *t > MAX_CLIP_TICKS as f32 / SAMPLE_RATE as f32
             })
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_times",
-                path,
+                anim_index,
+                channel_index,
                 "Weight key times must strictly increase in 0..600 seconds",
             ));
         }
         let Some(ReadOutputs::MorphTargetWeights(values)) = reader.read_outputs() else {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_output",
-                path,
+                anim_index,
+                channel_index,
                 "Missing scalar morph output",
             ));
         };
         let values: Vec<f32> = values.into_f32().collect();
         if values.len() != output.count() || values.iter().any(|v| !v.is_finite() || v.abs() > 1e8)
         {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_values",
-                path,
+                anim_index,
+                channel_index,
                 "Invalid morph output data",
             ));
         }
@@ -104,7 +124,7 @@ impl Channel {
             .filter(|(i, _)| !cubic || i % 3 == 1)
             .map(|(_, v)| v)
         {
-            validate_weights(chunk, path)?;
+            validate_weights(chunk, anim_index, channel_index)?;
         }
         Ok(Self {
             node,
@@ -113,22 +133,25 @@ impl Channel {
             times,
             values,
             interpolation: sampler.interpolation(),
-            path: path.into(),
+            anim_index,
+            channel_index,
         })
     }
     pub fn bake(self, duration: u32, samples: &mut usize) -> ParseResult<MorphTrack> {
         let count = duration as usize + 1;
         *samples = samples.checked_add(count * self.width).ok_or_else(|| {
-            Diagnostic::new(
+            Diagnostic::channel(
                 "animation_sample_budget",
-                &self.path,
+                self.anim_index,
+                self.channel_index,
                 "Morph sample overflow",
             )
         })?;
         if *samples > MAX_BAKED_SAMPLES {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_sample_budget",
-                &self.path,
+                self.anim_index,
+                self.channel_index,
                 "Asset exceeds one million baked transform/weight samples",
             ));
         }
@@ -137,7 +160,7 @@ impl Channel {
         for tick in 0..=duration {
             let value =
                 self.sample_monotonic((tick as f64 / SAMPLE_RATE as f64) as f32, &mut cursor);
-            validate_weights(&value, &self.path)?;
+            validate_weights(&value, self.anim_index, self.channel_index)?;
             values.push(value);
         }
         Ok(MorphTrack {
@@ -186,11 +209,12 @@ impl Channel {
             .collect()
     }
 }
-fn validate_weights(weights: &[f32], path: &str) -> ParseResult<()> {
+fn validate_weights(weights: &[f32], anim: usize, chan: usize) -> ParseResult<()> {
     if weights.iter().any(|w| !w.is_finite() || w.abs() > 8.) {
-        Err(Diagnostic::new(
+        Err(Diagnostic::channel(
             "morph_animation_weights",
-            path,
+            anim,
+            chan,
             "Baked and authored weights must lie in [-8,8]",
         ))
     } else {

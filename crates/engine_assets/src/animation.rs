@@ -9,7 +9,8 @@ struct Channel {
     interpolation: Interpolation,
     times: Vec<f32>,
     values: Vec<[f32; 4]>,
-    path: String,
+    anim_index: usize,
+    channel_index: usize,
 }
 
 pub(crate) fn read(
@@ -28,12 +29,12 @@ pub(crate) fn read(
     let mut names = BTreeSet::new();
     let mut clips = Vec::new();
     for animation in document.animations() {
-        let path = format!("/animations/{}", animation.index());
-        let name = crate::parse::label(animation.name(), "animation", animation.index())?;
+        let anim_idx = animation.index();
+        let name = crate::parse::label(animation.name(), "animation", anim_idx)?;
         if !names.insert(name.clone()) {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::with_path(
                 "duplicate_clip_name",
-                format!("{path}/name"),
+                format!("/animations/{anim_idx}/name"),
                 "Clip names must be unique; glTF indices remain their stable identity",
             ));
         }
@@ -43,7 +44,7 @@ pub(crate) fn read(
         let mut morph_nodes = BTreeSet::new();
         let mut duration = 0.0f32;
         for channel in animation.channels() {
-            let path = format!("{path}/channels/{}", channel.index());
+            let chan_idx = channel.index();
             let target = channel.target();
             let property = match target.property() {
                 Property::Translation => TransformProperty::Translation,
@@ -51,14 +52,15 @@ pub(crate) fn read(
                 Property::Scale => TransformProperty::Scale,
                 Property::MorphTargetWeights => {
                     if !morph_nodes.insert(target.node().index()) {
-                        return Err(Diagnostic::new(
+                        return Err(Diagnostic::channel(
                             "duplicate_animation_channel",
-                            &path,
+                            anim_idx,
+                            chan_idx,
                             "A clip may target each node weight vector only once",
                         ));
                     }
                     let value = crate::morph_animation::Channel::read(
-                        &channel, blob, nodes, &mut keys, &path,
+                        &channel, blob, nodes, &mut keys, anim_idx, chan_idx,
                     )?;
                     duration = duration.max(value.duration);
                     morph_channels.push(value);
@@ -70,23 +72,26 @@ pub(crate) fn read(
                 target.node().transform(),
                 gltf::scene::Transform::Matrix { .. }
             ) {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animated_matrix_node",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "glTF animation targets must use TRS rather than a local matrix",
                 ));
             }
             if !nodes[node].active {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animation_outside_scene",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "Animation target is outside the selected scene",
                 ));
             }
             if !targets.insert((node, property)) {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "duplicate_animation_channel",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "A clip may target each node/property only once",
                 ));
             }
@@ -107,17 +112,19 @@ pub(crate) fn read(
                 || output.data_type() != gltf::accessor::DataType::F32
                 || output.count() != input.count() * if cubic { 3 } else { 1 }
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animation_accessor",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "Animation requires scalar float times and matching float3/float4 outputs (three outputs per cubic key)",
                 ));
             }
             keys += input.count();
             if keys > MAX_ANIMATION_KEYS {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animation_key_budget",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "Asset exceeds 250000 source animation keys",
                 ));
             }
@@ -125,7 +132,12 @@ pub(crate) fn read(
             let times: Vec<_> = reader
                 .read_inputs()
                 .ok_or_else(|| {
-                    Diagnostic::new("animation_input", &path, "Cannot read animation key times")
+                    Diagnostic::channel(
+                        "animation_input",
+                        anim_idx,
+                        chan_idx,
+                        "Cannot read animation key times",
+                    )
                 })?
                 .collect();
             if times.is_empty()
@@ -135,14 +147,20 @@ pub(crate) fn read(
                 })
                 || times.windows(2).any(|w| w[0] >= w[1])
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animation_times",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "Times must increase strictly within 0..600 seconds",
                 ));
             }
             let values: Vec<[f32; 4]> = match reader.read_outputs().ok_or_else(|| {
-                Diagnostic::new("animation_output", &path, "Cannot read animation output")
+                Diagnostic::channel(
+                    "animation_output",
+                    anim_idx,
+                    chan_idx,
+                    "Cannot read animation output",
+                )
             })? {
                 ReadOutputs::Translations(values) | ReadOutputs::Scales(values) => {
                     values.map(|v| [v[0], v[1], v[2], 0.]).collect()
@@ -158,15 +176,16 @@ pub(crate) fn read(
                     .flatten()
                     .any(|v| !v.is_finite() || v.abs() > 1e8)
             {
-                return Err(Diagnostic::new(
+                return Err(Diagnostic::channel(
                     "animation_values",
-                    &path,
+                    anim_idx,
+                    chan_idx,
                     "Output data is truncated, nonfinite or outside animation bounds",
                 ));
             }
             for (index, value) in values.iter().enumerate() {
                 if !cubic || index % 3 == 1 {
-                    validate_sample(*value, property, &path)?;
+                    validate_sample(*value, property, anim_idx, chan_idx)?;
                 }
             }
             duration = duration.max(*times.last().unwrap());
@@ -176,13 +195,15 @@ pub(crate) fn read(
                 interpolation: sampler.interpolation(),
                 times,
                 values,
-                path,
+                anim_index: anim_idx,
+                channel_index: chan_idx,
             });
         }
         if channels.is_empty() && morph_channels.is_empty() {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "empty_animation",
-                &path,
+                "animations",
+                anim_idx,
                 "Clip requires at least one transform or morph channel",
             ));
         }
@@ -191,16 +212,18 @@ pub(crate) fn read(
         let duration_ticks = ((duration as f64) * SAMPLE_RATE as f64).ceil().max(1.) as u32;
         let count = duration_ticks as usize + 1;
         samples = samples.checked_add(count * channels.len()).ok_or_else(|| {
-            Diagnostic::new(
+            Diagnostic::indexed(
                 "animation_sample_budget",
-                &path,
+                "animations",
+                anim_idx,
                 "Animation sample count overflow",
             )
         })?;
         if samples > MAX_BAKED_SAMPLES {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::indexed(
                 "animation_sample_budget",
-                &path,
+                "animations",
+                anim_idx,
                 "Asset exceeds one million baked transform samples",
             ));
         }
@@ -212,7 +235,12 @@ pub(crate) fn read(
             for tick in 0..=duration_ticks {
                 let time = (tick as f64 / SAMPLE_RATE as f64) as f32;
                 let value = sample_monotonic(&channel, time, &mut cursor, &mut cached_rot_span)?;
-                validate_sample(value, channel.property, &channel.path)?;
+                validate_sample(
+                    value,
+                    channel.property,
+                    channel.anim_index,
+                    channel.channel_index,
+                )?;
                 values.push(value);
             }
             tracks.push(TransformTrack {
@@ -222,7 +250,7 @@ pub(crate) fn read(
             });
         }
         clips.push(AnimationClip {
-            index: animation.index(),
+            index: anim_idx,
             name,
             duration_ticks,
             tracks,
@@ -235,7 +263,12 @@ pub(crate) fn read(
     Ok(clips)
 }
 
-fn validate_sample(value: [f32; 4], property: TransformProperty, path: &str) -> ParseResult<()> {
+fn validate_sample(
+    value: [f32; 4],
+    property: TransformProperty,
+    anim: usize,
+    chan: usize,
+) -> ParseResult<()> {
     let valid = match property {
         TransformProperty::Translation => value[..3]
             .iter()
@@ -249,9 +282,10 @@ fn validate_sample(value: [f32; 4], property: TransformProperty, path: &str) -> 
         }
     };
     if !valid {
-        Err(Diagnostic::new(
+        Err(Diagnostic::channel(
             "animation_pose",
-            path,
+            anim,
+            chan,
             "Animation pose must have bounded translation, positive scale and normalized rotation",
         ))
     } else {
@@ -320,9 +354,10 @@ fn sample_monotonic(
     if channel.property == TransformProperty::Rotation {
         let quaternion = Quat::from_array(result);
         if !quaternion.is_finite() || quaternion.length_squared() < 1e-12 {
-            return Err(Diagnostic::new(
+            return Err(Diagnostic::channel(
                 "animation_zero_quaternion",
-                &channel.path,
+                channel.anim_index,
+                channel.channel_index,
                 "Quaternion interpolation produced a zero/nonfinite rotation",
             ));
         }
@@ -371,7 +406,8 @@ mod tests {
                 interpolation: Interpolation::Step,
                 times: times.clone(),
                 values: trans_values.clone(),
-                path: "/test/step".into(),
+                anim_index: 0,
+                channel_index: 0,
             },
             Channel {
                 node: 0,
@@ -379,7 +415,8 @@ mod tests {
                 interpolation: Interpolation::Linear,
                 times: times.clone(),
                 values: trans_values,
-                path: "/test/linear".into(),
+                anim_index: 0,
+                channel_index: 1,
             },
             Channel {
                 node: 0,
@@ -387,7 +424,8 @@ mod tests {
                 interpolation: Interpolation::Linear,
                 times: times.clone(),
                 values: rot_values,
-                path: "/test/rot".into(),
+                anim_index: 0,
+                channel_index: 2,
             },
             Channel {
                 node: 0,
@@ -395,7 +433,8 @@ mod tests {
                 interpolation: Interpolation::CubicSpline,
                 times,
                 values: cubic_values,
-                path: "/test/cubic".into(),
+                anim_index: 0,
+                channel_index: 3,
             },
         ];
         for channel in &channels {
@@ -405,7 +444,11 @@ mod tests {
                 let time = (tick as f64 / SAMPLE_RATE as f64) as f32;
                 let fast = sample_monotonic(channel, time, &mut cursor, &mut cache).unwrap();
                 let reference = sample_binary_search(channel, time).unwrap();
-                assert_eq!(fast, reference, "path={} tick={tick}", channel.path);
+                assert_eq!(
+                    fast, reference,
+                    "channel={} tick={tick}",
+                    channel.channel_index
+                );
             }
         }
     }

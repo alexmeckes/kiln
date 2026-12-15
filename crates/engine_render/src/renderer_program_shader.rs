@@ -35,12 +35,24 @@ pub(super) fn default_program() -> String {
     .wgsl
 }
 pub(super) fn mesh(program: &str) -> String {
+    const DECLS: [&str; 4] = [
+        "var _engine_program_texture_0:",
+        "var _engine_program_texture_1:",
+        "var _engine_program_texture_2:",
+        "var _engine_program_texture_3:",
+    ];
+    const FALLBACKS: [&str; 4] = [
+        "@group(2) @binding(12) var _engine_program_texture_0: texture_2d<f32>;\n@group(2) @binding(13) var _engine_program_sampler_0: sampler;\n",
+        "@group(2) @binding(14) var _engine_program_texture_1: texture_2d<f32>;\n@group(2) @binding(15) var _engine_program_sampler_1: sampler;\n",
+        "@group(2) @binding(16) var _engine_program_texture_2: texture_2d<f32>;\n@group(2) @binding(17) var _engine_program_sampler_2: sampler;\n",
+        "@group(2) @binding(18) var _engine_program_texture_3: texture_2d<f32>;\n@group(2) @binding(19) var _engine_program_sampler_3: sampler;\n",
+    ];
     let mut bindings = String::new();
     // Terrain reuses the four portable program texture slots. Programs still own
     // their declared slots; textured terrain and custom programs are exclusive.
     for slot in 0..4 {
-        if !program.contains(&format!("var _engine_program_texture_{slot}:")) {
-            bindings.push_str(&format!("@group(2) @binding({}) var _engine_program_texture_{slot}: texture_2d<f32>;\n@group(2) @binding({}) var _engine_program_sampler_{slot}: sampler;\n",12+slot*2,13+slot*2));
+        if !program.contains(DECLS[slot]) {
+            bindings.push_str(FALLBACKS[slot]);
         }
     }
     let mut source = include_str!("arena.wgsl").replace(

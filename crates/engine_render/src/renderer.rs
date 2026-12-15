@@ -4134,9 +4134,7 @@ impl SceneRenderer {
         match id {
             Some(id) => match self.textures.get_id(id) {
                 Some(handle) => Ok(TextureKey::External(handle)),
-                None => Err(error(format!(
-                    "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
-                ))),
+                None => Err(texture_not_loaded_error(id)),
             },
             None => Ok(TextureKey::White),
         }
@@ -4289,10 +4287,9 @@ impl SceneRenderer {
             {
                 toon.validate().map_err(error)?;
                 if let Some(id) = &toon.palette {
-                    let texture = self
-                        .textures
-                        .get(id)
-                        .ok_or_else(|| error(format!("Toon palette {id} is not admitted")))?;
+                    let texture = self.textures.get(id).ok_or_else(|| {
+                        missing_asset_error("Toon palette", id, "is not admitted")
+                    })?;
                     toon::validate_palette(texture.size, toon.thresholds.len()).map_err(error)?;
                 }
                 // A dormant row_index on a PBR or unlit material reads no texture.
@@ -4344,10 +4341,9 @@ impl SceneRenderer {
             .into_iter()
             .flatten()
             {
-                let image = self
-                    .textures
-                    .get(texture)
-                    .ok_or_else(|| error(format!("Environment texture {texture} is not loaded")))?;
+                let image = self.textures.get(texture).ok_or_else(|| {
+                    missing_asset_error("Environment texture", texture, "is not loaded")
+                })?;
                 if !image.environment.equirectangular {
                     return Err(error(
                         "Environment images require2:1 dimensions and height at least2",
@@ -4427,10 +4423,7 @@ impl SceneRenderer {
                 .programs
                 .get_with_id(&surface.program)
                 .ok_or_else(|| {
-                    error(format!(
-                        "Material program {} is not loaded",
-                        surface.program
-                    ))
+                    missing_asset_error("Material program", &surface.program, "is not loaded")
                 })?;
         if program.source.domain != domain {
             return Err(error("Shader program domain does not match its binding"));
@@ -4438,9 +4431,7 @@ impl SceneRenderer {
         let values = program
             .source
             .resolve_parameters_validated(&surface.parameters)
-            .map_err(|diagnostics| {
-                error(serde_json::to_string(&diagnostics).unwrap_or_default())
-            })?;
+            .map_err(diagnostics_error)?;
         let parameters = std::array::from_fn(|index| values[index / 4][index % 4].to_bits());
         let mut textures = [TextureKey::White; 4];
         let mut data = [false; 4];
@@ -4509,18 +4500,13 @@ impl SceneRenderer {
         id: &str,
         bytes: &[u8],
     ) -> Result<Admission, RenderError> {
-        use sha2::{Digest, Sha256};
-        if id.len() != 64 || format!("{:x}", Sha256::digest(bytes)) != id {
+        if !sha256_matches_hex(bytes, id) {
             return Err(error(
                 "Material program ID must match the immutable source SHA256",
             ));
         }
-        let source = engine_assets::MaterialProgram::parse(bytes).map_err(|diagnostics| {
-            error(serde_json::to_string(&diagnostics).unwrap_or_default())
-        })?;
-        let compiled = source.compile().map_err(|diagnostics| {
-            error(serde_json::to_string(&diagnostics).unwrap_or_default())
-        })?;
+        let source = engine_assets::MaterialProgram::parse(bytes).map_err(diagnostics_error)?;
+        let compiled = source.compile().map_err(diagnostics_error)?;
         let mut cache = self.programs.borrow_mut();
         if let Some(program) = cache.programs.get(id) {
             return Ok(platform::ready(Some(program.metadata.clone())));
@@ -5237,17 +5223,14 @@ impl SceneRenderer {
         if accumulation != post::Accumulation::Rgba8UnormSrgb {
             return Ok(());
         }
-        let unsupported = |name: &str| {
-            error(format!(
-                "{name} are not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use hdr auto or tone_mapping aces"
-            ))
-        };
         for entity in entities.iter().filter(|entity| entity.active) {
             if entity.surface.is_some() {
-                return Err(unsupported("Authored material programs (engine.surface@1)"));
+                return Err(unsupported_srgb_accumulation_error(
+                    "Authored material programs (engine.surface@1)",
+                ));
             }
             if entity.gpu_particle_emitter.is_some() {
-                return Err(unsupported("GPU particles"));
+                return Err(unsupported_srgb_accumulation_error("GPU particles"));
             }
         }
         Ok(())
@@ -6798,7 +6781,11 @@ impl SceneRenderer {
                                 .is_some_and(|map| map.tiles.iter().any(Option::is_some)))
                     {
                         if missing {
-                            return Err(error(format!("Quad texture {texture} is not loaded")));
+                            return Err(missing_asset_error(
+                                "Quad texture",
+                                texture,
+                                "is not loaded",
+                            ));
                         }
                         let surface = entity.surface.as_deref();
                         let normal = entity
@@ -6806,11 +6793,11 @@ impl SceneRenderer {
                             .as_ref()
                             .and_then(|r| r.normal_texture.as_deref());
                         let normal_id = match normal {
-                            Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
-                                error(format!(
-                                    "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
-                                ))
-                            })?),
+                            Some(id) => Some(
+                                self.textures
+                                    .get_id(id)
+                                    .ok_or_else(|| texture_not_loaded_error(id))?,
+                            ),
                             None => None,
                         };
                         let cache_key = (
@@ -6968,7 +6955,11 @@ impl SceneRenderer {
             if let Some(texture) = chunk.texture
                 && !self.textures.contains_key(texture)
             {
-                return Err(error(format!("Trail texture {texture} is not loaded")));
+                return Err(missing_asset_error(
+                    "Trail texture",
+                    texture,
+                    "is not loaded",
+                ));
             }
         }
         self.trail_vertex_count = trail_scratch.vertices.len();
@@ -7023,21 +7014,33 @@ impl SceneRenderer {
                 && let Some(texture) = batch.texture
                 && !self.textures.contains_key(texture)
             {
-                return Err(error(format!("Quad texture {texture} is not loaded")));
+                return Err(missing_asset_error(
+                    "Quad texture",
+                    texture,
+                    "is not loaded",
+                ));
             }
         }
         for batch in cutout_batches.iter() {
             if let Some(texture) = batch.texture
                 && !self.textures.contains_key(texture)
             {
-                return Err(error(format!("Quad texture {texture} is not loaded")));
+                return Err(missing_asset_error(
+                    "Quad texture",
+                    texture,
+                    "is not loaded",
+                ));
             }
         }
         for billboard in &particle_frame.billboards {
             if let Some(texture) = billboard.quad.texture
                 && !self.textures.contains_key(texture)
             {
-                return Err(error(format!("Quad texture {texture} is not loaded")));
+                return Err(missing_asset_error(
+                    "Quad texture",
+                    texture,
+                    "is not loaded",
+                ));
             }
         }
         self.sprite_count = sprite_quads.len() as u32;
@@ -7175,9 +7178,11 @@ impl SceneRenderer {
             if let Some(id) = &e.mesh_id {
                 let (mesh_id, palette, part_count) = {
                     let (mesh_id, asset) = self.assets.get_with_id(id).ok_or_else(|| {
-                        error(format!(
-                            "Mesh asset {id} is not loaded. Import its GLB bytes before drawing."
-                        ))
+                        missing_asset_error(
+                            "Mesh asset",
+                            id,
+                            "is not loaded. Import its GLB bytes before drawing.",
+                        )
                     })?;
                     let palette = skin::palette(e, &asset.nodes, &asset.skins).map_err(error)?;
                     (mesh_id, palette, asset.parts.len())
@@ -7323,10 +7328,7 @@ impl SceneRenderer {
                                     part.has_uv1
                                 })
                             {
-                                return Err(error(format!(
-                                    "Mesh {id} primitive {index} is missing UV{} for a mapped material",
-                                    transform.tex_coord
-                                )));
+                                return Err(missing_uv_error(id, index, transform.tex_coord));
                             }
                         }
                         let mut instance = Instance::with_model(model, color, roughness, metallic);
@@ -7685,11 +7687,11 @@ impl SceneRenderer {
                                            normal: Option<&str>|
          -> Result<usize, RenderError> {
             let normal_id = match normal {
-                Some(id) => Some(self.textures.get_id(id).ok_or_else(|| {
-                    error(format!(
-                        "Texture asset {id} is not loaded. Import PNG/JPEG bytes before drawing."
-                    ))
-                })?),
+                Some(id) => Some(
+                    self.textures
+                        .get_id(id)
+                        .ok_or_else(|| texture_not_loaded_error(id))?,
+                ),
                 None => None,
             };
             let cache_key = (
@@ -8744,6 +8746,61 @@ fn texture_view(
         })
         .create_view(&Default::default())
 }
+#[cold]
+#[inline(never)]
+fn missing_asset_error(kind: &str, id: &str, state: &str) -> RenderError {
+    error(format!("{kind} {id} {state}"))
+}
+
+#[cold]
+#[inline(never)]
+fn texture_not_loaded_error(id: &str) -> RenderError {
+    missing_asset_error(
+        "Texture asset",
+        id,
+        "is not loaded. Import PNG/JPEG bytes before drawing.",
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn diagnostics_error(diagnostics: Vec<engine_assets::MaterialProgramDiagnostic>) -> RenderError {
+    error(serde_json::to_string(&diagnostics).unwrap_or_default())
+}
+
+#[cold]
+#[inline(never)]
+fn unsupported_srgb_accumulation_error(name: &str) -> RenderError {
+    error(format!(
+        "{name} are not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use hdr auto or tone_mapping aces"
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn missing_uv_error(id: &str, primitive: usize, tex_coord: u32) -> RenderError {
+    error(format!(
+        "Mesh {id} primitive {primitive} is missing UV{tex_coord} for a mapped material"
+    ))
+}
+
+fn sha256_matches_hex(bytes: &[u8], hex: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let hex = hex.as_bytes();
+    if hex.len() != 64 {
+        return false;
+    }
+    let digest = Sha256::digest(bytes);
+    for (i, &byte) in digest.iter().enumerate() {
+        if hex[i * 2] != HEX[(byte >> 4) as usize] || hex[i * 2 + 1] != HEX[(byte & 0x0f) as usize]
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn mesh(
     device: &wgpu::Device,
     vertices: Vec<Vertex>,

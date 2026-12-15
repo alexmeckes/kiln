@@ -57,13 +57,98 @@ pub struct Diagnostic {
     pub message: String,
 }
 impl Diagnostic {
-    pub(crate) fn new(code: &str, path: impl Into<String>, message: impl Into<String>) -> Self {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn new(code: &str, path: &str, message: &str) -> Self {
         Self {
             code: code.into(),
             path: path.into(),
             message: message.into(),
         }
     }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn with_path(code: &str, path: String, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path,
+            message: message.into(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn with_message(code: &str, path: &str, message: String) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            message,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn owned(code: &str, path: String, message: String) -> Self {
+        Self {
+            code: code.into(),
+            path,
+            message,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn indexed(code: &str, kind: &str, index: usize, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path: format!("/{kind}/{index}"),
+            message: message.into(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn primitive(code: &str, mesh: usize, prim: usize, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path: format!("/meshes/{mesh}/primitives/{prim}"),
+            message: message.into(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn primitive_sub(
+        code: &str,
+        mesh: usize,
+        prim: usize,
+        sub: &str,
+        message: &str,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            path: format!("/meshes/{mesh}/primitives/{prim}/{sub}"),
+            message: message.into(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn channel(code: &str, anim: usize, chan: usize, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path: format!("/animations/{anim}/channels/{chan}"),
+            message: message.into(),
+        }
+    }
+}
+
+pub(crate) fn is_lowercase_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 pub(crate) type ParseResult<T> = Result<T, Diagnostic>;
 

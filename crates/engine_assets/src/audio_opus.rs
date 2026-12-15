@@ -200,15 +200,27 @@ pub(super) fn visit(bytes: &[u8], mut out: Option<&mut Vec<f32>>) -> Result<Audi
         if decoded_frames >= final_granule {
             return Err(invalid("Opus has extra packets after final granule"));
         }
-        for frame in decoded_frames.max(skip)..end.min(final_granule) {
-            let offset = (frame - decoded_frames) as usize * channels as usize;
-            for v in &buffer[offset..offset + channels as usize] {
-                let v = *v * multiplier;
-                if !v.is_finite() {
-                    return Err(invalid("Nonfinite Opus PCM"));
-                }
-                if let Some(dst) = out.as_deref_mut() {
+        let start_frame = decoded_frames.max(skip);
+        let end_frame = end.min(final_granule);
+        if start_frame < end_frame {
+            let ch = channels as usize;
+            let sample_start = (start_frame - decoded_frames) as usize * ch;
+            let sample_end = (end_frame - decoded_frames) as usize * ch;
+            let slice = &buffer[sample_start..sample_end];
+            if let Some(dst) = out.as_deref_mut() {
+                for &v in slice {
+                    let v = v * multiplier;
+                    if !v.is_finite() {
+                        return Err(invalid("Nonfinite Opus PCM"));
+                    }
                     dst.push(v);
+                }
+            } else {
+                for &v in slice {
+                    let v = v * multiplier;
+                    if !v.is_finite() {
+                        return Err(invalid("Nonfinite Opus PCM"));
+                    }
                 }
             }
         }

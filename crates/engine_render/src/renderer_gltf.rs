@@ -42,6 +42,16 @@ pub(super) struct ImportedAsset {
     pub images: BTreeMap<usize, texture::Image>,
 }
 
+#[cold]
+#[inline(never)]
+fn format_diagnostics(diagnostics: Vec<engine_assets::Diagnostic>) -> String {
+    diagnostics
+        .into_iter()
+        .map(|d| format!("{} at {}: {}", d.code, d.path, d.message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
     let asset = match engine_assets::CharacterAsset::parse(bytes) {
         Ok(asset) => asset,
@@ -73,11 +83,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
             if static_only {
                 return legacy::parse(bytes).map(from_legacy);
             }
-            return Err(diagnostics
-                .into_iter()
-                .map(|d| format!("{} at {}: {}", d.code, d.path, d.message))
-                .collect::<Vec<_>>()
-                .join("; "));
+            return Err(format_diagnostics(diagnostics));
         }
     };
     let wrap = |v| match v {

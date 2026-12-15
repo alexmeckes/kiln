@@ -22,13 +22,105 @@ pub use renderer::{
 };
 
 #[cfg(target_arch = "wasm32")]
-fn error(message: impl ToString) -> wasm_bindgen::JsValue {
-    wasm_bindgen::JsValue::from_str(&message.to_string())
+#[cold]
+#[inline(never)]
+fn error_str(message: &str) -> RenderError {
+    wasm_bindgen::JsValue::from_str(message)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-fn error(message: impl ToString) -> String {
-    message.to_string()
+#[cold]
+#[inline(never)]
+fn error_str(message: &str) -> RenderError {
+    message.to_owned()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn error_string(message: String) -> RenderError {
+    wasm_bindgen::JsValue::from_str(&message)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[cold]
+#[inline(never)]
+fn error_string(message: String) -> RenderError {
+    message
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+#[cold]
+#[inline(never)]
+fn error_dyn(message: &dyn std::fmt::Display) -> RenderError {
+    error_string(message.to_string())
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub(crate) trait IntoRenderError {
+    fn into_render_error(self) -> RenderError;
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+impl IntoRenderError for &str {
+    #[cold]
+    #[inline(always)]
+    fn into_render_error(self) -> RenderError {
+        error_str(self)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+impl IntoRenderError for String {
+    #[cold]
+    #[inline(always)]
+    fn into_render_error(self) -> RenderError {
+        error_string(self)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+impl IntoRenderError for &String {
+    #[cold]
+    #[inline(always)]
+    fn into_render_error(self) -> RenderError {
+        error_str(self.as_str())
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+macro_rules! impl_display_render_error {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl IntoRenderError for $ty {
+                #[cold]
+                #[inline(never)]
+                fn into_render_error(self) -> RenderError {
+                    error_dyn(&self)
+                }
+            }
+        )+
+    };
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+impl_display_render_error!(
+    serde_json::Error,
+    wgpu::CreateSurfaceError,
+    wgpu::RequestAdapterError,
+    wgpu::RequestDeviceError,
+    wgpu::BufferAsyncError,
+    wgpu::PollError,
+    wgpu::MapRangeError,
+    image::ImageError,
+    std::sync::mpsc::RecvTimeoutError,
+);
+
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+#[cold]
+#[inline(always)]
+fn error<E: IntoRenderError>(message: E) -> RenderError {
+    message.into_render_error()
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
