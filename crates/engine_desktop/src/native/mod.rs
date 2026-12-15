@@ -1,10 +1,12 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+pub mod coop;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
 mod presentation_faults;
 mod resources;
+pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
 pub use pages::PageLoader;
 #[cfg(feature = "mobile")]
 pub mod mobile;
@@ -60,7 +62,7 @@ pub enum TraceMode {
     None,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Options {
     pub resources: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -73,6 +75,7 @@ pub struct Options {
     pub present_mode: PresentModeOption,
     pub trace_mode: Option<TraceMode>,
     pub fps_overlay: bool,
+    pub coop: Option<CoopJoinConfig>,
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -90,6 +93,10 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     let mut args = args.into_iter();
     let mut saw_fullscreen = false;
     let mut saw_borderless = false;
+    let mut coop_join: Option<std::net::SocketAddr> = None;
+    let mut coop_peer: Option<String> = None;
+    let mut coop_ticket_file: Option<PathBuf> = None;
+    let mut coop_lead: Option<u8> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--resources" => {
@@ -143,8 +150,63 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                 });
             }
             "--fps-overlay" => options.fps_overlay = true,
+            "--coop-join" => {
+                if coop_join.is_some() {
+                    return Err("Duplicate --coop-join argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --coop-join address (expected host:port)")?;
+                let addr: std::net::SocketAddr = value.parse().map_err(|_| {
+                    format!("Invalid --coop-join address '{value}': expected IP:PORT")
+                })?;
+                coop_join = Some(addr);
+            }
+            "--coop-peer" => {
+                if coop_peer.is_some() {
+                    return Err("Duplicate --coop-peer argument".into());
+                }
+                coop_peer = Some(args.next().ok_or("Missing --coop-peer name")?);
+            }
+            "--coop-ticket-file" => {
+                if coop_ticket_file.is_some() {
+                    return Err("Duplicate --coop-ticket-file argument".into());
+                }
+                coop_ticket_file =
+                    Some(args.next().ok_or("Missing --coop-ticket-file path")?.into());
+            }
+            "--coop-lead" => {
+                if coop_lead.is_some() {
+                    return Err("Duplicate --coop-lead argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --coop-lead value (expected 1..7)")?;
+                let lead: u8 = value
+                    .parse()
+                    .map_err(|_| format!("Invalid --coop-lead '{value}': expected integer 1..7"))?;
+                coop_lead = Some(lead);
+            }
             _ => return Err(format!("Unknown native player argument: {arg}")),
         }
+    }
+    if coop_join.is_some()
+        || coop_peer.is_some()
+        || coop_ticket_file.is_some()
+        || coop_lead.is_some()
+    {
+        let addr =
+            coop_join.ok_or("--coop-join <host:port> is required when co-op flags are set")?;
+        let peer = coop_peer.ok_or("--coop-peer <peer> is required with --coop-join")?;
+        let ticket_file =
+            coop_ticket_file.ok_or("--coop-ticket-file <path> is required with --coop-join")?;
+        let lead = coop_lead.unwrap_or(coop::DEFAULT_COOP_LEAD);
+        options.coop = Some(CoopJoinConfig::from_ticket_file(
+            addr,
+            peer,
+            &ticket_file,
+            lead,
+        )?);
     }
     if saw_fullscreen && saw_borderless {
         return Err("--fullscreen and --borderless cannot be combined".into());
@@ -469,6 +531,114 @@ mod tests {
         assert!(parse(&["--present-mode"]).is_err());
         assert!(parse(&["--trace", "verbose"]).is_err());
         assert!(parse(&["--trace"]).is_err());
+    }
+
+    #[test]
+    fn parse_args_accepts_coop_flags_with_ticket_file_and_redacts_debug() {
+        let temp = tempfile::tempdir().unwrap();
+        let ticket = "desktop-cli-coop-secret-alice-0000000000000000";
+        let ticket_path = temp.path().join("tickets.json");
+        std::fs::write(&ticket_path, format!(r#"{{"alice":"{ticket}"}}"#)).unwrap();
+        let ticket_arg = ticket_path.to_str().unwrap();
+
+        let opts = parse(&[
+            "--coop-join",
+            "127.0.0.1:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_arg,
+            "--coop-lead",
+            "3",
+        ])
+        .unwrap();
+        let coop = opts.coop.as_ref().expect("coop config parsed");
+        assert_eq!(coop.addr, "127.0.0.1:45100".parse().unwrap());
+        assert_eq!(coop.peer, "alice");
+        assert_eq!(coop.ticket, ticket);
+        assert_eq!(coop.lead, 3);
+        let debug = format!("{opts:?}");
+        assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains(ticket));
+
+        // Omitting --coop-lead uses default lead (2)
+        let default_lead = parse(&[
+            "--coop-join",
+            "192.168.1.50:45100",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_arg,
+        ])
+        .unwrap();
+        assert_eq!(default_lead.coop.unwrap().lead, coop::DEFAULT_COOP_LEAD);
+    }
+
+    #[test]
+    fn parse_args_rejects_incomplete_duplicate_or_invalid_coop_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let ticket_path = temp.path().join("alice.ticket");
+        std::fs::write(
+            &ticket_path,
+            "desktop-cli-coop-secret-alice-0000000000000000\n",
+        )
+        .unwrap();
+        let ticket_arg = ticket_path.to_str().unwrap();
+
+        assert!(parse(&["--coop-join", "127.0.0.1:45100"]).is_err());
+        assert!(parse(&["--coop-peer", "alice"]).is_err());
+        assert!(parse(&["--coop-ticket-file", ticket_arg]).is_err());
+        assert!(parse(&["--coop-lead", "2"]).is_err());
+        assert!(
+            parse(&[
+                "--coop-join",
+                "not-an-addr",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_arg,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_arg,
+                "--coop-lead",
+                "0",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_arg,
+                "--coop-lead",
+                "8",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-join",
+                "127.0.0.1:45101",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_arg,
+            ])
+            .is_err()
+        );
     }
 
     #[test]
