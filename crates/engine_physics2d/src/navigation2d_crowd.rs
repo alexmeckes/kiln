@@ -3,6 +3,8 @@ use super::*;
 use engine_features::PreparedNavigation2d;
 use glam::Vec2;
 pub const NAVIGATION_CROWD2D: &str = "engine.navigation_crowd2d@1";
+/// Minimum active 2D crowd agents before resolving crowd steering in parallel.
+pub const PARALLEL_CROWD_THRESHOLD2D: usize = 32;
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationCrowd2d {
@@ -226,4 +228,152 @@ pub(super) fn sample(
         s.clear[i] = grid.segment_clear(start, (start_vec + *v * horizon).to_array())?;
     }
     Ok(Some(s))
+}
+
+/// Resolves a batch of independent 2D crowd steering samples into disjoint output slots.
+/// Fans out across the persistent worker pool when `requests.len() >= 32` with bit-exact
+/// parity to sequential `resolve` and deterministic first-error priority.
+pub fn resolve_crowd_batch2d(
+    requests: &[([f32; 2], f32, [f32; 2], NavigationCrowdSample2d)],
+) -> Result<Vec<[f32; 2]>, String> {
+    if requests.len() < PARALLEL_CROWD_THRESHOLD2D {
+        return requests
+            .iter()
+            .map(|(start, radius, desired, sample)| resolve(*start, *radius, *desired, sample))
+            .collect();
+    }
+    let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
+    crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
+        let (start, radius, desired, sample) = &requests[idx];
+        resolve(*start, *radius, *desired, sample)
+    })
+}
+
+pub(super) struct CrowdEvalInput<'a> {
+    pub id: &'a str,
+    pub grid_id: &'a str,
+    pub policy: NavigationCrowd2d,
+    pub start: [f32; 2],
+    pub profile: NavigationProfile2d,
+    pub desired: [f32; 2],
+    pub grid: &'a PreparedNavigation2d,
+}
+
+pub(super) fn sample_and_resolve_one(
+    input: &CrowdEvalInput<'_>,
+    frame: &[CrowdFrameEntry],
+) -> Result<(NavigationCrowdSample2d, [f32; 2]), String> {
+    let start_vec = Vec2::from_array(input.start);
+    let limit = input.policy.neighbor_distance;
+    let neighbors = frame
+        .iter()
+        .filter(|entry| {
+            if entry.neighbor.entity.as_str() == input.id || entry.grid != input.grid_id {
+                return false;
+            }
+            let diff = Vec2::from_array(entry.neighbor.position) - start_vec;
+            diff.x.abs() <= limit && diff.y.abs() <= limit && diff.length() <= limit
+        })
+        .map(|entry| entry.neighbor.clone())
+        .collect();
+    let mut s = NavigationCrowdSample2d {
+        owner: input.id.into(),
+        policy: input.policy.clone(),
+        neighbors,
+        clear: [false; 9],
+    };
+    let horizon = 1. / engine_core::TICK_HZ as f32;
+    let radius = input.profile.radius + input.profile.skin_width;
+    for (i, v) in candidates(input.start, radius, input.desired, &s)
+        .iter()
+        .enumerate()
+    {
+        s.clear[i] = input
+            .grid
+            .segment_clear(input.start, (start_vec + *v * horizon).to_array())?;
+    }
+    let resolved = resolve(input.start, radius, input.desired, &s)?;
+    Ok((s, resolved))
+}
+
+pub(super) fn sample_and_resolve_batch(
+    inputs: &[CrowdEvalInput<'_>],
+    frame: &[CrowdFrameEntry],
+) -> Result<Vec<(NavigationCrowdSample2d, [f32; 2])>, String> {
+    if inputs.len() < PARALLEL_CROWD_THRESHOLD2D {
+        return inputs
+            .iter()
+            .map(|input| sample_and_resolve_one(input, frame))
+            .collect();
+    }
+    let min_chunk = (inputs.len() / crate::parallel::worker_count()).max(4);
+    crate::parallel::try_map_indexed(inputs.len(), min_chunk, |idx| {
+        sample_and_resolve_one(&inputs[idx], frame)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_resolve_crowd_batch2d_matches_sequential_bit_exact() {
+        let requests: Vec<([f32; 2], f32, [f32; 2], NavigationCrowdSample2d)> = (0..64usize)
+            .map(|i| {
+                let owner = format!("f1000000-0000-4000-8000-{:012x}", i + 1);
+                let start = [(i % 8) as f32 * 2., (i / 8) as f32 * 2.];
+                let desired = [
+                    if i % 2 == 0 { 2.0 } else { -1.5 },
+                    if i % 3 == 0 { 1.0 } else { -0.5 },
+                ];
+                let neighbors: Vec<NavigationNeighbor2d> = (0..4usize)
+                    .map(|j| {
+                        let nid = format!("f2000000-0000-4000-8000-{:012x}", j + 1);
+                        NavigationNeighbor2d {
+                            entity: nid,
+                            position: [
+                                start[0] + (j as f32 - 1.5) * 0.6,
+                                start[1] + ((j % 2) as f32 - 0.5) * 0.5,
+                            ],
+                            velocity: [-1.0 + j as f32 * 0.4, 0.25],
+                            radius: 0.35,
+                            priority: (j as i16) - 1,
+                        }
+                    })
+                    .collect();
+                let sample = NavigationCrowdSample2d {
+                    owner,
+                    policy: NavigationCrowd2d {
+                        neighbor_distance: 6.0,
+                        horizon_ticks: 30,
+                        priority: (i % 5) as i16 - 2,
+                    },
+                    neighbors,
+                    clear: [true; 9],
+                };
+                (start, 0.35, desired, sample)
+            })
+            .collect();
+
+        let seq: Vec<[f32; 2]> = requests
+            .iter()
+            .map(|(s, r, d, sample)| resolve(*s, *r, *d, sample).unwrap())
+            .collect();
+        let par = resolve_crowd_batch2d(&requests).unwrap();
+        assert_eq!(seq.len(), par.len());
+        for (a, b) in seq.iter().zip(&par) {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+        }
+
+        // Deterministic first-error parity when multiple samples are invalid.
+        let mut bad = requests;
+        bad[11].3.policy.horizon_ticks = 0;
+        bad[48].3.neighbors.reverse();
+        let seq_err = bad
+            .iter()
+            .try_for_each(|(s, r, d, sample)| resolve(*s, *r, *d, sample).map(|_| ()))
+            .unwrap_err();
+        let par_err = resolve_crowd_batch2d(&bad).unwrap_err();
+        assert_eq!(seq_err, par_err);
+    }
 }

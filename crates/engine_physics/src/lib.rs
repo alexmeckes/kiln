@@ -110,6 +110,7 @@ mod audio;
 mod joints;
 mod joints_backend;
 mod navigation;
+pub mod parallel;
 mod particles;
 mod perception;
 mod queries;
@@ -141,19 +142,22 @@ pub use navigation::{
     NavigationPlanningWork, NavigationRequestKind, NavigationRequestObservation,
     NavigationRequestState, NavigationSample, NavigationSharedObservation, NavigationSharedWork,
     NavigationStatus, NavigationSteeringSample, NavigationTargetObservation, NavigationTargetPhase,
-    NavigationTargetSettings, NavigationTraversalState, PhysicsNavigationBudgetedPlugin,
+    NavigationTargetSettings, NavigationTraversalState, PARALLEL_AVOIDANCE_THRESHOLD3D,
+    PARALLEL_NAV_REBUILD_THRESHOLD3D, PhysicsNavigationBudgetedPlugin,
     PhysicsNavigationPassagesPlugin, PhysicsNavigationPlugin, PhysicsNavigationSharedPlugin,
     PhysicsNavigationTargetsPlugin, cancel_navigation, cancel_navigation_passage,
-    follow_navigation_target, inspect_navigation_passage, inspect_navigation_passage_route,
-    inspect_navigation_request, inspect_navigation_shared, inspect_navigation_target,
-    move_navigation_to, navigation_agent_foot, navigation_planning_work,
-    request_navigation_passage, retire_navigation_passage, retry_navigation_passage,
+    compute_routes_batch, follow_navigation_target, inspect_navigation_passage,
+    inspect_navigation_passage_route, inspect_navigation_request, inspect_navigation_shared,
+    inspect_navigation_target, move_navigation_to, navigation_agent_foot, navigation_planning_work,
+    request_navigation_passage, retire_navigation_passage, retry_navigation_passage, steer_batch,
     take_navigation_passage,
 };
+pub use perception::{PARALLEL_PERCEPTION_THRESHOLD3D, perception_blocked_batch};
 pub use queries::{
-    MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
-    RayHit3d, RayQuery3d, ShapeCastQuery3d, ShapeHit3d, ShapeQuery3d, SphereHit, filtered_ray_cast,
-    overlap, ray_intersects, shape_cast, sphere_cast,
+    MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d,
+    PARALLEL_QUERY_THRESHOLD3D, QueryFilter3d, QueryScene, RayHit3d, RayQuery3d, ShapeCastQuery3d,
+    ShapeHit3d, ShapeQuery3d, SphereHit, filtered_ray_cast, filtered_ray_cast_batch, overlap,
+    overlap_batch, ray_intersects, ray_intersects_batch, shape_cast, shape_cast_batch, sphere_cast,
 };
 pub use root_motion::{
     CHARACTER_ROOT_MOTION, CHARACTER_ROOT_MOTION_STATE, CharacterRootMotion,

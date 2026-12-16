@@ -3,7 +3,8 @@ use engine_core::{Engine, EngineBuilder, InputState, Transform};
 use engine_model::{EntityDef, Scene};
 use engine_physics::{
     Collider, ConvexShape3d, OverlapQuery3d, PhysicsPlugin, RayQuery3d, RigidBody,
-    ShapeCastQuery3d, ShapeQuery3d, filtered_ray_cast, overlap, shape_cast,
+    ShapeCastQuery3d, ShapeQuery3d, filtered_ray_cast, filtered_ray_cast_batch, overlap_batch,
+    shape_cast_batch,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, hint::black_box, path::Path, time::Instant};
@@ -67,60 +68,87 @@ fn query_batch(
     requests: usize,
     colliders: usize,
 ) -> Result<Vec<Value>, String> {
-    (0..requests)
-        .map(|index| {
-            let target = index % colliders;
-            let position = [(target % 32) as f32 * 3., 0., (target / 32) as f32 * 3.];
-            let shape = ShapeQuery3d {
-                shape: ConvexShape3d::Sphere { radius: 0.25 },
-                position,
-                ..Default::default()
-            };
-            match kind {
-                "ray" => {
-                    let result = filtered_ray_cast(
-                        engine.world(),
-                        &RayQuery3d {
-                            origin: [position[0], 10., position[2]],
-                            direction: [0., -1., 0.],
-                            max_distance: 20.,
-                            ..Default::default()
-                        },
-                    )?;
+    match kind {
+        "ray" => {
+            let batch: Vec<RayQuery3d> = (0..requests)
+                .map(|index| {
+                    let target = index % colliders;
+                    let position = [(target % 32) as f32 * 3., 0., (target / 32) as f32 * 3.];
+                    RayQuery3d {
+                        origin: [position[0], 10., position[2]],
+                        direction: [0., -1., 0.],
+                        max_distance: 20.,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let results = filtered_ray_cast_batch(engine.world(), &batch)?;
+            results
+                .into_iter()
+                .enumerate()
+                .map(|(index, result)| {
+                    let target = index % colliders;
                     if result.as_ref().map(|hit| hit.entity_id.as_str())
                         != (!target.is_multiple_of(8)).then(|| id(target)).as_deref()
                     {
                         return Err("Ray sensor/default or geometric result differs".into());
                     }
                     Ok(json!(result))
-                }
-                "sphere_cast" => {
-                    let result = shape_cast(
-                        engine.world(),
-                        &ShapeCastQuery3d {
-                            query: ShapeQuery3d {
-                                position: [position[0], 10., position[2]],
-                                ..shape
-                            },
-                            direction: [0., -1., 0.],
-                            max_distance: 20.,
+                })
+                .collect()
+        }
+        "sphere_cast" => {
+            let batch: Vec<ShapeCastQuery3d> = (0..requests)
+                .map(|index| {
+                    let target = index % colliders;
+                    let position = [(target % 32) as f32 * 3., 0., (target / 32) as f32 * 3.];
+                    ShapeCastQuery3d {
+                        query: ShapeQuery3d {
+                            shape: ConvexShape3d::Sphere { radius: 0.25 },
+                            position: [position[0], 10., position[2]],
+                            ..Default::default()
                         },
-                    )?;
+                        direction: [0., -1., 0.],
+                        max_distance: 20.,
+                    }
+                })
+                .collect();
+            let results = shape_cast_batch(engine.world(), &batch)?;
+            results
+                .into_iter()
+                .enumerate()
+                .map(|(index, result)| {
+                    let target = index % colliders;
                     if result.as_ref().map(|hit| hit.entity_id.as_str())
                         != (!target.is_multiple_of(8)).then(|| id(target)).as_deref()
                     {
                         return Err("Shape sensor/default or geometric result differs".into());
                     }
                     Ok(json!(result))
-                }
-                "overlap" => {
-                    let result = overlap(
-                        engine.world(),
-                        &OverlapQuery3d {
-                            query: shape,
-                            limit: 16,
+                })
+                .collect()
+        }
+        "overlap" => {
+            let batch: Vec<OverlapQuery3d> = (0..requests)
+                .map(|index| {
+                    let target = index % colliders;
+                    let position = [(target % 32) as f32 * 3., 0., (target / 32) as f32 * 3.];
+                    OverlapQuery3d {
+                        query: ShapeQuery3d {
+                            shape: ConvexShape3d::Sphere { radius: 0.25 },
+                            position,
+                            ..Default::default()
                         },
-                    )?;
+                        limit: 16,
+                    }
+                })
+                .collect();
+            let results = overlap_batch(engine.world(), &batch)?;
+            results
+                .into_iter()
+                .enumerate()
+                .map(|(index, result)| {
+                    let target = index % colliders;
                     let expected = if target.is_multiple_of(8) {
                         vec![]
                     } else {
@@ -130,11 +158,11 @@ fn query_batch(
                         return Err("Overlap sensor/default or geometric result differs".into());
                     }
                     Ok(json!(result))
-                }
-                _ => unreachable!(),
-            }
-        })
-        .collect()
+                })
+                .collect()
+        }
+        _ => unreachable!(),
+    }
 }
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();

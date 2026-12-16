@@ -3,6 +3,9 @@
 use super::*;
 use glam::Vec2;
 
+/// Minimum active steering agents before 3D avoidance evaluates candidates in parallel.
+pub const PARALLEL_AVOIDANCE_THRESHOLD3D: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationAvoidance {
@@ -179,6 +182,41 @@ pub(crate) fn steer(
     ])
 }
 
+/// Evaluates a batch of independent 3D avoidance samples into disjoint output slots.
+/// Fans out across the persistent worker pool when `requests.len() >= 32` with bit-exact
+/// parity to sequential `steer` and deterministic ascending first-error priority.
+pub fn steer_batch(
+    requests: &[([f32; 3], NavigationSteeringSample)],
+) -> Result<Vec<[f32; 3]>, String> {
+    if requests.len() < PARALLEL_AVOIDANCE_THRESHOLD3D {
+        return requests
+            .iter()
+            .map(|(preferred, sample)| steer(*preferred, sample))
+            .collect();
+    }
+    let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
+    crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
+        let (preferred, sample) = &requests[idx];
+        steer(*preferred, sample)
+    })
+}
+
+pub(crate) fn steer_batch_refs(
+    requests: &[([f32; 3], &NavigationSteeringSample)],
+) -> Result<Vec<[f32; 3]>, String> {
+    if requests.len() < PARALLEL_AVOIDANCE_THRESHOLD3D {
+        return requests
+            .iter()
+            .map(|(preferred, sample)| steer(*preferred, sample))
+            .collect();
+    }
+    let min_chunk = (requests.len() / crate::parallel::worker_count()).max(4);
+    crate::parallel::try_map_indexed(requests.len(), min_chunk, |idx| {
+        let (preferred, sample) = &requests[idx];
+        steer(*preferred, sample)
+    })
+}
+
 #[cfg(test)]
 #[path = "../tests/support/navigation_avoidance_reference.rs"]
 mod reference;
@@ -335,6 +373,46 @@ mod tests {
             assert!(actual.is_err());
             assert_eq!(actual, reference::steer([0.03, 0., 0.], &sample));
         }
+    }
+    #[test]
+    fn parallel_steer_batch_matches_sequential_bit_exact() {
+        let requests: Vec<([f32; 3], NavigationSteeringSample)> = (0..64u32)
+            .map(|seed| {
+                let preferred = match seed % 4 {
+                    0 => [0.03, 0., 0.],
+                    1 => [-0.03, 0., 0.],
+                    2 => [0., 0., 0.03],
+                    _ => [0.02, 0., -0.02],
+                };
+                (preferred, stress_sample(24, seed))
+            })
+            .collect();
+        let seq: Vec<[f32; 3]> = requests
+            .iter()
+            .map(|(p, s)| steer(*p, s).unwrap())
+            .collect();
+        let par = steer_batch(&requests).unwrap();
+        assert_eq!(seq.len(), par.len());
+        for (a, b) in seq.iter().zip(&par) {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+        }
+        let refs: Vec<([f32; 3], &NavigationSteeringSample)> =
+            requests.iter().map(|(p, s)| (*p, s)).collect();
+        let par_refs = steer_batch_refs(&refs).unwrap();
+        for (a, b) in seq.iter().zip(&par_refs) {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+        }
+
+        // Deterministic first-error parity when multiple samples are invalid.
+        let mut bad = requests;
+        bad[19].1.settings.horizon_seconds = 0.;
+        bad[45].1.corridor.vertices.clear();
+        let seq_err = bad
+            .iter()
+            .try_for_each(|(p, s)| steer(*p, s).map(|_| ()))
+            .unwrap_err();
+        let par_err = steer_batch(&bad).unwrap_err();
+        assert_eq!(seq_err, par_err);
     }
     #[test]
     #[ignore = "manual release CPU comparison; no wall-clock assertion on busy hosts"]

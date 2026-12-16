@@ -19,6 +19,9 @@ pub(super) fn sampled_displacement(sample: &NavigationSample) -> Result<[f32; 3]
     let motion = sample.steering.as_ref().map_or(Ok(preferred), |steering| {
         avoidance::steer(preferred, steering)
     })?;
+    apply_passage_gates(sample, motion)
+}
+fn apply_passage_gates(sample: &NavigationSample, motion: [f32; 3]) -> Result<[f32; 3], String> {
     let mut result = sample
         .passage_gate
         .as_ref()
@@ -270,6 +273,14 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     }
     budgeted::order(world, &mut followers);
     shared::order(world, &mut followers);
+    let defer_steering =
+        any_avoidance && followers.len() >= avoidance::PARALLEL_AVOIDANCE_THRESHOLD3D;
+    let mut deferred_samples: Vec<(String, NavigationAgentState, NavigationSample, bool)> =
+        if defer_steering {
+            Vec::with_capacity(followers.len())
+        } else {
+            Vec::new()
+        };
     let mut mesh_obstacles: std::collections::HashMap<String, Vec<NavigationObstacleSample>> =
         std::collections::HashMap::new();
     for id in followers {
@@ -622,30 +633,77 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             blocked_before: state.blocked_ticks,
             requested: displacement(foot, target, agent.speed),
         };
-        sample.requested = sampled_displacement(&sample)?;
-        world
-            .get_mut::<CharacterMotor>(&id)
-            .ok_or("Missing navigation motor")?
-            .jump = jump;
-        crate::submit_character_motion(
-            world,
-            &id,
-            crate::CharacterMotionRequest {
-                tick: context.tick,
-                displacement: sample.requested,
-                delta_yaw: 0.,
-            },
-        )?;
-        state.sample = Some(sample);
-        if let Some(route) = &state.route {
-            let cache = world
-                .resource_mut::<NavigationCache>()
-                .ok_or("Navigation cache missing")?;
-            if cache.routes.get(&id) != Some(route) {
-                cache.routes.insert(id.clone(), route.clone());
+        if defer_steering {
+            deferred_samples.push((id, state, sample, jump));
+        } else {
+            sample.requested = sampled_displacement(&sample)?;
+            world
+                .get_mut::<CharacterMotor>(&id)
+                .ok_or("Missing navigation motor")?
+                .jump = jump;
+            crate::submit_character_motion(
+                world,
+                &id,
+                crate::CharacterMotionRequest {
+                    tick: context.tick,
+                    displacement: sample.requested,
+                    delta_yaw: 0.,
+                },
+            )?;
+            state.sample = Some(sample);
+            if let Some(route) = &state.route {
+                let cache = world
+                    .resource_mut::<NavigationCache>()
+                    .ok_or("Navigation cache missing")?;
+                if cache.routes.get(&id) != Some(route) {
+                    cache.routes.insert(id.clone(), route.clone());
+                }
+            }
+            world.insert(&id, state)?;
+        }
+    }
+    if defer_steering {
+        let mut steering_reqs: Vec<([f32; 3], &NavigationSteeringSample)> =
+            Vec::with_capacity(deferred_samples.len());
+        let mut steering_slots: Vec<Option<usize>> = Vec::with_capacity(deferred_samples.len());
+        for (_, _, sample, _) in &deferred_samples {
+            if let Some(steering) = &sample.steering {
+                steering_slots.push(Some(steering_reqs.len()));
+                steering_reqs.push((sample.requested, steering));
+            } else {
+                steering_slots.push(None);
             }
         }
-        world.insert(&id, state)?;
+        let steered = avoidance::steer_batch_refs(&steering_reqs)?;
+        for (slot, (id, mut state, mut sample, jump)) in
+            steering_slots.into_iter().zip(deferred_samples)
+        {
+            let motion = slot.map_or(sample.requested, |idx| steered[idx]);
+            sample.requested = apply_passage_gates(&sample, motion)?;
+            world
+                .get_mut::<CharacterMotor>(&id)
+                .ok_or("Missing navigation motor")?
+                .jump = jump;
+            crate::submit_character_motion(
+                world,
+                &id,
+                crate::CharacterMotionRequest {
+                    tick: context.tick,
+                    displacement: sample.requested,
+                    delta_yaw: 0.,
+                },
+            )?;
+            state.sample = Some(sample);
+            if let Some(route) = &state.route {
+                let cache = world
+                    .resource_mut::<NavigationCache>()
+                    .ok_or("Navigation cache missing")?;
+                if cache.routes.get(&id) != Some(route) {
+                    cache.routes.insert(id.clone(), route.clone());
+                }
+            }
+            world.insert(&id, state)?;
+        }
     }
     Ok(())
 }
