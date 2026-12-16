@@ -370,13 +370,14 @@ fn dormant_unsupported_cues_fail_candidate_admission() {
     let (id, clips) = asset_cache();
     let mut builder = EngineBuilder::new();
     builder.add_plugin(FeaturesPlugin).unwrap();
+    let impulse = "a".repeat(64);
     let scene: Scene = serde_json::from_value(json!({
         "schema_version": 1, "id":"ca000000-0000-4000-8000-000000000000", "label":"Admission fixture",
         "entities": {"ca000000-0000-4000-8000-000000000001": {
             "label":"Mixer", "parent":null, "components":{(AUDIO_MIXER): {
                 "buses":{"master":{}}, "cues":{"unused": {
                     "bus":"master", "variants":[{"asset":id,"duration_ticks":60}],
-                    "dsp":{"reverb":{}}
+                    "dsp":{"reverb":{"impulse":impulse}}
                 }}
             }}
         }}
@@ -782,4 +783,298 @@ fn lenient_sync_skips_unloaded_clips() {
     let frame = prepare_with(&clips, engine.world(), 1. / 60., false, 8000, &mut skips).unwrap();
     assert_eq!(frame.voices.len(), 1);
     assert!(skips.ids.is_empty());
+}
+
+#[test]
+fn pitch_speed_resampling_rates_wrapping_and_clamping() {
+    let len = 100usize;
+    let ramp: Vec<f32> = (0..len).map(|i| ((i + 1) as f32) / (len as f32)).collect();
+    let make_clip_voice = |rate: f64, looped: bool| VoiceIntent {
+        input_gain: 1.,
+        dsp: dsp::PreparedDsp::default(),
+        key: format!("rate:{rate}:{looped}"),
+        music_group: None,
+        window_ready: true,
+        clip: Arc::new(Clip {
+            samples: ramp.clone(),
+            stream: None,
+            sample_rate: 8000,
+            channels: 1,
+            frames: len,
+            reserved_bytes: len * 4,
+        }),
+        segments: Vec::new(),
+        position: 0.,
+        end: len as f64,
+        rate,
+        looped,
+        paused: false,
+        gain: [1.; 2],
+        spatial: false,
+    };
+
+    // 1) rate = 1.0 exact bit-for-bit parity with source samples.
+    let mut unity = Mixer::default();
+    unity.apply(frame(make_clip_voice(1.0, false)));
+    for &expected in &ramp {
+        let out = unity.next_frame(8000);
+        assert_eq!(out[0].to_bits(), expected.to_bits());
+        assert_eq!(out[1].to_bits(), expected.to_bits());
+    }
+    assert_eq!(unity.next_frame(8000), [0.; 2]);
+
+    // 2) rate = 2.0 finishes a 100-frame finite clip in exactly 50 output frames.
+    let mut fast = Mixer::default();
+    fast.apply(frame(make_clip_voice(2.0, false)));
+    let mut fast_frames = 0;
+    for _ in 0..200 {
+        let out = fast.next_frame(8000);
+        if out[0] != 0. || out[1] != 0. {
+            fast_frames += 1;
+        }
+    }
+    assert_eq!(fast_frames, 50);
+
+    // 3) rate = 0.5 takes exactly 200 output frames for a 100-frame finite clip.
+    let mut slow = Mixer::default();
+    slow.apply(frame(make_clip_voice(0.5, false)));
+    let mut slow_frames = 0;
+    for _ in 0..300 {
+        let out = slow.next_frame(8000);
+        assert!(out[0].is_finite() && out[1].is_finite());
+        if out[0] != 0. || out[1] != 0. {
+            slow_frames += 1;
+        }
+    }
+    assert_eq!(slow_frames, 200);
+
+    // 4) Looping clips wrap cleanly at fractional and integer rates without NaN/panics.
+    for rate in [0.5, 1.37, 2.0, 4.0] {
+        let mut looped = Mixer::default();
+        looped.apply(frame(make_clip_voice(rate, true)));
+        let mut energy = 0.0_f64;
+        for _ in 0..1_200 {
+            let out = looped.next_frame(8000);
+            assert!(out[0].is_finite() && out[1].is_finite());
+            assert!(out[0].abs() <= 1.0 && out[1].abs() <= 1.0);
+            energy += f64::from(out[0]).powi(2);
+        }
+        assert!(energy > 10.0, "looped voice stalled at rate={rate}");
+    }
+
+    // 5) Extreme, zero, negative, and NaN rates clamp safely to [0.25, 4.0].
+    for &(bad_rate, expected_frames) in &[
+        (f64::NAN, 100usize),
+        (f64::INFINITY, 100),
+        (f64::NEG_INFINITY, 100),
+        (0.0, 400),
+        (-3.0, 400),
+        (0.01, 400),
+        (99.0, 25),
+    ] {
+        let mut clamped = Mixer::default();
+        clamped.apply(frame(make_clip_voice(bad_rate, false)));
+        let mut active = 0;
+        for _ in 0..500 {
+            let out = clamped.next_frame(8000);
+            assert!(out[0].is_finite() && out[1].is_finite());
+            if out[0] != 0. || out[1] != 0. {
+                active += 1;
+            }
+        }
+        assert_eq!(
+            active, expected_frames,
+            "clamped frame count mismatch for rate={bad_rate:?}"
+        );
+    }
+
+    // 6) Streamed voice at fractional pitch/speed matches contiguous clip resampler.
+    let mut streamed = make_clip_voice(1.5, false);
+    streamed.key = "stream:1.5".into();
+    let stream_manifest = engine_assets::audio::AudioStream::parse(
+        br#"{"format":"engine-audio-stream","version":1,"sample_rate":8000,"channels":1,"segments":[{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frames":8000}]}"#,
+    )
+    .unwrap();
+    streamed.clip = Arc::new(Clip {
+        samples: Vec::new(),
+        stream: Some(stream_manifest),
+        sample_rate: 8000,
+        channels: 1,
+        frames: len,
+        reserved_bytes: 0,
+    });
+    streamed.segments = vec![
+        mixer::SegmentPcm {
+            id: "a".repeat(64),
+            start: 0,
+            clip: Arc::new(Clip {
+                samples: ramp[..50].to_vec(),
+                stream: None,
+                sample_rate: 8000,
+                channels: 1,
+                frames: 50,
+                reserved_bytes: 200,
+            }),
+        },
+        mixer::SegmentPcm {
+            id: "b".repeat(64),
+            start: 50,
+            clip: Arc::new(Clip {
+                samples: ramp[50..].to_vec(),
+                stream: None,
+                sample_rate: 8000,
+                channels: 1,
+                frames: 50,
+                reserved_bytes: 200,
+            }),
+        },
+    ];
+    let mut clip_mix = Mixer::default();
+    let mut stream_mix = Mixer::default();
+    clip_mix.apply(frame(make_clip_voice(1.5, false)));
+    stream_mix.apply(frame(streamed));
+    for i in 0..80 {
+        assert_eq!(
+            clip_mix.next_frame(8000),
+            stream_mix.next_frame(8000),
+            "stream vs clip resampler mismatch at frame {i}"
+        );
+    }
+}
+
+#[test]
+fn authored_reverb_rooms_and_independent_speed_admit_and_render_on_desktop() {
+    use engine_features::{AUDIO_LISTENER, AUDIO_ROOM, AudioPlayOptions, play_cue};
+    const MIXER: &str = "ca000000-0000-4000-8000-000000000011";
+    const LISTENER: &str = "ca000000-0000-4000-8000-000000000012";
+    const ROOM: &str = "ca000000-0000-4000-8000-000000000013";
+
+    // Short impulse clip at 8 kHz (8000 frames so duration_ticks=60 is valid).
+    let mut impulse_pcm = vec![0i16; 8000];
+    for sample in impulse_pcm.iter_mut().take(32) {
+        *sample = 16000;
+    }
+    let bytes = wav(&impulse_pcm, 1);
+    let id = format!("{:x}", Sha256::digest(&bytes));
+    let mut clips = BTreeMap::new();
+    insert_clip(&mut clips, &mut 0, &id, &bytes).unwrap();
+
+    // 1) Authored generated reverb + independent speed cue.
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .add_startup_system(
+            engine_core::SystemDescriptor::new("fixture.play_reverb_speed")
+                .after("features.initialize"),
+            |world, _| {
+                play_cue(world, MIXER, "hall_fx", AudioPlayOptions::default())?;
+                play_cue(
+                    world,
+                    MIXER,
+                    "room_fx",
+                    AudioPlayOptions {
+                        position: Some([1., 0., 0.]),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "ca000000-0000-4000-8000-000000000010",
+        "label": "Desktop reverb, room, and speed fixture",
+        "entities": {
+            (MIXER): {
+                "label": "Mixer",
+                "parent": null,
+                "components": {
+                    (AUDIO_MIXER): {
+                        "buses": { "master": {} },
+                        "cues": {
+                            "hall_fx": {
+                                "bus": "master",
+                                "speed": 2.0,
+                                "concurrency": 2,
+                                "variants": [{ "asset": id, "duration_ticks": 60 }],
+                                "dsp": {
+                                    "reverb": {
+                                        "wet": 0.6,
+                                        "decay_seconds": 0.8,
+                                        "pre_delay_seconds": 0.01,
+                                        "damping": 0.35
+                                    }
+                                }
+                            },
+                            "room_fx": {
+                                "bus": "master",
+                                "concurrency": 2,
+                                "variants": [{ "asset": id, "duration_ticks": 60 }],
+                                "spatial": {
+                                    "min_distance": 1.0,
+                                    "max_distance": 50.0,
+                                    "room_mask": 1
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            (LISTENER): {
+                "label": "Listener",
+                "parent": null,
+                "components": {
+                    (AUDIO_LISTENER): {},
+                    (engine_model::TRANSFORM): {
+                        "translation": [0, 0, 0],
+                        "rotation": [0, 0, 0, 1],
+                        "scale": [1, 1, 1]
+                    }
+                }
+            },
+            (ROOM): {
+                "label": "Hall",
+                "parent": null,
+                "components": {
+                    (AUDIO_ROOM): {
+                        "size": [12.0, 4.0, 12.0],
+                        "absorption": [0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+                        "mask": 1,
+                        "wet": 0.5
+                    },
+                    (engine_model::TRANSFORM): {
+                        "translation": [0, 0, 0],
+                        "rotation": [0, 0, 0, 1],
+                        "scale": [1, 1, 1]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    validate_world(&clips, engine.world(), 1. / 60.).unwrap();
+    let prepared = prepare_at_rate(&clips, engine.world(), 1. / 60., false, 8000).unwrap();
+    assert_eq!(prepared.voices.len(), 2);
+    assert_eq!(prepared.voices[0].rate, 2.0);
+    assert!(prepared.voices[0].dsp.reverb_tail_frames() > 0);
+    assert!(prepared.voices[1].dsp.reverb_tail_frames() > 0);
+
+    let mut device = Mixer::default();
+    device.apply(prepared);
+    let mut tail_energy = 0.0_f64;
+    for i in 0..6000 {
+        let out = device.next_frame(8000);
+        assert!(out[0].is_finite() && out[1].is_finite());
+        // Source impulse ends at frame 16 (at rate 2.0) / 32 (at rate 1.0); energy after
+        // frame 500 proves software reverb + room reflections are genuinely rendering.
+        if i >= 500 {
+            tail_energy += f64::from(out[0]).powi(2) + f64::from(out[1]).powi(2);
+        }
+    }
+    assert!(
+        tail_energy > 1e-4,
+        "expected audible reverb tail energy after impulse, got {tail_energy}"
+    );
 }

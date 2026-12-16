@@ -142,20 +142,21 @@ pub fn audio_cue(name: &str, cue: &SoundCue) -> Result<(), String> {
 /// Inspect authored audio for an explicit export target, independent of the host.
 pub fn audio_cue_for_target(name: &str, cue: &SoundCue, mobile: bool) -> Result<(), String> {
     cue.dsp.validate()?;
-    if cue.speed.is_some()
-        || cue.dsp.reverb.is_some()
-        || cue
-            .spatial
-            .as_ref()
-            .is_some_and(|spatial| spatial.room_mask != 0)
-        || (mobile
-            && (cue.dsp != AudioDsp::default()
-                || cue.spatial.as_ref().is_some_and(|spatial| {
-                    spatial.occlusion_mask != 0 || spatial.physics.is_some()
-                })))
-    {
+    let unsupported_desktop = cue
+        .dsp
+        .reverb
+        .as_ref()
+        .is_some_and(|reverb| reverb.impulse.is_some());
+    let unsupported_mobile = mobile
+        && (cue.speed.is_some()
+            || cue.dsp.reverb.is_some()
+            || cue.dsp != AudioDsp::default()
+            || cue.spatial.as_ref().is_some_and(|spatial| {
+                spatial.room_mask != 0 || spatial.occlusion_mask != 0 || spatial.physics.is_some()
+            }));
+    if unsupported_desktop || unsupported_mobile {
         return Err(format!(
-            "Native audio cue {name:?} requires unsupported independent speed, reverb or room processing (mobile also excludes DSP and occlusion)"
+            "Native audio cue {name:?} requires unsupported imported reverb impulse (mobile also excludes speed, reverb, rooms, DSP and occlusion)"
         ));
     }
     Ok(())

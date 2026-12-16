@@ -6,6 +6,7 @@
 mod decode;
 mod dsp;
 mod mixer;
+mod reverb;
 mod streaming;
 pub use mixer::PreparedAudio;
 use mixer::{Clip, Mixer, VoiceIntent};
@@ -762,9 +763,14 @@ fn prepare_with(
             .any(|voice| voice.music_layer.is_some())
             .then(|| format!("{}:{incarnation}:{}", mix.mixer, mix.source_hash));
         for voice in mix.voices {
-            if voice.dsp.reverb.is_some() || voice.speed_q8.is_some() || voice.room.is_some() {
+            if voice
+                .dsp
+                .reverb
+                .as_ref()
+                .is_some_and(|reverb| reverb.impulse.is_some())
+            {
                 return Err(
-                    "Native audio projection requires unsupported speed/DSP/room processing".into(),
+                    "Native audio projection requires unsupported imported reverb impulse".into(),
                 );
             }
             let Some(clip) = skips.clip(clips, &voice.asset)?.cloned() else {
@@ -781,6 +787,10 @@ fn prepare_with(
                 voice.position.unwrap_or([0.; 3]),
                 &listener,
             );
+            let rate = mixer::sanitize_playback_rate(voice.speed_q8.map_or_else(
+                || f64::from(voice.pitch_q8) / 256.,
+                |speed_q8| f64::from(speed_q8) / 256.,
+            ));
             voices.push(VoiceIntent {
                 music_group: voice.music_layer.as_ref().and(music_group_id.clone()),
                 window_ready: true,
@@ -796,13 +806,13 @@ fn prepare_with(
                     position
                 },
                 end,
-                rate: f64::from(voice.pitch_q8) / 256.,
+                rate,
                 looped: voice.looped,
                 paused: paused || mix.paused,
                 gain,
                 spatial: voice.spatial.is_some(),
                 input_gain: voice.gain,
-                dsp: dsp::PreparedDsp::new(&voice.dsp, output_rate),
+                dsp: dsp::PreparedDsp::new_with_room(&voice.dsp, voice.room.as_ref(), output_rate),
             });
         }
     }
