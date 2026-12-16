@@ -2,7 +2,7 @@
 //! gameplay queries (e.g., 10,000–65,000 horde units paired with `SpriteBatches2d`)
 //! without ECS entity or Rapier2D rigid-body overhead.
 //!
-//! All query methods take `&self`, use integer cell math via `libm::floorf`,
+//! All query methods take `&self`, use deterministic IEEE-754 cell floor math,
 //! and return deterministically sorted `u32` IDs across native and Wasm targets.
 
 const EMPTY_BUCKET: u32 = u32::MAX;
@@ -22,7 +22,7 @@ struct SpatialEntry2d {
 struct GridNode {
     cell_x: i32,
     cell_y: i32,
-    entry_idx: u32,
+    entry: SpatialEntry2d,
     next: u32,
 }
 
@@ -30,13 +30,14 @@ struct GridNode {
 ///
 /// Typical per-tick usage:
 /// 1. `grid.clear()` (retains allocated capacity — zero per-tick heap churn)
-/// 2. `grid.insert(id, x, y, radius)?` for each active unit/projectile
+/// 2. `grid.insert(id, x, y, radius)?` for each active unit/projectile (or `grid.rebuild(slice)?`)
 /// 3. `grid.query_radius(...)` / `grid.query_aabb(...)` / `grid.nearest_k(...)`
 #[derive(Clone, Debug)]
 pub struct SpatialHash2d {
     cell_size: f32,
     inv_cell_size: f32,
-    entries: Vec<SpatialEntry2d>,
+    entry_count: usize,
+    /// L1-friendly direct-mapped cell bucket heads (`u32::MAX` = empty).
     buckets: Vec<u32>,
     nodes: Vec<GridNode>,
     max_entry_radius: f32,
@@ -53,14 +54,13 @@ impl SpatialHash2d {
         if !cell_size.is_finite() || cell_size <= 0.0 {
             return Err("SpatialHash2d cell_size must be finite and positive".into());
         }
-        let bucket_count = capacity
-            .saturating_mul(2)
-            .max(MIN_BUCKETS)
-            .next_power_of_two();
+        // Keep the direct-mapped bucket table L1-cache friendly (<= 32 KiB for 8192 slots)
+        // so clear() + insert() stay branchless without hash-table cache misses.
+        let bucket_count = (capacity / 2).clamp(MIN_BUCKETS, 8_192).next_power_of_two();
         Ok(Self {
             cell_size,
             inv_cell_size: 1.0 / cell_size,
-            entries: Vec::with_capacity(capacity),
+            entry_count: 0,
             buckets: vec![EMPTY_BUCKET; bucket_count],
             nodes: Vec::with_capacity(capacity),
             max_entry_radius: 0.0,
@@ -74,33 +74,72 @@ impl SpatialHash2d {
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entry_count
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entry_count == 0
     }
 
     /// Remove all entries while preserving allocated buffers for the next tick.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.entry_count = 0;
         self.nodes.clear();
         self.buckets.fill(EMPTY_BUCKET);
         self.max_entry_radius = 0.0;
     }
 
+    /// Bulk-rebuild the spatial grid from `(id, x, y, radius)` tuples, reusing all
+    /// allocated storage across ticks and matching `clear()` + `insert()` bit-for-bit.
+    pub fn rebuild(&mut self, entries: &[(u32, f32, f32, f32)]) -> Result<(), String> {
+        self.clear();
+        if self.nodes.capacity() < entries.len() {
+            self.nodes.reserve(entries.len() - self.nodes.len());
+        }
+        for &(id, x, y, radius) in entries {
+            self.insert(id, x, y, radius)?;
+        }
+        Ok(())
+    }
+
     /// Insert an item at `(x, y)` with non-negative `radius`.
+    #[inline]
     pub fn insert(&mut self, id: u32, x: f32, y: f32, radius: f32) -> Result<(), String> {
         if !x.is_finite() || !y.is_finite() || !radius.is_finite() || radius < 0.0 {
             return Err(
                 "SpatialHash2d entry coordinates and radius must be finite (radius >= 0)".into(),
             );
         }
+        if self.entry_count >= u32::MAX as usize {
+            return Err("SpatialHash2d entry capacity exceeded".to_owned());
+        }
         let min_cx = self.cell_coord(x - radius);
         let max_cx = self.cell_coord(x + radius);
         let min_cy = self.cell_coord(y - radius);
         let max_cy = self.cell_coord(y + radius);
+        let entry = SpatialEntry2d { id, x, y, radius };
+        if min_cx == max_cx && min_cy == max_cy {
+            self.entry_count += 1;
+            if radius > self.max_entry_radius {
+                self.max_entry_radius = radius;
+            }
+            if self.nodes.len() >= self.buckets.len() * 4 && self.buckets.len() < 16_384 {
+                self.rehash((self.buckets.len() * 2).min(16_384));
+            }
+            let mask = self.buckets.len() - 1;
+            let bucket = cell_hash(min_cx, min_cy) & mask;
+            let node_idx = self.nodes.len() as u32;
+            let next = self.buckets[bucket];
+            self.nodes.push(GridNode {
+                cell_x: min_cx,
+                cell_y: min_cy,
+                entry,
+                next,
+            });
+            self.buckets[bucket] = node_idx;
+            return Ok(());
+        }
         let span_x = i64::from(max_cx) - i64::from(min_cx) + 1;
         let span_y = i64::from(max_cy) - i64::from(min_cy) + 1;
         if span_x > MAX_CELL_SPAN || span_y > MAX_CELL_SPAN {
@@ -109,25 +148,16 @@ impl SpatialHash2d {
             ));
         }
 
-        let entry_idx = u32::try_from(self.entries.len())
-            .map_err(|_| "SpatialHash2d entry capacity exceeded".to_owned())?;
-        self.entries.push(SpatialEntry2d { id, x, y, radius });
+        self.entry_count += 1;
         if radius > self.max_entry_radius {
             self.max_entry_radius = radius;
         }
-
-        let added_nodes = (span_x * span_y) as usize;
-        if self.nodes.len().saturating_add(added_nodes) > self.buckets.len() {
-            let new_buckets = self
-                .nodes
-                .len()
-                .saturating_add(added_nodes)
-                .saturating_mul(2)
-                .max(MIN_BUCKETS)
-                .next_power_of_two();
-            self.rehash(new_buckets);
+        let added = (span_x * span_y) as usize;
+        if self.nodes.len().saturating_add(added) >= self.buckets.len() * 4
+            && self.buckets.len() < 16_384
+        {
+            self.rehash((self.buckets.len() * 2).min(16_384));
         }
-
         let mask = self.buckets.len() - 1;
         for cy in min_cy..=max_cy {
             for cx in min_cx..=max_cx {
@@ -137,7 +167,7 @@ impl SpatialHash2d {
                 self.nodes.push(GridNode {
                     cell_x: cx,
                     cell_y: cy,
-                    entry_idx,
+                    entry,
                     next,
                 });
                 self.buckets[bucket] = node_idx;
@@ -150,7 +180,7 @@ impl SpatialHash2d {
     /// intersects the query circle `(x, y, radius)`, sorted ascending and deduplicated.
     pub fn query_radius(&self, x: f32, y: f32, radius: f32, out: &mut Vec<u32>) {
         out.clear();
-        if self.entries.is_empty()
+        if self.entry_count == 0
             || !x.is_finite()
             || !y.is_finite()
             || !radius.is_finite()
@@ -162,6 +192,9 @@ impl SpatialHash2d {
         let max_cx = self.cell_coord(x + radius);
         let min_cy = self.cell_coord(y - radius);
         let max_cy = self.cell_coord(y + radius);
+        let qx = f64::from(x);
+        let qy = f64::from(y);
+        let qr = f64::from(radius);
         let mask = self.buckets.len() - 1;
         for cy in min_cy..=max_cy {
             for cx in min_cx..=max_cx {
@@ -169,10 +202,10 @@ impl SpatialHash2d {
                 while node_idx != EMPTY_BUCKET {
                     let node = self.nodes[node_idx as usize];
                     if node.cell_x == cx && node.cell_y == cy {
-                        let entry = self.entries[node.entry_idx as usize];
-                        let dx = f64::from(entry.x) - f64::from(x);
-                        let dy = f64::from(entry.y) - f64::from(y);
-                        let limit = f64::from(radius) + f64::from(entry.radius);
+                        let entry = node.entry;
+                        let dx = f64::from(entry.x) - qx;
+                        let dy = f64::from(entry.y) - qy;
+                        let limit = qr + f64::from(entry.radius);
                         if dx * dx + dy * dy <= limit * limit {
                             out.push(entry.id);
                         }
@@ -189,7 +222,7 @@ impl SpatialHash2d {
     /// overlaps `[min_x, max_x] x [min_y, max_y]`, sorted ascending and deduplicated.
     pub fn query_aabb(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32, out: &mut Vec<u32>) {
         out.clear();
-        if self.entries.is_empty()
+        if self.entry_count == 0
             || !min_x.is_finite()
             || !min_y.is_finite()
             || !max_x.is_finite()
@@ -210,7 +243,7 @@ impl SpatialHash2d {
                 while node_idx != EMPTY_BUCKET {
                     let node = self.nodes[node_idx as usize];
                     if node.cell_x == cx && node.cell_y == cy {
-                        let entry = self.entries[node.entry_idx as usize];
+                        let entry = node.entry;
                         if entry.x + entry.radius >= min_x
                             && entry.x - entry.radius <= max_x
                             && entry.y + entry.radius >= min_y
@@ -232,7 +265,7 @@ impl SpatialHash2d {
     pub fn nearest_k(&self, x: f32, y: f32, max_radius: f32, k: usize, out: &mut Vec<u32>) {
         out.clear();
         if k == 0
-            || self.entries.is_empty()
+            || self.entry_count == 0
             || !x.is_finite()
             || !y.is_finite()
             || !max_radius.is_finite()
@@ -244,41 +277,37 @@ impl SpatialHash2d {
         let max_cx = self.cell_coord(x + max_radius);
         let min_cy = self.cell_coord(y - max_radius);
         let max_cy = self.cell_coord(y + max_radius);
+        let qx = f64::from(x);
+        let qy = f64::from(y);
+        let qr = f64::from(max_radius);
         let mask = self.buckets.len() - 1;
-        let mut candidates: Vec<(f64, u32, u32)> = Vec::new();
+        let mut candidates: Vec<(f64, u32)> = Vec::new();
         for cy in min_cy..=max_cy {
             for cx in min_cx..=max_cx {
                 let mut node_idx = self.buckets[cell_hash(cx, cy) & mask];
                 while node_idx != EMPTY_BUCKET {
                     let node = self.nodes[node_idx as usize];
                     if node.cell_x == cx && node.cell_y == cy {
-                        let entry = self.entries[node.entry_idx as usize];
-                        let dx = f64::from(entry.x) - f64::from(x);
-                        let dy = f64::from(entry.y) - f64::from(y);
+                        let entry = node.entry;
+                        let dx = f64::from(entry.x) - qx;
+                        let dy = f64::from(entry.y) - qy;
                         let dist_sq = dx * dx + dy * dy;
-                        let limit = f64::from(max_radius) + f64::from(entry.radius);
+                        let limit = qr + f64::from(entry.radius);
                         if dist_sq <= limit * limit {
-                            candidates.push((dist_sq, entry.id, node.entry_idx));
+                            candidates.push((dist_sq, entry.id));
                         }
                     }
                     node_idx = node.next;
                 }
             }
         }
-        candidates.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        let mut prev_entry_idx = None;
-        for (_, id, entry_idx) in candidates {
-            if prev_entry_idx == Some(entry_idx) {
+        candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut prev_id = None;
+        for (_, id) in candidates {
+            if prev_id == Some(id) || out.contains(&id) {
                 continue;
             }
-            prev_entry_idx = Some(entry_idx);
-            if out.contains(&id) {
-                continue;
-            }
+            prev_id = Some(id);
             out.push(id);
             if out.len() == k {
                 break;
@@ -300,7 +329,7 @@ impl SpatialHash2d {
         out: &mut Vec<u32>,
     ) {
         out.clear();
-        if self.entries.is_empty()
+        if self.entry_count == 0
             || !x0.is_finite()
             || !y0.is_finite()
             || !x1.is_finite()
@@ -345,7 +374,7 @@ impl SpatialHash2d {
         max_dist: f32,
         radius: f32,
     ) -> Option<(u32, f32)> {
-        if self.entries.is_empty()
+        if self.entry_count == 0
             || !x0.is_finite()
             || !y0.is_finite()
             || !dx.is_finite()
@@ -508,7 +537,7 @@ impl SpatialHash2d {
                 while node_idx != EMPTY_BUCKET {
                     let node = self.nodes[node_idx as usize];
                     if node.cell_x == cx && node.cell_y == cy {
-                        visit(self.entries[node.entry_idx as usize]);
+                        visit(node.entry);
                     }
                     node_idx = node.next;
                 }
@@ -516,9 +545,9 @@ impl SpatialHash2d {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn cell_coord(&self, value: f32) -> i32 {
-        let scaled = libm::floorf(value * self.inv_cell_size);
+        let scaled = (value * self.inv_cell_size).floor();
         scaled.clamp((i32::MIN + 1) as f32, (i32::MAX - 1) as f32) as i32
     }
 
@@ -678,11 +707,16 @@ mod tests {
             .collect();
         assert_eq!(nearest, expected_ids);
 
-        // Verify clear() retains allocations and rebuilds cleanly.
-        let cap_before = grid.entries.capacity();
+        // Verify clear() retains allocations and rebuild() matches clear() + insert() bit-for-bit.
+        let cap_before = grid.nodes.capacity();
         grid.clear();
         assert!(grid.is_empty());
-        assert_eq!(grid.entries.capacity(), cap_before);
+        assert_eq!(grid.nodes.capacity(), cap_before);
+        grid.rebuild(&positions).unwrap();
+        assert_eq!(grid.len(), 10_000);
+        grid.query_radius(qx, qy, qr, &mut actual);
+        assert_eq!(actual, expected);
+        grid.clear();
         grid.insert(7, 1.0, 2.0, 0.5).unwrap();
         grid.query_radius(1.0, 2.0, 0.5, &mut actual);
         assert_eq!(actual, vec![7]);

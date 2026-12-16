@@ -44,7 +44,7 @@ mod intrinsic_tests {
             );
         }
         let tree = Tree::read(UiSource::Scene(&scene)).unwrap();
-        let root = &tree.nodes[&id(0)];
+        let root = &tree.nodes[id(0).as_str()];
         assert_eq!(height_at_width(&tree, root, 240., 100., false).unwrap(), 0.);
         assert_eq!(tree.heights.borrow().len(), MAX_UI_DEPTH);
         assert_eq!(height_at_width(&tree, root, 500., 100., false).unwrap(), 0.);
@@ -90,7 +90,7 @@ mod intrinsic_tests {
             );
         }
         let tree = Tree::read(UiSource::Scene(&scene)).unwrap();
-        let font_of = |i| tree.nodes[&id(i)].bitmap_font.as_ref().unwrap();
+        let font_of = |i| tree.nodes[id(i).as_str()].bitmap_font.as_ref().unwrap();
         assert!(Rc::ptr_eq(font_of(10), font_of(11)));
         assert!(!Rc::ptr_eq(font_of(10), font_of(12)));
         assert!(

@@ -54,7 +54,7 @@ pub(super) fn dimension(node: &Node, axis: usize, available: f32, stretch: bool)
 /// shrink implicitly; unsatisfied minimums produce honest overflow diagnostics.
 pub(super) fn flow_sizes(
     tree: &Tree,
-    children: &[String],
+    children: &[&str],
     axis: usize,
     available: f32,
     cross_available: f32,
@@ -64,7 +64,7 @@ pub(super) fn flow_sizes(
     let mut sizes = vec![0.; children.len()];
     let mut free = Vec::new();
     let mut remaining = available - gap * children.len().saturating_sub(1) as f32;
-    for (index, id) in children.iter().enumerate() {
+    for (index, &id) in children.iter().enumerate() {
         let node = &tree.nodes[id];
         if let Some(UiLength {
             kind: UiLengthKind::Fill,
@@ -87,38 +87,45 @@ pub(super) fn flow_sizes(
             remaining -= sizes[index];
         }
     }
+    if free.is_empty() {
+        return Ok(sizes);
+    }
+    let mut allocations = Vec::with_capacity(free.len());
     while !free.is_empty() {
         let total_weight: f32 = free.iter().map(|(_, weight)| *weight).sum();
-        let allocations = free
-            .iter()
-            .map(|(index, weight)| {
-                let proposed = remaining.max(0.) * (*weight / total_weight);
-                let node = &tree.nodes[&children[*index]];
-                let clamped =
-                    proposed.clamp(node.layout.min_size[axis], node.layout.max_size[axis]);
-                (*index, proposed, clamped)
-            })
-            .collect::<Vec<_>>();
-        let clamped_total: f32 = allocations.iter().map(|(_, _, clamped)| *clamped).sum();
+        allocations.clear();
+        let mut clamped_total = 0.0_f32;
+        for &(index, weight) in &free {
+            let proposed = remaining.max(0.) * (weight / total_weight);
+            let node = &tree.nodes[children[index]];
+            let clamped = proposed.clamp(node.layout.min_size[axis], node.layout.max_size[axis]);
+            clamped_total += clamped;
+            allocations.push((index, proposed, clamped));
+        }
         // Freeze only constraints that move the total toward the available
         // size. Freezing lower and upper violations together can manufacture
         // overflow even when a feasible allocation exists (max40 + min80 in100).
         let freeze_minimums = clamped_total > remaining;
-        let mut frozen = BTreeSet::new();
-        for (index, proposed, clamped) in &allocations {
+        let mut any_frozen = false;
+        let mut keep_idx = 0usize;
+        for i in 0..allocations.len() {
+            let (index, proposed, clamped) = allocations[i];
             if (freeze_minimums && clamped > proposed) || (!freeze_minimums && clamped < proposed) {
-                sizes[*index] = *clamped;
-                remaining -= *clamped;
-                frozen.insert(*index);
+                sizes[index] = clamped;
+                remaining -= clamped;
+                any_frozen = true;
+            } else {
+                free[keep_idx] = free[i];
+                keep_idx += 1;
             }
         }
-        if frozen.is_empty() {
-            for (index, _, clamped) in allocations {
+        if !any_frozen {
+            for &(index, _, clamped) in &allocations {
                 sizes[index] = clamped;
             }
             break;
         }
-        free.retain(|(index, _)| !frozen.contains(index));
+        free.truncate(keep_idx);
     }
     Ok(sizes)
 }
@@ -214,7 +221,7 @@ pub(super) fn height_at_width(
             // those position content after its natural size is known.
             let child_height = if node.layout.direction == UiDirection::Overlay {
                 let mut height: f32 = 0.;
-                for id in &node.children {
+                for &id in &node.children {
                     let child = &tree.nodes[id];
                     let child_width = dimension(child, 0, inner_width, false);
                     height = height.max(
@@ -254,25 +261,25 @@ pub(super) fn height_at_width(
     }
 }
 
-pub(super) fn child_rects<'node>(
-    tree: &Tree,
-    node: &'node Node,
+pub(super) fn child_rects<'a>(
+    tree: &Tree<'a>,
+    node: &Node<'a>,
     inner: [f32; 4],
     align_override: Option<UiAlign>,
     justify_override: Option<UiJustify>,
-) -> Result<Vec<(&'node str, [f32; 4])>, String> {
+) -> Result<Vec<(&'a str, [f32; 4])>, String> {
     if node.layout.direction == UiDirection::Overlay {
         return node
             .children
             .iter()
-            .map(|id| {
+            .map(|&id| {
                 let child = &tree.nodes[id];
                 let width = dimension(child, 0, inner[2], false);
                 let size = [width, height_at_width(tree, child, inner[3], width, false)?];
                 let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
                 rect[0] += inner[0];
                 rect[1] += inner[1];
-                Ok((id.as_str(), rect))
+                Ok((id, rect))
             })
             .collect();
     }
@@ -282,11 +289,11 @@ pub(super) fn child_rects<'node>(
     flow_rects(tree, node, inner, align_override, justify_override)
 }
 
-pub(super) fn grid_rects<'node>(
-    tree: &Tree,
-    node: &'node Node,
+pub(super) fn grid_rects<'a>(
+    tree: &Tree<'a>,
+    node: &Node<'a>,
     inner: [f32; 4],
-) -> Result<Vec<(&'node str, [f32; 4])>, String> {
+) -> Result<Vec<(&'a str, [f32; 4])>, String> {
     let columns = node.layout.columns.len();
     let available = (inner[2] - node.layout.gap * columns.saturating_sub(1) as f32).max(0.);
     let weight: f32 = node.layout.columns.iter().sum();
@@ -302,7 +309,7 @@ pub(super) fn grid_rects<'node>(
         let heights: Vec<f32> = row
             .iter()
             .enumerate()
-            .map(|(column, id)| {
+            .map(|(column, &id)| {
                 let child = &tree.nodes[id];
                 let width = dimension(
                     child,
@@ -315,7 +322,7 @@ pub(super) fn grid_rects<'node>(
             .collect::<Result<_, String>>()?;
         let height = heights.iter().copied().fold(0., f32::max);
         let mut x = inner[0];
-        for (column, id) in row.iter().enumerate() {
+        for (column, &id) in row.iter().enumerate() {
             let child = &tree.nodes[id];
             let width = dimension(
                 child,
@@ -329,7 +336,7 @@ pub(super) fn grid_rects<'node>(
                 _ => 0.,
             };
             output.push((
-                id.as_str(),
+                id,
                 [
                     x + offset + child.ui.rect[0],
                     y + child.ui.rect[1],
@@ -344,13 +351,13 @@ pub(super) fn grid_rects<'node>(
     Ok(output)
 }
 
-pub(super) fn flow_rects<'node>(
-    tree: &Tree,
-    node: &'node Node,
+pub(super) fn flow_rects<'a>(
+    tree: &Tree<'a>,
+    node: &Node<'a>,
     inner: [f32; 4],
     align_override: Option<UiAlign>,
     justify_override: Option<UiJustify>,
-) -> Result<Vec<(&'node str, [f32; 4])>, String> {
+) -> Result<Vec<(&'a str, [f32; 4])>, String> {
     let align = align_override.unwrap_or(node.layout.align);
     let justify = justify_override.unwrap_or(node.layout.justify);
     let axis = usize::from(node.layout.direction == UiDirection::Column);
@@ -361,7 +368,7 @@ pub(super) fn flow_rects<'node>(
     let mut lines = Vec::with_capacity(1);
     let mut line_start = 0;
     let mut used = 0.;
-    for (index, id) in node.children.iter().enumerate() {
+    for (index, &id) in node.children.iter().enumerate() {
         let child = &tree.nodes[id];
         let basis = if [child.layout.width, child.layout.height][axis]
             .is_some_and(|l| l.kind == UiLengthKind::Fill)
@@ -402,7 +409,7 @@ pub(super) fn flow_rects<'node>(
             node.layout.gap,
         )?;
         if axis == 1 {
-            for (index, id) in line.iter().enumerate() {
+            for (index, &id) in line.iter().enumerate() {
                 let child = &tree.nodes[id];
                 if child
                     .layout
@@ -417,7 +424,7 @@ pub(super) fn flow_rects<'node>(
         let mut cross_sizes: Vec<f32> = line
             .iter()
             .enumerate()
-            .map(|(index, id)| {
+            .map(|(index, &id)| {
                 let child = &tree.nodes[id];
                 if cross == 1 {
                     height_at_width(tree, child, inner[3], sizes[index], stretch_cross)
@@ -429,7 +436,7 @@ pub(super) fn flow_rects<'node>(
         let line_cross = if wrapped {
             let max_cross = cross_sizes.iter().copied().fold(0., f32::max);
             if cross == 1 && align == UiAlign::Stretch {
-                for (index, id) in line.iter().enumerate() {
+                for (index, &id) in line.iter().enumerate() {
                     let child = &tree.nodes[id];
                     let stretchable = child.layout.height.is_none()
                         || child
@@ -461,7 +468,7 @@ pub(super) fn flow_rects<'node>(
             } else {
                 0.
             };
-        for (index, id) in line.iter().enumerate() {
+        for (index, &id) in line.iter().enumerate() {
             let child = &tree.nodes[id];
             let cross_size = cross_sizes[index];
             let offset = match align {
@@ -474,7 +481,7 @@ pub(super) fn flow_rects<'node>(
             rect[cross] = inner[cross] + line_offset + offset + child.ui.rect[cross];
             rect[axis + 2] = sizes[index];
             rect[cross + 2] = cross_size;
-            output.push((id.as_str(), rect));
+            output.push((id, rect));
             cursor += sizes[index] + gap;
         }
         line_offset += line_cross + node.layout.gap;
@@ -492,11 +499,11 @@ pub(super) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         (a[1] + a[3]).max(b[1] + b[3]) - top,
     ]
 }
-pub(super) fn geometry(
-    tree: &Tree,
-    id: &str,
+pub(super) fn geometry<'a>(
+    tree: &Tree<'a>,
+    id: &'a str,
     rect: [f32; 4],
-    output: &mut BTreeMap<String, Geometry>,
+    output: &mut BTreeMap<&'a str, Geometry>,
 ) -> Result<[f32; 4], String> {
     let node = &tree.nodes[id];
     let inner = inner_rect(rect, node.layout.padding);
@@ -538,7 +545,7 @@ pub(super) fn geometry(
         || node.layout.padding[1] + node.layout.padding[3] > rect[2] + OVERFLOW_EPSILON
         || node.layout.padding[0] + node.layout.padding[2] > rect[3] + OVERFLOW_EPSILON;
     output.insert(
-        id.into(),
+        id,
         Geometry {
             text,
             rect,

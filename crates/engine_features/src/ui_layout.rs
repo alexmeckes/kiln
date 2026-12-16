@@ -328,15 +328,15 @@ struct Node<'a> {
     visible: bool,
     control: Option<Cow<'a, UiControl>>,
     drag_source_enabled: bool,
-    children: Vec<String>,
+    children: Vec<&'a str>,
     text: Option<Cow<'a, UiText>>,
-    plain_text: String,
+    plain_text: Cow<'a, str>,
     font: Option<(String, std::sync::Arc<Vec<u8>>)>,
     intrinsic: [f32; 2],
 }
 struct Tree<'a> {
-    nodes: BTreeMap<String, Node<'a>>,
-    roots: Vec<String>,
+    nodes: BTreeMap<&'a str, Node<'a>>,
+    roots: Vec<&'a str>,
     heights: RefCell<HashMap<(usize, u32), f32>>,
 }
 impl<'a> Tree<'a> {
@@ -536,17 +536,28 @@ impl<'a> Tree<'a> {
             } else {
                 None
             };
-            let mut plain_text = localization.as_ref().map_or_else(
-                || {
-                    state
-                        .as_ref()
-                        .map_or_else(|| ui.text.clone(), |state| state.text.clone())
-                },
-                |report| report.text.clone(),
-            );
-            if let Some(text) = preview.and_then(|p| p.text.as_ref()) {
-                plain_text.clone_from(text);
-            }
+            let plain_text: Cow<'a, str> = if let Some(text) = preview.and_then(|p| p.text.as_ref())
+            {
+                Cow::Owned(text.clone())
+            } else if let Some(report) = localization.as_ref() {
+                Cow::Owned(report.text.clone())
+            } else if let Some(state) = state.as_ref() {
+                match state {
+                    Cow::Borrowed(s) => Cow::Borrowed(s.text.as_str()),
+                    Cow::Owned(s) => Cow::Owned(s.text.clone()),
+                }
+            } else {
+                match &ui {
+                    Cow::Borrowed(u) => Cow::Borrowed(u.text.as_str()),
+                    Cow::Owned(u) => {
+                        if u.text.is_empty() {
+                            Cow::Borrowed("")
+                        } else {
+                            Cow::Owned(u.text.clone())
+                        }
+                    }
+                }
+            };
             let mut text = if has_text {
                 source.component::<UiText>(id, UI_TEXT)?
             } else {
@@ -730,7 +741,7 @@ impl<'a> Tree<'a> {
                 .as_ref()
                 .is_some_and(|v| v.paints().any(|p| p.has_face_geometry()));
             nodes.insert(
-                id.to_string(),
+                id,
                 Node {
                     memo_index,
                     bitmap_font,
@@ -761,9 +772,9 @@ impl<'a> Tree<'a> {
         // Each chain is bounded to 32 ancestors. Borrow their IDs and reuse the
         // scratch space across nodes, preserving the first invalid path.
         let mut ancestors = Vec::new();
-        for id in nodes.keys() {
+        for &id in nodes.keys() {
             ancestors.clear();
-            let mut next = Some(id.as_str());
+            let mut next = Some(id);
             while let Some(current) = next {
                 if ancestors.contains(&current) {
                     return Err(format!("UI parent cycle at {current}"));
@@ -781,25 +792,26 @@ impl<'a> Tree<'a> {
             }
         }
         // Sorting the edges once leaves each parent's children and the render
-        // roots in the same (layout order, entity ID) order.
-        let mut edges = nodes
-            .iter()
-            .map(|(id, node)| {
-                let parent = if node.popup.is_some() {
-                    None
-                } else {
-                    node.layout.parent.clone()
-                };
-                (node.layout.order, id.clone(), parent)
-            })
-            .collect::<Vec<_>>();
+        // roots in the same (layout order, entity ID) order without cloning IDs.
+        let mut edges: Vec<(i32, &'a str, Option<&'a str>)> = Vec::with_capacity(nodes.len());
+        for (&id, node) in &nodes {
+            let parent = if node.popup.is_some() {
+                None
+            } else {
+                node.layout
+                    .parent
+                    .as_deref()
+                    .and_then(|p| nodes.get_key_value(p).map(|(&k, _)| k))
+            };
+            edges.push((node.layout.order, id, parent));
+        }
         edges.sort_unstable_by(|(a_order, a_id, _), (b_order, b_id, _)| {
             (a_order, a_id).cmp(&(b_order, b_id))
         });
         let mut roots = Vec::new();
         for (_, id, parent) in edges {
             if let Some(parent) = parent {
-                nodes.get_mut(&parent).unwrap().children.push(id);
+                nodes.get_mut(parent).unwrap().children.push(id);
             } else {
                 roots.push(id);
             }
@@ -839,7 +851,7 @@ impl<'a> Tree<'a> {
                             "UI intrinsic sizing {id}: wrapped column requires explicit width and height"
                         ));
                     }
-                    for child_id in &children {
+                    for &child_id in &children {
                         let child = &tree.nodes[child_id];
                         let length = [child.layout.width, child.layout.height][axis];
                         let stretched = length.is_none()
@@ -872,7 +884,7 @@ impl<'a> Tree<'a> {
                     UiDirection::Row => {
                         let mut cursor: f32 = 0.;
                         let mut extent: f32 = 0.;
-                        for child_id in &children {
+                        for &child_id in &children {
                             let child = &tree.nodes[child_id];
                             let width = dimension(child, 0, 0., false);
                             extent = extent.max(cursor + child.ui.rect[0] + width);
@@ -883,7 +895,7 @@ impl<'a> Tree<'a> {
                     UiDirection::Grid if !children.is_empty() => {
                         let columns = node.layout.columns.len();
                         let mut unit: f32 = 0.;
-                        for (i, child_id) in children.iter().enumerate() {
+                        for (i, &child_id) in children.iter().enumerate() {
                             let child = &tree.nodes[child_id];
                             let width = dimension(child, 0, 0., false) + child.ui.rect[0].max(0.);
                             unit = unit.max(width / node.layout.columns[i % columns]);
@@ -893,7 +905,7 @@ impl<'a> Tree<'a> {
                     }
                     _ => {
                         let mut extent: f32 = 0.;
-                        for child_id in &children {
+                        for &child_id in &children {
                             let child = &tree.nodes[child_id];
                             let width = dimension(child, 0, 0., false) + child.ui.rect[0].max(0.);
                             extent = extent.max(width);
@@ -929,7 +941,7 @@ use geometry::{
 
 struct Resolver<'a, 'data> {
     tree: &'a mut Tree<'data>,
-    geometry: &'a mut BTreeMap<String, Geometry>,
+    geometry: &'a mut BTreeMap<&'data str, Geometry>,
     request: &'a UiLayoutRequest,
     report: UiLayoutReport,
 }
@@ -1273,7 +1285,7 @@ fn resolve_from_source_projected(
     for id in request.scroll.keys() {
         if tree
             .nodes
-            .get(id)
+            .get(id.as_str())
             .is_none_or(|node| node.layout.overflow != UiOverflow::Scroll)
         {
             return Err(format!(
@@ -1282,7 +1294,7 @@ fn resolve_from_source_projected(
         }
     }
     let mut boxes = BTreeMap::new();
-    for id in &tree.roots {
+    for &id in &tree.roots {
         let node = &tree.nodes[id];
         let mut rect = if node.has_layout {
             let root_width = dimension(node, 0, request.viewport[0], false);
@@ -1307,17 +1319,17 @@ fn resolve_from_source_projected(
         }
         geometry(&tree, id, rect, &mut boxes)?;
     }
-    let regular_roots: Vec<_> = tree
+    let regular_roots: Vec<&str> = tree
         .roots
         .iter()
-        .filter(|id| tree.nodes[*id].popup.is_none())
-        .cloned()
+        .copied()
+        .filter(|&id| tree.nodes[id].popup.is_none())
         .collect();
-    let popup_roots: Vec<_> = tree
+    let popup_roots: Vec<&str> = tree
         .roots
         .iter()
-        .filter(|id| tree.nodes[*id].popup.is_some())
-        .cloned()
+        .copied()
+        .filter(|&id| tree.nodes[id].popup.is_some())
         .collect();
     let mut resolver = Resolver {
         tree: &mut tree,
@@ -1335,7 +1347,7 @@ fn resolve_from_source_projected(
         },
     };
     let mut face_chain = Vec::new();
-    for id in &regular_roots {
+    for &id in &regular_roots {
         let ancestor_visible = resolver.tree.nodes[id].world_anchor.is_none()
             || projections.get(id).is_some_and(Option::is_some);
         resolver.resolve(
@@ -1350,7 +1362,7 @@ fn resolve_from_source_projected(
     // their anchor first, then rebuild only their detached subtree at its shared
     // placed rectangle. Local overflow clips remain; ancestor clips do not.
     let Resolver { report, .. } = resolver;
-    for id in &popup_roots {
+    for &id in &popup_roots {
         let node = &tree.nodes[id];
         let popup = node.popup.as_ref().unwrap();
         let anchor = &report.elements[&popup.anchor];
@@ -1370,11 +1382,11 @@ fn resolve_from_source_projected(
         request,
         report,
     };
-    for id in &popup_roots {
+    for &id in &popup_roots {
         let popup = resolver.tree.nodes[id].popup.as_ref().unwrap();
         let anchor = &resolver.report.elements[&popup.anchor];
         let enabled = !anchor.visual.as_ref().is_some_and(|v| v.disabled)
-            && !resolver.tree.nodes[&popup.anchor]
+            && !resolver.tree.nodes[popup.anchor.as_str()]
                 .widget
                 .as_ref()
                 .is_some_and(|v| v.disabled)
@@ -1427,22 +1439,22 @@ fn resolve_from_source_projected(
     let Resolver { mut report, .. } = resolver;
     crate::ui_drag::apply(source, &mut report)?;
     for id in popup_roots {
-        let popup = tree.nodes[&id].popup.as_ref().unwrap();
+        let popup = tree.nodes[id].popup.as_ref().unwrap();
         let mut members = Vec::new();
         fn collect(tree: &Tree<'_>, id: &str, members: &mut Vec<String>) {
             members.push(id.to_owned());
-            for child in &tree.nodes[id].children {
+            for &child in &tree.nodes[id].children {
                 collect(tree, child, members);
             }
         }
-        collect(&tree, &id, &mut members);
+        collect(&tree, id, &mut members);
         let mut trigger_members = Vec::new();
         collect(&tree, &popup.anchor, &mut trigger_members);
         trigger_members.retain(|member| {
             report.routing.eligible_controls.contains(member) && report.elements[member].visible
         });
         let allowed = crate::ui_focus::eligible(source, &popup.anchor, &report.routing)?;
-        let available = allowed && report.elements[&id].visible;
+        let available = allowed && report.elements[id].visible;
         let visible_members = members
             .iter()
             .filter(|member| allowed && report.elements[*member].visible)
@@ -1463,10 +1475,10 @@ fn resolve_from_source_projected(
             UiSource::World(world) => world.entity_lifetime(id).map_or(0, |v| v.generation),
         };
         report.popups.insert(
-            id.clone(),
+            id.to_owned(),
             crate::UiPopupReport {
                 declaration: popup.clone(),
-                generation: generation(&id),
+                generation: generation(id),
                 anchor_generation: generation(&popup.anchor),
                 available,
                 trigger_members,
@@ -1519,7 +1531,7 @@ fn resolve_from_source_projected(
     }
     let mut collection_glyphs = 0usize;
     for (id, resolved) in &mut report.elements {
-        let node = &tree.nodes[id];
+        let node = &tree.nodes[id.as_str()];
         if let (
             Some(UiWidget {
                 control: crate::UiWidgetKind::Collection { collection },
