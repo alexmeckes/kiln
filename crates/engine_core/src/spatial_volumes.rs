@@ -547,30 +547,23 @@ impl<'world> SpatialVolumeIndex<'world> {
             return Err("Spatial volume result bound must be between 1 and 512".into());
         }
         let (min, max) = query.bounds();
-        let mut hits = Vec::new();
-        self.visit(
-            self.data.root,
-            &min,
-            &max,
+        let params = VolumeQuery {
+            min: &min,
+            max: &max,
             query,
             filter,
             limit,
             excluded,
-            &mut hits,
-        )?;
+        };
+        let mut hits = Vec::new();
+        self.visit(self.data.root, &params, &mut hits)?;
         hits.sort_by(|a, b| a.owner.entity_id.cmp(&b.owner.entity_id));
         Ok(hits)
     }
-    #[allow(clippy::too_many_arguments)]
     fn visit(
         &self,
         node: Option<usize>,
-        min: &V,
-        max: &V,
-        query: &Geometry,
-        filter: SpatialFilter,
-        limit: usize,
-        excluded: Option<&EntityLifetime>,
+        params: &VolumeQuery<'_>,
         hits: &mut Vec<SpatialVolumeHit>,
     ) -> Result<(), String> {
         let Some(node) = node else {
@@ -578,17 +571,17 @@ impl<'world> SpatialVolumeIndex<'world> {
         };
         let node = &self.data.nodes[node];
         let n = axes(self.data.dimensions);
-        if (0..n).any(|i| node.max[i] < min[i] || node.min[i] > max[i]) {
+        if (0..n).any(|i| node.max[i] < params.min[i] || node.min[i] > params.max[i]) {
             return Ok(());
         }
         let entry = &self.data.entries[node.entry];
-        if excluded != Some(&entry.owner)
-            && entry.layers & filter.layers != 0
-            && (!filter.active_only || entry.active)
-            && (0..n).all(|i| entry.max[i] >= min[i] && entry.min[i] <= max[i])
-            && overlaps(&entry.geometry, query, n)
+        if params.excluded != Some(&entry.owner)
+            && entry.layers & params.filter.layers != 0
+            && (!params.filter.active_only || entry.active)
+            && (0..n).all(|i| entry.max[i] >= params.min[i] && entry.min[i] <= params.max[i])
+            && overlaps(&entry.geometry, params.query, n)
         {
-            if hits.len() == limit {
+            if hits.len() == params.limit {
                 return Err(
                     "Spatial volume query result capacity exceeded; narrow the query".into(),
                 );
@@ -600,10 +593,18 @@ impl<'world> SpatialVolumeIndex<'world> {
             });
         }
         for child in node.children {
-            self.visit(child, min, max, query, filter, limit, excluded, hits)?;
+            self.visit(child, params, hits)?;
         }
         Ok(())
     }
+}
+struct VolumeQuery<'a> {
+    min: &'a V,
+    max: &'a V,
+    query: &'a Geometry,
+    filter: SpatialFilter,
+    limit: usize,
+    excluded: Option<&'a EntityLifetime>,
 }
 fn sample_entry_with_volume(
     world: &EngineWorld,

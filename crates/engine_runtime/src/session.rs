@@ -651,12 +651,14 @@ impl WorldSession {
         let (definition, revision, background_policy, _) =
             Self::validate_inputs(&bundle, &builder)?;
         Self::restore_saved(
-            Arc::new(bundle),
-            definition,
-            revision,
-            background_policy,
-            None,
-            builder,
+            RestoreContext {
+                bundle: Arc::new(bundle),
+                definition,
+                revision,
+                background_policy,
+                layers: None,
+                builder,
+            },
             save,
             None,
         )
@@ -1564,28 +1566,32 @@ impl WorldSession {
     }
     pub fn saved_candidate(&self, save: SessionSave) -> Result<Self, SessionError> {
         Self::restore_saved(
-            self.bundle.clone(),
-            self.definition.clone(),
-            self.revision.clone(),
-            self.background_policy.clone(),
-            Some(self.layers.clone()),
-            self.builder.clone(),
+            RestoreContext {
+                bundle: self.bundle.clone(),
+                definition: self.definition.clone(),
+                revision: self.revision.clone(),
+                background_policy: self.background_policy.clone(),
+                layers: Some(self.layers.clone()),
+                builder: self.builder.clone(),
+            },
             save,
             Some(&self.active),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn restore_saved(
-        bundle: Arc<WorldBundle>,
-        definition: WorldDefinition,
-        revision: String,
-        background_policy: Option<engine_features::background::WorldBackground>,
-        layers: Option<Arc<layers::LayerCatalog>>,
-        builder: EngineBuilder,
+        ctx: RestoreContext,
         save: SessionSave,
         current: Option<&Simulation>,
     ) -> Result<Self, SessionError> {
+        let RestoreContext {
+            bundle,
+            definition,
+            revision,
+            background_policy,
+            layers,
+            builder,
+        } = ctx;
         Self::check_save_size(&save)?;
         if save.format != "engine-session-save"
             || save.version != 1
@@ -1662,4 +1668,13 @@ impl WorldSession {
         )?;
         Ok(session)
     }
+}
+
+struct RestoreContext {
+    bundle: Arc<WorldBundle>,
+    definition: WorldDefinition,
+    revision: String,
+    background_policy: Option<engine_features::background::WorldBackground>,
+    layers: Option<Arc<layers::LayerCatalog>>,
+    builder: EngineBuilder,
 }
