@@ -186,6 +186,28 @@ and packages remain. `--fixture-project` accepts only a matching fixture from th
 check, never an ordinary `engine.toml` project. Native save/relaunch and integrity
 acceptance below remains a separate check.
 
+## Live scene hot-reload (development)
+
+During local desktop iteration, opt into live scene hot-reload on the native
+player via `engine play --project ROOT --hot-reload` (which forwards
+`--hot-reload <SCENE_PATH>` to the native desktop player):
+
+- **Auto-poll & manual `F6`**: watches the authored scene file for changes and
+  also supports immediate manual reload via `F6`.
+- **Atomic candidate admission**: on each reload, the player builds a fresh
+  candidate `Simulation::new(candidate_scene, seed)` matching the package's
+  seed and validation policy, runs `NativeUi::validate`, `NativeInput::validate`,
+  and content/resource checks, and swaps `PlayerRuntime::Scene` (snapping
+  `PresentationHistory`) **only** if every check passes.
+- **Safe rollback & recovery**: invalid JSON or schema/validator errors leave
+  the running simulation 100% untouched, increment `reloads_failed`, surface a
+  bounded error in the window title bar and F3 diagnostics HUD
+  (`HOTRELOAD OK:<ok> ERR:<err>`), and recover automatically on the next valid
+  save.
+- **Mode restrictions**: `--hot-reload` is development-only for single-scene
+  native windows; it is rejected with `--target web`, `--coop-join`, and
+  `--offscreen`.
+
 ## Verification and distribution
 
 ```sh

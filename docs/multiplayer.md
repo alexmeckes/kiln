@@ -152,6 +152,43 @@ startup:
   cleanly on the host. Offline single-player playback (`options.coop.is_none()`)
   is unchanged.
 
+### Room-code WAN co-op relay
+
+When players cannot reach the host directly over a LAN `SocketAddr` (for
+example, behind consumer NAT), `engine_runtime::network::relay` (non-`wasm32`,
+pure `std::net`) provides a bounded TCP room-code relay reusing the exact same
+length-prefixed `2 MiB` JSON framing and `WireRequest`/`WireResponse` protocol:
+
+- **`CoopRelayServer`**: binds any `SocketAddr` (`RelayServerConfig`:
+  `max_rooms` default `64`, `max_peers_per_room` default `16`,
+  `max_frame_bytes` up to `2 MiB`, `io_timeout`). Accepts persistent
+  `TCP_NODELAY` connections where the first frame is either
+  `RelayHandshake::RegisterHost { room_code }` (allocating a room and rejecting
+  invalid/duplicate codes or `max_rooms` overflow) or
+  `RelayHandshake::JoinRoom { room_code }` (attaching a peer with a `u64`
+  `client_id` or rejecting missing/full rooms).
+- **Bounded room codes**: `valid_room_code` accepts `4..=16` ASCII `[A-Z0-9-]`
+  characters starting and ending with an alphanumeric character. CLI spec
+  validation (`engine_cli::network_native::NativeRelaySpec`) validates
+  `--relay <IP:PORT> --room <CODE>` against the same rules.
+- **Transparent forwarding & fast cleanup**: after handshake, the relay wraps
+  bounded client `WireRequest` payloads as `RelayHostEnvelope::Request` to
+  `RelayNetworkHost`, and returns `RelayHostEnvelope::Response` frames to the
+  matching `client_id`. If the host disconnects, the relay removes the room and
+  closes attached client sockets immediately so peers fail fast rather than
+  hanging.
+- **Unchanged client API**: `NativeNetworkClient::connect_via_relay(relay_addr,
+  room_code, config)` completes the `JoinRoom` handshake and returns a standard
+  `NativeNetworkClient`, so `engine_desktop`'s `NativeCoopSession` and
+  `PlayerRuntime::Coop` work identically over direct TCP or a relay. Private
+  invitation tickets still authenticate each peer end-to-end with the host and
+  never appear in bootstrap payloads, checkpoints, `Debug` output, or logs.
+- **Scope limits**: `CoopRelayServer` is a lightweight TCP packet forwarder
+  intended for private VPS, LAN, or tunnelled deployments. It does **not**
+  provide built-in TLS termination, user accounts, public lobby browsers, or
+  matchmaking; run it behind TLS termination or a VPN/private tunnel on
+  untrusted networks.
+
 ### Scaling horde games past the 512 replicated-entity view cap
 
 Private-view replication caps each peer observation at `512` replicated scene
@@ -166,10 +203,11 @@ and 2 MiB wire frame limit.
 
 ## Verification
 
-- `cargo test -p engine_runtime --test it --locked -- network_transport`: real
-  loopback TCP `NativeNetworkHost` / `NativeNetworkClient` lifecycle, framing
-  bounds, two-peer convergence, delta `PollUpdate`, ticket redaction, and clean
-  disconnect.
+- `cargo test -p engine_runtime --test native_transport --test coop_relay --locked -j2`:
+  real loopback TCP `NativeNetworkHost` / `NativeNetworkClient` lifecycle plus
+  live `CoopRelayServer` / `RelayNetworkHost` / `connect_via_relay` two-peer
+  convergence, delta `PollUpdate`, framing bounds, host-disconnect room cleanup,
+  and ticket redaction.
 - `cargo test -p engine_desktop --features native --lib --locked -- coop`:
   `NativeCoopSession` deterministic convergence, delta reconciliation, config
   validation, and ticket redaction in `Debug`.
