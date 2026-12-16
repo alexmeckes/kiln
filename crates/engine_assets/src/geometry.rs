@@ -445,115 +445,20 @@ pub(crate) fn read(
             }
             let world = Mat4::from_cols_array_2d(&asset.nodes[node.index()].world_matrix);
             let skin_joint_count = skin.map(|idx| asset.skins[idx].joints.len());
-            let mut vertices = Vec::with_capacity(count);
-            let mut normalized_weights = false;
-            for i in 0..count {
-                let position = Vec3::from_array(positions[i]);
-                let normal = normals[i];
-                let tangent = if let Some(tangents) = &tangents {
-                    let tangent = tangents[i];
-                    if tangent.iter().any(|v| !v.is_finite())
-                        || (Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() - 1.)
-                            .abs()
-                            > 0.0001
-                        || !matches!(tangent[3], -1. | 1.)
-                    {
-                        return Err(vertex_err(
-                            "tangent_values",
-                            mesh_idx,
-                            prim_idx,
-                            i,
-                            "tangent",
-                            "Tangent requires finite unit XYZ and handedness -1 or 1",
-                        ));
-                    }
-                    tangent
-                } else {
-                    [0., 0., 0., 1.]
-                };
-                let uv = uvs.as_ref().map_or([0.; 2], |v| v[i]);
-                let uv1 = uvs1.as_ref().map_or([0.; 2], |v| v[i]);
-                let normal_len_sq = normal.length_squared();
-                let (vertex_joints, vertex_weights) = if let (
-                    Some(joints),
-                    Some(weights),
-                    Some(joint_count),
-                ) = (&joints, &weights, skin_joint_count)
-                {
-                    let w = weights[i];
-                    let sum: f32 = w[0] + w[1] + w[2] + w[3];
-                    if !position.is_finite()
-                        || position.abs().max_element() > 100_000.
-                        || !world.transform_point3(position).is_finite()
-                        || !normal.is_finite()
-                        || !normal_len_sq.is_finite()
-                        || !uv[0].is_finite()
-                        || !uv[1].is_finite()
-                        || !uv1[0].is_finite()
-                        || !uv1[1].is_finite()
-                        || w.iter().any(|v| !v.is_finite() || *v < 0. || *v > 1.)
-                        || !sum.is_finite()
-                        || sum <= 0.
-                    {
-                        return Err(vertex_err(
-                            "vertex_values",
-                            mesh_idx,
-                            prim_idx,
-                            i,
-                            "",
-                            "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
-                        ));
-                    }
-                    let j = joints[i];
-                    if j.iter().any(|&joint| joint as usize >= joint_count) {
-                        return Err(vertex_err(
-                            "joint_index",
-                            mesh_idx,
-                            prim_idx,
-                            i,
-                            "joints",
-                            "Vertex joint index exceeds the associated skin palette",
-                        ));
-                    }
-                    normalized_weights |= (sum - 1.).abs() > 0.0001;
-                    (j, w.map(|v| v / sum))
-                } else {
-                    if !position.is_finite()
-                        || position.abs().max_element() > 100_000.
-                        || !world.transform_point3(position).is_finite()
-                        || !normal.is_finite()
-                        || !normal_len_sq.is_finite()
-                        || !uv[0].is_finite()
-                        || !uv[1].is_finite()
-                        || !uv1[0].is_finite()
-                        || !uv1[1].is_finite()
-                    {
-                        return Err(vertex_err(
-                            "vertex_values",
-                            mesh_idx,
-                            prim_idx,
-                            i,
-                            "",
-                            "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
-                        ));
-                    }
-                    ([0; 4], [1., 0., 0., 0.])
-                };
-                let normal = if normal_len_sq > 1e-20 {
-                    normal.normalize()
-                } else {
-                    Vec3::Y
-                };
-                vertices.push(Vertex {
-                    position: positions[i],
-                    normal: normal.to_array(),
-                    tangent,
-                    uv,
-                    uv1,
-                    joints: vertex_joints,
-                    weights: vertex_weights,
-                });
-            }
+            let (vertices, normalized_weights) = build_validated_vertices(
+                mesh_idx,
+                prim_idx,
+                world,
+                skin_joint_count,
+                &positions,
+                &normals,
+                tangents.as_deref(),
+                uvs.as_deref(),
+                uvs1.as_deref(),
+                joints.as_deref(),
+                weights.as_deref(),
+                true,
+            )?;
             if normalized_weights {
                 asset.warnings.push(Diagnostic::primitive(
                     "normalized_weights",
@@ -578,6 +483,207 @@ pub(crate) fn read(
         }
     }
     Ok(())
+}
+
+const PARALLEL_VERTEX_THRESHOLD: usize = 2_048;
+const PARALLEL_VERTEX_MIN_CHUNK: usize = 512;
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn validate_single_vertex(
+    mesh_idx: usize,
+    prim_idx: usize,
+    i: usize,
+    world: Mat4,
+    skin_joint_count: Option<usize>,
+    positions: &[[f32; 3]],
+    normals: &[Vec3],
+    tangents: Option<&[[f32; 4]]>,
+    uvs: Option<&[[f32; 2]]>,
+    uvs1: Option<&[[f32; 2]]>,
+    joints: Option<&[[u16; 4]]>,
+    weights: Option<&[[f32; 4]]>,
+) -> ParseResult<(Vertex, bool)> {
+    let position = Vec3::from_array(positions[i]);
+    let normal = normals[i];
+    let tangent = if let Some(tangents) = tangents {
+        let tangent = tangents[i];
+        if tangent.iter().any(|v| !v.is_finite())
+            || (Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() - 1.).abs() > 0.0001
+            || !matches!(tangent[3], -1. | 1.)
+        {
+            return Err(vertex_err(
+                "tangent_values",
+                mesh_idx,
+                prim_idx,
+                i,
+                "tangent",
+                "Tangent requires finite unit XYZ and handedness -1 or 1",
+            ));
+        }
+        tangent
+    } else {
+        [0., 0., 0., 1.]
+    };
+    let uv = uvs.map_or([0.; 2], |v| v[i]);
+    let uv1 = uvs1.map_or([0.; 2], |v| v[i]);
+    let normal_len_sq = normal.length_squared();
+    let mut normalized_weights = false;
+    let (vertex_joints, vertex_weights) = if let (Some(joints), Some(weights), Some(joint_count)) =
+        (joints, weights, skin_joint_count)
+    {
+        let w = weights[i];
+        let sum: f32 = w[0] + w[1] + w[2] + w[3];
+        if !position.is_finite()
+            || position.abs().max_element() > 100_000.
+            || !world.transform_point3(position).is_finite()
+            || !normal.is_finite()
+            || !normal_len_sq.is_finite()
+            || !uv[0].is_finite()
+            || !uv[1].is_finite()
+            || !uv1[0].is_finite()
+            || !uv1[1].is_finite()
+            || w.iter().any(|v| !v.is_finite() || *v < 0. || *v > 1.)
+            || !sum.is_finite()
+            || sum <= 0.
+        {
+            return Err(vertex_err(
+                "vertex_values",
+                mesh_idx,
+                prim_idx,
+                i,
+                "",
+                "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
+            ));
+        }
+        let j = joints[i];
+        if j.iter().any(|&joint| joint as usize >= joint_count) {
+            return Err(vertex_err(
+                "joint_index",
+                mesh_idx,
+                prim_idx,
+                i,
+                "joints",
+                "Vertex joint index exceeds the associated skin palette",
+            ));
+        }
+        normalized_weights = (sum - 1.).abs() > 0.0001;
+        (j, w.map(|v| v / sum))
+    } else {
+        if !position.is_finite()
+            || position.abs().max_element() > 100_000.
+            || !world.transform_point3(position).is_finite()
+            || !normal.is_finite()
+            || !normal_len_sq.is_finite()
+            || !uv[0].is_finite()
+            || !uv[1].is_finite()
+            || !uv1[0].is_finite()
+            || !uv1[1].is_finite()
+        {
+            return Err(vertex_err(
+                "vertex_values",
+                mesh_idx,
+                prim_idx,
+                i,
+                "",
+                "Vertex positions/normals/UVs and nonnegative weights must be finite and bounded; weights need a positive sum",
+            ));
+        }
+        ([0; 4], [1., 0., 0., 0.])
+    };
+    let normal = if normal_len_sq > 1e-20 {
+        normal.normalize()
+    } else {
+        Vec3::Y
+    };
+    Ok((
+        Vertex {
+            position: positions[i],
+            normal: normal.to_array(),
+            tangent,
+            uv,
+            uv1,
+            joints: vertex_joints,
+            weights: vertex_weights,
+        },
+        normalized_weights,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_validated_vertices(
+    mesh_idx: usize,
+    prim_idx: usize,
+    world: Mat4,
+    skin_joint_count: Option<usize>,
+    positions: &[[f32; 3]],
+    normals: &[Vec3],
+    tangents: Option<&[[f32; 4]]>,
+    uvs: Option<&[[f32; 2]]>,
+    uvs1: Option<&[[f32; 2]]>,
+    joints: Option<&[[u16; 4]]>,
+    weights: Option<&[[f32; 4]]>,
+    allow_parallel: bool,
+) -> ParseResult<(Vec<Vertex>, bool)> {
+    let count = positions.len();
+    if allow_parallel && count >= PARALLEL_VERTEX_THRESHOLD && crate::parallel::worker_count() > 1 {
+        let chunks = crate::parallel::try_map_chunks(
+            count,
+            PARALLEL_VERTEX_MIN_CHUNK,
+            |start, end| -> ParseResult<(Vec<Vertex>, bool)> {
+                let mut local = Vec::with_capacity(end - start);
+                let mut local_norm = false;
+                for i in start..end {
+                    let (vertex, norm) = validate_single_vertex(
+                        mesh_idx,
+                        prim_idx,
+                        i,
+                        world,
+                        skin_joint_count,
+                        positions,
+                        normals,
+                        tangents,
+                        uvs,
+                        uvs1,
+                        joints,
+                        weights,
+                    )?;
+                    local_norm |= norm;
+                    local.push(vertex);
+                }
+                Ok((local, local_norm))
+            },
+        )?;
+        let mut vertices = Vec::with_capacity(count);
+        let mut normalized_weights = false;
+        for (chunk, norm) in chunks {
+            normalized_weights |= norm;
+            vertices.extend(chunk);
+        }
+        return Ok((vertices, normalized_weights));
+    }
+
+    let mut vertices = Vec::with_capacity(count);
+    let mut normalized_weights = false;
+    for i in 0..count {
+        let (vertex, norm) = validate_single_vertex(
+            mesh_idx,
+            prim_idx,
+            i,
+            world,
+            skin_joint_count,
+            positions,
+            normals,
+            tangents,
+            uvs,
+            uvs1,
+            joints,
+            weights,
+        )?;
+        normalized_weights |= norm;
+        vertices.push(vertex);
+    }
+    Ok((vertices, normalized_weights))
 }
 
 fn material(material: gltf::Material<'_>, mesh: usize, prim: usize) -> ParseResult<Material> {
@@ -839,4 +945,110 @@ fn validate_texture_transform(
         ));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_vertex_validation_matches_sequential_bit_for_bit_and_first_error() {
+        let count = 4_096usize;
+        let positions: Vec<[f32; 3]> = (0..count)
+            .map(|i| [(i % 64) as f32 * 0.1, (i / 64) as f32 * 0.1, 0.25])
+            .collect();
+        let normals: Vec<Vec3> = (0..count)
+            .map(|i| Vec3::new((i % 5) as f32 * 0.1, 1.0, 0.2))
+            .collect();
+        let tangents: Vec<[f32; 4]> = (0..count)
+            .map(|i| [1.0, 0.0, 0.0, if i % 2 == 0 { 1.0 } else { -1.0 }])
+            .collect();
+        let uvs: Vec<[f32; 2]> = (0..count)
+            .map(|i| [(i % 32) as f32 / 32.0, (i / 32) as f32 / 128.0])
+            .collect();
+        let joints: Vec<[u16; 4]> = (0..count)
+            .map(|i| [(i % 8) as u16, ((i + 1) % 8) as u16, 0, 0])
+            .collect();
+        let mut weights: Vec<[f32; 4]> = (0..count).map(|_| [0.6, 0.4, 0.0, 0.0]).collect();
+        weights[3_000] = [0.6, 0.6, 0.0, 0.0]; // triggers normalized_weights
+
+        let world = Mat4::from_translation(Vec3::new(1.0, 2.0, -3.0));
+        let (seq_verts, seq_norm) = build_validated_vertices(
+            0,
+            0,
+            world,
+            Some(8),
+            &positions,
+            &normals,
+            Some(&tangents),
+            Some(&uvs),
+            None,
+            Some(&joints),
+            Some(&weights),
+            false,
+        )
+        .unwrap();
+        let (par_verts, par_norm) = build_validated_vertices(
+            0,
+            0,
+            world,
+            Some(8),
+            &positions,
+            &normals,
+            Some(&tangents),
+            Some(&uvs),
+            None,
+            Some(&joints),
+            Some(&weights),
+            true,
+        )
+        .unwrap();
+        assert_eq!(par_norm, seq_norm);
+        assert!(par_norm);
+        assert_eq!(par_verts.len(), seq_verts.len());
+        for (a, b) in par_verts.iter().zip(&seq_verts) {
+            assert_eq!(a.position.map(f32::to_bits), b.position.map(f32::to_bits));
+            assert_eq!(a.normal.map(f32::to_bits), b.normal.map(f32::to_bits));
+            assert_eq!(a.tangent.map(f32::to_bits), b.tangent.map(f32::to_bits));
+            assert_eq!(a.weights.map(f32::to_bits), b.weights.map(f32::to_bits));
+            assert_eq!(a.joints, b.joints);
+        }
+
+        // Exact first-error diagnostic priority: vertex 600 must beat vertex 2400
+        let mut bad_joints = joints;
+        bad_joints[600][0] = 99;
+        bad_joints[2400][0] = 88;
+        let seq_err = build_validated_vertices(
+            0,
+            0,
+            world,
+            Some(8),
+            &positions,
+            &normals,
+            Some(&tangents),
+            Some(&uvs),
+            None,
+            Some(&bad_joints),
+            Some(&weights),
+            false,
+        )
+        .unwrap_err();
+        let par_err = build_validated_vertices(
+            0,
+            0,
+            world,
+            Some(8),
+            &positions,
+            &normals,
+            Some(&tangents),
+            Some(&uvs),
+            None,
+            Some(&bad_joints),
+            Some(&weights),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(par_err, seq_err);
+        assert!(par_err.path.contains("/vertices/600"), "{par_err:?}");
+    }
 }

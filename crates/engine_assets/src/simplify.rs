@@ -132,13 +132,32 @@ fn reduce(
         }
         locked.fill(false);
         old_normals.clear();
-        for &t in &triangles {
-            old_normals.push(normal(&p.vertices, t).normalize());
-            for i in 0..3 {
-                let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
-                edges.entry(edge(a, b)).or_default().push(c);
-                neighbors[a as usize].push(b);
-                neighbors[b as usize].push(a);
+        if triangles.len() >= 1_024 && crate::parallel::worker_count() > 1 {
+            old_normals.resize(triangles.len(), Vec3::ZERO);
+            let vertices_ref = &p.vertices;
+            let tris_ref = &triangles;
+            crate::parallel::for_each_chunk_mut(&mut old_normals, 256, |start, chunk| {
+                for (offset, dst) in chunk.iter_mut().enumerate() {
+                    *dst = normal(vertices_ref, tris_ref[start + offset]).normalize();
+                }
+            });
+            for &t in &triangles {
+                for i in 0..3 {
+                    let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
+                    edges.entry(edge(a, b)).or_default().push(c);
+                    neighbors[a as usize].push(b);
+                    neighbors[b as usize].push(a);
+                }
+            }
+        } else {
+            for &t in &triangles {
+                old_normals.push(normal(&p.vertices, t).normalize());
+                for i in 0..3 {
+                    let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
+                    edges.entry(edge(a, b)).or_default().push(c);
+                    neighbors[a as usize].push(b);
+                    neighbors[b as usize].push(a);
+                }
             }
         }
         for list in &mut neighbors {
@@ -165,22 +184,63 @@ fn reduce(
             }
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let admissible: Vec<(u32, u32, f32)> = if candidates.len() >= 512
+            && crate::parallel::worker_count() > 1
+        {
+            let chunks = crate::parallel::map_chunks(candidates.len(), 128, |start, end| {
+                let mut kept = Vec::new();
+                for &(_, keep, remove) in &candidates[start..end] {
+                    let opp = edges[&edge(keep, remove)].opp;
+                    if !common_neighbors_match(
+                        &neighbors[keep as usize],
+                        &neighbors[remove as usize],
+                        opp,
+                    ) {
+                        continue;
+                    }
+                    let destination = Vec3::from_array(p.vertices[keep as usize].position);
+                    let error = clusters[remove as usize]
+                        .iter()
+                        .chain(&clusters[keep as usize])
+                        .map(|&i| destination.distance(Vec3::from_array(p.vertices[i].position)))
+                        .fold(0f32, f32::max);
+                    if error <= options.max_error {
+                        kept.push((keep, remove, error));
+                    }
+                }
+                kept
+            });
+            let total_kept: usize = chunks.iter().map(Vec::len).sum();
+            let mut merged = Vec::with_capacity(total_kept);
+            for chunk in chunks {
+                merged.extend(chunk);
+            }
+            merged
+        } else {
+            let mut kept = Vec::new();
+            for &(_, keep, remove) in &candidates {
+                let opp = edges[&edge(keep, remove)].opp;
+                if !common_neighbors_match(
+                    &neighbors[keep as usize],
+                    &neighbors[remove as usize],
+                    opp,
+                ) {
+                    continue;
+                }
+                let destination = Vec3::from_array(p.vertices[keep as usize].position);
+                let error = clusters[remove as usize]
+                    .iter()
+                    .chain(&clusters[keep as usize])
+                    .map(|&i| destination.distance(Vec3::from_array(p.vertices[i].position)))
+                    .fold(0f32, f32::max);
+                if error <= options.max_error {
+                    kept.push((keep, remove, error));
+                }
+            }
+            kept
+        };
         let mut selected = None;
-        for &(_, keep, remove) in &candidates {
-            let opp = edges[&edge(keep, remove)].opp;
-            if !common_neighbors_match(&neighbors[keep as usize], &neighbors[remove as usize], opp)
-            {
-                continue;
-            }
-            let destination = Vec3::from_array(p.vertices[keep as usize].position);
-            let error = clusters[remove as usize]
-                .iter()
-                .chain(&clusters[keep as usize])
-                .map(|&i| destination.distance(Vec3::from_array(p.vertices[i].position)))
-                .fold(0f32, f32::max);
-            if error > options.max_error {
-                continue;
-            }
+        for (keep, remove, error) in admissible {
             next_buf.clear();
             unique.clear();
             let mut valid = true;

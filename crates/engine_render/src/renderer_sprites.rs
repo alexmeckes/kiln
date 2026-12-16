@@ -423,6 +423,93 @@ pub(super) fn append_batch_quads<'a>(
     )
 }
 
+const PARALLEL_BATCH_THRESHOLD: usize = 2_048;
+const PARALLEL_BATCH_MIN_CHUNK: usize = 512;
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn push_batch_instance<'a>(
+    inst: &engine_model::SpriteInstance2d,
+    current_index: usize,
+    texture: Option<&'a str>,
+    additive: bool,
+    linear: bool,
+    layer: i32,
+    view_clip: Option<ViewClip>,
+    out: &mut Vec<Quad<'a>>,
+    tested: &mut usize,
+    culled: &mut usize,
+) {
+    if inst.tint[3] <= 0. {
+        return;
+    }
+    *tested += 1;
+    let model_cols = if inst.rotation == 0. {
+        let x0 = inst.position[0] - inst.anchor[0] * inst.size[0];
+        let y0 = inst.position[1] - inst.anchor[1] * inst.size[1];
+        let z = inst.position[2];
+        if view_clip.is_some_and(|clip| {
+            !clip.quad_visible_axis_aligned(x0, y0, z, inst.size[0], inst.size[1])
+        }) {
+            *culled += 1;
+            return;
+        }
+        [
+            [inst.size[0], 0., 0., 0.],
+            [0., inst.size[1], 0., 0.],
+            [0., 0., 1., 0.],
+            [x0, y0, z, 1.],
+        ]
+    } else {
+        let (sin, cos) = inst.rotation.sin_cos();
+        let ox = -inst.anchor[0] * inst.size[0];
+        let oy = -inst.anchor[1] * inst.size[1];
+        let model = Mat4::from_cols(
+            glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
+            glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
+            glam::Vec4::Z,
+            glam::Vec4::new(
+                inst.position[0] + cos * ox - sin * oy,
+                inst.position[1] + sin * ox + cos * oy,
+                inst.position[2],
+                1.,
+            ),
+        );
+        if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
+            *culled += 1;
+            return;
+        }
+        model.to_cols_array_2d()
+    };
+    let mut uv_rect = inst.uv_rect;
+    if inst.flip_x {
+        uv_rect.swap(0, 2);
+    }
+    if inst.flip_y {
+        uv_rect.swap(1, 3);
+    }
+    out.push(Quad {
+        entity: "",
+        texture,
+        surface: None,
+        normal_texture: None,
+        additive,
+        linear,
+        layer,
+        depth: inst.position[2],
+        index: current_index,
+        instance: Instance {
+            model: model_cols,
+            uv_rect,
+            tint: inst.tint,
+            lighting: [0.; 4],
+            triangle_uv01: [0.; 4],
+            triangle_uv2: [0.; 4],
+            pixel: [0.; 4],
+        },
+    });
+}
+
 /// Fast path for batches already validated on admission (`set_sprite_batches` /
 /// `set_interpolated_sprite_batches`): skips redundant per-draw validation and uses
 /// precomputed `ViewClip` culling directly into caller-owned quad storage.
@@ -431,6 +518,16 @@ pub(super) fn append_validated_batch_quads<'a>(
     view_projection: Option<Mat4>,
     quads: &mut Vec<Quad<'a>>,
     statistics: &mut VisibilityStatistics,
+) -> Result<(), String> {
+    append_validated_batch_quads_impl(batches, view_projection, quads, statistics, true)
+}
+
+fn append_validated_batch_quads_impl<'a>(
+    batches: &'a engine_model::SpriteBatches2d,
+    view_projection: Option<Mat4>,
+    quads: &mut Vec<Quad<'a>>,
+    statistics: &mut VisibilityStatistics,
+    allow_parallel: bool,
 ) -> Result<(), String> {
     if batches.batches.is_empty() {
         return Ok(());
@@ -451,81 +548,68 @@ pub(super) fn append_validated_batch_quads<'a>(
         batch_instances
     });
     let mut quad_index = 0usize;
+    let use_pool = allow_parallel && crate::parallel::worker_count() > 1;
     for batch in &batches.batches {
         let additive = batch.blend == engine_model::SpriteBlend::Additive;
         let linear = batch.filter == "linear";
         let texture = Some(batch.texture.as_str());
-        for inst in &batch.instances {
-            let current_index = quad_index;
-            quad_index += 1;
-            if inst.tint[3] <= 0. {
-                continue;
-            }
-            statistics.tested_quads += 1;
-            let model_cols = if inst.rotation == 0. {
-                let x0 = inst.position[0] - inst.anchor[0] * inst.size[0];
-                let y0 = inst.position[1] - inst.anchor[1] * inst.size[1];
-                let z = inst.position[2];
-                if view_clip.is_some_and(|clip| {
-                    !clip.quad_visible_axis_aligned(x0, y0, z, inst.size[0], inst.size[1])
-                }) {
-                    statistics.culled_sprites += 1;
-                    continue;
-                }
-                [
-                    [inst.size[0], 0., 0., 0.],
-                    [0., inst.size[1], 0., 0.],
-                    [0., 0., 1., 0.],
-                    [x0, y0, z, 1.],
-                ]
-            } else {
-                let (sin, cos) = inst.rotation.sin_cos();
-                let ox = -inst.anchor[0] * inst.size[0];
-                let oy = -inst.anchor[1] * inst.size[1];
-                let model = Mat4::from_cols(
-                    glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
-                    glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
-                    glam::Vec4::Z,
-                    glam::Vec4::new(
-                        inst.position[0] + cos * ox - sin * oy,
-                        inst.position[1] + sin * ox + cos * oy,
-                        inst.position[2],
-                        1.,
-                    ),
-                );
-                if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
-                    statistics.culled_sprites += 1;
-                    continue;
-                }
-                model.to_cols_array_2d()
-            };
-            let mut uv_rect = inst.uv_rect;
-            if inst.flip_x {
-                uv_rect.swap(0, 2);
-            }
-            if inst.flip_y {
-                uv_rect.swap(1, 3);
-            }
-            quads.push(Quad {
-                entity: "",
-                texture,
-                surface: None,
-                normal_texture: None,
-                additive,
-                linear,
-                layer: batch.layer,
-                depth: inst.position[2],
-                index: current_index,
-                instance: Instance {
-                    model: model_cols,
-                    uv_rect,
-                    tint: inst.tint,
-                    lighting: [0.; 4],
-                    triangle_uv01: [0.; 4],
-                    triangle_uv2: [0.; 4],
-                    pixel: [0.; 4],
+        let layer = batch.layer;
+        if use_pool && batch.instances.len() >= PARALLEL_BATCH_THRESHOLD {
+            let base_index = quad_index;
+            let instances = batch.instances.as_slice();
+            quad_index += instances.len();
+            let chunks = crate::parallel::map_chunks(
+                instances.len(),
+                PARALLEL_BATCH_MIN_CHUNK,
+                |start, end| {
+                    let mut local_quads = Vec::with_capacity(if view_clip.is_some() {
+                        (end - start).min(512)
+                    } else {
+                        end - start
+                    });
+                    let mut tested = 0usize;
+                    let mut culled = 0usize;
+                    for (offset, inst) in instances[start..end].iter().enumerate() {
+                        push_batch_instance(
+                            inst,
+                            base_index + start + offset,
+                            texture,
+                            additive,
+                            linear,
+                            layer,
+                            view_clip,
+                            &mut local_quads,
+                            &mut tested,
+                            &mut culled,
+                        );
+                    }
+                    (local_quads, tested, culled)
                 },
-            });
+            );
+            let additional: usize = chunks.iter().map(|(q, _, _)| q.len()).sum();
+            quads.reserve(additional);
+            for (local_quads, tested, culled) in chunks {
+                statistics.tested_quads += tested;
+                statistics.culled_sprites += culled;
+                quads.extend(local_quads);
+            }
+        } else {
+            for inst in &batch.instances {
+                let current_index = quad_index;
+                quad_index += 1;
+                push_batch_instance(
+                    inst,
+                    current_index,
+                    texture,
+                    additive,
+                    linear,
+                    layer,
+                    view_clip,
+                    quads,
+                    &mut statistics.tested_quads,
+                    &mut statistics.culled_sprites,
+                );
+            }
         }
     }
     statistics.emitted_quads = quads.len();
@@ -1119,5 +1203,99 @@ mod tests {
         let actual_order: Vec<usize> = quads.iter().map(|q| q.index).collect();
         assert_eq!(actual_order, expected_order);
         assert!(quads.windows(2).all(|w| !quad_cmp(&w[0], &w[1]).is_gt()));
+    }
+
+    #[test]
+    fn parallel_sprite_batches_match_sequential_bit_for_bit() {
+        let instances: Vec<engine_model::SpriteInstance2d> = (0..8_192)
+            .map(|i| {
+                let f = i as f32;
+                let offscreen = i % 5 == 0;
+                engine_model::SpriteInstance2d {
+                    position: [
+                        if offscreen {
+                            5000.0 + f
+                        } else {
+                            ((i % 97) as f32 - 48.0) * 0.2
+                        },
+                        (((i * 7) % 83) as f32 - 41.0) * 0.2,
+                        (i % 16) as f32 * 0.01,
+                    ],
+                    size: [0.5 + (i % 4) as f32 * 0.25, 0.75 + (i % 3) as f32 * 0.25],
+                    anchor: [0.5, 0.5],
+                    rotation: if i % 3 == 0 {
+                        0.0
+                    } else {
+                        (i % 360) as f32 * 0.017_453_3
+                    },
+                    uv_rect: [0.0, 0.0, 0.5, 0.5],
+                    tint: if i % 17 == 0 {
+                        [1.0, 1.0, 1.0, 0.0]
+                    } else {
+                        [1.0, 0.8, 0.6, 1.0]
+                    },
+                    flip_x: i % 2 == 1,
+                    flip_y: i % 4 == 3,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let batches = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: "tex_horde".into(),
+                layer: 2,
+                blend: engine_model::SpriteBlend::Alpha,
+                filter: "nearest".into(),
+                instances,
+            }],
+        };
+        let view = Mat4::orthographic_rh(-12.0, 12.0, -12.0, 12.0, -10.0, 10.0);
+
+        let mut seq_quads = Vec::new();
+        let mut seq_stats = VisibilityStatistics::default();
+        append_validated_batch_quads_impl(
+            &batches,
+            Some(view),
+            &mut seq_quads,
+            &mut seq_stats,
+            false,
+        )
+        .unwrap();
+
+        let mut par_quads = Vec::new();
+        let mut par_stats = VisibilityStatistics::default();
+        append_validated_batch_quads_impl(
+            &batches,
+            Some(view),
+            &mut par_quads,
+            &mut par_stats,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(par_stats.source_cells, seq_stats.source_cells);
+        assert_eq!(par_stats.tested_quads, seq_stats.tested_quads);
+        assert_eq!(par_stats.culled_sprites, seq_stats.culled_sprites);
+        assert_eq!(par_stats.emitted_quads, seq_stats.emitted_quads);
+        assert_eq!(par_quads.len(), seq_quads.len());
+        assert!(par_stats.culled_sprites > 0);
+        assert!(par_quads.len() > 2_000);
+        for (a, b) in par_quads.iter().zip(&seq_quads) {
+            assert_eq!(a.index, b.index);
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+            assert_eq!(
+                a.instance.model.map(|c| c.map(f32::to_bits)),
+                b.instance.model.map(|c| c.map(f32::to_bits))
+            );
+            assert_eq!(
+                a.instance.uv_rect.map(f32::to_bits),
+                b.instance.uv_rect.map(f32::to_bits)
+            );
+            assert_eq!(
+                a.instance.tint.map(f32::to_bits),
+                b.instance.tint.map(f32::to_bits)
+            );
+        }
     }
 }

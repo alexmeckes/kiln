@@ -8,6 +8,7 @@
 mod animation;
 pub mod audio;
 pub mod material_program;
+pub mod parallel;
 pub mod resource_loading;
 pub use material_program::*;
 mod morph;

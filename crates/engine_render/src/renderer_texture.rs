@@ -251,12 +251,187 @@ fn encode_srgb_u8(value: f32, thresholds: &[f32; 256]) -> u8 {
     lo as u8
 }
 
+const PARALLEL_MIP_PIXELS: usize = 65_536;
+
+fn mip_2x2_srgb_rows(
+    parent_rgba: &[u8],
+    pw: usize,
+    w: usize,
+    start_y: usize,
+    dst_band: &mut [u8],
+    tables: &SrgbTables,
+) {
+    let row_bytes = pw * 4;
+    let dst_row_bytes = w * 4;
+    let band_rows = dst_band.len() / dst_row_bytes;
+    let to_linear = &tables.to_linear;
+    let thresholds = &tables.thresholds;
+    for row_offset in 0..band_rows {
+        let y = start_y + row_offset;
+        let src0 = &parent_rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
+        let src1 = &parent_rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
+        let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
+        for x in 0..w {
+            let sx = x * 8;
+            let dx = x * 4;
+            let p00 = &src0[sx..sx + 4];
+            let p01 = &src0[sx + 4..sx + 8];
+            let p10 = &src1[sx..sx + 4];
+            let p11 = &src1[sx + 4..sx + 8];
+            for c in 0..3 {
+                let avg = (to_linear[p00[c] as usize]
+                    + to_linear[p01[c] as usize]
+                    + to_linear[p10[c] as usize]
+                    + to_linear[p11[c] as usize])
+                    * 0.25;
+                dst_row[dx + c] = encode_srgb_u8(avg, thresholds);
+            }
+            dst_row[dx + 3] = ((u32::from(p00[3])
+                + u32::from(p01[3])
+                + u32::from(p10[3])
+                + u32::from(p11[3])
+                + 2)
+                >> 2) as u8;
+        }
+    }
+}
+
+fn mip_2x2_linear_rows(
+    parent_rgba: &[u8],
+    pw: usize,
+    w: usize,
+    start_y: usize,
+    dst_band: &mut [u8],
+) {
+    let row_bytes = pw * 4;
+    let dst_row_bytes = w * 4;
+    let band_rows = dst_band.len() / dst_row_bytes;
+    for row_offset in 0..band_rows {
+        let y = start_y + row_offset;
+        let src0 = &parent_rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
+        let src1 = &parent_rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
+        let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
+        for x in 0..w {
+            let sx = x * 8;
+            let dx = x * 4;
+            for c in 0..4 {
+                let sum = u32::from(src0[sx + c])
+                    + u32::from(src0[sx + 4 + c])
+                    + u32::from(src1[sx + c])
+                    + u32::from(src1[sx + 4 + c]);
+                dst_row[dx + c] = ((sum + 2) >> 2) as u8;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mip_general_srgb_rows(
+    parent_rgba: &[u8],
+    pw: usize,
+    ph: usize,
+    w: usize,
+    h: usize,
+    start_y: usize,
+    dst_band: &mut [u8],
+    tables: &SrgbTables,
+) {
+    let dst_row_bytes = w * 4;
+    let band_rows = dst_band.len() / dst_row_bytes;
+    let to_linear = &tables.to_linear;
+    let thresholds = &tables.thresholds;
+    for row_offset in 0..band_rows {
+        let y = start_y + row_offset;
+        let py0 = y * ph / h;
+        let py1 = (y + 1) * ph / h;
+        let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
+        for x in 0..w {
+            let px0 = x * pw / w;
+            let px1 = (x + 1) * pw / w;
+            let mut sum = [0f32; 3];
+            let mut alpha = 0u32;
+            let mut count = 0u32;
+            for py in py0..py1 {
+                let row_off = py * pw;
+                for px in px0..px1 {
+                    let idx = (row_off + px) * 4;
+                    let pixel = &parent_rgba[idx..idx + 4];
+                    sum[0] += to_linear[pixel[0] as usize];
+                    sum[1] += to_linear[pixel[1] as usize];
+                    sum[2] += to_linear[pixel[2] as usize];
+                    alpha += u32::from(pixel[3]);
+                    count += 1;
+                }
+            }
+            let inv_count = 1. / count as f32;
+            let offset = x * 4;
+            dst_row[offset] = encode_srgb_u8(sum[0] * inv_count, thresholds);
+            dst_row[offset + 1] = encode_srgb_u8(sum[1] * inv_count, thresholds);
+            dst_row[offset + 2] = encode_srgb_u8(sum[2] * inv_count, thresholds);
+            dst_row[offset + 3] = ((alpha + count / 2) / count) as u8;
+        }
+    }
+}
+
+fn mip_general_linear_rows(
+    parent_rgba: &[u8],
+    pw: usize,
+    ph: usize,
+    w: usize,
+    h: usize,
+    start_y: usize,
+    dst_band: &mut [u8],
+) {
+    let dst_row_bytes = w * 4;
+    let band_rows = dst_band.len() / dst_row_bytes;
+    for row_offset in 0..band_rows {
+        let y = start_y + row_offset;
+        let py0 = y * ph / h;
+        let py1 = (y + 1) * ph / h;
+        let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
+        for x in 0..w {
+            let px0 = x * pw / w;
+            let px1 = (x + 1) * pw / w;
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for py in py0..py1 {
+                let row_off = py * pw;
+                for px in px0..px1 {
+                    let idx = (row_off + px) * 4;
+                    let pixel = &parent_rgba[idx..idx + 4];
+                    sum[0] += u32::from(pixel[0]);
+                    sum[1] += u32::from(pixel[1]);
+                    sum[2] += u32::from(pixel[2]);
+                    sum[3] += u32::from(pixel[3]);
+                    count += 1;
+                }
+            }
+            let half = count / 2;
+            let offset = x * 4;
+            for c in 0..4 {
+                dst_row[offset + c] = ((sum[c] + half) / count) as u8;
+            }
+        }
+    }
+}
+
 fn from_rgba_with_encoding(
     width: u32,
     height: u32,
     rgba: Vec<u8>,
     srgb: bool,
     known_has_alpha: Option<bool>,
+) -> Image {
+    from_rgba_with_encoding_impl(width, height, rgba, srgb, known_has_alpha, true)
+}
+
+fn from_rgba_with_encoding_impl(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    srgb: bool,
+    known_has_alpha: Option<bool>,
+    allow_parallel: bool,
 ) -> Image {
     let has_alpha = known_has_alpha
         .unwrap_or_else(|| rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255));
@@ -268,6 +443,7 @@ fn from_rgba_with_encoding(
         rgba,
     });
     let tables = srgb.then(srgb_tables);
+    let use_pool = allow_parallel && crate::parallel::worker_count() > 1;
     while levels.last().unwrap().width > 1 || levels.last().unwrap().height > 1 {
         let parent = levels.last().unwrap();
         let pw = parent.width as usize;
@@ -277,117 +453,63 @@ fn from_rgba_with_encoding(
         let w = width as usize;
         let h = height as usize;
         let mut rgba = vec![0u8; w * h * 4];
+        let parallel_level = use_pool && w.saturating_mul(h) >= PARALLEL_MIP_PIXELS && h >= 16;
+        let min_rows = (16_384 / w.max(1)).clamp(4, 64);
         if pw == w * 2 && ph == h * 2 {
             // Exact 2x2 box-filter fast path: zero inner-loop divisions and zero powf().
-            let row_bytes = pw * 4;
             if let Some(tables) = tables {
-                let to_linear = &tables.to_linear;
-                let thresholds = &tables.thresholds;
-                for y in 0..h {
-                    let src0 = &parent.rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
-                    let src1 = &parent.rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
-                    let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
-                    for x in 0..w {
-                        let sx = x * 8;
-                        let dx = x * 4;
-                        let p00 = &src0[sx..sx + 4];
-                        let p01 = &src0[sx + 4..sx + 8];
-                        let p10 = &src1[sx..sx + 4];
-                        let p11 = &src1[sx + 4..sx + 8];
-                        for c in 0..3 {
-                            let avg = (to_linear[p00[c] as usize]
-                                + to_linear[p01[c] as usize]
-                                + to_linear[p10[c] as usize]
-                                + to_linear[p11[c] as usize])
-                                * 0.25;
-                            dst_row[dx + c] = encode_srgb_u8(avg, thresholds);
-                        }
-                        dst_row[dx + 3] = ((u32::from(p00[3])
-                            + u32::from(p01[3])
-                            + u32::from(p10[3])
-                            + u32::from(p11[3])
-                            + 2)
-                            >> 2) as u8;
-                    }
+                if parallel_level {
+                    crate::parallel::for_each_row_band_mut(
+                        &mut rgba,
+                        h,
+                        w * 4,
+                        min_rows,
+                        |start_y, band| {
+                            mip_2x2_srgb_rows(&parent.rgba, pw, w, start_y, band, tables);
+                        },
+                    );
+                } else {
+                    mip_2x2_srgb_rows(&parent.rgba, pw, w, 0, &mut rgba, tables);
                 }
+            } else if parallel_level {
+                crate::parallel::for_each_row_band_mut(
+                    &mut rgba,
+                    h,
+                    w * 4,
+                    min_rows,
+                    |start_y, band| {
+                        mip_2x2_linear_rows(&parent.rgba, pw, w, start_y, band);
+                    },
+                );
             } else {
-                for y in 0..h {
-                    let src0 = &parent.rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
-                    let src1 = &parent.rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
-                    let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
-                    for x in 0..w {
-                        let sx = x * 8;
-                        let dx = x * 4;
-                        for c in 0..4 {
-                            let sum = u32::from(src0[sx + c])
-                                + u32::from(src0[sx + 4 + c])
-                                + u32::from(src1[sx + c])
-                                + u32::from(src1[sx + 4 + c]);
-                            dst_row[dx + c] = ((sum + 2) >> 2) as u8;
-                        }
-                    }
-                }
+                mip_2x2_linear_rows(&parent.rgba, pw, w, 0, &mut rgba);
             }
         } else if let Some(tables) = tables {
-            let to_linear = &tables.to_linear;
-            let thresholds = &tables.thresholds;
-            for y in 0..h {
-                let py0 = y * ph / h;
-                let py1 = (y + 1) * ph / h;
-                for x in 0..w {
-                    let px0 = x * pw / w;
-                    let px1 = (x + 1) * pw / w;
-                    let mut sum = [0f32; 3];
-                    let mut alpha = 0u32;
-                    let mut count = 0u32;
-                    for py in py0..py1 {
-                        let row_off = py * pw;
-                        for px in px0..px1 {
-                            let idx = (row_off + px) * 4;
-                            let pixel = &parent.rgba[idx..idx + 4];
-                            sum[0] += to_linear[pixel[0] as usize];
-                            sum[1] += to_linear[pixel[1] as usize];
-                            sum[2] += to_linear[pixel[2] as usize];
-                            alpha += u32::from(pixel[3]);
-                            count += 1;
-                        }
-                    }
-                    let inv_count = 1. / count as f32;
-                    let offset = (y * w + x) * 4;
-                    rgba[offset] = encode_srgb_u8(sum[0] * inv_count, thresholds);
-                    rgba[offset + 1] = encode_srgb_u8(sum[1] * inv_count, thresholds);
-                    rgba[offset + 2] = encode_srgb_u8(sum[2] * inv_count, thresholds);
-                    rgba[offset + 3] = ((alpha + count / 2) / count) as u8;
-                }
+            if parallel_level {
+                crate::parallel::for_each_row_band_mut(
+                    &mut rgba,
+                    h,
+                    w * 4,
+                    min_rows,
+                    |start_y, band| {
+                        mip_general_srgb_rows(&parent.rgba, pw, ph, w, h, start_y, band, tables);
+                    },
+                );
+            } else {
+                mip_general_srgb_rows(&parent.rgba, pw, ph, w, h, 0, &mut rgba, tables);
             }
+        } else if parallel_level {
+            crate::parallel::for_each_row_band_mut(
+                &mut rgba,
+                h,
+                w * 4,
+                min_rows,
+                |start_y, band| {
+                    mip_general_linear_rows(&parent.rgba, pw, ph, w, h, start_y, band);
+                },
+            );
         } else {
-            for y in 0..h {
-                let py0 = y * ph / h;
-                let py1 = (y + 1) * ph / h;
-                for x in 0..w {
-                    let px0 = x * pw / w;
-                    let px1 = (x + 1) * pw / w;
-                    let mut sum = [0u32; 4];
-                    let mut count = 0u32;
-                    for py in py0..py1 {
-                        let row_off = py * pw;
-                        for px in px0..px1 {
-                            let idx = (row_off + px) * 4;
-                            let pixel = &parent.rgba[idx..idx + 4];
-                            sum[0] += u32::from(pixel[0]);
-                            sum[1] += u32::from(pixel[1]);
-                            sum[2] += u32::from(pixel[2]);
-                            sum[3] += u32::from(pixel[3]);
-                            count += 1;
-                        }
-                    }
-                    let half = count / 2;
-                    let offset = (y * w + x) * 4;
-                    for c in 0..4 {
-                        rgba[offset + c] = ((sum[c] + half) / count) as u8;
-                    }
-                }
-            }
+            mip_general_linear_rows(&parent.rgba, pw, ph, w, h, 0, &mut rgba);
         }
         levels.push(Mip {
             width,
@@ -535,5 +657,37 @@ mod tests {
             ),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn parallel_mipmaps_match_sequential_bit_for_bit_for_srgb_linear_and_npot() {
+        // Test both power-of-two (512x512 -> 256x256 = 65,536 px) and NPOT (514x514 -> 257x257)
+        // in both sRGB and linear encodings.
+        for (width, height) in [(512u32, 512u32), (514u32, 514u32)] {
+            let mut base = Vec::with_capacity((width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    base.push(((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 0xFF) as u8);
+                    base.push(((x.wrapping_mul(7) + y.wrapping_mul(13)) & 0xFF) as u8);
+                    base.push((((x ^ y).wrapping_mul(29)) & 0xFF) as u8);
+                    base.push((((x + y * 3) % 251) as u8).saturating_add(4));
+                }
+            }
+            for srgb in [true, false] {
+                let seq =
+                    from_rgba_with_encoding_impl(width, height, base.clone(), srgb, None, false);
+                let par =
+                    from_rgba_with_encoding_impl(width, height, base.clone(), srgb, None, true);
+                assert_eq!(par.has_alpha, seq.has_alpha);
+                assert_eq!(par.levels.len(), seq.levels.len());
+                for (level, (a, b)) in par.levels.iter().zip(&seq.levels).enumerate() {
+                    assert_eq!((a.width, a.height), (b.width, b.height), "level {level}");
+                    assert_eq!(
+                        a.rgba, b.rgba,
+                        "mipmap bytes diverged at {width}x{height} srgb={srgb} level={level}"
+                    );
+                }
+            }
+        }
     }
 }
