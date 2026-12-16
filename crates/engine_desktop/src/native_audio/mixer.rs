@@ -1,5 +1,28 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+/// Safe lower bound for device pitch/speed resampling (matches 0.25x..=4.0x contract).
+pub(super) const MIN_PLAYBACK_RATE: f64 = 0.25;
+/// Safe upper bound for device pitch/speed resampling (matches 0.25x..=4.0x contract).
+pub(super) const MAX_PLAYBACK_RATE: f64 = 4.0;
+
+#[inline]
+pub(super) fn sanitize_playback_rate(rate: f64) -> f64 {
+    if !rate.is_finite() {
+        1.0
+    } else {
+        rate.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE)
+    }
+}
+
+#[inline(always)]
+fn cubic_hermite(y_m1: f32, y0: f32, y1: f32, y2: f32, t: f32) -> f32 {
+    let c0 = y0;
+    let c1 = 0.5 * (y1 - y_m1);
+    let c2 = y_m1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+    let c3 = 0.5 * (y2 - y_m1) + 1.5 * (y0 - y1);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
 pub(super) struct Clip {
     pub samples: Vec<f32>,
     pub stream: Option<engine_assets::audio::AudioStream>,
@@ -64,6 +87,8 @@ struct Voice {
     intent: VoiceIntent,
     position: f64,
     ended: bool,
+    source_finished: bool,
+    reverb_tail_remaining: usize,
     last_segment: Option<usize>,
 }
 
@@ -185,21 +210,32 @@ impl Mixer {
                 let reset_dsp =
                     voice.intent.paused != intent.paused || voice.intent.dsp != intent.dsp;
                 if reset_dsp {
-                    voice.dsp = super::dsp::State::default();
+                    voice.dsp = super::dsp::State::new(&intent.dsp);
+                    if voice.source_finished {
+                        voice.reverb_tail_remaining = 0;
+                        voice.ended = true;
+                    }
                 }
                 if (voice.intent.paused && !intent.paused)
-                    || (!voice.ended && distance > f64::from(intent.clip.sample_rate) * 0.1)
+                    || (!voice.ended
+                        && !voice.source_finished
+                        && distance > f64::from(intent.clip.sample_rate) * 0.1)
                 {
-                    voice.dsp = super::dsp::State::default();
+                    voice.dsp = super::dsp::State::new(&intent.dsp);
                     voice.position = intent.position;
                     voice.ended = false;
+                    voice.source_finished = false;
+                    voice.reverb_tail_remaining = 0;
                 }
                 retired_intents.push(std::mem::replace(&mut voice.intent, intent));
             } else {
+                let dsp = super::dsp::State::new(&intent.dsp);
                 self.voices.push(Voice {
-                    dsp: super::dsp::State::default(),
+                    dsp,
                     position: intent.position,
                     ended: false,
+                    source_finished: false,
+                    reverb_tail_remaining: 0,
                     last_segment: None,
                     intent,
                 });
@@ -261,16 +297,56 @@ impl Mixer {
             if intent.paused || voice.ended {
                 continue;
             }
-            if voice.position >= intent.end {
-                if intent.looped {
-                    voice.position %= intent.end;
-                } else {
+            if !intent.end.is_finite() || intent.end <= 0. {
+                voice.ended = true;
+                continue;
+            }
+            if voice.source_finished {
+                if voice.reverb_tail_remaining == 0 {
                     voice.ended = true;
                     continue;
                 }
+                voice.reverb_tail_remaining -= 1;
+                let mut stereo = voice.dsp.process(&intent.dsp, [0.; 2]);
+                if intent.spatial {
+                    let mono = (stereo[0] + stereo[1]) * 0.5;
+                    stereo.fill(mono);
+                }
+                mixed[0] += stereo[0] * intent.gain[0];
+                mixed[1] += stereo[1] * intent.gain[1];
+                if voice.reverb_tail_remaining == 0 {
+                    voice.ended = true;
+                }
+                continue;
             }
-            let first = voice.position.floor() as usize;
-            let next = if first + 1 < intent.end.ceil() as usize {
+            if voice.position >= intent.end {
+                if intent.looped {
+                    voice.position = voice.position.rem_euclid(intent.end);
+                } else {
+                    let tail = intent.dsp.reverb_tail_frames();
+                    if tail > 0 {
+                        voice.source_finished = true;
+                        voice.reverb_tail_remaining = tail - 1;
+                        let mut stereo = voice.dsp.process(&intent.dsp, [0.; 2]);
+                        if intent.spatial {
+                            let mono = (stereo[0] + stereo[1]) * 0.5;
+                            stereo.fill(mono);
+                        }
+                        mixed[0] += stereo[0] * intent.gain[0];
+                        mixed[1] += stereo[1] * intent.gain[1];
+                        if voice.reverb_tail_remaining == 0 {
+                            voice.ended = true;
+                        }
+                    } else {
+                        voice.ended = true;
+                    }
+                    continue;
+                }
+            }
+            let eff_rate = sanitize_playback_rate(intent.rate);
+            let end_frames = (intent.end.ceil() as usize).max(1);
+            let first = (voice.position.floor() as usize).min(end_frames - 1);
+            let next = if first + 1 < end_frames {
                 first + 1
             } else if intent.looped {
                 0
@@ -278,13 +354,100 @@ impl Mixer {
                 first
             };
             let fraction = (voice.position - first as f64) as f32;
+            let use_hermite = fraction != 0. && eff_rate != 1. && end_frames >= 4;
+            let prev = if first > 0 {
+                first - 1
+            } else if intent.looped {
+                end_frames - 1
+            } else {
+                0
+            };
+            let next2 = if next + 1 < end_frames {
+                next + 1
+            } else if intent.looped {
+                0
+            } else {
+                next
+            };
             let mut underrun = false;
             let mut stereo = if intent.clip.stream.is_none() {
                 let ch = intent.clip.channels;
                 let samples = &intent.clip.samples;
                 let i0 = first * ch;
                 let i1 = next * ch;
-                if ch == 1 {
+                if fraction == 0. {
+                    // Zero-overhead direct read path for unity-rate integer phase.
+                    if ch == 1 {
+                        match samples.get(i0) {
+                            Some(&s) => [s, s],
+                            None => {
+                                underrun = true;
+                                self.underrun_frames = self.underrun_frames.saturating_add(1);
+                                [0.; 2]
+                            }
+                        }
+                    } else {
+                        match (samples.get(i0), samples.get(i0 + 1)) {
+                            (Some(&l), Some(&r)) => [l, r],
+                            _ => {
+                                underrun = true;
+                                self.underrun_frames = self.underrun_frames.saturating_add(1);
+                                [0.; 2]
+                            }
+                        }
+                    }
+                } else if use_hermite {
+                    let im1 = prev * ch;
+                    let i2 = next2 * ch;
+                    if ch == 1 {
+                        match (
+                            samples.get(im1),
+                            samples.get(i0),
+                            samples.get(i1),
+                            samples.get(i2),
+                        ) {
+                            (Some(&ym1), Some(&y0), Some(&y1), Some(&y2)) => {
+                                let s = cubic_hermite(ym1, y0, y1, y2, fraction);
+                                [s, s]
+                            }
+                            _ => {
+                                underrun = true;
+                                self.underrun_frames = self.underrun_frames.saturating_add(1);
+                                [0.; 2]
+                            }
+                        }
+                    } else {
+                        match (
+                            samples.get(im1),
+                            samples.get(i0),
+                            samples.get(i1),
+                            samples.get(i2),
+                            samples.get(im1 + 1),
+                            samples.get(i0 + 1),
+                            samples.get(i1 + 1),
+                            samples.get(i2 + 1),
+                        ) {
+                            (
+                                Some(&l_m1),
+                                Some(&l0),
+                                Some(&l1),
+                                Some(&l2),
+                                Some(&r_m1),
+                                Some(&r0),
+                                Some(&r1),
+                                Some(&r2),
+                            ) => [
+                                cubic_hermite(l_m1, l0, l1, l2, fraction),
+                                cubic_hermite(r_m1, r0, r1, r2, fraction),
+                            ],
+                            _ => {
+                                underrun = true;
+                                self.underrun_frames = self.underrun_frames.saturating_add(1);
+                                [0.; 2]
+                            }
+                        }
+                    }
+                } else if ch == 1 {
                     match (samples.get(i0), samples.get(i1)) {
                         (Some(&a), Some(&b)) => {
                             let s = a + (b - a) * fraction;
@@ -333,7 +496,16 @@ impl Mixer {
                 let sample = |channel: usize| {
                     let channel = channel.min(intent.clip.channels - 1);
                     let a = intent.sample(first, channel)?;
+                    if fraction == 0. {
+                        return Some(a);
+                    }
                     let b = intent.sample(next, channel)?;
+                    if use_hermite
+                        && let (Some(ym1), Some(y2)) =
+                            (intent.sample(prev, channel), intent.sample(next2, channel))
+                    {
+                        return Some(cubic_hermite(ym1, a, b, y2, fraction));
+                    }
                     Some(a + (b - a) * fraction)
                 };
                 match (sample(0), sample(1)) {
@@ -358,7 +530,7 @@ impl Mixer {
                 mixed[0] += stereo[0] * intent.gain[0];
                 mixed[1] += stereo[1] * intent.gain[1];
             }
-            voice.position += intent.rate * f64::from(intent.clip.sample_rate) * inv_output_rate;
+            voice.position += eff_rate * f64::from(intent.clip.sample_rate) * inv_output_rate;
         }
         [mixed[0].clamp(-1., 1.), mixed[1].clamp(-1., 1.)]
     }

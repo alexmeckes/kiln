@@ -39,7 +39,8 @@ pub(super) fn window(intent: &VoiceIntent, position: f64, ids: &mut BTreeSet<Str
     // Reserve two seconds of device-time lookahead, plus the maximum phase drift
     // accepted by the mixer. Include both interpolation endpoints and an early
     // loop wrap; authored loop ends may be inside any segment, including the first.
-    let frames = f64::from(stream.sample_rate) * (2. * intent.rate + 0.2);
+    let rate = mixer::sanitize_playback_rate(intent.rate);
+    let frames = f64::from(stream.sample_rate) * (2. * rate + 0.2);
     let end = intent.end;
     let position = if intent.looped {
         position.rem_euclid(end)

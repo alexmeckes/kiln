@@ -1,5 +1,5 @@
 //! Device-only histories. Coefficients are prepared on the host, never in CPAL.
-use engine_features::AudioDsp;
+use engine_features::{AudioDsp, AudioRoomFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Biquad([f64; 5]);
@@ -33,9 +33,15 @@ pub(super) struct PreparedDsp {
     high: Option<Biquad>,
     low: Option<Biquad>,
     compressor: Option<[f64; 5]>,
+    reverb: Option<super::reverb::PreparedReverb>,
 }
 impl PreparedDsp {
+    #[cfg(test)]
     pub fn new(dsp: &AudioDsp, rate: u32) -> Self {
+        Self::new_with_room(dsp, None, rate)
+    }
+
+    pub fn new_with_room(dsp: &AudioDsp, room: Option<&AudioRoomFrame>, rate: u32) -> Self {
         let coefficient = |seconds: f32| {
             if seconds == 0. {
                 0.
@@ -55,7 +61,17 @@ impl PreparedDsp {
                     coefficient(c.release),
                 ]
             }),
+            reverb: dsp
+                .reverb
+                .as_ref()
+                .map(|r| super::reverb::PreparedReverb::from_authored(r, room, rate)),
         }
+    }
+
+    pub fn reverb_tail_frames(&self) -> usize {
+        self.reverb
+            .as_ref()
+            .map_or(0, super::reverb::PreparedReverb::tail_frames)
     }
 }
 #[derive(Default)]
@@ -63,8 +79,19 @@ pub(super) struct State {
     high: [[f64; 2]; 2],
     low: [[f64; 2]; 2],
     reduction_db: f64,
+    reverb: Option<Box<super::reverb::StereoReverb>>,
 }
 impl State {
+    pub fn new(config: &PreparedDsp) -> Self {
+        Self {
+            reverb: config
+                .reverb
+                .as_ref()
+                .map(|r| Box::new(super::reverb::StereoReverb::new(r))),
+            ..Self::default()
+        }
+    }
+
     pub fn process(&mut self, config: &PreparedDsp, input: [f32; 2]) -> [f32; 2] {
         let mut signal = input.map(f64::from);
         for (channel, value) in signal.iter_mut().enumerate() {
@@ -95,7 +122,11 @@ impl State {
             let gain = 10_f64.powf(self.reduction_db / 20.);
             signal = signal.map(|v| v * gain);
         }
-        signal.map(|v| if v.is_finite() { v as f32 } else { 0. })
+        let mut out = signal.map(|v| if v.is_finite() { v as f32 } else { 0. });
+        if let Some(reverb) = self.reverb.as_mut() {
+            out = reverb.process(out);
+        }
+        out
     }
 }
 
