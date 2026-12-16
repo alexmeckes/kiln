@@ -25,12 +25,18 @@ pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), 
 /// and a private per-system [`ParallelCommandBuffer`] merged in strict registration order.
 pub type ParallelSystemFn =
     fn(&ReadWorld<'_>, &TickContext, &mut ParallelCommandBuffer) -> Result<(), String>;
+/// Disjoint-write parallel system callback receiving an access-checked immutable world view
+/// and a private per-system [`ParallelWriteBuffer`] whose staged component/resource writes,
+/// deferred commands, and events are committed in strict registration order after the wave joins.
+pub type ParallelWriteSystemFn =
+    fn(&ReadWorld<'_>, &TickContext, &mut ParallelWriteBuffer<'_>) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SystemRunner {
     Trusted(SystemFn),
     Checked(CheckedSystemFn),
     Parallel(ParallelSystemFn),
+    ParallelWrite(ParallelWriteSystemFn),
 }
 
 /// Host-only execution summary for the most recent step's system waves.
@@ -178,6 +184,203 @@ impl ParallelCommandBuffer {
     }
 }
 
+type StagedWrite = Box<dyn FnOnce(&mut EngineWorld) -> Result<(), String> + Send>;
+
+/// Owned, `'static` per-system output returned by a parallel wave worker and committed
+/// on `&mut EngineWorld` after the parallel wave joins.
+#[derive(Default)]
+pub(crate) struct ParallelOutput {
+    writes: Vec<StagedWrite>,
+    commands: ParallelCommandBuffer,
+}
+
+impl ParallelOutput {
+    pub(crate) fn apply_writes(&mut self, world: &mut EngineWorld) -> Result<(), String> {
+        for write in self.writes.drain(..) {
+            write(world)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_all(mut self, world: &mut EngineWorld) -> Result<(), String> {
+        self.apply_writes(world)?;
+        self.commands.apply(world)
+    }
+}
+
+/// Disjoint, access-checked per-system write buffer populated by a [`ParallelWriteSystemFn`].
+///
+/// Every staged component or resource mutation is checked immediately against the system's
+/// declared `writes` in [`SystemDescriptor`] (latching violations even if the callback ignores
+/// `Err`), requires zero `unsafe`, and is committed onto `&mut EngineWorld` in strict ascending
+/// registration order after the parallel wave joins.
+pub struct ParallelWriteBuffer<'a> {
+    registry: &'a Registry,
+    descriptor: &'a SystemDescriptor,
+    access: &'a AccessIndex,
+    writes: Vec<StagedWrite>,
+    commands: ParallelCommandBuffer,
+    violation: Option<String>,
+}
+
+impl<'a> ParallelWriteBuffer<'a> {
+    fn new(
+        registry: &'a Registry,
+        descriptor: &'a SystemDescriptor,
+        access: &'a AccessIndex,
+    ) -> Self {
+        Self {
+            registry,
+            descriptor,
+            access,
+            writes: Vec::new(),
+            commands: ParallelCommandBuffer::new(),
+            violation: None,
+        }
+    }
+
+    fn denied(&mut self, detail: String) -> Result<(), String> {
+        let error = format!("System {} access violation: {detail}", self.descriptor.name);
+        self.violation.get_or_insert_with(|| error.clone());
+        Err(error)
+    }
+
+    fn permit_component_write<T: Component>(&mut self) -> Result<(), String> {
+        let Some(name) = self
+            .registry
+            .component_names_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return self.denied("unregistered component Rust type".into());
+        };
+        if self.access.allows(name, true) {
+            Ok(())
+        } else {
+            self.denied(format!("undeclared write of {name}"))
+        }
+    }
+
+    fn permit_resource_write<T: 'static>(&mut self) -> Result<String, String> {
+        let Some(name) = self.registry.resource_names_by_type.get(&TypeId::of::<T>()) else {
+            self.denied("unregistered resource Rust type".into())?;
+            unreachable!();
+        };
+        if self.access.allows(name, true) {
+            Ok(name.clone())
+        } else {
+            self.denied(format!("undeclared write of {name}"))?;
+            unreachable!();
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty() && self.commands.is_empty()
+    }
+
+    pub fn write_count(&self) -> usize {
+        self.writes.len()
+    }
+
+    pub fn command_count(&self) -> usize {
+        self.commands.command_count()
+    }
+
+    pub fn event_count(&self) -> usize {
+        self.commands.event_count()
+    }
+
+    /// Stage a typed component insert/update for `id` (enforces declared `writes` immediately).
+    pub fn set_component<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        id: impl Into<String>,
+        value: T,
+    ) -> Result<(), String> {
+        self.permit_component_write::<T>()?;
+        let entity_id = id.into();
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            world.insert(&entity_id, value)
+        }));
+        Ok(())
+    }
+
+    /// Stage a typed component removal for `id` (enforces declared `writes` immediately).
+    pub fn remove_component<T: Component>(&mut self, id: impl Into<String>) -> Result<(), String> {
+        self.permit_component_write::<T>()?;
+        let entity_id = id.into();
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            world.remove_component::<T>(&entity_id)?;
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    /// Stage a typed resource replacement (enforces declared `writes` immediately).
+    pub fn set_resource<T: Send + Sync + 'static>(&mut self, value: T) -> Result<(), String> {
+        let resource_name = self.permit_resource_write::<T>()?;
+        self.writes.push(Box::new(move |world: &mut EngineWorld| {
+            let slot = world
+                .resource_mut::<T>()
+                .ok_or_else(|| format!("Resource {resource_name} is not initialized in world"))?;
+            *slot = value;
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    /// Buffer a deferred structural entity batch to be admitted in deterministic wave order.
+    pub fn defer_entity_batch(
+        &mut self,
+        owner: deferred_commands::EntityLifetime,
+        batch: EntityBatch,
+    ) {
+        self.commands.defer_entity_batch(owner, batch);
+    }
+
+    /// Buffer a scoped deferred structural entity batch to be admitted in deterministic wave order.
+    pub fn defer_scoped_entity_batch(&mut self, scope: scopes::ScopeId, batch: EntityBatch) {
+        self.commands.defer_scoped_entity_batch(scope, batch);
+    }
+
+    /// Buffer a deferred atomic batch to be admitted in deterministic wave order.
+    pub fn defer_atomic_batch(
+        &mut self,
+        owner: deferred_commands::EntityLifetime,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) {
+        self.commands.defer_atomic_batch(owner, batch);
+    }
+
+    /// Buffer a scoped deferred atomic batch to be admitted in deterministic wave order.
+    pub fn defer_scoped_atomic_batch(
+        &mut self,
+        scope: scopes::ScopeId,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) {
+        self.commands.defer_scoped_atomic_batch(scope, batch);
+    }
+
+    /// Buffer a [`GameEvent`] to be emitted in deterministic wave order.
+    pub fn emit(
+        &mut self,
+        kind: impl Into<String>,
+        entity_id: impl Into<String>,
+        other_id: Option<String>,
+        message: impl Into<String>,
+    ) {
+        self.commands.emit(kind, entity_id, other_id, message);
+    }
+
+    fn into_output(self) -> (Option<String>, ParallelOutput) {
+        (
+            self.violation,
+            ParallelOutput {
+                writes: self.writes,
+                commands: self.commands,
+            },
+        )
+    }
+}
+
 const CAP_ENTITIES: u8 = 1 << 0;
 const CAP_COMMANDS: u8 = 1 << 1;
 const CAP_JOBS: u8 = 1 << 2;
@@ -294,6 +497,17 @@ pub struct SystemConflict {
     pub targets: Vec<String>,
 }
 
+/// Serializable summary of a [`StagePlan`]'s deterministic wave schedule and conflicts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagePlanSummary {
+    pub total_systems: usize,
+    pub total_waves: usize,
+    pub parallel_waves: usize,
+    pub max_wave_width: usize,
+    pub waves: Vec<ParallelWave>,
+    pub conflicts: Vec<SystemConflict>,
+}
+
 #[derive(Clone, Debug)]
 struct PlannedSystem {
     descriptor: SystemDescriptor,
@@ -371,7 +585,7 @@ impl StagePlan {
                             })),
                         }
                     }
-                    SystemRunner::Parallel(_) => {
+                    SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
                         PlannedSystem {
                             descriptor: system.descriptor.clone(),
                             mode: SystemMode::Parallel,
@@ -495,38 +709,87 @@ impl StagePlan {
         }
         waves
     }
+
+    /// Build a serializable [`StagePlanSummary`] describing wave widths, parallel waves,
+    /// and declared access/barrier conflicts for CLI profiling and diagnostics.
+    pub fn summary(&self) -> StagePlanSummary {
+        let waves = self.parallel_waves();
+        let conflicts = self.conflicts();
+        let parallel_waves = waves
+            .iter()
+            .filter(|wave| wave.system_indices.len() >= 2)
+            .count();
+        let max_wave_width = waves
+            .iter()
+            .map(|wave| wave.system_indices.len())
+            .max()
+            .unwrap_or(0);
+        StagePlanSummary {
+            total_systems: self.systems.len(),
+            total_waves: waves.len(),
+            parallel_waves,
+            max_wave_width,
+            waves,
+            conflicts,
+        }
+    }
 }
 
 impl RegisteredSystem {
     #[inline]
     pub(crate) fn is_parallel(&self) -> bool {
-        matches!(self.run, SystemRunner::Parallel(_))
+        matches!(
+            self.run,
+            SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_)
+        )
     }
 
     pub(crate) fn invoke_parallel(
         &self,
         world: &EngineWorld,
         tick: &TickContext,
-    ) -> (Result<(), String>, ParallelCommandBuffer) {
-        let SystemRunner::Parallel(run) = self.run else {
-            unreachable!("invoke_parallel called on non-parallel system");
-        };
+    ) -> (Result<(), String>, ParallelOutput) {
+        let access = self
+            .access
+            .as_deref()
+            .expect("Parallel system has precomputed AccessIndex");
         let view = ReadWorld {
             world,
             descriptor: &self.descriptor,
-            access: self
-                .access
-                .as_deref()
-                .expect("Parallel system has precomputed AccessIndex"),
+            access,
             violation: RefCell::new(None),
         };
-        let mut buffer = ParallelCommandBuffer::new();
-        let result = run(&view, tick, &mut buffer);
-        let outcome = match view.violation.into_inner() {
-            Some(error) => Err(error),
-            None => result,
-        };
-        (outcome, buffer)
+        match self.run {
+            SystemRunner::Parallel(run) => {
+                let mut buffer = ParallelCommandBuffer::new();
+                let result = run(&view, tick, &mut buffer);
+                let outcome = match view.violation.into_inner() {
+                    Some(error) => Err(error),
+                    None => result,
+                };
+                (
+                    outcome,
+                    ParallelOutput {
+                        writes: Vec::new(),
+                        commands: buffer,
+                    },
+                )
+            }
+            SystemRunner::ParallelWrite(run) => {
+                let mut buffer =
+                    ParallelWriteBuffer::new(&world.registry, &self.descriptor, access);
+                let result = run(&view, tick, &mut buffer);
+                let (write_violation, output) = buffer.into_output();
+                let outcome = match view.violation.into_inner().or(write_violation) {
+                    Some(error) => Err(error),
+                    None => result,
+                };
+                (outcome, output)
+            }
+            SystemRunner::Trusted(_) | SystemRunner::Checked(_) => {
+                unreachable!("invoke_parallel called on non-parallel system");
+            }
+        }
     }
 
     pub(crate) fn invoke(&self, world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
@@ -550,10 +813,10 @@ impl RegisteredSystem {
                     None => result,
                 }
             }
-            SystemRunner::Parallel(_) => {
-                let (result, buffer) = self.invoke_parallel(world, tick);
+            SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
+                let (result, output) = self.invoke_parallel(world, tick);
                 result?;
-                buffer.apply(world)
+                output.apply_all(world)
             }
         }
     }
@@ -1486,6 +1749,22 @@ impl EngineBuilder {
         Ok(self)
     }
 
+    /// Register a disjoint-write parallel tick system eligible for concurrent wave execution
+    /// on [`engine_model::parallel`].
+    ///
+    /// Its descriptor declares both `reads` and component/resource `writes`. `StagePlan::parallel_waves`
+    /// ensures no two systems in the same wave overlap on RAW/WAR/WAW, while each system stages
+    /// typed writes into its private [`ParallelWriteBuffer`] (enforced at runtime against `writes`)
+    /// which is committed onto `&mut EngineWorld` in strict ascending registration order.
+    pub fn add_parallel_write_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: ParallelWriteSystemFn,
+    ) -> Result<&mut Self, String> {
+        add_parallel_write(&mut self.systems, descriptor, run)?;
+        Ok(self)
+    }
+
     pub fn add_checked_startup_system(
         &mut self,
         descriptor: SystemDescriptor,
@@ -1574,7 +1853,7 @@ fn add_parallel(
     }
     if !descriptor.writes.is_empty() {
         return Err(format!(
-            "Parallel system {} must not declare direct writes; use ParallelCommandBuffer",
+            "Parallel system {} must not declare direct writes; use ParallelCommandBuffer or add_parallel_write_system",
             descriptor.name
         ));
     }
@@ -1590,6 +1869,39 @@ fn add_parallel(
     Ok(())
 }
 
+fn add_parallel_write(
+    systems: &mut Vec<RegisteredSystem>,
+    descriptor: SystemDescriptor,
+    run: ParallelWriteSystemFn,
+) -> Result<(), String> {
+    if descriptor.name.is_empty()
+        || descriptor.name.len() > 128
+        || descriptor.name.chars().any(char::is_control)
+    {
+        return Err("Parallel write system names require 1..128 printable bytes".into());
+    }
+    if let Some(cap) = descriptor
+        .writes
+        .iter()
+        .find(|name| capability_bit(name) != 0)
+    {
+        return Err(format!(
+            "Parallel write system {} cannot declare capability write {cap}; declare component/resource writes and use ParallelWriteBuffer::defer_* for structural commands",
+            descriptor.name
+        ));
+    }
+    if systems.iter().any(|s| s.descriptor.name == descriptor.name) {
+        return Err(format!("Duplicate system {}", descriptor.name));
+    }
+    let access = Some(Arc::new(AccessIndex::from_descriptor(&descriptor)));
+    systems.push(RegisteredSystem {
+        descriptor,
+        run: SystemRunner::ParallelWrite(run),
+        access,
+    });
+    Ok(())
+}
+
 pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Result<(), String> {
     for system in systems {
         if matches!(system.run, SystemRunner::Trusted(_)) {
@@ -1599,6 +1911,14 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
         if matches!(system.run, SystemRunner::Parallel(_)) && !d.writes.is_empty() {
             return Err(format!(
                 "Parallel system {} must not declare direct writes",
+                d.name
+            ));
+        }
+        if matches!(system.run, SystemRunner::ParallelWrite(_))
+            && let Some(cap) = d.writes.iter().find(|name| capability_bit(name) != 0)
+        {
+            return Err(format!(
+                "Parallel write system {} cannot declare capability write {cap}",
                 d.name
             ));
         }
@@ -1707,7 +2027,7 @@ fn stage_plan(systems: &[RegisteredSystem]) -> Value {
         }
     }
     json!({
-        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked",SystemRunner::Parallel(_)=>"parallel"}})).collect::<Vec<_>>(),
+        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked",SystemRunner::Parallel(_)|SystemRunner::ParallelWrite(_)=>"parallel"}})).collect::<Vec<_>>(),
         "declared_conflicts":conflicts
     })
 }
@@ -1745,7 +2065,7 @@ pub(crate) fn descriptor(system: &RegisteredSystem) -> Value {
         SystemRunner::Checked(_) => {
             value["access_enforcement"] = json!("checked");
         }
-        SystemRunner::Parallel(_) => {
+        SystemRunner::Parallel(_) | SystemRunner::ParallelWrite(_) => {
             value["access_enforcement"] = json!("parallel");
         }
     }
@@ -2184,6 +2504,611 @@ mod stage_plan_tests {
         let mut engine = b.build(scene, 1).unwrap();
         engine.step(InputState::default()).unwrap();
         assert_eq!(ENTERED.load(Ordering::SeqCst), 2);
+        let stats = engine.parallel_wave_stats();
+        assert_eq!(stats.parallel_waves_run, 1);
+        assert_eq!(stats.systems_run_in_parallel, 2);
+    }
+
+    #[test]
+    fn disjoint_write_parallel_wave_matches_sequential_bit_exact_with_components_resources_and_dirty_tracking()
+     {
+        const SCENE_ID: &str = "e0000000-0000-4000-8000-000000000000";
+        const ENT_1: &str = "e0000000-0000-4000-8000-000000000001";
+        const ENT_2: &str = "e0000000-0000-4000-8000-000000000002";
+        const COMP_X: &str = "test.comp_x@1";
+        const COMP_Y: &str = "test.comp_y@1";
+        const COMP_Z: &str = "test.comp_z@1";
+        const RES_A: &str = "test.res_a@1";
+        const RES_B: &str = "test.res_b@1";
+
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompX {
+            v: i32,
+        }
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompY {
+            v: i32,
+        }
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompZ {
+            sum: i32,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct ResA {
+            total: i32,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct ResB {
+            total: i32,
+        }
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Disjoint write parallel parity".into(),
+            entities: BTreeMap::from([
+                (
+                    ENT_1.into(),
+                    EntityDef {
+                        label: "Unit 1".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                            (COMP_X.into(), json!(CompX { v: 1 })),
+                            (COMP_Y.into(), json!(CompY { v: 10 })),
+                            (COMP_Z.into(), json!(CompZ { sum: 0 })),
+                        ]),
+                    },
+                ),
+                (
+                    ENT_2.into(),
+                    EntityDef {
+                        label: "Unit 2".into(),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                            (COMP_X.into(), json!(CompX { v: 3 })),
+                            (COMP_Y.into(), json!(CompY { v: 20 })),
+                            (COMP_Z.into(), json!(CompZ { sum: 0 })),
+                        ]),
+                    },
+                ),
+            ]),
+        };
+
+        let build = |parallel_enabled: bool| -> Engine {
+            let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+            b.add_plugin(deferred_commands::DeferredCommandsPlugin)
+                .unwrap();
+            b.register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_component::<CompY>(COMP_Y, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_component::<CompZ>(COMP_Z, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_resource(RES_A, ResA::default(), |_| Ok(()))
+                .unwrap();
+            b.register_resource(RES_B, ResB::default(), |_| Ok(()))
+                .unwrap();
+
+            // Wave 0 (3 concurrent systems: CompX+ResA writer, CompY+ResB writer, CompZ reader+spawner).
+            b.add_parallel_write_system(
+                SystemDescriptor::new("a_write_x")
+                    .writes(COMP_X)
+                    .writes(RES_A),
+                |w, tick, buf| {
+                    let mut sum = w.resource::<ResA>()?.unwrap().total;
+                    for (id, x) in w.iter::<CompX>()? {
+                        let next = x.v + 2 + tick.tick as i32;
+                        sum += next;
+                        buf.set_component(id, CompX { v: next })?;
+                    }
+                    buf.set_resource(ResA { total: sum })?;
+                    buf.emit("write_x", ENT_1, None, format!("sum={sum}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            b.add_parallel_write_system(
+                SystemDescriptor::new("b_write_y")
+                    .writes(COMP_Y)
+                    .writes(RES_B),
+                |w, tick, buf| {
+                    let mut sum = w.resource::<ResB>()?.unwrap().total;
+                    for (id, y) in w.iter::<CompY>()? {
+                        if tick.tick == 2 && id == ENT_2 {
+                            buf.remove_component::<CompY>(id)?;
+                        } else {
+                            let next = y.v + 5;
+                            sum += next;
+                            buf.set_component(id, CompY { v: next })?;
+                        }
+                    }
+                    buf.set_resource(ResB { total: sum })?;
+                    buf.emit("write_y", ENT_2, None, format!("sum={sum}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            b.add_parallel_system(
+                SystemDescriptor::new("c_observe_z")
+                    .reads(ENTITIES)
+                    .reads(COMP_Z),
+                |w, tick, buf| {
+                    let count = w.query::<CompZ>()?.len();
+                    buf.emit("obs_z", ENT_1, None, format!("count={count}"));
+                    if tick.tick == 0 {
+                        let owner = w.entity_lifetime(ENT_1)?.unwrap();
+                        let mut batch = EntityBatch::default();
+                        batch.spawn.insert(
+                            "e0000000-0000-4000-8000-000000000099".into(),
+                            EntityDef {
+                                label: "Spawned".into(),
+                                parent: None,
+                                components: BTreeMap::from([(
+                                    engine_model::TRANSFORM.into(),
+                                    json!(Transform::default()),
+                                )]),
+                            },
+                        );
+                        buf.defer_entity_batch(owner, batch);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            // Wave 1 (automatically separated by RAW conflicts on CompX, CompY, ResA, ResB, CompZ).
+            b.add_parallel_write_system(
+                SystemDescriptor::new("d_combine_z")
+                    .reads(COMP_X)
+                    .reads(COMP_Y)
+                    .reads(RES_A)
+                    .reads(RES_B)
+                    .writes(COMP_Z),
+                |w, _, buf| {
+                    let ra = w.resource::<ResA>()?.unwrap().total;
+                    let rb = w.resource::<ResB>()?.unwrap().total;
+                    for (id, x) in w.iter::<CompX>()? {
+                        let y = w.get::<CompY>(id)?.map_or(0, |c| c.v);
+                        buf.set_component(
+                            id,
+                            CompZ {
+                                sum: x.v + y + ra + rb,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            b.build(scene.clone(), 99).unwrap()
+        };
+
+        let mut par = build(true);
+        let mut seq = build(false);
+
+        let summary = par.tick_stage_summary();
+        assert_eq!(summary.total_systems, 4);
+        assert_eq!(summary.total_waves, 2);
+        assert_eq!(summary.parallel_waves, 1);
+        assert_eq!(summary.max_wave_width, 3);
+        assert_eq!(
+            summary.waves[0].systems,
+            vec!["a_write_x", "b_write_y", "c_observe_z"]
+        );
+        assert_eq!(summary.waves[1].systems, vec!["d_combine_z"]);
+        assert_eq!(summary.conflicts.len(), 3);
+        assert!(serde_json::to_value(&summary).unwrap()["total_waves"] == json!(2));
+
+        assert_eq!(par.catalog_hash(), seq.catalog_hash());
+        assert_eq!(par.catalog(), seq.catalog());
+
+        for tick in 0..6 {
+            if tick == 4 {
+                let (pr, pt) = par.step_traced(InputState::default());
+                let (sr, st) = seq.step_traced(InputState::default());
+                pr.unwrap();
+                sr.unwrap();
+                assert_eq!(
+                    serde_json::to_value(&pt).unwrap(),
+                    serde_json::to_value(&st).unwrap()
+                );
+            } else {
+                par.step(InputState::default()).unwrap();
+                seq.step(InputState::default()).unwrap();
+            }
+            assert_eq!(par.state_hash().unwrap(), seq.state_hash().unwrap());
+            assert_eq!(par.checkpoint().unwrap(), seq.checkpoint().unwrap());
+            assert_eq!(par.presentation_ref(), seq.presentation_ref());
+            assert_eq!(par.world().events(), seq.world().events());
+            assert_eq!(par.last_step_delta(), seq.last_step_delta());
+
+            if parallel::worker_count() > 1 {
+                let stats = par.parallel_wave_stats();
+                assert_eq!(stats.parallel_waves_run, 1);
+                assert_eq!(stats.systems_run_in_parallel, 3);
+            }
+        }
+        assert!(par.world().get::<CompY>(ENT_2).is_none());
+        assert!(par.world().get::<CompZ>(ENT_1).unwrap().sum > 0);
+        assert_eq!(par.world().ids().len(), 3);
+    }
+
+    #[test]
+    fn disjoint_write_non_contiguous_waves_preserve_exact_event_and_error_order() {
+        const SCENE_ID: &str = "e1000000-0000-4000-8000-000000000000";
+        const ENT: &str = "e1000000-0000-4000-8000-000000000001";
+        const COMP_X: &str = "test.nc_x@1";
+        const COMP_Y: &str = "test.nc_y@1";
+        const RES_A: &str = "test.nc_ra@1";
+        const RES_B: &str = "test.nc_rb@1";
+
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompX(i32);
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompY(i32);
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct ResA(i32);
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct ResB(i32);
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Non-contiguous wave parity".into(),
+            entities: BTreeMap::from([(
+                ENT.into(),
+                EntityDef {
+                    label: "Node".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_X.into(), json!(CompX(1))),
+                        (COMP_Y.into(), json!(CompY(10))),
+                    ]),
+                },
+            )]),
+        };
+
+        let build = |parallel_enabled: bool| -> Engine {
+            let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+            b.register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_component::<CompY>(COMP_Y, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_resource(RES_A, ResA(0), |_| Ok(())).unwrap();
+            b.register_resource(RES_B, ResB(0), |_| Ok(())).unwrap();
+
+            // Ordered lexicographically: s0, s1, s2, s3.
+            // Conflicts: s0->s1 (CompX), s2->s3 (CompY).
+            // Parallel waves: Wave 0 = [s0 (0), s2 (2)], Wave 1 = [s1 (1), s3 (3)].
+            b.add_parallel_write_system(
+                SystemDescriptor::new("s0_write_x").writes(COMP_X),
+                |w, _, buf| {
+                    let v = w.get::<CompX>(ENT)?.unwrap().0 + 1;
+                    buf.set_component(ENT, CompX(v))?;
+                    buf.emit("e0", ENT, None, format!("x={v}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("s1_read_x")
+                    .reads(COMP_X)
+                    .writes(RES_A),
+                |w, _, buf| {
+                    let v = w.get::<CompX>(ENT)?.unwrap().0 * 10;
+                    buf.set_resource(ResA(v))?;
+                    buf.emit("e1", ENT, None, format!("ra={v}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("s2_write_y").writes(COMP_Y),
+                |w, _, buf| {
+                    let v = w.get::<CompY>(ENT)?.unwrap().0 + 3;
+                    buf.set_component(ENT, CompY(v))?;
+                    buf.emit("e2", ENT, None, format!("y={v}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("s3_read_y")
+                    .reads(COMP_Y)
+                    .writes(RES_B),
+                |w, _, buf| {
+                    let v = w.get::<CompY>(ENT)?.unwrap().0 * 100;
+                    buf.set_resource(ResB(v))?;
+                    buf.emit("e3", ENT, None, format!("rb={v}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.build(scene.clone(), 13).unwrap()
+        };
+
+        let mut par = build(true);
+        let mut seq = build(false);
+
+        let summary = par.tick_stage_summary();
+        assert_eq!(summary.total_waves, 2);
+        assert_eq!(summary.parallel_waves, 2);
+        assert_eq!(summary.waves[0].system_indices, vec![0, 2]);
+        assert_eq!(summary.waves[1].system_indices, vec![1, 3]);
+
+        for _ in 0..4 {
+            par.step(InputState::default()).unwrap();
+            seq.step(InputState::default()).unwrap();
+            assert_eq!(par.state_hash().unwrap(), seq.state_hash().unwrap());
+            assert_eq!(par.checkpoint().unwrap(), seq.checkpoint().unwrap());
+            assert_eq!(par.world().events(), seq.world().events());
+            let kinds: Vec<&str> = par
+                .world()
+                .events()
+                .iter()
+                .rev()
+                .take(4)
+                .map(|e| e.kind.as_str())
+                .collect();
+            assert_eq!(kinds, vec!["e3", "e2", "e1", "e0"]);
+            if parallel::worker_count() > 1 {
+                let stats = par.parallel_wave_stats();
+                assert_eq!(stats.parallel_waves_run, 2);
+                assert_eq!(stats.systems_run_in_parallel, 4);
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_write_access_enforcement_conflict_separation_and_error_priority() {
+        const SCENE_ID: &str = "e2000000-0000-4000-8000-000000000000";
+        const ENT: &str = "e2000000-0000-4000-8000-000000000001";
+        const COMP_X: &str = "test.en_x@1";
+        const COMP_Y: &str = "test.en_y@1";
+        const RES_A: &str = "test.en_ra@1";
+
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompX(i32);
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompY(i32);
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct ResA(i32);
+
+        // Capability writes are rejected at registration time.
+        for cap in [ENTITIES, COMMANDS, SCOPES] {
+            let mut b = EngineBuilder::new();
+            assert!(
+                b.add_parallel_write_system(
+                    SystemDescriptor::new("bad_cap").writes(cap),
+                    |_, _, _| Ok(()),
+                )
+                .is_err()
+            );
+        }
+
+        // RAW, WAR, and WAW conflicts strictly separate parallel write systems into distinct waves.
+        let mut conflict_builder = EngineBuilder::new();
+        conflict_builder
+            .register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+            .unwrap();
+        conflict_builder
+            .add_parallel_write_system(
+                SystemDescriptor::new("w0_reader").reads(COMP_X),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        conflict_builder
+            .add_parallel_write_system(
+                SystemDescriptor::new("w1_writer_a").writes(COMP_X),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        conflict_builder
+            .add_parallel_write_system(
+                SystemDescriptor::new("w2_writer_b").writes(COMP_X),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        conflict_builder
+            .add_parallel_write_system(
+                SystemDescriptor::new("w3_after_reader").reads(COMP_X),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        let summary = conflict_builder.tick_stage_plan().unwrap().summary();
+        assert_eq!(summary.total_waves, 4);
+        assert_eq!(summary.parallel_waves, 0);
+        assert_eq!(summary.max_wave_width, 1);
+        assert!(!summary.conflicts.is_empty());
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Enforcement & error priority".into(),
+            entities: BTreeMap::from([(
+                ENT.into(),
+                EntityDef {
+                    label: "Node".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_X.into(), json!(CompX(1))),
+                        (COMP_Y.into(), json!(CompY(2))),
+                    ]),
+                },
+            )]),
+        };
+
+        // Undeclared component write, removal, and resource write must all latch violations
+        // even when the callback ignores the returned Err.
+        for case in 0..3 {
+            let mut b = EngineBuilder::new();
+            b.register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_component::<CompY>(COMP_Y, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_resource(RES_A, ResA(0), |_| Ok(())).unwrap();
+            let run: ParallelWriteSystemFn = match case {
+                0 => |_, _, buf| {
+                    let _ignored = buf.set_component(ENT, CompY(99));
+                    Ok(())
+                },
+                1 => |_, _, buf| {
+                    let _ignored = buf.remove_component::<CompY>(ENT);
+                    Ok(())
+                },
+                _ => |_, _, buf| {
+                    let _ignored = buf.set_resource(ResA(99));
+                    Ok(())
+                },
+            };
+            b.add_parallel_write_system(SystemDescriptor::new("sneaky").writes(COMP_X), run)
+                .unwrap();
+            let mut engine = b.build(scene.clone(), 5).unwrap();
+            let err = engine.step(InputState::default()).unwrap_err();
+            assert!(err.contains("undeclared write"), "case {case}: {err}");
+        }
+
+        // First-error priority in a parallel write wave matches sequential bit-for-bit.
+        let build_err = |parallel_enabled: bool| -> Engine {
+            let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+            b.register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_component::<CompY>(COMP_Y, json!({}), |_| Ok(()))
+                .unwrap();
+            b.register_resource(RES_A, ResA(0), |_| Ok(())).unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("p0_ok").writes(COMP_X),
+                |_, _, buf| {
+                    buf.set_component(ENT, CompX(42))?;
+                    buf.emit("p0_committed", ENT, None, "ok");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("p1_slow_fail").writes(RES_A),
+                |_, _, buf| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    buf.set_resource(ResA(77))?;
+                    buf.emit("p1_dropped", ENT, None, "dropped");
+                    Err("p1 failure".into())
+                },
+            )
+            .unwrap();
+            b.add_parallel_write_system(
+                SystemDescriptor::new("p2_fast_fail").writes(COMP_Y),
+                |_, _, buf| {
+                    buf.set_component(ENT, CompY(99))?;
+                    buf.emit("p2_dropped", ENT, None, "dropped");
+                    Err("p2 failure".into())
+                },
+            )
+            .unwrap();
+            b.build(scene.clone(), 5).unwrap()
+        };
+
+        let mut par = build_err(true);
+        let mut seq = build_err(false);
+        assert_eq!(
+            par.step(InputState::default()),
+            Err("p1_slow_fail: p1 failure".into())
+        );
+        assert_eq!(
+            seq.step(InputState::default()),
+            Err("p1_slow_fail: p1 failure".into())
+        );
+        assert_eq!(par.world().events(), seq.world().events());
+        assert_eq!(par.world().events().len(), 1);
+        assert_eq!(par.world().get::<CompX>(ENT), Some(&CompX(42)));
+        assert_eq!(par.world().get::<CompY>(ENT), Some(&CompY(2)));
+        assert_eq!(par.world().resource::<ResA>(), Some(&ResA(0)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disjoint_write_parallel_wave_actually_overlaps_workers_on_multicore_host() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        if parallel::worker_count() < 2 {
+            return;
+        }
+        const SCENE_ID: &str = "e3000000-0000-4000-8000-000000000000";
+        const ENT: &str = "e3000000-0000-4000-8000-000000000001";
+        const COMP_X: &str = "test.ov_x@1";
+        const COMP_Y: &str = "test.ov_y@1";
+
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompX(i32);
+        #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        struct CompY(i32);
+
+        static ENTERED_WRITERS: AtomicUsize = AtomicUsize::new(0);
+        ENTERED_WRITERS.store(0, Ordering::SeqCst);
+
+        fn wait_for_overlap() -> Result<(), String> {
+            ENTERED_WRITERS.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while ENTERED_WRITERS.load(Ordering::SeqCst) < 2 {
+                if std::time::Instant::now() >= deadline {
+                    return Err("disjoint write parallel workers did not overlap".into());
+                }
+                std::thread::yield_now();
+            }
+            Ok(())
+        }
+
+        let mut b = EngineBuilder::new().with_parallel_systems(true);
+        b.register_component::<CompX>(COMP_X, json!({}), |_| Ok(()))
+            .unwrap();
+        b.register_component::<CompY>(COMP_Y, json!({}), |_| Ok(()))
+            .unwrap();
+        b.add_parallel_write_system(
+            SystemDescriptor::new("writer_x").writes(COMP_X),
+            |_, _, buf| {
+                wait_for_overlap()?;
+                buf.set_component(ENT, CompX(111))
+            },
+        )
+        .unwrap();
+        b.add_parallel_write_system(
+            SystemDescriptor::new("writer_y").writes(COMP_Y),
+            |_, _, buf| {
+                wait_for_overlap()?;
+                buf.set_component(ENT, CompY(222))
+            },
+        )
+        .unwrap();
+
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Overlap writers".into(),
+            entities: BTreeMap::from([(
+                ENT.into(),
+                EntityDef {
+                    label: "Node".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                        (COMP_X.into(), json!(CompX(0))),
+                        (COMP_Y.into(), json!(CompY(0))),
+                    ]),
+                },
+            )]),
+        };
+        let mut engine = b.build(scene, 1).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(ENTERED_WRITERS.load(Ordering::SeqCst), 2);
+        assert_eq!(engine.world().get::<CompX>(ENT), Some(&CompX(111)));
+        assert_eq!(engine.world().get::<CompY>(ENT), Some(&CompY(222)));
         let stats = engine.parallel_wave_stats();
         assert_eq!(stats.parallel_waves_run, 1);
         assert_eq!(stats.systems_run_in_parallel, 2);
