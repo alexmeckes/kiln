@@ -296,6 +296,77 @@
                 </div>
               </div>
             </div>
+            <div class="debug-telemetry-grid">
+              <div class="debug-schedule-card" id="debug-schedule-card">
+                <div class="debug-profiler-header">
+                  <strong>ECS StagePlan Waves &amp; Conflicts</strong>
+                  <span id="debug-schedule-summary" class="mono">n/a</span>
+                </div>
+                <div class="debug-schedule-columns">
+                  <div>
+                    <span class="debug-metric-label">Execution Waves</span>
+                    <pre id="debug-schedule-waves" class="debug-mini-pre">n/a</pre>
+                  </div>
+                  <div>
+                    <span class="debug-metric-label">Access Conflicts</span>
+                    <pre id="debug-schedule-conflicts" class="debug-mini-pre">n/a</pre>
+                  </div>
+                </div>
+              </div>
+              <div class="debug-imagediff-card" id="debug-imagediff-card">
+                <div class="debug-profiler-header">
+                  <strong>Visual Diff / Baseline Compare</strong>
+                  <span id="debug-imagediff-status" class="mono">n/a</span>
+                </div>
+                <div class="debug-imagediff-controls">
+                  <input
+                    id="debug-imagediff-from"
+                    placeholder="baseline.png"
+                    aria-label="Baseline PNG path"
+                  />
+                  <input
+                    id="debug-imagediff-to"
+                    placeholder="candidate.png"
+                    aria-label="Candidate PNG path"
+                  />
+                  <input
+                    id="debug-imagediff-tolerance"
+                    type="number"
+                    min="0"
+                    max="255"
+                    value="0"
+                    aria-label="Channel tolerance"
+                  />
+                  <button id="debug-imagediff-run" type="button">Compare PNGs</button>
+                </div>
+                <div class="debug-imagediff-body">
+                  <canvas
+                    id="debug-imagediff-canvas"
+                    width="240"
+                    height="90"
+                    aria-label="Changed bounds visual diff preview"
+                  ></canvas>
+                  <div class="debug-imagediff-meta">
+                    <div>
+                      <span class="debug-metric-label">Metrics</span>
+                      <span id="debug-imagediff-metrics" class="mono">n/a</span>
+                    </div>
+                    <div>
+                      <span class="debug-metric-label">Changed Bounds</span>
+                      <span id="debug-imagediff-bounds" class="mono">n/a</span>
+                    </div>
+                    <div class="debug-imagediff-json-row">
+                      <input
+                        id="debug-imagediff-json"
+                        placeholder="Paste engine image-diff JSON…"
+                        aria-label="Image diff report JSON"
+                      />
+                      <button id="debug-imagediff-paste" type="button">Load JSON</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
             <pre id="debug-report">
 Queries select fields; evidence bundles retain full state. Trace attributes emitted events to systems, without claiming causality for arbitrary writes.</pre>
           </section>

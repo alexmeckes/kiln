@@ -1,14 +1,15 @@
 //! Neon Swarm: deterministic 2D arcade horde-survival vertical slice.
 //!
-//! Showcases Wave 10–16 engine capabilities together in one independent project:
+//! Showcases Wave 10–18 engine capabilities together in one independent project:
 //! - 2,048-unit `engine.sprite_batches@1` (`SpriteBatches2d`) zero-entity swarm rendering
 //! - Parallel `SpatialHash2d` batch queries (`query_radius_batch` & `raycast_nearest_batch`)
-//! - Live parallel ECS read-only observer wave (`EngineBuilder::add_parallel_system` + `ParallelCommandBuffer`)
+//! - Live parallel ECS read-only observer + disjoint-write waves (`EngineBuilder::add_parallel_system` & `add_parallel_write_system` + `ParallelWriteBuffer`)
+//! - Wave 17–18 2D spot lighting (`direction`, `cone_angle_deg`, `falloff`) + `Light2dReceiver` (`emissive_color`, `emissive_intensity`, `specular_intensity`) + `Light2dEnvironment`
 //! - Authored `AudioMixer` cues using generated stereo Freeverb reverb and independent `speed` resampling
 //! - Custom `ProgramDomain::Sprite` WGSL shaders (`assets/shaders/{hit_flash,dissolve}.program.json`)
 use engine_core::{
-    Component, EngineBuilder, EngineWorld, ParallelCommandBuffer, Plugin, ReadWorld,
-    SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteInstance2d,
+    Component, EngineBuilder, EngineWorld, ParallelCommandBuffer, ParallelWriteBuffer, Plugin,
+    ReadWorld, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d, SpriteBlend, SpriteInstance2d,
     SystemDescriptor, TickContext, Transform,
 };
 use engine_features::{AudioPlayOptions, FeaturesPlugin, SpatialHash2d, UI, UiElement, play_cue};
@@ -17,10 +18,13 @@ use serde_json::json;
 
 pub const SWARM_CONFIG: &str = "neon_swarm.config@1";
 pub const SWARM_STATE: &str = "neon_swarm.state@1";
+pub const SWARM_TELEMETRY: &str = "neon_swarm.telemetry@1";
+pub const SWARM_PACING: &str = "neon_swarm.pacing@1";
 pub const DIRECTOR: &str = "30000000-0000-4000-8000-000000000001";
 pub const PLAYER: &str = "30000000-0000-4000-8000-000000000002";
 pub const AUDIO_DIRECTOR: &str = "30000000-0000-4000-8000-000000000003";
 pub const HUD_STATUS: &str = "30000000-0000-4000-8000-000000000004";
+pub const PLAYER_SPOTLIGHT: &str = "30000000-0000-4000-8000-000000000005";
 pub const SWARM_TEXTURE: &str = "f854f2977f618ac6b2b156b22621e57e000513b70f6443e93991ccc4eb06ae12";
 
 const MAX_SWARM_UNITS: u32 = 2_048;
@@ -131,6 +135,40 @@ impl SwarmState {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmTelemetry {
+    pub peak_threat: u32,
+    pub threat_samples: u64,
+    pub last_nearest_id: Option<u32>,
+}
+
+impl SwarmTelemetry {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.peak_threat > MAX_SWARM_UNITS {
+            return Err("SwarmTelemetry.peak_threat exceeds MAX_SWARM_UNITS".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmPacing {
+    pub intensity_tier: u8,
+    pub highest_score: u32,
+    pub wave_ticks: u64,
+}
+
+impl SwarmPacing {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.intensity_tier > 10 {
+            return Err("SwarmPacing.intensity_tier exceeds 10".into());
+        }
+        Ok(())
+    }
+}
+
 fn hash_u32(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7FEB_352D);
@@ -178,6 +216,12 @@ impl Plugin for NeonSwarmPlugin {
             SwarmConfig::validate,
         )?;
         builder.register_resource(SWARM_STATE, SwarmState::default(), SwarmState::validate)?;
+        builder.register_resource(
+            SWARM_TELEMETRY,
+            SwarmTelemetry::default(),
+            SwarmTelemetry::validate,
+        )?;
+        builder.register_resource(SWARM_PACING, SwarmPacing::default(), SwarmPacing::validate)?;
         for (action, description) in [
             ("move_left", "Move player left"),
             ("move_right", "Move player right"),
@@ -211,8 +255,8 @@ impl Plugin for NeonSwarmPlugin {
             simulate,
         )?;
 
-        // Two conflict-free read-only parallel observer systems executed concurrently
-        // inside one deterministic `ParallelWave` on `engine_model::parallel`.
+        // Two conflict-free read-only parallel observer systems + two disjoint-write
+        // parallel systems executing concurrently inside one deterministic 4-wide `ParallelWave`.
         builder.add_parallel_system(
             SystemDescriptor::new("neon_swarm.threat_observer")
                 .after("neon_swarm.simulate")
@@ -228,6 +272,24 @@ impl Plugin for NeonSwarmPlugin {
                 .reads(SWARM_CONFIG)
                 .reads(SWARM_STATE),
             observe_milestones,
+        )?;
+        builder.add_parallel_write_system(
+            SystemDescriptor::new("neon_swarm.write_telemetry")
+                .after("neon_swarm.simulate")
+                .before("features.ui")
+                .reads(SWARM_STATE)
+                .reads(SWARM_TELEMETRY)
+                .writes(SWARM_TELEMETRY),
+            write_telemetry,
+        )?;
+        builder.add_parallel_write_system(
+            SystemDescriptor::new("neon_swarm.write_pacing")
+                .after("neon_swarm.simulate")
+                .before("features.ui")
+                .reads(SWARM_STATE)
+                .reads(SWARM_PACING)
+                .writes(SWARM_PACING),
+            write_pacing,
         )?;
 
         Ok(())
@@ -539,6 +601,47 @@ fn observe_milestones(
     Ok(())
 }
 
+fn write_telemetry(
+    world: &ReadWorld<'_>,
+    _: &TickContext,
+    writes: &mut ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let state = world
+        .resource::<SwarmState>()?
+        .ok_or("Missing SwarmState in write_telemetry")?;
+    let current = world
+        .resource::<SwarmTelemetry>()?
+        .ok_or("Missing SwarmTelemetry in write_telemetry")?;
+    let next = SwarmTelemetry {
+        peak_threat: current.peak_threat.max(state.threat_nearby),
+        threat_samples: current.threat_samples.saturating_add(1),
+        last_nearest_id: state.nearest_target_id,
+    };
+    writes.set_resource(next)?;
+    Ok(())
+}
+
+fn write_pacing(
+    world: &ReadWorld<'_>,
+    _: &TickContext,
+    writes: &mut ParallelWriteBuffer<'_>,
+) -> Result<(), String> {
+    let state = world
+        .resource::<SwarmState>()?
+        .ok_or("Missing SwarmState in write_pacing")?;
+    let current = world
+        .resource::<SwarmPacing>()?
+        .ok_or("Missing SwarmPacing in write_pacing")?;
+    let tier = ((state.score / 250).min(10)) as u8;
+    let next = SwarmPacing {
+        intensity_tier: current.intensity_tier.max(tier),
+        highest_score: current.highest_score.max(state.score),
+        wave_ticks: current.wave_ticks.saturating_add(1),
+    };
+    writes.set_resource(next)?;
+    Ok(())
+}
+
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(FeaturesPlugin)?;
@@ -745,5 +848,72 @@ mod tests {
             "scenario expected >= 400 score, got {}",
             state.score
         );
+    }
+
+    #[test]
+    fn disjoint_parallel_write_wave_and_lighting2d_scene_match_sequential_bit_exact() {
+        let build_engine = |parallel: bool| {
+            let mut builder = application().unwrap();
+            builder.set_parallel_systems(parallel);
+            let arena = scene(&builder).unwrap();
+            builder.build(arena, 7).unwrap()
+        };
+
+        let mut seq = build_engine(false);
+        let mut par = build_engine(true);
+
+        // Verify Wave 18 StagePlanSummary detects our 4-wide conflict-free parallel wave
+        // (2 read-only observers + 2 disjoint-write resource systems).
+        let summary = par.tick_stage_summary();
+        assert!(
+            summary.parallel_waves >= 1,
+            "expected at least 1 parallel wave in Neon Swarm StagePlanSummary: {summary:?}"
+        );
+        assert!(
+            summary.max_wave_width >= 4,
+            "expected 4-wide parallel wave (observers + disjoint writers), got {}",
+            summary.max_wave_width
+        );
+
+        // Verify Wave 17–18 2D lighting components exist on the arena scene.
+        assert!(
+            par.world()
+                .get::<engine_core::Light2dEnvironment>(DIRECTOR)
+                .is_some()
+        );
+        let spotlight = par
+            .world()
+            .get::<engine_core::Light2d>(PLAYER_SPOTLIGHT)
+            .expect("Player Spotlight must have engine.light2d@1");
+        assert!(spotlight.0.direction.is_some());
+        assert!(spotlight.0.cone_angle_deg < 360.0);
+        let receiver = par
+            .world()
+            .get::<engine_core::Light2dReceiver>(PLAYER)
+            .expect("Player Core must have engine.light2d_receiver@1");
+        assert!(receiver.0.emissive_intensity > 1.0);
+        assert!(receiver.0.specular_intensity > 0.0);
+
+        for tick in 0..25 {
+            let input = if tick < 12 {
+                move_input("move_right", tick == 4)
+            } else {
+                move_input("move_up", false)
+            };
+            seq.step(input.clone()).unwrap();
+            par.step(input).unwrap();
+            assert_eq!(seq.state_hash().unwrap(), par.state_hash().unwrap());
+        }
+
+        let par_telemetry = par.world().resource::<SwarmTelemetry>().unwrap();
+        let seq_telemetry = seq.world().resource::<SwarmTelemetry>().unwrap();
+        assert_eq!(par_telemetry, seq_telemetry);
+        assert_eq!(par_telemetry.threat_samples, 25);
+
+        let par_pacing = par.world().resource::<SwarmPacing>().unwrap();
+        let seq_pacing = seq.world().resource::<SwarmPacing>().unwrap();
+        assert_eq!(par_pacing, seq_pacing);
+        assert_eq!(par_pacing.wave_ticks, 25);
+        assert!(par_pacing.highest_score > 0);
     }
 }

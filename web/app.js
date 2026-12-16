@@ -111,6 +111,7 @@ const state = {
   scene: null,
   revision: '',
   catalog: '',
+  schedulePlan: null,
   schema: {},
   selected: '',
   renderer: null,
@@ -698,6 +699,7 @@ async function loadProjectScene(path) {
     await activateScene(loaded.scene, loaded.document_revision);
     state.path = path;
     state.catalog = loaded.validation_catalog;
+    if (loaded.schedule_plan) state.schedulePlan = loaded.schedule_plan;
     renderScenes();
     record('scene opened', path);
     frameAll();
@@ -861,6 +863,7 @@ async function reconcilePending() {
   await activateScene(loaded.scene, loaded.document_revision, true);
   state.path = pending.payload.scene || pending.payload.path;
   state.catalog = loaded.validation_catalog;
+  if (loaded.schedule_plan) state.schedulePlan = loaded.schedule_plan;
   record(
     'transaction',
     `${pending.label} · ${pending.receipt.transaction_id || pending.receipt.request_id}`,
@@ -3923,6 +3926,7 @@ async function boot() {
           loadedScene = loaded.scene;
           state.revision = loaded.document_revision;
           state.catalog = loaded.validation_catalog;
+          if (loaded.schedule_plan) state.schedulePlan = loaded.schedule_plan;
         }
       } catch (error) {
         if (state.connected) throw error;
@@ -4102,6 +4106,7 @@ const debugController = mountDebugger({
   preview: previewDebugFrame,
   readProfile: () =>
     typeof studioProfile === 'function' ? studioProfile({ samples: true }) : null,
+  readSchedulePlan: () => state.schedulePlan,
   setProfiling: (enabled) => {
     if (typeof profiler === 'undefined') return false;
     profiler.setEnabled(enabled);

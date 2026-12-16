@@ -214,6 +214,288 @@ function drawProfilerSparkline(canvas, frameTimesMs) {
   }
 }
 
+/**
+ * Pure formatter for ECS `StagePlan` schedule telemetry (`profile().schedule_plan` /
+ * `inspect().schedule_plan` or `Engine::tick_stage_summary()`). Degrades cleanly to `n/a`.
+ */
+export function formatSchedulePlan(input) {
+  const plan =
+    input &&
+    typeof input === 'object' &&
+    input.schedule_plan &&
+    typeof input.schedule_plan === 'object'
+      ? input.schedule_plan
+      : input;
+  if (!plan || typeof plan !== 'object') {
+    return {
+      available: false,
+      totalSystems: 0,
+      wavesCount: 0,
+      parallelWavesCount: 0,
+      maxWaveWidth: 0,
+      summaryText: 'n/a',
+      executionText: 'n/a',
+      waves: [],
+      conflicts: [],
+    };
+  }
+  const rawWaves = Array.isArray(plan.waves) ? plan.waves : [];
+  const rawConflicts = Array.isArray(plan.conflicts) ? plan.conflicts : [];
+  const hasScheduleFields =
+    rawWaves.length > 0 ||
+    rawConflicts.length > 0 ||
+    Number.isFinite(plan.waves_count) ||
+    Number.isFinite(plan.total_waves) ||
+    Number.isFinite(plan.total_systems);
+  if (!hasScheduleFields) {
+    return {
+      available: false,
+      totalSystems: 0,
+      wavesCount: 0,
+      parallelWavesCount: 0,
+      maxWaveWidth: 0,
+      summaryText: 'n/a',
+      executionText: 'n/a',
+      waves: [],
+      conflicts: [],
+    };
+  }
+
+  const waves = rawWaves.map((entry, idx) => {
+    const systems = Array.isArray(entry?.systems) ? entry.systems.map((name) => String(name)) : [];
+    const index = Number.isInteger(entry?.wave) ? entry.wave : idx;
+    const width = Number.isFinite(entry?.width) ? Math.trunc(entry.width) : systems.length;
+    const parallel = width > 1;
+    const badge = parallel ? `Wave ${index} [parallel ×${width}]` : `Wave ${index} [serial]`;
+    return { index, width, parallel, badge, systems };
+  });
+
+  const conflicts = rawConflicts.map((entry) => {
+    const first = String(entry?.first ?? 'unknown');
+    const second = String(entry?.second ?? 'unknown');
+    const kind =
+      typeof entry?.kind === 'string' && entry.kind.trim()
+        ? entry.kind.trim().toUpperCase()
+        : 'ACCESS';
+    const targets = Array.isArray(entry?.targets) ? entry.targets.map((t) => String(t)) : [];
+    const targetText = targets.length ? `: ${targets.join(', ')}` : '';
+    return {
+      first,
+      second,
+      kind,
+      targets,
+      label: `${first} → ${second} [${kind}${targetText}]`,
+    };
+  });
+
+  const wavesCount = Number.isFinite(plan.waves_count)
+    ? Math.trunc(plan.waves_count)
+    : Number.isFinite(plan.total_waves)
+      ? Math.trunc(plan.total_waves)
+      : waves.length;
+  const parallelWavesCount = Number.isFinite(plan.parallel_waves_count)
+    ? Math.trunc(plan.parallel_waves_count)
+    : Number.isFinite(plan.parallel_waves)
+      ? Math.trunc(plan.parallel_waves)
+      : waves.filter((w) => w.parallel).length;
+  const maxWaveWidth = Number.isFinite(plan.max_wave_width)
+    ? Math.trunc(plan.max_wave_width)
+    : waves.reduce((acc, w) => Math.max(acc, w.width), 0);
+  const totalSystems = Number.isFinite(plan.total_systems)
+    ? Math.trunc(plan.total_systems)
+    : waves.reduce((acc, w) => acc + w.width, 0);
+
+  const summaryText = `${totalSystems} systems · ${wavesCount} waves (${parallelWavesCount} parallel, max ×${maxWaveWidth}) · ${conflicts.length} conflicts`;
+
+  const exec = plan.parallel_execution;
+  const executionText =
+    exec && typeof exec === 'object' && Number.isFinite(exec.waves_executed)
+      ? `${Math.trunc(exec.waves_executed)} waves run · ${Math.trunc(exec.parallel_waves_run || 0)} parallel · ${Math.trunc(exec.systems_run_in_parallel || 0)} par-sys`
+      : 'n/a';
+
+  return {
+    available: true,
+    totalSystems,
+    wavesCount,
+    parallelWavesCount,
+    maxWaveWidth,
+    summaryText,
+    executionText,
+    waves,
+    conflicts,
+  };
+}
+
+/**
+ * Pure summary formatter for an `engine image-diff` / `/api/image-diff` JSON report.
+ * Degrades cleanly to `n/a` when absent.
+ */
+export function formatImageDiffReport(report) {
+  if (!report || typeof report !== 'object' || typeof report.matched !== 'boolean') {
+    return {
+      available: false,
+      matched: null,
+      dimensionsMatch: null,
+      statusText: 'n/a',
+      metricsText: 'n/a',
+      boundsText: 'n/a',
+      changedPercent: null,
+      maxChannelDelta: null,
+      psnrText: 'n/a',
+    };
+  }
+  const matched = Boolean(report.matched);
+  const dimensionsMatch = report.dimensions_match !== false;
+  const changedPixels = Number.isFinite(report.changed_pixels)
+    ? Math.trunc(report.changed_pixels)
+    : 0;
+  const totalPixels = Number.isFinite(report.total_pixels) ? Math.trunc(report.total_pixels) : 0;
+  const changedPercent = Number.isFinite(report.changed_percent)
+    ? Number(report.changed_percent)
+    : 0;
+  const maxChannelDelta = Number.isFinite(report.max_channel_delta)
+    ? Math.trunc(report.max_channel_delta)
+    : 0;
+  const mae = Number.isFinite(report.mean_abs_error) ? Number(report.mean_abs_error) : 0;
+  const psnrText =
+    typeof report.psnr_db === 'number' && Number.isFinite(report.psnr_db)
+      ? `${report.psnr_db.toFixed(2)} dB`
+      : matched && dimensionsMatch && changedPixels === 0
+        ? '∞ (identical)'
+        : 'n/a';
+  const statusText = !dimensionsMatch
+    ? `DIMENSIONS MISMATCH (${report.from_dimensions?.join('×') || '?'} vs ${report.to_dimensions?.join('×') || '?'})`
+    : matched
+      ? 'MATCHED'
+      : 'DIFF DETECTED';
+  const metricsText = `${changedPercent.toFixed(2)}% changed (${changedPixels}/${totalPixels} px) · max Δ ${maxChannelDelta} · MAE ${mae.toFixed(2)} · PSNR ${psnrText}`;
+  const b = report.changed_bounds;
+  const boundsText =
+    b &&
+    typeof b === 'object' &&
+    Number.isFinite(b.x) &&
+    Number.isFinite(b.y) &&
+    Number.isFinite(b.width) &&
+    Number.isFinite(b.height)
+      ? `x=${Math.trunc(b.x)}, y=${Math.trunc(b.y)}, ${Math.trunc(b.width)}×${Math.trunc(b.height)}`
+      : 'none';
+  return {
+    available: true,
+    matched,
+    dimensionsMatch,
+    statusText,
+    metricsText,
+    boundsText,
+    changedPercent,
+    maxChannelDelta,
+    psnrText,
+  };
+}
+
+/**
+ * Project an `ImageDiffReport.changed_bounds` pixel rectangle into viewport `[viewW, viewH]`
+ * display coordinates for crisp Studio overlay highlighting.
+ */
+export function computeChangedBoxOverlay(report, viewW, viewH) {
+  const safeW = Math.max(1, Number(viewW) || 1);
+  const safeH = Math.max(1, Number(viewH) || 1);
+  const empty = {
+    visible: false,
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    normalized: [0, 0, 0, 0],
+    sourceDimensions: [0, 0],
+    label: '',
+  };
+  if (!report || typeof report !== 'object' || report.dimensions_match === false) return empty;
+  const bounds = report.changed_bounds;
+  const dims =
+    Array.isArray(report.to_dimensions) && report.to_dimensions.length === 2
+      ? report.to_dimensions
+      : Array.isArray(report.from_dimensions) && report.from_dimensions.length === 2
+        ? report.from_dimensions
+        : null;
+  if (!bounds || !dims) return empty;
+  const srcW = Number(dims[0]);
+  const srcH = Number(dims[1]);
+  const bx = Number(bounds.x);
+  const by = Number(bounds.y);
+  const bw = Number(bounds.width);
+  const bh = Number(bounds.height);
+  if (
+    !Number.isFinite(srcW) ||
+    !Number.isFinite(srcH) ||
+    srcW <= 0 ||
+    srcH <= 0 ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by) ||
+    !Number.isFinite(bw) ||
+    !Number.isFinite(bh) ||
+    bw <= 0 ||
+    bh <= 0
+  ) {
+    return empty;
+  }
+  const nx = Math.max(0, Math.min(1, bx / srcW));
+  const ny = Math.max(0, Math.min(1, by / srcH));
+  const nw = Math.max(0, Math.min(1 - nx, bw / srcW));
+  const nh = Math.max(0, Math.min(1 - ny, bh / srcH));
+  const x = nx * safeW;
+  const y = ny * safeH;
+  const width = Math.max(2, Math.min(safeW - x, nw * safeW));
+  const height = Math.max(2, Math.min(safeH - y, nh * safeH));
+  return {
+    visible: true,
+    x,
+    y,
+    width,
+    height,
+    normalized: [nx, ny, nw, nh],
+    sourceDimensions: [srcW, srcH],
+    label: `Δ ${Math.trunc(bx)},${Math.trunc(by)} (${Math.trunc(bw)}×${Math.trunc(bh)})`,
+  };
+}
+
+function drawImageDiffOverlay(canvas, report) {
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const width = canvas.width || 240;
+  const height = canvas.height || 90;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = '#0f141c';
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = '#2a3442';
+  ctx.lineWidth = 1;
+  ctx.strokeRect?.(0.5, 0.5, width - 1, height - 1);
+  const overlay = computeChangedBoxOverlay(report, width, height);
+  if (!overlay.visible) {
+    ctx.fillStyle = report?.matched ? '#4ade80' : '#94a3b8';
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText?.(
+      report?.matched ? 'IDENTICAL (0 changed px)' : 'No changed bounds',
+      8,
+      Math.round(height / 2) + 3,
+    );
+    return;
+  }
+  ctx.fillStyle = 'rgba(244, 63, 94, 0.24)';
+  ctx.fillRect(overlay.x, overlay.y, overlay.width, overlay.height);
+  ctx.strokeStyle = '#f43f5e';
+  ctx.lineWidth = 2;
+  ctx.strokeRect?.(
+    overlay.x + 0.5,
+    overlay.y + 0.5,
+    Math.max(1, overlay.width - 1),
+    Math.max(1, overlay.height - 1),
+  );
+  ctx.fillStyle = '#fda4af';
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText?.(overlay.label, 6, Math.max(12, height - 6));
+}
+
 // Studio is a client of the same guarded debugger operations used by coding agents.
 export function mountDebugger({
   api,
@@ -223,6 +505,7 @@ export function mountDebugger({
   preview,
   onError,
   readProfile = null,
+  readSchedulePlan = null,
   setProfiling = null,
   resetProfile = null,
 }) {
@@ -236,6 +519,95 @@ export function mountDebugger({
   const report = (value) => {
     $('debug-report').textContent = JSON.stringify(value, null, 2);
   };
+  let lastSchedulePlan = null;
+  let lastImageDiff = null;
+  const refreshSchedulePlan = (overridePlan = undefined) => {
+    if (overridePlan !== undefined) lastSchedulePlan = overridePlan;
+    const rawPlan =
+      lastSchedulePlan ??
+      (typeof readSchedulePlan === 'function' ? readSchedulePlan() : null) ??
+      (typeof readProfile === 'function' ? readProfile()?.schedule_plan : null);
+    const formatted = formatSchedulePlan(rawPlan);
+    const summaryEl = $('debug-schedule-summary');
+    if (summaryEl) {
+      summaryEl.textContent = formatted.available
+        ? formatted.executionText !== 'n/a'
+          ? `${formatted.summaryText} · ${formatted.executionText}`
+          : formatted.summaryText
+        : 'n/a';
+    }
+    const wavesEl = $('debug-schedule-waves');
+    if (wavesEl) {
+      if (!formatted.available || !formatted.waves.length) {
+        wavesEl.textContent = 'n/a';
+      } else {
+        wavesEl.textContent = formatted.waves
+          .map((w) => `${w.badge}: ${w.systems.join(', ')}`)
+          .join('\n');
+      }
+    }
+    const conflictsEl = $('debug-schedule-conflicts');
+    if (conflictsEl) {
+      if (!formatted.available) {
+        conflictsEl.textContent = 'n/a';
+      } else if (!formatted.conflicts.length) {
+        conflictsEl.textContent = '0 conflicts (all waves conflict-free)';
+      } else {
+        conflictsEl.textContent = formatted.conflicts.map((c) => c.label).join('\n');
+      }
+    }
+    return formatted;
+  };
+  const renderImageDiff = (diffReport) => {
+    lastImageDiff = diffReport || null;
+    const formatted = formatImageDiffReport(lastImageDiff);
+    const statusEl = $('debug-imagediff-status');
+    if (statusEl) statusEl.textContent = formatted.statusText;
+    const metricsEl = $('debug-imagediff-metrics');
+    if (metricsEl) metricsEl.textContent = formatted.metricsText;
+    const boundsEl = $('debug-imagediff-bounds');
+    if (boundsEl) boundsEl.textContent = formatted.boundsText;
+    drawImageDiffOverlay($('debug-imagediff-canvas'), lastImageDiff);
+    return formatted;
+  };
+  const runImageDiffBtn = $('debug-imagediff-run');
+  if (typeof runImageDiffBtn?.addEventListener === 'function') {
+    runImageDiffBtn.addEventListener('click', async () => {
+      try {
+        const from = $('debug-imagediff-from')?.value?.trim() || '';
+        const to = $('debug-imagediff-to')?.value?.trim() || '';
+        const tolerance = Math.max(
+          0,
+          Math.min(255, Math.floor(Number($('debug-imagediff-tolerance')?.value) || 0)),
+        );
+        if (!from || !to) {
+          throw new Error('Provide both baseline (--from) and candidate (--to) PNG paths.');
+        }
+        const result = await api('/api/image-diff', {
+          from,
+          to,
+          channel_tolerance: tolerance,
+        });
+        renderImageDiff(result);
+        report(result);
+      } catch (error) {
+        onError(error);
+      }
+    });
+  }
+  const pasteImageDiffBtn = $('debug-imagediff-paste');
+  if (typeof pasteImageDiffBtn?.addEventListener === 'function') {
+    pasteImageDiffBtn.addEventListener('click', () => {
+      try {
+        const raw = $('debug-imagediff-json')?.value?.trim() || '';
+        if (!raw) throw new Error('Paste an engine image-diff JSON report first.');
+        const parsed = JSON.parse(raw);
+        renderImageDiff(parsed);
+      } catch (error) {
+        onError(error);
+      }
+    });
+  }
   const refreshProfiler = () => {
     const profile = typeof readProfile === 'function' ? readProfile() : null;
     const formatted = formatProfilerSnapshot(profile);
@@ -261,6 +633,7 @@ export function mountDebugger({
       toggleBtn.setAttribute?.('aria-pressed', formatted.enabled ? 'true' : 'false');
     }
     drawProfilerSparkline($('debug-profiler-sparkline'), formatted.frameTimesMs);
+    refreshSchedulePlan();
     return formatted;
   };
   const toggleBtn = $('debug-profiler-toggle');
@@ -335,6 +708,7 @@ export function mountDebugger({
           (session.identity.mode === 'session'
             ? ` · scene ${session.identity.active_scene} · local ${session.identity.local_tick} · transition ${session.identity.transition_sequence}`
             : '');
+      if (result.schedule_plan) refreshSchedulePlan(result.schedule_plan);
       report(result);
       return result;
     } catch (error) {
@@ -448,5 +822,6 @@ export function mountDebugger({
   for (const button of document.querySelectorAll('[data-debug]'))
     button.addEventListener('click', () => action(button.dataset.debug));
   refreshProfiler();
-  return { refreshProfiler };
+  renderImageDiff(null);
+  return { refreshProfiler, refreshSchedulePlan, renderImageDiff };
 }

@@ -195,3 +195,24 @@ and observed readouts as evidence for the recorded build.
 loading with a retained base, complementary distance dithering and geometric
 picking of the dominant resident level. This is separate from the original
 `engine.lod@1` visibility windows. Physics never follows camera detail.
+
+## Built-in deterministic game-feel post FX & 2D soft-shadow penumbra
+
+`PostProcessSettings` (`crates/engine_model/src/render_pipeline.rs`) includes
+four optional `#[serde(default)]` game-feel effects (each validated within
+`[0.0, 1.0]` and omitted on serialization when `0.0` for legacy JSON parity):
+
+- `vignette`: smooth radial edge darkening toward frame corners.
+- `chromatic_aberration`: subtle radial RGB channel separation near screen edges.
+- `film_grain`: deterministic UV + time hash grain (zero RNG state; bit-exact
+  across runs and native/Wasm).
+- `crt_scanlines`: retro horizontal scanline modulation.
+
+All four pack cleanly into the 16-byte-aligned post-process uniform block
+(WebGPU + WebGL2 GLSL ES 300 portable) with a zero-overhead fast skip when all
+four equal `0.0` so existing renders stay bit-for-bit identical.
+
+In 2D lighting (`sprites.wgsl`), occluder soft shadows (`engine.light2d@1.soft_radius > 0.0`)
+blend shadow boundaries smoothly across the occluder edge rather than producing
+harsh binary cutoffs, while keeping `soft_radius == 0.0` crisp and bit-exact
+with legacy hard shadows. See [2D lighting](lighting2d.md).
