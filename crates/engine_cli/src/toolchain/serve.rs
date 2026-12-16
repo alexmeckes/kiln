@@ -80,6 +80,31 @@ pub fn serve_network_project_with_native(
     public_web: &Path,
     native_bind: Option<&str>,
 ) -> Result<Value, CliError> {
+    serve_network_project_with_transports(
+        root,
+        scene,
+        port,
+        tickets,
+        view,
+        proxy,
+        public_web,
+        native_bind,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn serve_network_project_with_transports(
+    root: &Path,
+    scene: &str,
+    port: u16,
+    tickets: &Path,
+    view: Option<&Path>,
+    proxy: Option<&Path>,
+    public_web: &Path,
+    native_bind: Option<&str>,
+    udp_bind: Option<&str>,
+) -> Result<Value, CliError> {
     let tickets = fs::canonicalize(tickets).map_err(|error| CliError::io(tickets, error))?;
     let view = view
         .map(|p| fs::canonicalize(p).map_err(|e| CliError::io(p, e)))
@@ -117,6 +142,7 @@ pub fn serve_network_project_with_native(
         view.as_deref(),
         proxy.as_deref(),
         native_bind,
+        udp_bind,
     )?;
     let exit = child.wait()?;
     if exit.success() {

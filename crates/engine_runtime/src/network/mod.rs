@@ -15,8 +15,11 @@ pub use lag::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
 mod replication;
+pub mod rollback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod udp;
 mod view;
 mod view_client;
 pub use client::{PredictedClient, PredictionReport};
