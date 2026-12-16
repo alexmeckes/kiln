@@ -32,7 +32,15 @@
               "pcf_radius": 2.0,
               "snap": true
             },
-            "shadows": true
+            "shadows": true,
+            "sky": {
+              "enabled": true,
+              "ground_color": [0.14, 0.16, 0.22],
+              "horizon_color": [0.46, 0.64, 0.88],
+              "sun_disc_intensity": 4.5,
+              "sun_disc_size": 1.6,
+              "zenith_color": [0.1, 0.24, 0.58]
+            }
           },
           "hdr": "auto",
           "post": {

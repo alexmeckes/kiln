@@ -1,13 +1,16 @@
 # Sky Citadel — Kiln 3D Atmosphere & Deterministic Scripting Showcase
 
-A compact, standalone 3D vertical-slice Kiln project demonstrating Wave 21's
-3D atmosphere pipeline and fuel-bounded deterministic scripting VM together:
+A compact, standalone 3D vertical-slice Kiln project demonstrating the
+3D atmosphere pipeline (procedural sky dome, height fog, IBL, SSAO, soft PCF)
+and fuel-bounded deterministic scripting VM together:
 
 - **3D Floating Stone Courtyard (`scenes/citadel.scene.json`)**: elevated stone
   platform, four perimeter stone pillars, and a glossy central metallic beacon
   orb (`metallic: 0.9`, `roughness: 0.15`) lit by directional sun + warm accent
   point light.
-- **Wave 21 3D Atmosphere & Post-FX (`engine.render_pipeline@1`)**:
+- **3D Atmosphere & Post-FX (`engine.render_pipeline@1`)**:
+  - Procedural 3D sky dome (`environment.sky.enabled: true`) with sun disc and
+    synchronized analytic IBL reflection colors.
   - Soft 9-tap directional PCF shadows (`environment.shadow.pcf_radius: 2.0`).
   - Exponential height fog (`environment.fog.height_falloff: 0.22`,
     `base_height: -0.5`).

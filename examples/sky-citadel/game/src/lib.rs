@@ -290,6 +290,7 @@ mod tests {
         assert!(pipeline.post.ssao.enabled);
         let env = pipeline.environment.expect("environment settings");
         assert!(env.fog.height_falloff > 0.0);
+        assert!(env.sky.enabled);
         assert!((env.ibl_specular - 1.2).abs() < 1e-6);
         assert!((env.shadow.expect("shadow settings").pcf_radius - 2.0).abs() < 1e-6);
 
