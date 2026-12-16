@@ -62,21 +62,41 @@ fn validate_surface_fields<'a>(
 /// arrays to validate. Keep serde as the authority for malformed object shapes
 /// so unknown fields, missing fields and type errors retain their exact messages.
 fn validate_surface_value(value: &Value) -> Result<(), String> {
-    if let Some(object) = value.as_object()
-        && object
-            .keys()
-            .all(|key| key == "program" || key == "parameters")
-        && let Some(program) = object.get("program").and_then(Value::as_str)
-        && object.get("parameters").is_none_or(Value::is_object)
-    {
-        let parameters = object.get("parameters").and_then(Value::as_object);
-        return validate_surface_fields(
-            program,
-            parameters.map_or(0, serde_json::Map::len),
-            parameters
-                .into_iter()
-                .flat_map(|map| map.iter().map(|(key, value)| (key.as_str(), value))),
-        );
+    if let Some(object) = value.as_object() {
+        let mut program: Option<&str> = None;
+        let mut parameters: Option<&serde_json::Map<String, Value>> = None;
+        let mut known_shape = true;
+        for (key, val) in object {
+            match key.as_str() {
+                "program" => match val.as_str() {
+                    Some(s) => program = Some(s),
+                    None => {
+                        known_shape = false;
+                        break;
+                    }
+                },
+                "parameters" => match val.as_object() {
+                    Some(map) => parameters = Some(map),
+                    None => {
+                        known_shape = false;
+                        break;
+                    }
+                },
+                _ => {
+                    known_shape = false;
+                    break;
+                }
+            }
+        }
+        if known_shape && let Some(program) = program {
+            return validate_surface_fields(
+                program,
+                parameters.map_or(0, serde_json::Map::len),
+                parameters
+                    .into_iter()
+                    .flat_map(|map| map.iter().map(|(key, value)| (key.as_str(), value))),
+            );
+        }
     }
     SurfaceDefinition::deserialize(value)
         .map_err(|error| error.to_string())?

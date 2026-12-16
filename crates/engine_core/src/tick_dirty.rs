@@ -384,6 +384,7 @@ impl EngineWorld {
                     None => &stack_validators[..codec_count],
                 };
             let mut last_valid_texture: Option<&str> = None;
+            let mut last_valid_program: Option<&str> = None;
             for entry in &self.tick_dirty.dirty_scratch {
                 let codec = &self.tick_dirty.cache.codecs[entry.codec_idx];
                 if let Some(adapter) = &codec.runtime_eligible
@@ -397,9 +398,23 @@ impl EngineWorld {
                                 continue;
                             }
                         }
+                        FastLiveKind::BuiltinShape => {
+                            if let Some(s) = self.ecs.get::<Shape>(entry.entity)
+                                && is_valid_builtin_shape(s)
+                            {
+                                continue;
+                            }
+                        }
                         FastLiveKind::BuiltinSprite => {
                             if let Some(s) = self.ecs.get::<Sprite>(entry.entity)
                                 && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                            {
+                                continue;
+                            }
+                        }
+                        FastLiveKind::BuiltinSurface => {
+                            if let Some(s) = self.ecs.get::<Surface>(entry.entity)
+                                && is_valid_builtin_surface(s, &mut last_valid_program)
                             {
                                 continue;
                             }

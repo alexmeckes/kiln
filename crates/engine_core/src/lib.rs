@@ -40,9 +40,10 @@ pub(crate) use wire_codecs::{
     encode_previous_actions_checked, encode_shape_checked, encode_sprite_batches_checked,
     encode_sprite_checked, encode_tilemap_checked, encode_transform_checked, hash,
     previous_actions_hash_eligible, shape_runtime_eligible, sprite_batches_hash_eligible,
-    sprite_runtime_eligible, tilemap_runtime_eligible, transform_runtime_eligible,
-    validate_live_body, validate_live_camera2d, validate_live_shape, validate_live_sprite,
-    validate_live_sprite_assets, validate_live_tilemap, validate_live_tilemap_assets,
+    sprite_runtime_eligible, surface_runtime_eligible, tilemap_runtime_eligible,
+    transform_runtime_eligible, validate_live_body, validate_live_camera2d, validate_live_shape,
+    validate_live_sprite, validate_live_sprite_assets, validate_live_surface,
+    validate_live_surface_assets, validate_live_tilemap, validate_live_tilemap_assets,
     validate_live_transform, validate_wire_numbers,
 };
 pub use wire_codecs::{canonical_hash, f32_to_json_checked, u64_to_json_checked};
@@ -638,11 +639,62 @@ pub(crate) fn is_valid_builtin_sprite<'a>(
     }
 }
 
+#[inline]
+pub(crate) fn is_valid_builtin_shape(s: &Shape) -> bool {
+    let [r, g, b] = s.color;
+    matches!(
+        s.kind.as_str(),
+        "box" | "sphere" | "capsule" | "cylinder" | "ring"
+    ) && (0.0..=1.0).contains(&r)
+        && (0.0..=1.0).contains(&g)
+        && (0.0..=1.0).contains(&b)
+}
+
+#[inline]
+pub(crate) fn is_valid_builtin_surface<'a>(
+    s: &'a Surface,
+    last_valid_program: &mut Option<&'a str>,
+) -> bool {
+    let program = s.0.program.as_str();
+    let program_ok = last_valid_program.is_some_and(|prev| prev == program)
+        || engine_model::is_lowercase_sha256(program);
+    if !program_ok || s.0.parameters.len() > engine_model::MAX_SURFACE_PARAMETERS {
+        return false;
+    }
+    let valid_scalar = |v: &serde_json::Value| {
+        v.as_f64()
+            .is_some_and(|f| f.is_finite() && f.abs() <= 10_000.0)
+    };
+    for (name, value) in &s.0.parameters {
+        let bytes = name.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 32
+            || !bytes[0].is_ascii_alphabetic()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return false;
+        }
+        let value_ok = valid_scalar(value)
+            || value
+                .as_array()
+                .is_some_and(|a| (2..=4).contains(&a.len()) && a.iter().all(valid_scalar));
+        if !value_ok {
+            return false;
+        }
+    }
+    *last_valid_program = Some(program);
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FastLiveKind {
     Generic,
     BuiltinTransform,
+    BuiltinShape,
     BuiltinSprite,
+    BuiltinSurface,
     BuiltinPresentation,
 }
 
@@ -1668,12 +1720,21 @@ impl EngineWorld {
         else {
             return Ok(false);
         };
+        let check_incoming_surface_owners = present.contains("engine.surface@1");
         let mut any_incoming_parent = false;
         for (id, def) in incoming {
             if !engine_model::is_canonical_uuid(id)
                 || id == &self.scene_id
                 || !is_valid_label(&def.label)
                 || def.components.len() > engine_model::MAX_COMPONENTS_PER_ENTITY
+            {
+                return Ok(false);
+            }
+            if check_incoming_surface_owners
+                && def.components.contains_key("engine.surface@1")
+                && !world_validation::SURFACE_SUPPORTED_GEOMETRY
+                    .iter()
+                    .any(|name| def.components.contains_key(*name))
             {
                 return Ok(false);
             }
