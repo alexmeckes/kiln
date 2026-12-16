@@ -680,6 +680,7 @@ impl SceneRenderer {
                 ..Default::default()
             },
         );
+        let sky_pass = sky::Sky::new(&device, hdr_supported);
         let pipeline_failure = pipeline_validation.pop().await;
         let allocation_failure = pipeline_oom.pop().await;
         if let Some(failure) = pipeline_failure.or(allocation_failure) {
@@ -872,6 +873,8 @@ impl SceneRenderer {
             fog_height_falloff: 0.0,
             fog_base_height: 0.0,
             ibl_specular: 0.0,
+            sky_settings: engine_model::SkySettings::default(),
+            sky_pass,
         };
         result.update_camera();
         Ok(result)

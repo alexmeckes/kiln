@@ -1,0 +1,173 @@
+//! Portable procedural 3D sky dome pass rendered at far depth (`z = 1.0`).
+use super::post::Accumulation;
+use bytemuck::{Pod, Zeroable};
+use engine_model::SkySettings;
+use glam::{Mat4, Vec3};
+use std::cell::Cell;
+
+/// Mirrors `SkyUniforms` in `sky.wgsl` (144 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SkyUniforms {
+    inv_view_projection: [[f32; 4]; 4],
+    eye_sun_cos: [f32; 4],
+    sun_dir_intensity: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    ground: [f32; 4],
+}
+const SKY_UNIFORM_WORDS: usize = std::mem::size_of::<SkyUniforms>() / 4;
+
+impl SkyUniforms {
+    fn new(sky: &SkySettings, light_direction: Vec3, view_projection: Mat4, eye: Vec3) -> Self {
+        let sun_dir = light_direction.normalize_or(Vec3::Y);
+        let sun_cos = if sky.sun_disc_size > 0.0 {
+            sky.sun_disc_size.to_radians().cos()
+        } else {
+            1.0
+        };
+        Self {
+            inv_view_projection: view_projection.inverse().to_cols_array_2d(),
+            eye_sun_cos: [eye.x, eye.y, eye.z, sun_cos],
+            sun_dir_intensity: [sun_dir.x, sun_dir.y, sun_dir.z, sky.sun_disc_intensity],
+            zenith: [
+                sky.zenith_color[0],
+                sky.zenith_color[1],
+                sky.zenith_color[2],
+                0.0,
+            ],
+            horizon: [
+                sky.horizon_color[0],
+                sky.horizon_color[1],
+                sky.horizon_color[2],
+                0.0,
+            ],
+            ground: [
+                sky.ground_color[0],
+                sky.ground_color[1],
+                sky.ground_color[2],
+                0.0,
+            ],
+        }
+    }
+}
+
+pub(super) struct Sky {
+    buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    ldr: wgpu::RenderPipeline,
+    hdr: Option<wgpu::RenderPipeline>,
+    srgb: wgpu::RenderPipeline,
+    last_uniforms: Cell<Option<[u32; SKY_UNIFORM_WORDS]>>,
+}
+
+impl Sky {
+    pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Procedural sky uniforms"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(
+                        std::mem::size_of::<SkyUniforms>() as u64
+                    ),
+                },
+                count: None,
+            }],
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Procedural sky settings"),
+            size: std::mem::size_of::<SkyUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Procedural sky binding"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Procedural 3D sky dome"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Procedural sky pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let make = |format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Procedural 3D sky dome"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("sky_vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("sky_fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            buffer,
+            group,
+            ldr: make(wgpu::TextureFormat::Rgba8Unorm),
+            hdr: hdr_supported.then(|| make(wgpu::TextureFormat::Rgba16Float)),
+            srgb: make(wgpu::TextureFormat::Rgba8UnormSrgb),
+            last_uniforms: Cell::new(None),
+        }
+    }
+
+    pub fn upload(
+        &self,
+        queue: &wgpu::Queue,
+        sky: &SkySettings,
+        light_direction: Vec3,
+        view_projection: Mat4,
+        eye: Vec3,
+    ) {
+        let uniforms = SkyUniforms::new(sky, light_direction, view_projection, eye);
+        let bits: [u32; SKY_UNIFORM_WORDS] = bytemuck::cast(uniforms);
+        if self.last_uniforms.get() != Some(bits) {
+            self.last_uniforms.set(Some(bits));
+            queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
+        }
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, accumulation: Accumulation) {
+        let pipeline = match accumulation {
+            Accumulation::Rgba16Float => self.hdr.as_ref().unwrap_or(&self.ldr),
+            Accumulation::Rgba8UnormSrgb => &self.srgb,
+            Accumulation::Rgba8Unorm => &self.ldr,
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}

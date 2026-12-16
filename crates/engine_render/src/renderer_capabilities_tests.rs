@@ -2028,3 +2028,238 @@ fn wave21_3d_ssao_height_fog_ibl_specular_and_pcf_render_on_gpu() {
         "pcf_radius=3.5 should produce softer shadow penumbra than pcf_radius=0.0"
     );
 }
+
+#[test]
+fn wave22_procedural_sky_dome_occluders_sun_and_ibl_sync_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let make_pipeline = |config: serde_json::Value| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8220000-0000-4000-8000-000000000001",
+            "label": "Pipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": config
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    // Level perspective camera looking along -Z so top = zenith, middle = horizon, bottom = ground.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 4.0,
+                "ortho_height": 4.0,
+                "fov_y": 1.2,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // 1) sky.enabled = false matches omitted sky bit-for-bit.
+    let legacy = make_pipeline(serde_json::json!({
+        "hdr": "auto",
+        "environment": { "fog_density": 0.0, "shadows": false }
+    }));
+    let explicit_off = make_pipeline(serde_json::json!({
+        "hdr": "auto",
+        "environment": {
+            "fog_density": 0.0,
+            "shadows": false,
+            "sky": { "enabled": false }
+        }
+    }));
+    let f_legacy = render(&mut renderer, &[legacy]);
+    let f_off = render(&mut renderer, &[explicit_off]);
+    assert_eq!(
+        sha(&f_legacy),
+        sha(&f_off),
+        "sky.enabled=false must match omitted sky bit-for-bit"
+    );
+
+    // 2) sky.enabled = true renders distinct zenith (blue), horizon (orange), ground (dark green),
+    // and a bright HDR sun disc aligned with light_direction.
+    // Camera is at +Z looking along -Z; light_direction = [0.0, 0.35, -0.94] places sun in upper center!
+    let sky_on = make_pipeline(serde_json::json!({
+        "hdr": "auto",
+        "environment": {
+            "light_direction": [0.0, 0.35, -0.9367],
+            "fog_density": 0.0,
+            "shadows": false,
+            "sky": {
+                "enabled": true,
+                "zenith_color": [0.05, 0.15, 0.90],
+                "horizon_color": [0.95, 0.55, 0.10],
+                "ground_color": [0.05, 0.35, 0.05],
+                "sun_disc_size": 4.0,
+                "sun_disc_intensity": 8.0
+            }
+        }
+    }));
+    let f_sky = render(&mut renderer, std::slice::from_ref(&sky_on));
+    assert_ne!(sha(&f_legacy), sha(&f_sky));
+    let top_left = sample_avg_rgb(&f_sky, 16, 4, 2);
+    let mid_left = sample_avg_rgb(&f_sky, 16, 64, 2);
+    let bot_left = sample_avg_rgb(&f_sky, 16, 122, 2);
+    assert!(
+        top_left[2] > top_left[0] + 25.0 && top_left[2] > top_left[1] + 35.0,
+        "zenith top should be blue-dominant: {top_left:?}"
+    );
+    assert!(
+        mid_left[0] > mid_left[2] + 40.0,
+        "horizon middle should be warm orange-dominant: {mid_left:?}"
+    );
+    assert!(
+        bot_left[1] > bot_left[0] + 20.0 && bot_left[1] > bot_left[2] + 20.0,
+        "ground bottom should be green-dominant: {bot_left:?}"
+    );
+    // Sun disc in upper center column (x = 64, y in 16..56) must be much brighter than side sky.
+    let mut max_sun_luma = 0.0f32;
+    for y in 16..56usize {
+        let idx = (y * 128 + 64) * 4;
+        let l = 0.299 * f32::from(f_sky.rgba[idx])
+            + 0.587 * f32::from(f_sky.rgba[idx + 1])
+            + 0.114 * f32::from(f_sky.rgba[idx + 2]);
+        max_sun_luma = max_sun_luma.max(l);
+    }
+    let side_luma = 0.299 * top_left[0] + 0.587 * top_left[1] + 0.114 * top_left[2];
+    assert!(
+        max_sun_luma > 245.0 && max_sun_luma > side_luma + 50.0,
+        "expected bright sun disc aligned with light_direction: max_sun_luma={max_sun_luma:.1}, side_luma={side_luma:.1}"
+    );
+
+    // 3) Foreground opaque 3D geometry cleanly occludes the sky dome.
+    let center_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8220000-0000-4000-8000-000000000002",
+        "label": "CenterBox",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.05, 0.05, 0.95],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let f_occluded = render(&mut renderer, &[sky_on, center_box]);
+    let center_px = sample_avg_rgb(&f_occluded, 64, 64, 2);
+    let corner_px = sample_avg_rgb(&f_occluded, 16, 4, 2);
+    assert!(
+        center_px[2] > center_px[0] + 25.0,
+        "foreground blue box must occlude orange horizon sky at center: {center_px:?}"
+    );
+    assert_eq!(
+        corner_px, top_left,
+        "unoccluded sky pixels must remain identical around foreground mesh"
+    );
+
+    // 4) Metallic sphere with ibl_specular > 0 reflects custom authored sky colors.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.25,
+                "distance": 3.2,
+                "ortho_height": 4.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let chrome_sphere: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8220000-0000-4000-8000-000000000003",
+        "label": "ChromeSphere",
+        "kind": "sphere",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.95, 0.95, 0.95],
+        "roughness": 0.08,
+        "metallic": 1.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let make_ibl_sky = |zenith: [f32; 3], horizon: [f32; 3]| {
+        make_pipeline(serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.02, 0.02, 0.02],
+                "light_color": [0.05, 0.05, 0.05],
+                "fog_density": 0.0,
+                "ibl_specular": 2.5,
+                "shadows": false,
+                "sky": {
+                    "enabled": true,
+                    "zenith_color": zenith,
+                    "horizon_color": horizon,
+                    "ground_color": [0.02, 0.02, 0.02],
+                    "sun_disc_size": 0.0,
+                    "sun_disc_intensity": 0.0
+                }
+            }
+        }))
+    };
+    let f_red_sky = render(
+        &mut renderer,
+        &[
+            make_ibl_sky([0.95, 0.05, 0.05], [0.85, 0.08, 0.05]),
+            chrome_sphere.clone(),
+        ],
+    );
+    let f_cyan_sky = render(
+        &mut renderer,
+        &[
+            make_ibl_sky([0.05, 0.85, 0.95], [0.05, 0.75, 0.90]),
+            chrome_sphere,
+        ],
+    );
+    let sphere_red = sample_avg_rgb(&f_red_sky, 64, 48, 4);
+    let sphere_cyan = sample_avg_rgb(&f_cyan_sky, 64, 48, 4);
+    assert!(
+        sphere_red[0] > sphere_red[2] + 60.0 && sphere_cyan[2] > sphere_cyan[0] + 60.0,
+        "metallic sphere must reflect authored sky colors: red_sky={sphere_red:?}, cyan_sky={sphere_cyan:?}"
+    );
+}

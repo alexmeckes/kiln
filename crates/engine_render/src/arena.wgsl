@@ -18,6 +18,9 @@ struct _engine_Camera {
     lights_info: vec4<f32>,
     lights: array<_engine_LocalLight, 16>,
     local_projections: array<mat4x4<f32>, 12>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_ground: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> _engine_camera: _engine_Camera;
 @group(1) @binding(0) var _engine_shadow_map: texture_depth_2d;
@@ -350,9 +353,14 @@ fn _engine_analytic_ibl_specular(reflection: vec3<f32>, roughness: f32) -> vec3<
     let ambient = _engine_camera.ambient_exposure.rgb;
     let fog_rgb = _engine_camera.fog_color_density.rgb;
     let sun_rgb = _engine_camera.light_color.rgb;
-    let zenith = max(ambient * 1.45 + vec3<f32>(0.12, 0.22, 0.42), vec3<f32>(0.0));
-    let horizon = max(mix(ambient, fog_rgb, 0.45) * 1.2 + vec3<f32>(0.18, 0.20, 0.24), vec3<f32>(0.0));
-    let ground = max(ambient * 0.35 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(0.0));
+    var zenith = max(ambient * 1.45 + vec3<f32>(0.12, 0.22, 0.42), vec3<f32>(0.0));
+    var horizon = max(mix(ambient, fog_rgb, 0.45) * 1.2 + vec3<f32>(0.18, 0.20, 0.24), vec3<f32>(0.0));
+    var ground = max(ambient * 0.35 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(0.0));
+    if _engine_camera.sky_zenith.w > 0.5 {
+        zenith = _engine_camera.sky_zenith.rgb;
+        horizon = _engine_camera.sky_horizon.rgb;
+        ground = _engine_camera.sky_ground.rgb;
+    }
     let sky_t = smoothstep(0.0, 0.75, up);
     let ground_t = smoothstep(0.0, -0.55, up);
     let sharp = mix(mix(horizon, zenith, sky_t), ground, ground_t);

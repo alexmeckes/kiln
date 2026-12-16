@@ -145,6 +145,8 @@ mod transform;
 use transform::entity_matrix;
 #[path = "renderer_skin.rs"]
 mod skin;
+#[path = "renderer_sky.rs"]
+mod sky;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "renderer_ui_overlay.rs"]
 mod ui_overlay;
@@ -304,6 +306,9 @@ struct Uniforms {
     lights_info: [f32; 4],
     lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
     local_projections: [[[f32; 4]; 4]; local_shadows::MAX_FACES],
+    sky_zenith: [f32; 4],
+    sky_horizon: [f32; 4],
+    sky_ground: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1163,6 +1168,8 @@ pub struct SceneRenderer {
     fog_height_falloff: f32,
     fog_base_height: f32,
     ibl_specular: f32,
+    sky_settings: engine_model::SkySettings,
+    sky_pass: sky::Sky,
 }
 
 impl SceneRenderer {
@@ -2507,6 +2514,7 @@ impl SceneRenderer {
             self.fog_height_falloff,
             self.fog_base_height,
             self.ibl_specular,
+            self.sky_settings,
             self.shadows,
         );
         if let Some(environment) = &config.environment {
@@ -2521,6 +2529,7 @@ impl SceneRenderer {
             self.fog_height_falloff = environment.fog.height_falloff;
             self.fog_base_height = environment.fog.base_height;
             self.ibl_specular = environment.ibl_specular;
+            self.sky_settings = environment.sky;
             self.shadows = environment.shadows;
             self.shadow_settings = environment.shadow;
         }
@@ -2665,6 +2674,7 @@ impl SceneRenderer {
             self.fog_height_falloff,
             self.fog_base_height,
             self.ibl_specular,
+            self.sky_settings,
             self.shadows,
         ) = host_environment;
         self.shadow_settings = None;
