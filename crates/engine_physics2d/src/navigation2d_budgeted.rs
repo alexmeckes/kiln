@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 /// Shared capture/admission attempts per follow boundary, including backpressure.
 pub const MAX_NAVIGATION_ADMISSIONS_PER_TICK2D: usize = 4;
+/// Minimum dirty route rebuild batch size before computing 2D A*/funnel routes in parallel.
+pub const PARALLEL_NAV2D_REBUILD_THRESHOLD: usize = 4;
 
 const RESOURCE: &str = "engine.navigation_planning2d@1";
 
@@ -451,4 +453,94 @@ fn certify_input(world: &EngineWorld, captured: &Captured) -> Result<JobInputIde
         }
     }
     Ok(identity)
+}
+
+/// Computes multi-agent 2D routes against one immutable `PreparedNavigation2d` grid.
+/// Fans out across the persistent worker pool when `dirty_requests.len() >= 4` and always
+/// returns results in deterministic ascending agent-ID order (breaking ties by original index).
+pub fn compute_routes_batch2d(
+    prepared: &PreparedNavigation2d,
+    dirty_requests: &[(String, [f32; 2], [f32; 2], u32)],
+) -> Result<Vec<(String, NavigationRouteResult2d)>, String> {
+    if dirty_requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut order: Vec<usize> = (0..dirty_requests.len()).collect();
+    order.sort_by(|&a, &b| {
+        dirty_requests[a]
+            .0
+            .cmp(&dirty_requests[b].0)
+            .then(a.cmp(&b))
+    });
+
+    if order.len() < PARALLEL_NAV2D_REBUILD_THRESHOLD {
+        return order
+            .into_iter()
+            .map(|idx| {
+                let (id, start, goal, max_cost) = &dirty_requests[idx];
+                let route = prepared.route(*start, *goal, *max_cost)?;
+                Ok((id.clone(), route))
+            })
+            .collect();
+    }
+    let min_chunk = (order.len() / crate::parallel::worker_count()).max(1);
+    crate::parallel::try_map_indexed(order.len(), min_chunk, |pos| {
+        let (id, start, goal, max_cost) = &dirty_requests[order[pos]];
+        let route = prepared.route(*start, *goal, *max_cost)?;
+        Ok((id.clone(), route))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_features::{
+        GridMap, NavigationGrid2d, NavigationProfile2d, prepare_navigation_grid2d,
+    };
+
+    #[test]
+    fn parallel_compute_routes_batch2d_matches_sequential_in_ascending_agent_order() {
+        let mut costs = vec![10u16; 16 * 16];
+        for y in 4..=7usize {
+            costs[y * 16 + 7] = 0;
+        }
+        let map = GridMap {
+            width: 16,
+            height: 16,
+            costs,
+        };
+        let frame = NavigationGrid2d {
+            origin: [0.0, 0.0],
+            cell_size: [1.0, 1.0],
+        };
+        let profile = NavigationProfile2d {
+            radius: 0.35,
+            skin_width: 0.02,
+        };
+        let prepared = prepare_navigation_grid2d(&map, &frame, &profile, &BTreeSet::new()).unwrap();
+
+        let mut dirty = Vec::new();
+        for i in (0..8usize).rev() {
+            let y = 1.5 + (i as f32) * 1.5;
+            dirty.push((
+                format!("agent2d-{i:02}"),
+                [1.5, y],
+                [13.5, 14.5 - (i as f32) * 1.5],
+                16_384_000,
+            ));
+        }
+
+        let par = compute_routes_batch2d(&prepared, &dirty).unwrap();
+        assert_eq!(par.len(), 8);
+        for pair in par.windows(2) {
+            assert!(pair[0].0 <= pair[1].0);
+        }
+        let mut sorted = dirty;
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((par_id, par_route), (seq_id, start, goal, max_cost)) in par.iter().zip(&sorted) {
+            assert_eq!(par_id, seq_id);
+            let seq_route = prepared.route(*start, *goal, *max_cost).unwrap();
+            assert_eq!(*par_route, seq_route);
+        }
+    }
 }

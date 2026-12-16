@@ -13,6 +13,7 @@ mod behavior;
 mod crowd;
 pub use crowd::{
     NAVIGATION_CROWD2D, NavigationCrowd2d, NavigationCrowdSample2d, NavigationNeighbor2d,
+    PARALLEL_CROWD_THRESHOLD2D, resolve_crowd_batch2d,
 };
 #[path = "navigation2d_dynamic.rs"]
 mod dynamic;
@@ -22,7 +23,10 @@ pub use dynamic::{
 };
 #[path = "navigation2d_budgeted.rs"]
 mod budgeted;
-pub use budgeted::{MAX_NAVIGATION_ADMISSIONS_PER_TICK2D, PhysicsNavigationBudgeted2dPlugin};
+pub use budgeted::{
+    MAX_NAVIGATION_ADMISSIONS_PER_TICK2D, PARALLEL_NAV2D_REBUILD_THRESHOLD,
+    PhysicsNavigationBudgeted2dPlugin, compute_routes_batch2d,
+};
 #[path = "navigation2d_shared.rs"]
 mod shared;
 pub use shared::{

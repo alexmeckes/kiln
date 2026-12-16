@@ -39,6 +39,7 @@ mod joints;
 mod joints_backend;
 mod lighting;
 mod navigation2d;
+pub mod parallel;
 mod particles;
 mod perception;
 mod platform;
@@ -60,12 +61,14 @@ pub use character::*;
 pub use joints::*;
 pub use lighting::*;
 pub use navigation2d::*;
+pub use perception::{PARALLEL_PERCEPTION_THRESHOLD2D, perception_blocked_batch};
 pub use platform::*;
 pub use platformer_navigation::*;
 pub use queries::{
-    MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
-    RayHit2d, RayQuery2d, ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, ray_cast,
-    ray_intersects, shape_cast,
+    MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d,
+    PARALLEL_QUERY_THRESHOLD2D, QueryFilter2d, QueryScene2d, RayHit2d, RayQuery2d,
+    ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, overlap_batch, ray_cast, ray_cast_batch,
+    ray_intersects, ray_intersects_batch, shape_cast, shape_cast_batch,
 };
 pub use simulation::{apply_impulse, apply_impulse_at_point, set_velocity};
 pub use tiles::*;

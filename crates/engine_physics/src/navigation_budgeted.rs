@@ -11,6 +11,8 @@ use engine_features::{
 
 pub const MAX_NAVIGATION_ADMISSIONS_PER_TICK: usize = 2;
 pub const MAX_NAVIGATION_COMPLETIONS_PER_TICK: usize = 1;
+/// Minimum dirty route rebuild batch size before computing 3D A*/funnel routes in parallel.
+pub const PARALLEL_NAV_REBUILD_THRESHOLD3D: usize = 4;
 const RESOURCE: &str = "engine.navigation_planning3d@1";
 const PLANNING: &str = "planning";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -498,4 +500,126 @@ pub(super) fn validate(world: &EngineWorld) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Computes multi-agent 3D routes against one immutable prepared navigation mesh.
+/// Fans out across the persistent worker pool when `dirty_requests.len() >= 4` and always
+/// returns results in deterministic ascending agent-ID order (breaking ties by original index).
+pub fn compute_routes_batch(
+    prepared: &PreparedNavigation,
+    dirty_requests: &[(String, NavigationRouteRequest)],
+) -> Result<Vec<(String, NavigationRoute)>, String> {
+    if dirty_requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut order: Vec<usize> = (0..dirty_requests.len()).collect();
+    order.sort_by(|&a, &b| {
+        dirty_requests[a]
+            .0
+            .cmp(&dirty_requests[b].0)
+            .then(a.cmp(&b))
+    });
+
+    if order.len() < PARALLEL_NAV_REBUILD_THRESHOLD3D {
+        return order
+            .into_iter()
+            .map(|idx| {
+                let (id, req) = &dirty_requests[idx];
+                let route = prepared.route(req).map_err(|e| e.to_string())?;
+                Ok((id.clone(), route))
+            })
+            .collect();
+    }
+    let min_chunk = (order.len() / crate::parallel::worker_count()).max(1);
+    crate::parallel::try_map_indexed(order.len(), min_chunk, |pos| {
+        let (id, req) = &dirty_requests[order[pos]];
+        let route = prepared.route(req).map_err(|e| e.to_string())?;
+        Ok((id.clone(), route))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_features::{
+        NavigationClearance, NavigationMesh, NavigationPortal, NavigationQueryProfile,
+        NavigationRegion,
+    };
+
+    #[test]
+    fn parallel_compute_routes_batch_matches_sequential_in_ascending_agent_order() {
+        const R1: &str = "a0000000-0000-4000-8000-000000000001";
+        const R2: &str = "a0000000-0000-4000-8000-000000000002";
+        const P1: &str = "a0000000-0000-4000-8000-000000000011";
+        let mesh = NavigationMesh {
+            regions: BTreeMap::from([
+                (
+                    R1.into(),
+                    NavigationRegion {
+                        vertices: vec![[0., 0., 0.], [0., 0., 4.], [4., 0., 4.], [4., 0., 0.]],
+                        clearance: NavigationClearance {
+                            radius: 0.5,
+                            height: 2.,
+                        },
+                    },
+                ),
+                (
+                    R2.into(),
+                    NavigationRegion {
+                        vertices: vec![[4., 0., 0.], [4., 0., 4.], [8., 0., 4.], [8., 0., 0.]],
+                        clearance: NavigationClearance {
+                            radius: 0.5,
+                            height: 2.,
+                        },
+                    },
+                ),
+            ]),
+            portals: BTreeMap::from([(
+                P1.into(),
+                NavigationPortal {
+                    from: R1.into(),
+                    to: R2.into(),
+                    endpoints: [[4., 0., 0.], [4., 0., 4.]],
+                    bidirectional: true,
+                },
+            )]),
+            links: BTreeMap::new(),
+        };
+        let prepared = PreparedNavigation::from_mesh(&mesh).unwrap();
+
+        let mut dirty = Vec::new();
+        for i in (0..8usize).rev() {
+            let z = 0.5 + (i as f32) * 0.4;
+            dirty.push((
+                format!("agent-{i:02}"),
+                NavigationRouteRequest {
+                    start: [0.5, 0., z],
+                    goal: [7.5, 0., 3.5 - (i as f32) * 0.3],
+                    profile: NavigationQueryProfile {
+                        radius: 0.4,
+                        height: 1.8,
+                        max_slope_degrees: 45.,
+                    },
+                    max_projection_distance: 2.,
+                    max_visited: engine_features::MAX_NAVIGATION_VISITED,
+                    excluded_regions: BTreeSet::new(),
+                    excluded_links: BTreeSet::new(),
+                    traversal: None,
+                },
+            ));
+        }
+
+        let par = compute_routes_batch(&prepared, &dirty).unwrap();
+        assert_eq!(par.len(), 8);
+        for pair in par.windows(2) {
+            assert!(pair[0].0 <= pair[1].0);
+        }
+        let mut sorted = dirty;
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((par_id, par_route), (seq_id, req)) in par.iter().zip(&sorted) {
+            assert_eq!(par_id, seq_id);
+            let seq_route = prepared.route(req).unwrap();
+            assert_eq!(*par_route, seq_route);
+        }
+    }
 }

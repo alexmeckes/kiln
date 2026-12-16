@@ -36,7 +36,8 @@ pub use carriers::{
 mod budgeted;
 pub use budgeted::{
     MAX_NAVIGATION_ADMISSIONS_PER_TICK, MAX_NAVIGATION_COMPLETIONS_PER_TICK,
-    NavigationPlanningWork, PhysicsNavigationBudgetedPlugin, navigation_planning_work,
+    NavigationPlanningWork, PARALLEL_NAV_REBUILD_THRESHOLD3D, PhysicsNavigationBudgetedPlugin,
+    compute_routes_batch, navigation_planning_work,
 };
 #[path = "navigation_shared.rs"]
 mod shared;
@@ -49,7 +50,10 @@ pub use shared::{
 mod runtime;
 #[path = "navigation_smoothing.rs"]
 mod smoothing;
-pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
+pub use avoidance::{
+    NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample,
+    PARALLEL_AVOIDANCE_THRESHOLD3D, steer_batch,
+};
 pub const NAV_AGENT: &str = "engine.navigation_agent@1";
 pub const NAVIGATION_AGENT_STATE: &str = "engine.navigation_agent_state@1";
 pub const MAX_NAVIGATION_AGENTS: usize = 128;

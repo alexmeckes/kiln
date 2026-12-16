@@ -627,6 +627,219 @@ fn follow_with_scratch(
             }
             return Ok(());
         }
+        let parallel_crowd = followers.len() >= crowd::PARALLEL_CROWD_THRESHOLD2D;
+        if parallel_crowd {
+            struct DeferredCrowdEntry {
+                idx: usize,
+                state: NavigationAgentState2d,
+                next: Option<[f32; 2]>,
+                desired: [f32; 2],
+                route_changed: bool,
+                crowd_policy: Option<NavigationCrowd2d>,
+                grid_id: String,
+            }
+            let mut deferred = Vec::with_capacity(followers.len());
+            for (idx, (follower, prepared)) in followers.iter().zip(prepared_list).enumerate() {
+                if !follower.active {
+                    continue;
+                }
+                let id = &follower.id;
+                validation::state(world.get::<NavigationAgentState2d>(id).unwrap())?;
+                let mut state =
+                    std::mem::take(world.get_mut::<NavigationAgentState2d>(id).unwrap());
+                let mut route_changed = false;
+                struct CrowdPreStep {
+                    next: Option<[f32; 2]>,
+                    desired: [f32; 2],
+                    crowd_policy: Option<NavigationCrowd2d>,
+                    grid_id: String,
+                }
+                let step_result: Result<CrowdPreStep, String> = (|| {
+                    let agent = world.get::<NavigationAgent2d>(id).unwrap();
+                    let fresh = state.sample.is_none()
+                        || state.request.revision != state.request.sampled_revision
+                        || state
+                            .sample
+                            .as_ref()
+                            .is_some_and(|sample| !sample.settings.enabled && agent.enabled);
+                    if fresh {
+                        state.replan_count = 0;
+                        state.blocked_ticks = 0;
+                        if state.route.is_some() {
+                            state.route = None;
+                            route_changed = true;
+                        }
+                        state.waypoint = 0;
+                        state.planned_tick = None;
+                    }
+                    let mut next = None;
+                    if !agent.enabled || agent.destination.is_none() {
+                        state.status = if agent.enabled {
+                            NavigationStatus2d::Idle
+                        } else {
+                            NavigationStatus2d::Disabled
+                        };
+                        state.reason = if agent.enabled {
+                            NavigationReason2d::NoDestination
+                        } else {
+                            NavigationReason2d::Disabled
+                        };
+                        if state.route.is_some() {
+                            state.route = None;
+                            route_changed = true;
+                        }
+                        state.waypoint = 0;
+                        state.blocked_ticks = 0;
+                    } else {
+                        let matches = route_matches(&state, agent, prepared);
+                        let due = state.planned_tick.is_none_or(|tick| {
+                            context.tick.saturating_sub(tick)
+                                >= u64::from(agent.replan_interval_ticks)
+                        });
+                        let blocked_replan = state.status == NavigationStatus2d::Following
+                            && state.blocked_ticks >= agent.replan_interval_ticks
+                            && due;
+                        if state.status != NavigationStatus2d::Pending
+                            && (fresh || ((!matches || blocked_replan) && due))
+                        {
+                            plan_sync(
+                                &mut state,
+                                agent,
+                                prepared,
+                                follower.start,
+                                context.tick,
+                                fresh,
+                            )?;
+                            route_changed = true;
+                        }
+                        if !route_matches(&state, agent, prepared) {
+                            if !matches!(
+                                state.status,
+                                NavigationStatus2d::Blocked | NavigationStatus2d::Pending
+                            ) {
+                                state.status = NavigationStatus2d::Idle;
+                                state.reason = NavigationReason2d::SourceChanged;
+                            }
+                        } else if state.status == NavigationStatus2d::Following {
+                            next = target(&mut state, follower.start);
+                            if let Some(point) = next
+                                && !prepared.segment_clear(follower.start, point)?
+                            {
+                                next = None;
+                                if due {
+                                    plan_sync(
+                                        &mut state,
+                                        agent,
+                                        prepared,
+                                        follower.start,
+                                        context.tick,
+                                        false,
+                                    )?;
+                                    route_changed = true;
+                                }
+                                if state.status == NavigationStatus2d::Following {
+                                    next = target(&mut state, follower.start).filter(|point| {
+                                        prepared
+                                            .segment_clear(follower.start, *point)
+                                            .unwrap_or(false)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let desired = velocity(follower.start, next, agent.speed);
+                    let crowd_policy = world.get::<NavigationCrowd2d>(id).cloned();
+                    Ok(CrowdPreStep {
+                        next,
+                        desired,
+                        crowd_policy,
+                        grid_id: agent.grid.clone(),
+                    })
+                })();
+                match step_result {
+                    Ok(pre) => {
+                        deferred.push(DeferredCrowdEntry {
+                            idx,
+                            state,
+                            next: pre.next,
+                            desired: pre.desired,
+                            route_changed,
+                            crowd_policy: pre.crowd_policy,
+                            grid_id: pre.grid_id,
+                        });
+                    }
+                    Err(err) => {
+                        *world.get_mut::<NavigationAgentState2d>(id).unwrap() = state;
+                        return Err(err);
+                    }
+                }
+            }
+            let mut eval_inputs = Vec::with_capacity(deferred.len());
+            let mut eval_slots: Vec<Option<usize>> = Vec::with_capacity(deferred.len());
+            for entry in &deferred {
+                if let Some(policy) = &entry.crowd_policy {
+                    eval_slots.push(Some(eval_inputs.len()));
+                    let follower = &followers[entry.idx];
+                    eval_inputs.push(crowd::CrowdEvalInput {
+                        id: follower.id.as_str(),
+                        grid_id: entry.grid_id.as_str(),
+                        policy: policy.clone(),
+                        start: follower.start,
+                        profile: follower.profile,
+                        desired: entry.desired,
+                        grid: &prepared_list[entry.idx],
+                    });
+                } else {
+                    eval_slots.push(None);
+                }
+            }
+            let eval_result = crowd::sample_and_resolve_batch(&eval_inputs, &neighbors);
+            let mut eval_outputs = match eval_result {
+                Ok(out) => out.into_iter().map(Some).collect::<Vec<_>>(),
+                Err(err) => {
+                    for entry in deferred {
+                        let id = &followers[entry.idx].id;
+                        *world.get_mut::<NavigationAgentState2d>(id).unwrap() = entry.state;
+                    }
+                    return Err(err);
+                }
+            };
+            for (slot, mut entry) in eval_slots.into_iter().zip(deferred) {
+                let follower = &followers[entry.idx];
+                let prepared = &prepared_list[entry.idx];
+                let id = &follower.id;
+                let (crowd_sample, resolved_vel) = if let Some(eval_idx) = slot {
+                    let (s, v) = eval_outputs[eval_idx].take().unwrap();
+                    (Some(s), v)
+                } else {
+                    (None, entry.desired)
+                };
+                entry.state.request.sampled_revision = entry.state.request.revision;
+                let requested_translation = crate::top_down::requested_translation(
+                    &follower.controller,
+                    resolved_vel,
+                    context.dt,
+                );
+                let agent = world.get::<NavigationAgent2d>(id).unwrap().clone();
+                write_sample_in_place(
+                    &mut entry.state,
+                    context.tick,
+                    prepared,
+                    &agent,
+                    follower.profile,
+                    &follower.controller,
+                    follower.start,
+                    entry.next,
+                    resolved_vel,
+                    crowd_sample,
+                    requested_translation,
+                );
+                *world.get_mut::<NavigationAgentState2d>(id).unwrap() = entry.state;
+                crate::submit_top_down_velocity_once(world, id, resolved_vel)?;
+                sync_route_cache_from_state(world, id, entry.route_changed);
+            }
+            return Ok(());
+        }
         for (follower, prepared) in followers.iter().zip(prepared_list) {
             if !follower.active {
                 continue;
