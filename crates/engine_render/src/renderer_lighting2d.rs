@@ -1,7 +1,7 @@
 //! Bounded flat lighting extraction. Shared by every camera and both GPU backends.
 use engine_core::RenderEntity;
 use engine_model::{MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D, MAX_OCCLUDERS2D};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -51,16 +51,97 @@ impl Default for Uniforms {
     }
 }
 
-/// Fast-path single-scan extraction: returns `Ok(false)` without allocating or
-/// zero-initializing the `Uniforms` buffer when no active entity carries 2D
-/// lighting, occluder, receiver, or environment components. Reuses `scratch`
-/// across frames when active.
-pub(super) fn extract_if_active_into(
+/// Conservative XY frustum tester for orthographic 2D views where clip X/Y are independent
+/// of sprite world Z. Perspective or tilted 3D cameras return `None` (fail open) so no
+/// receiver at another Z depth can ever lose illumination.
+#[derive(Clone, Copy)]
+struct LightFrustum2d {
+    x_axis: glam::Vec2,
+    y_axis: glam::Vec2,
+    w_xy: glam::Vec2,
+    abs_x: glam::Vec2,
+    abs_y: glam::Vec2,
+    abs_w: glam::Vec2,
+    clip_w: f32,
+}
+
+impl LightFrustum2d {
+    fn from_view_projection(vp: Mat4) -> Option<Self> {
+        // Require pure XY orthographic projection (no Z -> X/Y/W coupling, no perspective W).
+        if vp.x_axis.w != 0.0
+            || vp.y_axis.w != 0.0
+            || vp.z_axis.x != 0.0
+            || vp.z_axis.y != 0.0
+            || vp.z_axis.w != 0.0
+            || !vp.w_axis.w.is_finite()
+            || vp.w_axis.w <= 0.0
+        {
+            return None;
+        }
+        let x_axis = glam::Vec2::new(vp.x_axis.x, vp.x_axis.y);
+        let y_axis = glam::Vec2::new(vp.y_axis.x, vp.y_axis.y);
+        let w_xy = glam::Vec2::new(vp.w_axis.x, vp.w_axis.y);
+        if !x_axis.is_finite() || !y_axis.is_finite() || !w_xy.is_finite() {
+            return None;
+        }
+        Some(Self {
+            x_axis,
+            y_axis,
+            w_xy,
+            abs_x: x_axis.abs(),
+            abs_y: y_axis.abs(),
+            abs_w: w_xy.abs(),
+            clip_w: vp.w_axis.w,
+        })
+    }
+
+    /// Returns `false` only when the light's entire XY world AABB `[px-r..px+r] x [py-r..py+r]`
+    /// lies strictly outside one of the four X/Y clip planes with conservative error margin.
+    #[inline]
+    fn disc_visible(&self, px: f32, py: f32, radius: f32) -> bool {
+        let center = self.x_axis * px + self.y_axis * py + self.w_xy;
+        let extent = (self.abs_x + self.abs_y) * radius;
+        let mag = self.abs_x * (px.abs() + radius) + self.abs_y * (py.abs() + radius) + self.abs_w;
+        let tol = mag.max_element().max(self.clip_w).max(1.0) * (32.0 * f32::EPSILON);
+        if !center.is_finite() || !extent.is_finite() || !tol.is_finite() {
+            return true;
+        }
+        let limit = self.clip_w + tol;
+        center.x + extent.x >= -limit
+            && center.x - extent.x <= limit
+            && center.y + extent.y >= -limit
+            && center.y - extent.y <= limit
+    }
+}
+
+/// View-aware 2D lighting extraction. Validates every active lighting entity and
+/// enforces the full `MAX_LIGHTS2D` admission budget regardless of camera position,
+/// then skips packing zero-output lights (zero intensity/radius/color) and lights
+/// strictly outside an orthographic XY view frustum to eliminate wasted GPU shader work.
+pub(super) fn extract_if_active_for_view_into(
     entities: &[RenderEntity],
+    view_projection: Option<Mat4>,
     scratch: &mut Option<Box<Uniforms>>,
 ) -> Result<bool, String> {
+    let result = extract_if_active_for_view_inner(entities, view_projection, scratch);
+    if result.is_err() {
+        // Never retain partially-written scratch uniforms after a rejected frame.
+        *scratch = None;
+    }
+    result
+}
+
+fn extract_if_active_for_view_inner(
+    entities: &[RenderEntity],
+    view_projection: Option<Mat4>,
+    scratch: &mut Option<Box<Uniforms>>,
+) -> Result<bool, String> {
+    let frustum = view_projection.and_then(LightFrustum2d::from_view_projection);
     let mut active = false;
-    let (mut lights, mut edges, mut occluders, mut environments) = (0, 0, 0, 0);
+    let mut prev_lights = 0usize;
+    let mut prev_edges = 0usize;
+    let (mut admitted_lights, mut lights, mut edges, mut occluders, mut environments) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     for entity in entities.iter().filter(|entity| entity.active) {
         if entity.light2d_environment.is_none()
             && entity.light2d.is_none()
@@ -71,9 +152,15 @@ pub(super) fn extract_if_active_into(
         }
         let result = if !active {
             active = true;
-            let buf = scratch.get_or_insert_with(|| Box::new(Uniforms::default()));
-            **buf = Uniforms::default();
-            buf
+            if let Some(buf) = scratch.as_mut() {
+                prev_lights = (buf.ambient_count[3] as usize).min(MAX_LIGHTS2D);
+                prev_edges = (buf.counts[0] as usize).min(MAX_OCCLUDER_EDGES2D);
+                buf.ambient_count = [0.1, 0.1, 0.1, 0.];
+                buf.counts = [0; 4];
+                buf
+            } else {
+                scratch.insert(Box::new(Uniforms::default()))
+            }
         } else {
             scratch.as_mut().expect("active lighting2d scratch")
         };
@@ -106,10 +193,20 @@ pub(super) fn extract_if_active_into(
         if let Some(light) = &entity.light2d {
             light.validate()?;
             if light.enabled {
-                if lights == MAX_LIGHTS2D {
+                if admitted_lights == MAX_LIGHTS2D {
                     return Err(format!("Renderer exceeds {MAX_LIGHTS2D} active 2D lights"));
                 }
+                admitted_lights += 1;
+                if light.intensity <= 0.0
+                    || light.radius <= 0.0
+                    || (light.color[0] <= 0.0 && light.color[1] <= 0.0 && light.color[2] <= 0.0)
+                {
+                    continue;
+                }
                 let p = matrix.transform_point3(Vec3::ZERO);
+                if frustum.is_some_and(|f| !f.disc_visible(p.x, p.y, light.radius)) {
+                    continue;
+                }
                 let (is_spot, spot) = if let Some(dir) = light.direction
                     && light.cone_angle_deg < 360.0
                 {
@@ -188,6 +285,12 @@ pub(super) fn extract_if_active_into(
     }
     if active {
         let result = scratch.as_mut().expect("active lighting2d scratch");
+        if lights < prev_lights {
+            result.lights[lights..prev_lights].fill(LightUniform::default());
+        }
+        if edges < prev_edges {
+            result.edges[edges..prev_edges].fill(EdgeUniform::default());
+        }
         result.ambient_count[3] = lights as f32;
         result.counts = [edges as u32, occluders as u32, 0, 0];
     }
@@ -201,7 +304,7 @@ pub(super) fn extract_if_active(
     entities: &[RenderEntity],
 ) -> Result<Option<Box<Uniforms>>, String> {
     let mut scratch = None;
-    if extract_if_active_into(entities, &mut scratch)? {
+    if extract_if_active_for_view_into(entities, None, &mut scratch)? {
         Ok(scratch)
     } else {
         Ok(None)
@@ -217,17 +320,20 @@ fn validate_world_polygon_topology(vertices: &[[f32; 2]]) -> Result<(), String> 
     let n = vertices.len();
     let origin = vertices[0];
     let mut area = 0f64;
+    let check_intersections = n >= 4;
     for i in 0..n {
         let a = vertices[i];
         let b = vertices[(i + 1) % n];
         area += (a[0] as f64 - origin[0] as f64) * (b[1] as f64 - origin[1] as f64)
             - (a[1] as f64 - origin[1] as f64) * (b[0] as f64 - origin[0] as f64);
-        for j in (i + 1)..n {
-            if j == i + 1 || (i == 0 && j == n - 1) {
-                continue;
-            }
-            if segments_intersect(a, b, vertices[j], vertices[(j + 1) % n]) {
-                return Err("2D occluder polygon must be simple, without crossing or touching nonadjacent edges".into());
+        if check_intersections {
+            for j in (i + 1)..n {
+                if j == i + 1 || (i == 0 && j == n - 1) {
+                    continue;
+                }
+                if segments_intersect(a, b, vertices[j], vertices[(j + 1) % n]) {
+                    return Err("2D occluder polygon must be simple, without crossing or touching nonadjacent edges".into());
+                }
             }
         }
     }

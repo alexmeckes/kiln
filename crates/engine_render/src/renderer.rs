@@ -119,8 +119,6 @@ mod empty_vec;
 mod particle_scratch;
 #[path = "renderer_selection.rs"]
 mod selection;
-#[path = "renderer_sort.rs"]
-mod sort;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
@@ -696,7 +694,9 @@ struct ViewContainers {
     xy_draws: Vec<trails::XyDraw<'static>>,
     cutout_batches: Vec<sprites::QuadBatch<'static>>,
     sprite_quads: Vec<sprites::Quad<'static>>,
-    sprite_sort_order: Vec<u32>,
+    sprite_batch_chunks: Vec<Vec<sprites::Quad<'static>>>,
+    sprite_sort_keys: Vec<sprites::QuadSortKey>,
+    transparent_sort_order: Vec<u32>,
     transparent: Vec<TransparentPending<'static>>,
     transparent_order: Vec<particles::TransparentEntry<'static>>,
     transparent_draws: Vec<TransparentDraw<'static>>,
@@ -736,7 +736,8 @@ impl ViewContainers {
         self.post_materials.clear();
         self.post_material_slots.clear();
         self.lines.clear();
-        self.sprite_sort_order.clear();
+        self.sprite_sort_keys.clear();
+        self.transparent_sort_order.clear();
         self.decal_source.clear();
         if self.decal_source.capacity() * std::mem::size_of::<[Vec3; 3]>()
             > staging::PER_BUFFER_LIMIT
@@ -781,15 +782,30 @@ impl ViewContainers {
         {
             self.transparent_order = Vec::new();
         }
-        // Retain sprite_quads up to 2x MAX_2D_QUADS so 16k-65k sprite + particle frames
-        // never drop and reallocate their quad buffer every frame.
+        // Retain sprite_quads and per-worker batch chunks up to 2x MAX_2D_QUADS so
+        // 16k-65k sprite + particle frames never drop and reallocate every frame.
         if self.sprite_quads.capacity() > engine_model::MAX_2D_QUADS * 2 {
             self.sprite_quads = Vec::new();
         }
-        if self.sprite_sort_order.capacity() * std::mem::size_of::<u32>()
+        let mut retained_chunk_quads = 0usize;
+        for chunk in &mut self.sprite_batch_chunks {
+            chunk.clear();
+            let cap = chunk.capacity();
+            if retained_chunk_quads + cap > engine_model::MAX_2D_QUADS * 2 {
+                *chunk = Vec::new();
+            } else {
+                retained_chunk_quads += cap;
+            }
+        }
+        if self.sprite_sort_keys.capacity() * std::mem::size_of::<sprites::QuadSortKey>()
             > staging::PER_BUFFER_LIMIT
         {
-            self.sprite_sort_order = Vec::new();
+            self.sprite_sort_keys = Vec::new();
+        }
+        if self.transparent_sort_order.capacity() * std::mem::size_of::<u32>()
+            > staging::PER_BUFFER_LIMIT
+        {
+            self.transparent_sort_order = Vec::new();
         }
         if self.transparent_draws.capacity() * std::mem::size_of::<TransparentDraw<'static>>()
             > staging::PER_BUFFER_LIMIT
@@ -848,6 +864,35 @@ impl<T: 'static, U> Drop for BorrowedVecLease<'_, T, U> {
     fn drop(&mut self) {
         let active = std::mem::take(&mut self.active);
         *self.pool = empty_vec::clear_as(active);
+    }
+}
+
+struct BorrowedChunkVecLease<'pool, T: 'static, U> {
+    pool: &'pool mut Vec<Vec<T>>,
+    active: Vec<Vec<U>>,
+}
+impl<'pool, T: 'static, U> BorrowedChunkVecLease<'pool, T, U> {
+    fn new(pool: &'pool mut Vec<Vec<T>>) -> Self {
+        let taken = std::mem::take(pool);
+        let active = taken.into_iter().map(empty_vec::clear_as).collect();
+        Self { pool, active }
+    }
+}
+impl<T: 'static, U> std::ops::Deref for BorrowedChunkVecLease<'_, T, U> {
+    type Target = Vec<Vec<U>>;
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+impl<T: 'static, U> std::ops::DerefMut for BorrowedChunkVecLease<'_, T, U> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.active
+    }
+}
+impl<T: 'static, U> Drop for BorrowedChunkVecLease<'_, T, U> {
+    fn drop(&mut self) {
+        let active = std::mem::take(&mut self.active);
+        *self.pool = active.into_iter().map(empty_vec::clear_as).collect();
     }
 }
 

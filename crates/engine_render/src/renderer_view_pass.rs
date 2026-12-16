@@ -531,8 +531,12 @@ impl SceneRenderer {
         }
         // Validate the complete lighting candidate before writing any frame buffers.
         let lighting2d_active = if presence.light2d {
-            lighting2d::extract_if_active_into(entities, &mut staging.containers.lighting2d_scratch)
-                .map_err(error)?
+            lighting2d::extract_if_active_for_view_into(
+                entities,
+                Some(self.view_projection),
+                &mut staging.containers.lighting2d_scratch,
+            )
+            .map_err(error)?
         } else {
             false
         };
@@ -551,10 +555,16 @@ impl SceneRenderer {
                 sprites::VisibilityStatistics::default()
             };
             if !sprite_batches.batches.is_empty() {
-                sprites::append_validated_batch_quads(
+                let mut sprite_batch_chunks: BorrowedChunkVecLease<
+                    '_,
+                    sprites::Quad<'static>,
+                    sprites::Quad<'_>,
+                > = BorrowedChunkVecLease::new(&mut staging.containers.sprite_batch_chunks);
+                sprites::append_validated_batch_quads_with_scratch(
                     &sprite_batches,
                     Some(view_projection),
                     &mut sprite_quads,
+                    &mut sprite_batch_chunks,
                     &mut statistics,
                 )
                 .map_err(error)?;
@@ -564,8 +574,8 @@ impl SceneRenderer {
             sprites::VisibilityStatistics::default()
         };
         for batch in &sprite_batches.batches {
-            if batch.instances.iter().any(|inst| inst.tint[3] > 0.)
-                && !self.textures.contains_key(&batch.texture)
+            if !self.textures.contains_key(&batch.texture)
+                && batch.instances.iter().any(|inst| inst.tint[3] > 0.)
             {
                 return Err(error(format!(
                     "Quad texture {} is not loaded",
@@ -820,16 +830,22 @@ impl SceneRenderer {
         sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
         sprites::sort_quads_with_scratch(
             &mut sprite_quads,
-            &mut staging.containers.sprite_sort_order,
+            &mut staging.containers.sprite_sort_keys,
         );
         // Cutout pixel sprites leave the transparent painter list for the opaque pass.
         // The stable sort keeps painter order inside each group, and the cutout group
         // follows the blend group so one instance buffer serves both.
-        let is_cutout = |quad: &sprites::Quad<'_>| quad.instance.pixel[2] > 0.5;
-        if sprite_quads.iter().any(is_cutout) {
-            sprite_quads.sort_by_key(is_cutout);
-        }
-        let blend_count = sprite_quads.partition_point(|quad| !is_cutout(quad));
+        let blend_count = if presence.pixel_sprite {
+            let is_cutout = |quad: &sprites::Quad<'_>| quad.instance.pixel[2] > 0.5;
+            if sprite_quads.iter().any(is_cutout) {
+                sprite_quads.sort_by_key(is_cutout);
+                sprite_quads.partition_point(|quad| !is_cutout(quad))
+            } else {
+                sprite_quads.len()
+            }
+        } else {
+            sprite_quads.len()
+        };
         for quad in &mut sprite_quads[blend_count..] {
             quad.instance.pixel[3] = self.outline_frame.owner(quad.entity).unwrap_or(0) as f32;
         }
@@ -1411,7 +1427,10 @@ impl SceneRenderer {
                 item: particles::TransparentItem::Trail(index),
             });
         }
-        particles::sort_transparent(&mut transparent_order);
+        particles::sort_transparent_with_scratch(
+            &mut transparent_order,
+            &mut staging.containers.transparent_sort_order,
+        );
         let mut transparent_draws: BorrowedVecLease<
             '_,
             TransparentDraw<'static>,
