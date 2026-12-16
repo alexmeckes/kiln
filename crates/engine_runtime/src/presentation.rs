@@ -307,12 +307,13 @@ impl PoseFrame {
         }
         false
     }
-    /// Memoize ancestry decisions into a flat `Vec<bool>` indexed by `other.poses`,
-    /// eliminating per-frame `BTreeMap` node allocations and `String` clones.
-    fn chain_mask_vec(&self, other: &Self, blocked: Option<&[bool]>) -> Vec<bool> {
+    /// Memoize ancestry decisions into a flat `Vec<u8>` (`2` = continuous, `1` = discontinuous)
+    /// indexed by `other.poses`, eliminating per-frame `BTreeMap` node allocations, `String`
+    /// clones, redundant parent binary searches, and a second `Vec<bool>` conversion.
+    fn chain_mask_vec(&self, other: &Self, blocked: Option<&[bool]>) -> Vec<u8> {
         let len = other.poses.len();
         let mut state = vec![0u8; len]; // 0 = unvisited, 1 = false, 2 = true
-        let mut chain = Vec::new();
+        let mut chain: Vec<(usize, Option<usize>)> = Vec::new();
         let check_owners = !self.owners.is_empty() || !other.owners.is_empty();
         let check_joint_owners = !self.joint_owners.is_empty() || !other.joint_owners.is_empty();
         let poses = other.poses.slice();
@@ -343,16 +344,9 @@ impl PoseFrame {
                 if state[idx] != 0 {
                     break;
                 }
-                chain.push(idx);
-                if chain.len() > len {
-                    for idx in chain.drain(..) {
-                        state[idx] = 1;
-                    }
-                    break;
-                }
-                cursor = match poses[idx].1.parent.as_deref() {
+                let parent_idx = match poses[idx].1.parent.as_deref() {
                     Some(parent) => match other.poses.index_of(parent) {
-                        Some(parent_idx) => Some(parent_idx),
+                        Some(p_idx) => Some(p_idx),
                         None => {
                             parent_missing = true;
                             None
@@ -360,19 +354,24 @@ impl PoseFrame {
                     },
                     None => None,
                 };
+                chain.push((idx, parent_idx));
+                if chain.len() > len {
+                    for (c_idx, _) in chain.drain(..) {
+                        state[c_idx] = 1;
+                    }
+                    break;
+                }
+                cursor = parent_idx;
             }
-            while let Some(idx) = chain.pop() {
+            while let Some((idx, parent_idx)) = chain.pop() {
                 let (id, b) = &poses[idx];
                 let parent_ok = if parent_missing {
                     parent_missing = false;
                     false
                 } else {
-                    match b.parent.as_deref() {
-                        Some(parent) => other
-                            .poses
-                            .index_of(parent)
-                            .is_some_and(|p_idx| state[p_idx] == 2),
-                        None => true,
+                    match parent_idx {
+                        Some(p_idx) => state[p_idx] == 2,
+                        None => b.parent.is_none(),
                     }
                 };
                 let good = parent_ok
@@ -389,9 +388,9 @@ impl PoseFrame {
                 state[idx] = if good { 2 } else { 1 };
             }
         }
-        state.into_iter().map(|s| s == 2).collect()
+        state
     }
-    fn sampling_mask_vec(&self, other: &Self) -> Vec<bool> {
+    fn sampling_mask_vec(&self, other: &Self) -> Vec<u8> {
         let base = self.chain_mask_vec(other, None);
         if self.joints.is_empty()
             && other.joints.is_empty()
@@ -406,7 +405,7 @@ impl PoseFrame {
             let rig_ok = other
                 .poses
                 .index_of(&joint.rig)
-                .is_some_and(|idx| base[idx]);
+                .is_some_and(|idx| base[idx] == 2);
             if !rig_ok
                 && let Some(idx) = other.poses.index_of(id)
                 && !blocked[idx]
@@ -433,7 +432,7 @@ impl PoseFrame {
             .map(|(_, (id, _))| id.clone())
             .collect()
     }
-    fn blocked_rig_poses_vec(&self, other: &Self, mask: &[bool]) -> (Vec<bool>, bool) {
+    fn blocked_rig_poses_vec(&self, other: &Self, mask: &[u8]) -> (Vec<bool>, bool) {
         let mut blocked = vec![false; other.poses.len()];
         let mut any_blocked = false;
         let mut mark = |id: &str| {
@@ -444,7 +443,7 @@ impl PoseFrame {
                 any_blocked = true;
             }
         };
-        let mask_ok = |id: &str| other.poses.index_of(id).is_some_and(|idx| mask[idx]);
+        let mask_ok = |id: &str| other.poses.index_of(id).is_some_and(|idx| mask[idx] == 2);
         for id in self.joints.keys().chain(other.joints.keys()) {
             let old = self.joints.get(id);
             let new = other.joints.get(id);
@@ -677,7 +676,7 @@ impl PresentationHistory {
         if let Some((previous, current)) = self.pair(engine, alpha) {
             let mask = previous.sampling_mask_vec(current);
             for (idx, (id, pose)) in sampled.poses.0.iter_mut().enumerate() {
-                if mask.get(idx).copied().unwrap_or(false)
+                if mask.get(idx).copied().unwrap_or(0) == 2
                     && let (Some(a), Some(b)) = (
                         previous.poses.get_hinted(id, idx),
                         current.poses.get_hinted(id, idx),
@@ -1104,13 +1103,13 @@ impl NetworkPresentation {
             .iter()
             .enumerate()
             .filter_map(|(idx, (id, _))| {
-                (live_mask[idx] && live.remote_owned(id, &self.peer)).then_some(idx)
+                (live_mask[idx] == 2 && live.remote_owned(id, &self.peer)).then_some(idx)
             })
             .collect();
         for live_idx in remote_indices {
             let (id, pose) = &mut live.poses.0[live_idx];
             if let Some(b_idx) = b.poses.index_of_hinted(id, live_idx)
-                && first_mask[b_idx]
+                && first_mask[b_idx] == 2
                 && let Some(a_pose) = a.poses.get_hinted(id, b_idx)
             {
                 pose.transform =
@@ -1123,18 +1122,18 @@ impl NetworkPresentation {
 fn compose_matrices_vec(
     previous: &PoseFrame,
     current: &PoseFrame,
-    mask: Option<&[bool]>,
+    mask: Option<&[u8]>,
     alpha: f32,
 ) -> Result<Vec<Mat4>, String> {
     let poses = current.poses.slice();
     let len = poses.len();
     let mut result = vec![Mat4::IDENTITY; len];
     let mut computed = vec![false; len];
-    let mut chain = Vec::new();
+    let mut chain: Vec<(usize, Option<usize>)> = Vec::new();
     let compute_local = |idx: usize| -> Result<Mat4, String> {
         let (id, current_pose) = &poses[idx];
         if let Some(mask) = mask {
-            if mask[idx] {
+            if mask[idx] == 2 {
                 let prior = previous
                     .poses
                     .get_hinted(id, idx)
@@ -1177,11 +1176,7 @@ fn compose_matrices_vec(
             if computed[idx] {
                 break;
             }
-            chain.push(idx);
-            if chain.len() > len {
-                return Err("Cyclic interpolation hierarchy".into());
-            }
-            cursor = match poses[idx].1.parent.as_deref() {
+            let parent_idx = match poses[idx].1.parent.as_deref() {
                 Some(parent) => Some(
                     current
                         .poses
@@ -1190,17 +1185,16 @@ fn compose_matrices_vec(
                 ),
                 None => None,
             };
+            chain.push((idx, parent_idx));
+            if chain.len() > len {
+                return Err("Cyclic interpolation hierarchy".into());
+            }
+            cursor = parent_idx;
         }
-        while let Some(idx) = chain.pop() {
+        while let Some((idx, parent_idx)) = chain.pop() {
             let local = compute_local(idx)?;
-            let parent_mat = match poses[idx].1.parent.as_deref() {
-                Some(parent) => {
-                    let parent_idx = current
-                        .poses
-                        .index_of(parent)
-                        .ok_or("Missing interpolation parent")?;
-                    result[parent_idx]
-                }
+            let parent_mat = match parent_idx {
+                Some(p_idx) => result[p_idx],
                 None => Mat4::IDENTITY,
             };
             result[idx] = parent_mat * local;

@@ -42,8 +42,8 @@ pub struct RollbackSession {
     max_rollback_ticks: usize,
     checkpoints: BTreeMap<u64, Checkpoint>,
     local_inputs: BTreeMap<u64, Actions>,
-    remote_predicted: BTreeMap<(String, u64), Actions>,
-    remote_confirmed: BTreeMap<(String, u64), Actions>,
+    remote_predicted: BTreeMap<String, BTreeMap<u64, Actions>>,
+    remote_confirmed: BTreeMap<String, BTreeMap<u64, Actions>>,
     last_confirmed_by_peer: BTreeMap<String, (u64, Actions)>,
     total_rollbacks: u64,
     total_mispredictions: u64,
@@ -154,18 +154,14 @@ impl RollbackSession {
         if self.remote_peers.is_empty() {
             return Some(current - 1);
         }
-        let mut best: Option<u64> = None;
-        for tick in self.local_inputs.keys().copied() {
-            if tick < current
-                && self
-                    .remote_peers
-                    .iter()
-                    .all(|peer| self.remote_confirmed.contains_key(&(peer.clone(), tick)))
-            {
-                best = Some(tick);
-            }
-        }
-        best
+        self.local_inputs.keys().rev().copied().find(|&tick| {
+            tick < current
+                && self.remote_peers.iter().all(|peer| {
+                    self.remote_confirmed
+                        .get(peer)
+                        .is_some_and(|frames| frames.contains_key(&tick))
+                })
+        })
     }
 
     /// Saves a deterministic pre-tick checkpoint, predicts missing remote inputs,
@@ -189,7 +185,10 @@ impl RollbackSession {
         self.checkpoints.insert(tick, checkpoint);
         self.local_inputs.insert(tick, local_actions);
         for (peer, input) in predicted_for_tick {
-            self.remote_predicted.insert((peer, tick), input);
+            self.remote_predicted
+                .entry(peer)
+                .or_default()
+                .insert(tick, input);
         }
         self.prune_old_history();
         Ok(self.simulation.engine().tick())
@@ -225,17 +224,24 @@ impl RollbackSession {
             return Ok(RollbackReport::default());
         }
 
-        // Validate every frame up front so partial state is never written on error.
-        let mut sorted: Vec<(u64, Actions)> = entries.to_vec();
-        sorted.sort_by_key(|(tick, _)| *tick);
-        for (tick, actions) in &sorted {
-            registered_actions(&self.simulation, actions)?;
-            if let Some(existing) = self.remote_confirmed.get(&(peer.to_owned(), *tick))
-                && !actions_bit_equal(existing, actions)
-            {
-                return Err(format!(
-                    "Conflicting confirmed input for peer {peer} at tick {tick}"
-                ));
+        // Order by tick using indices so we borrow `Actions` during validation and
+        // avoid cloning duplicate or rejected entries.
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        if entries.len() > 1 && !entries.windows(2).all(|w| w[0].0 <= w[1].0) {
+            order.sort_by_key(|&idx| entries[idx].0);
+        }
+        {
+            let confirmed_for_peer = self.remote_confirmed.get(peer);
+            for &idx in &order {
+                let (tick, actions) = &entries[idx];
+                registered_actions(&self.simulation, actions)?;
+                if let Some(existing) = confirmed_for_peer.and_then(|frames| frames.get(tick))
+                    && !actions_bit_equal(existing, actions)
+                {
+                    return Err(format!(
+                        "Conflicting confirmed input for peer {peer} at tick {tick}"
+                    ));
+                }
             }
         }
 
@@ -243,33 +249,52 @@ impl RollbackSession {
         let mut earliest_misprediction: Option<u64> = None;
         let mut mispredictions = 0u64;
 
-        for (tick, actions) in sorted {
-            let key = (peer.to_owned(), tick);
-            if self.remote_confirmed.contains_key(&key) {
+        for idx in order {
+            let (tick, actions) = &entries[idx];
+            let tick = *tick;
+            if self
+                .remote_confirmed
+                .get(peer)
+                .is_some_and(|frames| frames.contains_key(&tick))
+            {
                 // Idempotent duplicate delivery.
                 continue;
             }
             if tick < current_tick {
-                let Some(predicted) = self.remote_predicted.get(&key) else {
+                let Some(predicted) = self
+                    .remote_predicted
+                    .get(peer)
+                    .and_then(|frames| frames.get(&tick))
+                else {
                     return Err(format!(
                         "Remote input for peer {peer} at tick {tick} is outside rollback window (current_tick={current_tick}, max_rollback_ticks={})",
                         self.max_rollback_ticks
                     ));
                 };
-                if !actions_bit_equal(predicted, &actions) {
+                if !actions_bit_equal(predicted, actions) {
                     mispredictions += 1;
                     earliest_misprediction =
                         Some(earliest_misprediction.map_or(tick, |prev| prev.min(tick)));
                 }
             }
-            self.remote_confirmed.insert(key, actions.clone());
             let should_update_last = self
                 .last_confirmed_by_peer
                 .get(peer)
                 .is_none_or(|(last_tick, _)| tick >= *last_tick);
+            if let Some(frames) = self.remote_confirmed.get_mut(peer) {
+                frames.insert(tick, actions.clone());
+            } else {
+                let mut frames = BTreeMap::new();
+                frames.insert(tick, actions.clone());
+                self.remote_confirmed.insert(peer.to_owned(), frames);
+            }
             if should_update_last {
-                self.last_confirmed_by_peer
-                    .insert(peer.to_owned(), (tick, actions));
+                if let Some(slot) = self.last_confirmed_by_peer.get_mut(peer) {
+                    *slot = (tick, actions.clone());
+                } else {
+                    self.last_confirmed_by_peer
+                        .insert(peer.to_owned(), (tick, actions.clone()));
+                }
             }
         }
 
@@ -289,19 +314,24 @@ impl RollbackSession {
                 .engine()
                 .restored_candidate(base_checkpoint)?,
         };
-        let mut rebuilt_checkpoints = Vec::with_capacity((current_tick - from_tick) as usize);
-        let mut rebuilt_predicted = Vec::new();
+        let mut rebuilt_checkpoints =
+            Vec::with_capacity((current_tick - from_tick).saturating_sub(1) as usize);
+        let mut rebuilt_predicted =
+            Vec::with_capacity(((current_tick - from_tick) as usize) * self.remote_peers.len());
 
         for t in from_tick..current_tick {
-            let cp = candidate.try_checkpoint()?;
-            rebuilt_checkpoints.push((t, cp));
+            // `self.checkpoints[&from_tick]` already holds the exact pre-tick checkpoint for `from_tick`.
+            if t > from_tick {
+                let cp = candidate.try_checkpoint()?;
+                rebuilt_checkpoints.push((t, cp));
+            }
 
             let local_act = self.local_inputs.get(&t).cloned().unwrap_or_default();
             let mut peers = BTreeMap::new();
             peers.insert(self.local_peer.clone(), local_act);
             for remote in &self.remote_peers {
                 let predicted_input = self.predict_remote_input(remote, t);
-                rebuilt_predicted.push(((remote.clone(), t), predicted_input.clone()));
+                rebuilt_predicted.push((remote.clone(), t, predicted_input.clone()));
                 peers.insert(remote.clone(), predicted_input);
             }
             step_inputs(&mut candidate, NetworkInputs { tick: t, peers })?;
@@ -312,8 +342,11 @@ impl RollbackSession {
         for (t, cp) in rebuilt_checkpoints {
             self.checkpoints.insert(t, cp);
         }
-        for (key, predicted_input) in rebuilt_predicted {
-            self.remote_predicted.insert(key, predicted_input);
+        for (remote, t, predicted_input) in rebuilt_predicted {
+            self.remote_predicted
+                .entry(remote)
+                .or_default()
+                .insert(t, predicted_input);
         }
         self.prune_old_history();
 
@@ -329,16 +362,14 @@ impl RollbackSession {
     }
 
     fn predict_remote_input(&self, peer: &str, tick: u64) -> Actions {
-        if let Some(confirmed) = self.remote_confirmed.get(&(peer.to_owned(), tick)) {
-            return confirmed.clone();
-        }
-        // Causal repeat-last-confirmed: pick the newest confirmed input at `t <= tick`.
-        if let Some((_, actions)) = self
-            .remote_confirmed
-            .range((peer.to_owned(), 0)..=(peer.to_owned(), tick))
-            .next_back()
-        {
-            return actions.clone();
+        if let Some(frames) = self.remote_confirmed.get(peer) {
+            if let Some(confirmed) = frames.get(&tick) {
+                return confirmed.clone();
+            }
+            // Causal repeat-last-confirmed: pick the newest confirmed input at `t <= tick`.
+            if let Some((_, actions)) = frames.range(..=tick).next_back() {
+                return actions.clone();
+            }
         }
         if let Some((last_tick, actions)) = self.last_confirmed_by_peer.get(peer)
             && *last_tick <= tick
@@ -353,12 +384,14 @@ impl RollbackSession {
         let min_keep = current.saturating_sub(self.max_rollback_ticks as u64);
         self.checkpoints.retain(|&tick, _| tick >= min_keep);
         self.local_inputs.retain(|&tick, _| tick >= min_keep);
-        self.remote_predicted
-            .retain(|(_, tick), _| *tick >= min_keep);
+        for frames in self.remote_predicted.values_mut() {
+            frames.retain(|&tick, _| tick >= min_keep);
+        }
         // Keep a small lookback margin for causal repeat-last-confirmed lookups while bounding memory.
         let confirmed_keep = min_keep.saturating_sub(1);
-        self.remote_confirmed
-            .retain(|(_, tick), _| *tick >= confirmed_keep);
+        for frames in self.remote_confirmed.values_mut() {
+            frames.retain(|&tick, _| tick >= confirmed_keep);
+        }
     }
 }
 

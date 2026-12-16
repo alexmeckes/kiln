@@ -148,6 +148,8 @@ pub(crate) struct PhysicsState {
     pub all_links_enabled: bool,
     #[serde(skip)]
     pub no_motor_links: bool,
+    #[serde(skip)]
+    query_cache: std::sync::OnceLock<crate::queries::QueryIndex>,
 }
 impl Default for PhysicsState {
     fn default() -> Self {
@@ -163,6 +165,7 @@ impl Default for PhysicsState {
             collider_index_valid: true,
             all_links_enabled: true,
             no_motor_links: true,
+            query_cache: std::sync::OnceLock::new(),
         }
     }
 }
@@ -182,10 +185,22 @@ impl Clone for PhysicsState {
             collider_index_valid: empty,
             all_links_enabled: empty,
             no_motor_links: empty,
+            query_cache: std::sync::OnceLock::new(),
         }
     }
 }
 impl PhysicsState {
+    pub(crate) fn query_index(&self) -> &crate::queries::QueryIndex {
+        self.query_cache
+            .get_or_init(|| crate::queries::QueryIndex::build(self))
+    }
+
+    pub(crate) fn invalidate_query_cache(&mut self) {
+        if self.query_cache.get().is_some() {
+            let _ = self.query_cache.take();
+        }
+    }
+
     pub(crate) fn ensure_collider_index(&mut self) {
         if self.collider_index_valid {
             return;
@@ -383,6 +398,51 @@ fn same_integration_parameters(actual: &IntegrationParameters) -> Result<bool, S
     }
 }
 
+#[derive(Default)]
+struct ValidateScratch2d {
+    epoch: u64,
+    seen_bodies: Vec<u64>,
+    seen_colliders: Vec<u64>,
+}
+
+impl ValidateScratch2d {
+    fn begin(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen_bodies.fill(0);
+            self.seen_colliders.fill(0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
+
+    #[inline]
+    fn mark(slots: &mut Vec<u64>, idx: usize, epoch: u64) -> bool {
+        if idx >= slots.len() {
+            slots.resize(idx + 1, 0);
+        }
+        if slots[idx] == epoch {
+            false
+        } else {
+            slots[idx] = epoch;
+            true
+        }
+    }
+}
+
+#[derive(Default)]
+struct PairDiffScratch2d {
+    to_add: Vec<Pair>,
+    to_remove: Vec<Pair>,
+}
+
+std::thread_local! {
+    static VALIDATE_SCRATCH_2D: std::cell::RefCell<ValidateScratch2d> =
+        std::cell::RefCell::new(ValidateScratch2d::default());
+    static PAIR_DIFF_SCRATCH_2D: std::cell::RefCell<PairDiffScratch2d> =
+        std::cell::RefCell::new(PairDiffScratch2d::default());
+}
+
 pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     crate::collision_exceptions::validate_applied(state)?;
     if state.backend != BACKEND
@@ -395,25 +455,39 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         return Err("2D physics checkpoint backend/membership mismatch".into());
     }
     crate::joints_backend::validate_backend(state)?;
-    let mut bodies = std::collections::HashSet::with_capacity(state.links.len());
-    let mut colliders = std::collections::HashSet::with_capacity(state.links.len());
+    VALIDATE_SCRATCH_2D.with(|cell| -> Result<(), String> {
+        let mut fallback = None;
+        let mut borrow = cell.try_borrow_mut().ok();
+        let scratch = match &mut borrow {
+            Some(guard) => &mut **guard,
+            None => fallback.insert(ValidateScratch2d::default()),
+        };
+        let epoch = scratch.begin();
+        for link in state.links.values() {
+            if state.world.bodies.get(link.body).is_none() {
+                return Err("2D physics missing body handle".into());
+            }
+            if state.world.colliders.get(link.collider).is_none() {
+                return Err("2D physics missing collider handle".into());
+            }
+            if !ValidateScratch2d::mark(
+                &mut scratch.seen_bodies,
+                link.body.into_raw_parts().0 as usize,
+                epoch,
+            ) || !ValidateScratch2d::mark(
+                &mut scratch.seen_colliders,
+                link.collider.into_raw_parts().0 as usize,
+                epoch,
+            ) {
+                return Err("2D physics checkpoint has duplicate handles".into());
+            }
+        }
+        Ok(())
+    })?;
     let has_collision_exceptions = !state.collision_exceptions.is_empty();
     for (id, link) in &state.links {
-        if !bodies.insert(link.body.into_raw_parts())
-            || !colliders.insert(link.collider.into_raw_parts())
-        {
-            return Err("2D physics checkpoint has duplicate handles".into());
-        }
-        let body = state
-            .world
-            .bodies
-            .get(link.body)
-            .ok_or("2D physics missing body handle")?;
-        let collider = state
-            .world
-            .colliders
-            .get(link.collider)
-            .ok_or("2D physics missing collider handle")?;
+        let body = &state.world.bodies[link.body];
+        let collider = &state.world.colliders[link.collider];
         crate::motion_settings::validate_backend(
             body,
             link.motion_settings.as_ref(),
@@ -715,39 +789,45 @@ fn pairs_match(state: &PhysicsState) -> bool {
         };
         Some(if a < b { (a, b) } else { (b, a) })
     };
-    let mut contacts = BTreeSet::new();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
     for p in state
         .world
         .contact_pairs()
         .filter(|p| p.has_any_active_contact())
     {
         if let Some(pair) = ordered(p.collider1, p.collider2) {
-            contacts.insert(pair);
+            pairs.push(pair);
         }
     }
-    if contacts.len() != state.contacts.len()
+    pairs.sort_unstable();
+    pairs.dedup();
+    if pairs.len() != state.contacts.len()
         || !state
             .contacts
             .iter()
-            .all(|(a, b)| contacts.contains(&(a.as_str(), b.as_str())))
+            .zip(&pairs)
+            .all(|((a, b), &(pa, pb))| a.as_str() == pa && b.as_str() == pb)
     {
         return false;
     }
-    let mut sensors = BTreeSet::new();
+    pairs.clear();
     for (a, _, b, _, _) in state
         .world
         .intersection_pairs()
         .filter(|(_, _, _, _, hit)| *hit)
     {
         if let Some(pair) = ordered(a, b) {
-            sensors.insert(pair);
+            pairs.push(pair);
         }
     }
-    sensors.len() == state.sensors.len()
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs.len() == state.sensors.len()
         && state
             .sensors
             .iter()
-            .all(|(a, b)| sensors.contains(&(a.as_str(), b.as_str())))
+            .zip(&pairs)
+            .all(|((a, b), &(pa, pb))| a.as_str() == pa && b.as_str() == pb)
 }
 fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bool {
     state
@@ -786,12 +866,22 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     let has_platform = world.has_component_type::<crate::CharacterPlatform2d>();
     let has_top_down = world.has_component_type::<crate::TopDownController2d>();
     let has_top_down_motor = world.has_component_type::<crate::TopDownMotor2d>();
+    let mut links_iter = state.links.iter().peekable();
     for (view, body) in world.iter_views_with::<RigidBody2d>() {
         let id = view.id();
-        let link = state
-            .links
-            .get(id)
-            .ok_or("2D physics checkpoint entity mismatch")?;
+        let link = loop {
+            match links_iter.peek() {
+                Some(&(k, _)) if k.as_str() < id => {
+                    links_iter.next();
+                }
+                Some(&(k, v)) if k.as_str() == id => {
+                    links_iter.next();
+                    break Some(v);
+                }
+                _ => break state.links.get(id),
+            }
+        }
+        .ok_or("2D physics checkpoint entity mismatch")?;
         if let Some(receipt) = link
             .top_down_motor
             .as_ref()
@@ -874,8 +964,18 @@ fn diff_pair_set(
     }
     current.sort_unstable();
     current.dedup();
-    let mut to_add: Vec<Pair> = Vec::new();
-    let mut to_remove: Vec<Pair> = Vec::new();
+    let mut to_add = PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut s.to_add))
+            .unwrap_or_default()
+    });
+    let mut to_remove = PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut s| std::mem::take(&mut s.to_remove))
+            .unwrap_or_default()
+    });
+    to_add.clear();
+    to_remove.clear();
     {
         let mut old_iter = existing.iter().peekable();
         let mut new_iter = current.iter().peekable();
@@ -902,14 +1002,20 @@ fn diff_pair_set(
             to_add.push((new.0.to_owned(), new.1.to_owned()));
         }
     }
-    for pair in to_add {
+    for pair in to_add.drain(..) {
         events.push((started_kind, pair.clone()));
         existing.insert(pair);
     }
-    for pair in to_remove {
+    for pair in to_remove.drain(..) {
         existing.remove(&pair);
         events.push((ended_kind, pair));
     }
+    PAIR_DIFF_SCRATCH_2D.with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            s.to_add = to_add;
+            s.to_remove = to_remove;
+        }
+    });
 }
 pub(crate) fn diff_pairs(state: &mut PhysicsState, events: &mut Vec<(&'static str, Pair)>) {
     state.ensure_collider_index();

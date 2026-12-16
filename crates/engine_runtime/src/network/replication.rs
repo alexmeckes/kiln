@@ -35,10 +35,12 @@ pub fn frame_revision(frame: &ServerFrame) -> Result<String, String> {
     engine_core::canonical_hash(frame)
 }
 
-fn diff(a: &Value, b: &Value, path: &mut Vec<String>, edits: &mut Vec<FrameEdit>) -> bool {
-    if a == b {
-        return true;
-    }
+fn diff<'a>(
+    a: &'a Value,
+    b: &'a Value,
+    path: &mut Vec<&'a str>,
+    edits: &mut Vec<FrameEdit>,
+) -> bool {
     if edits.len() >= MAX_DELTA_EDITS || path.len() >= MAX_DELTA_DEPTH {
         return false;
     }
@@ -48,15 +50,15 @@ fn diff(a: &Value, b: &Value, path: &mut Vec<String>, edits: &mut Vec<FrameEdit>
                 if value == next {
                     continue;
                 }
-                path.push(key.clone());
+                path.push(key.as_str());
                 if !diff(value, next, path, edits) {
                     return false;
                 }
                 path.pop();
             } else {
-                path.push(key.clone());
+                path.push(key.as_str());
                 edits.push(FrameEdit {
-                    path: path.clone(),
+                    path: path.iter().map(|&s| s.to_owned()).collect(),
                     remove: true,
                     value: Value::Null,
                 });
@@ -68,9 +70,9 @@ fn diff(a: &Value, b: &Value, path: &mut Vec<String>, edits: &mut Vec<FrameEdit>
         }
         for (key, value) in b {
             if !a.contains_key(key) {
-                path.push(key.clone());
+                path.push(key.as_str());
                 edits.push(FrameEdit {
-                    path: path.clone(),
+                    path: path.iter().map(|&s| s.to_owned()).collect(),
                     remove: false,
                     value: value.clone(),
                 });
@@ -80,9 +82,9 @@ fn diff(a: &Value, b: &Value, path: &mut Vec<String>, edits: &mut Vec<FrameEdit>
                 }
             }
         }
-    } else {
+    } else if a != b {
         edits.push(FrameEdit {
-            path: path.clone(),
+            path: path.iter().map(|&s| s.to_owned()).collect(),
             remove: false,
             value: b.clone(),
         });
@@ -109,13 +111,11 @@ impl FrameUpdate {
         }) else {
             return Ok(full);
         };
+        let base_val = serde_json::to_value(base).map_err(|e| e.to_string())?;
+        let frame_val = serde_json::to_value(frame).map_err(|e| e.to_string())?;
         let mut edits = Vec::new();
-        if !diff(
-            &serde_json::to_value(base).map_err(|e| e.to_string())?,
-            &serde_json::to_value(frame).map_err(|e| e.to_string())?,
-            &mut Vec::new(),
-            &mut edits,
-        ) {
+        let mut path = Vec::with_capacity(8);
+        if base_val != frame_val && !diff(&base_val, &frame_val, &mut path, &mut edits) {
             return Ok(full);
         }
         let delta = Self::Delta {
@@ -146,8 +146,15 @@ impl FrameUpdate {
             } => {
                 let source = base_frame
                     .ok_or("Delta requires a retained authoritative base; request full frame")?;
-                if &frame_revision(source)? != base || edits.len() > MAX_DELTA_EDITS {
+                let source_rev = frame_revision(source)?;
+                if &source_rev != base || edits.len() > MAX_DELTA_EDITS {
                     return Err("Delta base mismatch or edit capacity exceeded".into());
+                }
+                if edits.is_empty() {
+                    if &source_rev != result {
+                        return Err("Delta result checksum mismatch".into());
+                    }
+                    return Ok(source.clone());
                 }
                 let mut candidate = serde_json::to_value(source).map_err(|e| e.to_string())?;
                 // Bound peak candidate growth, including untrusted repeated writes.

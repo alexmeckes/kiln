@@ -251,22 +251,31 @@ pub(crate) struct PendingMotion {
 /// Read actual post-pipeline endpoints; never pretend a controller's requested
 /// target equals the final body position. Legacy bodies retain no receipt fields.
 pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> Result<(), String> {
+    let has_component = world.has_component_type::<CharacterMotion>();
+    if pending.is_empty()
+        && !has_component
+        && world
+            .resource::<PhysicsState>()
+            .is_some_and(|p| p.clean_no_motion_receipts)
+    {
+        return Ok(());
+    }
     // Inactive bodies do not step. Retain their exact receipt in both the
     // component and physics authority until they next consume fresh intent.
-    let frozen: std::collections::BTreeSet<String> =
-        if world.has_component_type::<CharacterMotion>() {
-            world
-                .iter::<CharacterMotion>()
-                .filter(|(id, _)| !world.is_entity_active(id))
-                .map(|(id, _)| id.to_owned())
-                .collect()
-        } else {
-            std::collections::BTreeSet::new()
-        };
+    let frozen: std::collections::BTreeSet<String> = if has_component {
+        world
+            .iter::<CharacterMotion>()
+            .filter(|(id, _)| !world.is_entity_active(id))
+            .map(|(id, _)| id.to_owned())
+            .collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     let mut receipts = Vec::with_capacity(pending.len());
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
+    let mut any_receipt = !pending.is_empty();
     if frozen.is_empty() {
         for link in physics.links.values_mut() {
             link.motion_receipt = None;
@@ -279,9 +288,13 @@ pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> R
                 link.motion_suspended = false;
             } else {
                 link.motion_suspended = link.motion_receipt.is_some();
+                if link.motion_receipt.is_some() {
+                    any_receipt = true;
+                }
             }
         }
     }
+    physics.clean_no_motion_receipts = !any_receipt;
     for pending in pending {
         let link = physics
             .links

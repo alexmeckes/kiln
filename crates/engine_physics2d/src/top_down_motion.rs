@@ -287,6 +287,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         scratch.aabbs.clear();
         {
             let physics = world.resource_mut::<PhysicsState>().unwrap();
+            physics.invalidate_query_cache();
             physics
                 .world
                 .bodies
