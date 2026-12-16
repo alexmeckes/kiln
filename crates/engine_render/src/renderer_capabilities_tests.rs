@@ -747,3 +747,200 @@ fn sprite_domain_pipelines_render_and_reuse_bounded_cache_on_gpu() {
         "expected domain mismatch error, got: {mismatch}"
     );
 }
+
+#[test]
+fn lighting2d_spot_cone_penumbra_falloff_32_lights_and_emissive_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.8,
+                "near": 0.05,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // White 4x4 PNG texture for lit receiver sprites.
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]));
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let tex_id = format!("{:x}", Sha256::digest(&png));
+    renderer.import_texture(&tex_id, &png).unwrap();
+
+    let world_to_pixel = |x: f32, y: f32| -> usize {
+        let px = (((x + 4.0) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        let py = (((4.0 - y) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        (py * 128 + px) * 4
+    };
+    let make_env = || -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e7970000-0000-4000-8000-000000000001",
+            "label": "DarkEnv",
+            "kind": "empty",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "env",
+            "active": true,
+            "light2d_environment": {"ambient": [0.0, 0.0, 0.0]}
+        }))
+        .unwrap()
+    };
+    let make_receiver =
+        |id: &str, x: f32, y: f32, emissive: Option<([f32; 3], f32)>| -> RenderEntity {
+            let mut recv = serde_json::json!({"mask": 1});
+            if let Some((color, intensity)) = emissive {
+                recv["emissive_color"] = serde_json::json!(color);
+                recv["emissive_intensity"] = serde_json::json!(intensity);
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "label": "Receiver",
+                "kind": "sprite",
+                "translation": [x, y, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "prop",
+                "active": true,
+                "sprite": {
+                    "texture": tex_id,
+                    "size": [0.9, 0.9],
+                    "anchor": [0.5, 0.5],
+                    "uv_rect": [0.0, 0.0, 1.0, 1.0],
+                    "tint": [1.0, 1.0, 1.0, 1.0],
+                    "layer": 0,
+                    "flip_x": false,
+                    "flip_y": false
+                },
+                "light2d_receiver": recv
+            }))
+            .unwrap()
+        };
+    let make_light = |id: &str, x: f32, y: f32, light_json: serde_json::Value| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": "Light",
+            "kind": "empty",
+            "translation": [x, y, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "light",
+            "active": true,
+            "light2d": light_json
+        }))
+        .unwrap()
+    };
+
+    // 1) Spotlight aimed +X: inside cone (+2, 0) bright, penumbra (+1.8, +0.9) mid, behind (-2, 0) dark.
+    let spot = make_light(
+        "e7970000-0000-4000-8000-000000000010",
+        0.0,
+        0.0,
+        serde_json::json!({
+            "color": [1.0, 1.0, 1.0],
+            "intensity": 2.0,
+            "radius": 6.0,
+            "direction": [1.0, 0.0],
+            "cone_angle_deg": 80.0,
+            "inner_cone_angle_deg": 20.0,
+            "falloff": 1.0
+        }),
+    );
+    let inside = make_receiver("e7970000-0000-4000-8000-000000000002", 2.0, 0.0, None);
+    let penumbra = make_receiver("e7970000-0000-4000-8000-000000000003", 1.8, 0.9, None);
+    let outside = make_receiver("e7970000-0000-4000-8000-000000000004", -2.0, 0.0, None);
+    renderer
+        .draw_entities(&[make_env(), spot, inside.clone(), penumbra, outside], &[])
+        .unwrap();
+    let spot_frame = renderer.capture_rgba().unwrap();
+    let r_inside = spot_frame.rgba[world_to_pixel(2.0, 0.0)];
+    let r_penumbra = spot_frame.rgba[world_to_pixel(1.8, 0.9)];
+    let r_outside = spot_frame.rgba[world_to_pixel(-2.0, 0.0)];
+    assert!(
+        r_inside > 180 && r_outside < 15 && r_penumbra > r_outside + 20 && r_penumbra < r_inside,
+        "unexpected spot cone levels: inside={r_inside} penumbra={r_penumbra} outside={r_outside}"
+    );
+
+    // 2) Falloff exponent shapes radial attenuation (falloff=4.0 is strictly dimmer than 1.0).
+    let point_default = make_light(
+        "e7970000-0000-4000-8000-000000000011",
+        0.0,
+        0.0,
+        serde_json::json!({"color": [1.0, 1.0, 1.0], "intensity": 1.5, "radius": 4.0, "falloff": 1.0}),
+    );
+    let point_steep = make_light(
+        "e7970000-0000-4000-8000-000000000011",
+        0.0,
+        0.0,
+        serde_json::json!({"color": [1.0, 1.0, 1.0], "intensity": 1.5, "radius": 4.0, "falloff": 4.0}),
+    );
+    renderer
+        .draw_entities(&[make_env(), point_default, inside.clone()], &[])
+        .unwrap();
+    let r_falloff1 = renderer.capture_rgba().unwrap().rgba[world_to_pixel(2.0, 0.0)];
+    renderer
+        .draw_entities(&[make_env(), point_steep, inside.clone()], &[])
+        .unwrap();
+    let r_falloff4 = renderer.capture_rgba().unwrap().rgba[world_to_pixel(2.0, 0.0)];
+    assert!(
+        r_falloff1 > r_falloff4 + 30,
+        "expected steeper falloff to darken mid-range receiver: f1={r_falloff1} f4={r_falloff4}"
+    );
+
+    // 3) Emissive receiver glows in total darkness with zero lights while plain receiver stays black.
+    let dark_plain = make_receiver("e7970000-0000-4000-8000-000000000005", -2.0, 0.0, None);
+    let dark_glow = make_receiver(
+        "e7970000-0000-4000-8000-000000000006",
+        2.0,
+        0.0,
+        Some(([0.0, 1.0, 0.5], 2.0)),
+    );
+    renderer
+        .draw_entities(&[make_env(), dark_plain, dark_glow], &[])
+        .unwrap();
+    let emissive_frame = renderer.capture_rgba().unwrap();
+    let p_plain = world_to_pixel(-2.0, 0.0);
+    let p_glow = world_to_pixel(2.0, 0.0);
+    assert!(
+        emissive_frame.rgba[p_plain + 1] < 10
+            && emissive_frame.rgba[p_glow + 1] > 180
+            && emissive_frame.rgba[p_glow + 2] > 100,
+        "unexpected emissive pixels: plain={:?} glow={:?}",
+        &emissive_frame.rgba[p_plain..p_plain + 4],
+        &emissive_frame.rgba[p_glow..p_glow + 4]
+    );
+
+    // 4) 32 simultaneous active 2D lights render cleanly and report exact capability counts.
+    let mut thirty_two = vec![make_env(), inside];
+    for i in 0..engine_model::MAX_LIGHTS2D {
+        let angle = (i as f32 / engine_model::MAX_LIGHTS2D as f32) * std::f32::consts::TAU;
+        thirty_two.push(make_light(
+            &format!("e7970000-0000-4000-8000-{:012}", 100 + i),
+            angle.cos() * 2.5,
+            angle.sin() * 2.5,
+            serde_json::json!({"color": [0.5, 0.8, 1.0], "intensity": 0.25, "radius": 5.0}),
+        ));
+    }
+    renderer.draw_entities(&thirty_two, &[]).unwrap();
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["lighting2d"]["maximum_lights"], 32);
+    assert_eq!(caps["lighting2d"]["active_lights"], 32);
+    assert_eq!(caps["lighting2d"]["uniform_bytes"], 6688);
+}

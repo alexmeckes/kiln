@@ -1164,11 +1164,16 @@ impl SceneRenderer {
         &self,
         surface: Option<&engine_model::SurfaceDefinition>,
         normal_texture: Option<&str>,
+        emissive_bits: [u32; 3],
         allow_sprite_domain: bool,
     ) -> Result<MaterialKey, RenderError> {
         let mut textures = [TextureKey::White; 5];
         textures[1] = self.external_texture(normal_texture)?;
-        let mut key = MaterialKey::new(textures, material::Values::default().parameters(false));
+        let values = material::Values {
+            emissive: emissive_bits.map(f32::from_bits),
+            ..material::Values::default()
+        };
+        let mut key = MaterialKey::new(textures, values.parameters(false));
         let Some(surface) = surface else {
             return Ok(key);
         };

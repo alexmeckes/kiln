@@ -13,7 +13,10 @@ pub(super) struct LightUniform {
     pub position_radius: [f32; 4],
     pub color_intensity: [f32; 4],
     pub masks_layers: [f32; 4],
+    /// `[height, soft_radius, falloff, is_spot]`
     pub shape: [f32; 4],
+    /// `[dir_x, dir_y, cos_outer_half, cos_inner_half]`
+    pub spot: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -107,9 +110,23 @@ pub(super) fn extract_if_active_into(
                     return Err(format!("Renderer exceeds {MAX_LIGHTS2D} active 2D lights"));
                 }
                 let p = matrix.transform_point3(Vec3::ZERO);
+                let (is_spot, spot) = if let Some(dir) = light.direction
+                    && light.cone_angle_deg < 360.0
+                {
+                    let world_dir = matrix.transform_vector3(Vec3::new(dir[0], dir[1], 0.));
+                    let xy = glam::Vec2::new(world_dir.x, world_dir.y);
+                    let len = xy.length();
+                    let unit = if len > 1e-6 { xy / len } else { glam::Vec2::X };
+                    let cos_outer = (light.cone_angle_deg * 0.5).to_radians().cos();
+                    let cos_inner = (light.inner_cone_angle_deg * 0.5).to_radians().cos();
+                    (1.0, [unit.x, unit.y, cos_outer, cos_inner])
+                } else {
+                    (0.0, [0.0, 0.0, -1.0, -1.0])
+                };
                 result.lights[lights] = LightUniform {
                     position_radius: [p.x, p.y, light.radius, 0.],
-                    shape: [light.height, light.soft_radius, 0., 0.],
+                    shape: [light.height, light.soft_radius, light.falloff, is_spot],
+                    spot,
                     color_intensity: [
                         light.color[0],
                         light.color[1],

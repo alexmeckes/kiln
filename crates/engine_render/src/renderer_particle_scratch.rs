@@ -78,6 +78,7 @@ mod tests {
                 texture: Some(owner),
                 surface: None,
                 normal_texture: None,
+                emissive: [0; 3],
                 additive: false,
                 linear: true,
                 layer: 0,

@@ -25,6 +25,8 @@ pub(super) struct Quad<'a> {
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub normal_texture: Option<&'a str>,
+    /// Pre-multiplied linear receiver emissive RGB bits (`[r, g, b].map(f32::to_bits)`).
+    pub emissive: [u32; 3],
     pub additive: bool,
     pub linear: bool,
     pub layer: i32,
@@ -82,6 +84,20 @@ fn receiver(entity: &RenderEntity, layer: i32) -> [f32; 4] {
         })
 }
 
+pub(super) fn receiver_emissive_bits(entity: &RenderEntity) -> [u32; 3] {
+    entity.light2d_receiver.as_ref().map_or([0; 3], |receiver| {
+        let intensity = receiver.emissive_intensity;
+        if intensity == 0. {
+            return [0; 3];
+        }
+        [
+            (receiver.emissive_color[0] * intensity).to_bits(),
+            (receiver.emissive_color[1] * intensity).to_bits(),
+            (receiver.emissive_color[2] * intensity).to_bits(),
+        ]
+    })
+}
+
 /// The pixel-sprite lane: pivot flag, pivot clip z (filled once a view is known),
 /// cutout flag and outline owner (filled once the outline frame is known).
 fn pixel_lane(sprite: &Sprite) -> [f32; 4] {
@@ -124,6 +140,7 @@ fn sprite_quad_with_model<'a>(
             .light2d_receiver
             .as_ref()
             .and_then(|r| r.normal_texture.as_deref()),
+        emissive: receiver_emissive_bits(entity),
         additive: sprite.blend == engine_model::SpriteBlend::Additive,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
@@ -164,6 +181,7 @@ struct TilemapBasis<'a> {
     normal_texture: Option<&'a str>,
     linear: bool,
     lighting: [f32; 4],
+    emissive: [u32; 3],
     scaled_x: glam::Vec4,
     scaled_y: glam::Vec4,
     z_axis: glam::Vec4,
@@ -182,6 +200,7 @@ impl<'a> TilemapBasis<'a> {
                 .and_then(|r| r.normal_texture.as_deref()),
             linear: map.filter == "linear",
             lighting: receiver(entity, map.layer),
+            emissive: receiver_emissive_bits(entity),
             scaled_x: world.x_axis * map.tile_size[0],
             scaled_y: world.y_axis * map.tile_size[1],
             z_axis: world.z_axis,
@@ -202,6 +221,7 @@ impl<'a> TilemapBasis<'a> {
             texture: Some(&self.map.texture),
             surface: self.surface,
             normal_texture: self.normal_texture,
+            emissive: self.emissive,
             additive: false,
             linear: self.linear,
             layer: self.map.layer,
@@ -493,6 +513,7 @@ fn push_batch_instance<'a>(
         texture,
         surface: None,
         normal_texture: None,
+        emissive: [0; 3],
         additive,
         linear,
         layer,
@@ -932,6 +953,7 @@ pub(super) struct QuadBatch<'a> {
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub normal_texture: Option<&'a str>,
+    pub emissive: [u32; 3],
     pub linear: bool,
     pub additive: bool,
     pub start: u32,
@@ -949,6 +971,7 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             && last.additive == quad.additive
             && last.surface == quad.surface
             && last.normal_texture == quad.normal_texture
+            && last.emissive == quad.emissive
         {
             last.end = index as u32 + 1;
             continue;
@@ -957,6 +980,7 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             texture: quad.texture,
             surface: quad.surface,
             normal_texture: quad.normal_texture,
+            emissive: quad.emissive,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,
@@ -1179,6 +1203,7 @@ mod tests {
                     texture: Some("tex"),
                     surface: None,
                     normal_texture: None,
+                    emissive: [0; 3],
                     additive: false,
                     linear: false,
                     layer,
