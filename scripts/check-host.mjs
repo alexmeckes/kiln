@@ -53,6 +53,7 @@ const hostChecks = [
   'check-content2d-panels.mjs',
   'check-studio-visual-authoring.mjs',
   'check-studio-ui-overlay-scrubber.mjs',
+  'check-studio-schedule-diff.mjs',
   'check-audio-host.mjs',
   'check-audio-effects-host.mjs',
   'check-audio-reverb-host.mjs',

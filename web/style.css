@@ -1964,8 +1964,71 @@ button[data-tile='viewportBrush'].active {
   letter-spacing: 0.04em;
   color: #8b9bb0;
 }
+.debug-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 8px;
+  margin: 6px 12px 6px;
+}
+.debug-schedule-card,
+.debug-imagediff-card {
+  padding: 8px 10px;
+  border: 1px solid #2a3442;
+  border-radius: 6px;
+  background: #121821;
+  font-size: 11px;
+}
+.debug-schedule-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.debug-mini-pre {
+  margin: 4px 0 0;
+  padding: 6px;
+  max-height: 92px;
+  overflow: auto;
+  border-radius: 4px;
+  background: #0b0f15;
+  color: #cbd5e1;
+  font: 10px/1.4 var(--mono, monospace);
+  white-space: pre-wrap;
+}
+.debug-imagediff-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr 56px auto;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.debug-imagediff-body {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+#debug-imagediff-canvas {
+  width: 240px;
+  height: 90px;
+  border: 1px solid #2a3442;
+  border-radius: 4px;
+  background: #0f141c;
+}
+.debug-imagediff-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.debug-imagediff-json-row {
+  display: flex;
+  gap: 6px;
+}
+.debug-imagediff-json-row input {
+  flex: 1;
+}
 @media (max-width: 1000px) {
-  .debug-profiler-body {
+  .debug-profiler-body,
+  .debug-schedule-columns,
+  .debug-imagediff-body {
     grid-template-columns: 1fr;
   }
 }

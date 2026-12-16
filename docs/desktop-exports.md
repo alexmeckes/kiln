@@ -1,10 +1,11 @@
-# Windows and macOS game exports
+# Windows, macOS and Linux game exports
 
 Desktop export has two runtime paths. The default packages the standalone Wasm
 player in a Rust window using WKWebView on macOS or WebView2 on Windows.
 `--backend native` instead links the Rust game factory and shared GPU renderer
-with OS input, audio, UI and save adapters. Neither needs an editor or development
-service to play. Omitting `--target` still exports for the web.
+with OS input, audio, UI and save adapters across macOS (Metal), Windows (DX12),
+and Linux (Vulkan, `--target linux --backend native`). Neither needs an editor
+or development service to play. Omitting `--target` still exports for the web.
 
 The [native player guide](native-player.md) covers its build, controls, device
 bounds and fixture. For shipping native desktop builds on Steam and Steam Deck
@@ -36,6 +37,12 @@ target/debug/engine.exe export --project examples/action-game \
   --scene scenes/hub.scene.json --web web --target windows \
   --app-id com.example.signal-run --app-name "Signal Run" --app-version 1.0.0 \
   --output examples/action-game/exports/windows-1
+
+# On Linux (native Vulkan backend):
+target/debug/engine export --project examples/action-game \
+  --scene scenes/hub.scene.json --web web --target linux --backend native \
+  --app-id com.example.signal-run --app-name "Signal Run" --app-version 1.0.0 \
+  --output examples/action-game/exports/linux-1
 ```
 
 Use `--backend native` for a project within the native device bounds. Existing
@@ -105,6 +112,7 @@ Desktop Save/Load uses native files scoped to the current user and `app_id`:
 
 - macOS: `~/Library/Application Support/APP_ID/saves/`
 - Windows: `%LOCALAPPDATA%/APP_ID/saves/`
+- Linux: `${XDG_DATA_HOME:-~/.local/share}/APP_ID/saves/`
 
 Save filenames are hashes of the logical slot identity. Writes are atomic and
 serialized across app processes. The store permits 64 slots, each containing at
@@ -207,6 +215,21 @@ player via `engine play --project ROOT --hot-reload` (which forwards
 - **Mode restrictions**: `--hot-reload` is development-only for single-scene
   native windows; it is rejected with `--target web`, `--coop-join`, and
   `--offscreen`.
+
+## Linux native Vulkan target & package verification
+
+`--target linux --backend native` packages a portable AppDir / tar-friendly
+directory bundle containing the native Vulkan binary, `desktop.json`,
+`export-manifest.json`, and content-addressed `player/` assets. Like macOS and
+Windows desktop targets, cross-compiling on another host OS fails cleanly with
+`export_target_unavailable` before compilation.
+
+- `engine doctor --target linux --project ROOT` inspects Linux Vulkan host
+  prerequisites and target readiness alongside macOS and Windows.
+- `engine verify-package --package DIR` validates desktop bundles on all three
+  platforms (`crates/engine_cli/src/verify_package/desktop.rs`), including ELF
+  binary magic (`\x7fELF`), executable layout, payload digests, and Steam /
+  dev-marker hygiene checks for Linux bundles.
 
 ## Verification and distribution
 
