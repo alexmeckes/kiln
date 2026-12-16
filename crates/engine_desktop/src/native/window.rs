@@ -33,7 +33,7 @@ mod script;
 #[cfg(test)]
 use hud::{
     PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE,
-    PERF_SPARKLINE_YELLOW, format_coop_hud_line,
+    PERF_SPARKLINE_YELLOW, format_coop_hud_line, format_udp_coop_hud_lines,
 };
 use hud::{PerfOverlay, stamp_perf_overlay};
 #[cfg(test)]
@@ -1474,6 +1474,7 @@ impl Player {
                 engine.presentation_ref().len(),
                 Some(stats),
                 self.runtime.coop_stats(),
+                self.runtime.udp_coop_stats(),
                 self.hot_reloader.as_ref().map(SceneHotReloader::stats),
             );
             self.ui_upload.upload_keyed(
@@ -2236,6 +2237,9 @@ pub(super) fn run(
 ) -> Result<()> {
     if let Some(coop_config) = options.coop.take() {
         runtime = runtime.into_coop(coop_config)?;
+    }
+    if let Some(udp_config) = options.udp_coop.take() {
+        runtime = runtime.into_udp_coop(udp_config)?;
     }
     let hot_reloader = match options.hot_reload.take() {
         Some(config) => {

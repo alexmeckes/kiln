@@ -42,6 +42,10 @@ fn command_defaults_and_explicit_project_entry_selection() {
         web: None,
         no_open: true,
         coop_join: None,
+        udp_join: None,
+        udp_relay: None,
+        room: None,
+        rollback_window: None,
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
@@ -71,6 +75,10 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         web: None,
         no_open: true,
         coop_join: None,
+        udp_join: None,
+        udp_relay: None,
+        room: None,
+        rollback_window: None,
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
@@ -329,4 +337,188 @@ fn hot_reload_parses_resolves_scene_and_rejects_web_or_coop_combinations() {
         native::resolve_hot_reload_scene(&project, "examples/physics.scene.json").unwrap();
     assert!(resolved.is_file());
     assert!(resolved.ends_with("examples/physics.scene.json"));
+}
+
+#[test]
+fn udp_join_and_relay_play_flags_validate_and_reject_invalid_combinations() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ticket_file = dir.path().join("alice.ticket");
+    let secret = "udp-play-test-ticket-0123456789abcdef0123456789";
+    fs::write(&ticket_file, format!("{secret}\n")).unwrap();
+    let ticket_str = ticket_file.to_str().unwrap();
+
+    // Direct UDP join parses and produces expected player_args + redacted summary.
+    let cli = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--udp-join",
+        "127.0.0.1:7779",
+        "--coop-peer",
+        "alice",
+        "--coop-ticket-file",
+        ticket_str,
+        "--rollback-window",
+        "12",
+    ])
+    .unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command");
+    };
+    let spec = crate::network_native::validate_play_udp_flags(
+        options.udp_join.as_deref(),
+        options.udp_relay.as_deref(),
+        options.room.as_deref(),
+        options.coop_peer.as_deref(),
+        options.coop_ticket_file.as_deref(),
+        options.rollback_window,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(spec.rollback_window, 12);
+    assert_eq!(
+        spec.player_args(),
+        vec![
+            std::ffi::OsString::from("--udp-join"),
+            std::ffi::OsString::from("127.0.0.1:7779"),
+            std::ffi::OsString::from("--coop-peer"),
+            std::ffi::OsString::from("alice"),
+            std::ffi::OsString::from("--coop-ticket-file"),
+            std::ffi::OsString::from(ticket_str),
+            std::ffi::OsString::from("--rollback-window"),
+            std::ffi::OsString::from("12"),
+        ]
+    );
+    assert!(!spec.redacted_summary().to_string().contains(secret));
+
+    // Relay UDP join parses cleanly and forwards --udp-relay + --room.
+    let relay_spec = crate::network_native::validate_play_udp_flags(
+        None,
+        Some("127.0.0.1:7780"),
+        Some("WAVE-17"),
+        Some("alice"),
+        Some(&ticket_file),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        relay_spec.rollback_window,
+        crate::network_native::DEFAULT_ROLLBACK_WINDOW
+    );
+    assert_eq!(
+        relay_spec.redacted_summary()["transport"],
+        json!("udp_relay")
+    );
+    assert_eq!(relay_spec.redacted_summary()["room_code"], json!("WAVE-17"));
+
+    // Invalid combinations rejected before any native build/launch.
+    for (flags, expected_code) in [
+        (
+            vec![
+                "--target",
+                "web",
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+            ],
+            "invalid_play_options",
+        ),
+        (
+            vec![
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-join",
+                "127.0.0.1:7777",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+            ],
+            "invalid_play_options",
+        ),
+        (
+            vec![
+                "--hot-reload",
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+            ],
+            "invalid_play_options",
+        ),
+        (
+            vec![
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--udp-relay",
+                "127.0.0.1:7780",
+                "--room",
+                "WAVE-17",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+            ],
+            "invalid_play_options",
+        ),
+        (
+            vec![
+                "--udp-relay",
+                "127.0.0.1:7780",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+            ],
+            "invalid_coop_relay",
+        ),
+        (
+            vec![
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+                "--rollback-window",
+                "0",
+            ],
+            "invalid_rollback_window",
+        ),
+        (
+            vec![
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_str,
+                "--rollback-window",
+                "31",
+            ],
+            "invalid_rollback_window",
+        ),
+    ] {
+        let mut args = vec![
+            "engine",
+            "play",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+        ];
+        args.extend(flags);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            crate::execute(cli).unwrap_err().code,
+            expected_code,
+            "unexpected error code for args"
+        );
+    }
 }

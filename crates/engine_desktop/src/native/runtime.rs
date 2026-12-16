@@ -1,5 +1,8 @@
 //! The host owns devices; all game state and save validation stay in engine_runtime.
-use super::coop::{CoopJoinConfig, CoopStats, NativeCoopSession};
+use super::{
+    coop::{CoopJoinConfig, CoopStats, NativeCoopSession},
+    udp_coop::{NativeUdpCoopSession, UdpCoopJoinConfig, UdpCoopStats},
+};
 use crate::{Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage};
 use engine_core::{Engine, InputState, TickProfile, ValidationPolicy, ValidationReceipt};
 use engine_runtime::{
@@ -14,6 +17,7 @@ pub enum PlayerRuntime {
     Scene(Box<Simulation>),
     World(Box<WorldSession>),
     Coop(Box<NativeCoopSession<NativeNetworkClient>>),
+    UdpCoop(Box<NativeUdpCoopSession>),
 }
 impl PlayerRuntime {
     pub fn from_package(package: &VerifiedPackage) -> Result<Self> {
@@ -88,11 +92,28 @@ impl PlayerRuntime {
                 "Native co-op requires a single scene package; WorldSession travel is not supported in full-checkpoint co-op"
                     .into(),
             ),
-            Self::Coop(_) => Err("Runtime is already connected to a co-op session".into()),
+            Self::Coop(_) | Self::UdpCoop(_) => {
+                Err("Runtime is already connected to a co-op session".into())
+            }
+        }
+    }
+    /// Connect a single-scene runtime to a live UDP + deterministic rollback co-op session.
+    pub fn into_udp_coop(self, config: UdpCoopJoinConfig) -> Result<Self> {
+        match self {
+            Self::Scene(sim) => Ok(Self::UdpCoop(Box::new(NativeUdpCoopSession::connect(
+                config, *sim,
+            )?))),
+            Self::World(_) => Err(
+                "Native UDP co-op requires a single scene package; WorldSession travel is not supported in UDP rollback co-op"
+                    .into(),
+            ),
+            Self::Coop(_) | Self::UdpCoop(_) => {
+                Err("Runtime is already connected to a co-op session".into())
+            }
         }
     }
     pub fn is_coop(&self) -> bool {
-        matches!(self, Self::Coop(_))
+        matches!(self, Self::Coop(_) | Self::UdpCoop(_))
     }
     pub fn coop_stats(&self) -> Option<&CoopStats> {
         match self {
@@ -100,21 +121,30 @@ impl PlayerRuntime {
             _ => None,
         }
     }
+    pub fn udp_coop_stats(&self) -> Option<&UdpCoopStats> {
+        match self {
+            Self::UdpCoop(session) => Some(session.stats()),
+            _ => None,
+        }
+    }
     pub fn coop_presentation(&self) -> Option<&PresentationHistory> {
         match self {
             Self::Coop(session) => Some(session.presentation()),
+            Self::UdpCoop(session) => Some(session.presentation()),
             _ => None,
         }
     }
     pub fn set_coop_render_elapsed(&mut self, seconds: f32) -> Result<()> {
         match self {
             Self::Coop(session) => session.set_render_elapsed(seconds),
+            Self::UdpCoop(session) => session.set_render_elapsed(seconds),
             _ => Ok(()),
         }
     }
     pub fn disconnect_coop(&mut self) -> Result<()> {
         match self {
             Self::Coop(session) => session.disconnect(),
+            Self::UdpCoop(session) => session.disconnect(),
             _ => Ok(()),
         }
     }
@@ -146,7 +176,7 @@ impl PlayerRuntime {
         match self {
             Self::Scene(s) => s.capture_progress(label).map_err(|e| e.to_string()),
             Self::World(w) => w.capture_progress(label).map_err(|e| e.to_string()),
-            Self::Coop(_) => Err(
+            Self::Coop(_) | Self::UdpCoop(_) => Err(
                 "Offline progress saves are disabled during an authoritative co-op session".into(),
             ),
         }
@@ -156,6 +186,7 @@ impl PlayerRuntime {
             Self::Scene(s) => s.engine(),
             Self::World(w) => w.active().engine(),
             Self::Coop(session) => session.simulation().engine(),
+            Self::UdpCoop(session) => session.simulation().engine(),
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<()> {
@@ -206,6 +237,10 @@ impl PlayerRuntime {
                 let result = session.step_actions(input.actions).map(|_| ());
                 (result, clock.map(|_| TickProfile::default()))
             }
+            (Self::UdpCoop(session), clock) => {
+                let result = session.step_actions(input.actions).map(|_| ());
+                (result, clock.map(|_| TickProfile::default()))
+            }
         }
     }
     pub fn chunk_page_candidate(
@@ -220,7 +255,7 @@ impl PlayerRuntime {
                 w.chunk_page_candidate(plan, pages)
                     .map_err(|e| e.to_string())?,
             )),
-            Self::Coop(_) => {
+            Self::Coop(_) | Self::UdpCoop(_) => {
                 return Err(
                     "Local chunk-page replacement is disabled during an authoritative co-op session"
                         .into(),
@@ -248,8 +283,10 @@ impl PlayerRuntime {
             Self::Scene(s) => s.engine_mut().set_validation_policy(policy),
             Self::World(_) if policy == ValidationPolicy::Full => Ok(()),
             Self::World(_) => Err("World sessions run full validation only".into()),
-            Self::Coop(_) if policy == ValidationPolicy::Full => Ok(()),
-            Self::Coop(_) => Err("Authoritative co-op sessions run full validation only".into()),
+            Self::Coop(_) | Self::UdpCoop(_) if policy == ValidationPolicy::Full => Ok(()),
+            Self::Coop(_) | Self::UdpCoop(_) => {
+                Err("Authoritative co-op sessions run full validation only".into())
+            }
         }
     }
     pub fn validation_receipt(&self) -> ValidationReceipt {
@@ -260,7 +297,7 @@ impl PlayerRuntime {
     pub fn validate_full(&mut self) -> Result<()> {
         match self {
             Self::Scene(s) => s.engine_mut().validate_full().map(|_| ()),
-            Self::World(_) | Self::Coop(_) => Ok(()),
+            Self::World(_) | Self::Coop(_) | Self::UdpCoop(_) => Ok(()),
         }
     }
     pub fn paused(&self) -> bool {
@@ -281,7 +318,7 @@ impl PlayerRuntime {
         match self {
             Self::Scene(s) => s.engine_mut().set_player_paused(value),
             Self::World(w) => w.set_player_paused(value).map_err(|e| e.to_string()),
-            Self::Coop(_) => unreachable!(),
+            Self::Coop(_) | Self::UdpCoop(_) => unreachable!(),
         }
     }
     pub fn save(&self) -> Result<Value> {
@@ -290,7 +327,7 @@ impl PlayerRuntime {
             Self::World(w) => {
                 serde_json::to_value(w.save_game("Quick save").map_err(|e| e.to_string())?)
             }
-            Self::Coop(_) => {
+            Self::Coop(_) | Self::UdpCoop(_) => {
                 return Err(
                     "Offline saves are disabled during an authoritative co-op session".into(),
                 );
@@ -308,7 +345,7 @@ impl PlayerRuntime {
                 w.saved_candidate(serde_json::from_value(save).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?,
             )),
-            Self::Coop(_) => {
+            Self::Coop(_) | Self::UdpCoop(_) => {
                 return Err(
                     "Offline save loading is disabled during an authoritative co-op session".into(),
                 );
@@ -334,6 +371,7 @@ impl PlayerRuntime {
                 Self::Scene(_) => Value::Null,
                 Self::World(world) => transport(&world.snapshot()?)?,
                 Self::Coop(session) => transport(session.stats())?,
+                Self::UdpCoop(session) => transport(session.stats())?,
             }
         }))
     }
@@ -373,7 +411,7 @@ impl PlayerRuntime {
             Self::World(w) => QuickSave::World(Box::new(
                 w.save_game(clean_label).map_err(|e| e.to_string())?,
             )),
-            Self::Coop(_) => {
+            Self::Coop(_) | Self::UdpCoop(_) => {
                 return Err(
                     "Offline saves are disabled during an authoritative co-op session".into(),
                 );
@@ -436,7 +474,7 @@ impl PlayerRuntime {
         let namespace = match self {
             Self::Scene(scene) => scene.engine().world().scene_id().to_owned(),
             Self::World(world) => format!("world:{}", world.world_id()),
-            Self::Coop(_) => {
+            Self::Coop(_) | Self::UdpCoop(_) => {
                 return Err(
                     "Offline save slots are disabled during an authoritative co-op session".into(),
                 );
