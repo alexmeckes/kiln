@@ -89,7 +89,7 @@ impl ProjectedScene {
             }
             let (id, meta) = world.entities.get_key_value(&id)?;
             let (name, binding) = world.registry.components.get_key_value(&name)?;
-            live.insert(id, name, (binding.read)(&world.ecs, meta.entity)?);
+            live.insert_sync(id, name, (binding.read)(&world.ecs, meta.entity)?);
         }
         Some((self.scene, live))
     }

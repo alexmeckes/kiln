@@ -24,6 +24,7 @@ type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RuntimeValidationValues<'world> {
+    sync_values: Vec<(&'world str, &'world str, &'world (dyn Any + Sync))>,
     values: Vec<(&'world str, &'world str, &'world dyn Any)>,
 }
 
@@ -31,17 +32,52 @@ impl<'world> RuntimeValidationValues<'world> {
     #[doc(hidden)]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            values: Vec::with_capacity(capacity),
+            sync_values: Vec::with_capacity(capacity),
+            values: Vec::new(),
         }
     }
 
     #[doc(hidden)]
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.sync_values.is_empty() && self.values.is_empty()
+    }
+
+    #[doc(hidden)]
+    pub fn insert_sync(
+        &mut self,
+        entity: &'world str,
+        component: &'world str,
+        value: &'world (dyn Any + Sync),
+    ) {
+        if !self.values.is_empty() {
+            self.insert(entity, component, value);
+            return;
+        }
+        if self
+            .sync_values
+            .last()
+            .is_none_or(|&(e, c, _)| (e, c) < (entity, component))
+        {
+            self.sync_values.push((entity, component, value));
+            return;
+        }
+        match self
+            .sync_values
+            .binary_search_by(|&(e, c, _)| (e, c).cmp(&(entity, component)))
+        {
+            Ok(idx) => self.sync_values[idx].2 = value,
+            Err(idx) => self.sync_values.insert(idx, (entity, component, value)),
+        }
     }
 
     #[doc(hidden)]
     pub fn insert(&mut self, entity: &'world str, component: &'world str, value: &'world dyn Any) {
+        if !self.sync_values.is_empty() {
+            self.values.reserve(self.sync_values.len() + 1);
+            for (e, c, v) in self.sync_values.drain(..) {
+                self.values.push((e, c, v));
+            }
+        }
         if self
             .values
             .last()
@@ -59,12 +95,20 @@ impl<'world> RuntimeValidationValues<'world> {
         }
     }
 
+    pub(crate) fn as_sync_slice(
+        &self,
+    ) -> Option<&[(&'world str, &'world str, &'world (dyn Any + Sync))]> {
+        self.values
+            .is_empty()
+            .then_some(self.sync_values.as_slice())
+    }
+
     /// Exact withheld slots. A serialized JSON null alone is not evidence of omission.
     #[doc(hidden)]
     pub fn slots(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.values
-            .iter()
-            .map(|&(entity, component, _)| (entity, component))
+        let sync_iter = self.sync_values.iter().map(|&(e, c, _)| (e, c));
+        let any_iter = self.values.iter().map(|&(e, c, _)| (e, c));
+        sync_iter.chain(any_iter)
     }
 
     pub(crate) fn get_hinted(
@@ -73,83 +117,10 @@ impl<'world> RuntimeValidationValues<'world> {
         entity: &str,
         component: &str,
     ) -> Option<&dyn Any> {
-        let len = self.values.len();
-        if len == 0 {
-            return None;
-        }
-        let mut idx = hint.get().min(len - 1);
-        let target = (entity, component);
-        // Fast path: same entity or sequential forward walk in sorted entity order.
-        if self.values[idx].0 != entity {
-            let limit = (idx + 8).min(len);
-            let mut probe = idx + 1;
-            while probe < limit && self.values[probe].0 < entity {
-                probe += 1;
-            }
-            if probe < limit && self.values[probe].0 == entity {
-                idx = probe;
-                hint.set(idx);
-            } else {
-                return match self
-                    .values
-                    .binary_search_by(|&(e, c, _)| (e, c).cmp(&target))
-                {
-                    Ok(found) => {
-                        hint.set(found);
-                        Some(self.values[found].2)
-                    }
-                    Err(pos) => {
-                        if pos < len {
-                            hint.set(pos);
-                        }
-                        None
-                    }
-                };
-            }
-        }
-        // `self.values[idx].0 == entity`: walk the small contiguous slice for this entity.
-        match self.values[idx].1.cmp(component) {
-            std::cmp::Ordering::Equal => {
-                hint.set(idx);
-                Some(self.values[idx].2)
-            }
-            std::cmp::Ordering::Less => {
-                let mut i = idx + 1;
-                while i < len && self.values[i].0 == entity {
-                    match self.values[i].1.cmp(component) {
-                        std::cmp::Ordering::Equal => {
-                            hint.set(i);
-                            return Some(self.values[i].2);
-                        }
-                        std::cmp::Ordering::Greater => {
-                            hint.set(i);
-                            return None;
-                        }
-                        std::cmp::Ordering::Less => i += 1,
-                    }
-                }
-                hint.set(i.min(len - 1));
-                None
-            }
-            std::cmp::Ordering::Greater => {
-                let mut i = idx;
-                while i > 0 && self.values[i - 1].0 == entity {
-                    i -= 1;
-                    match self.values[i].1.cmp(component) {
-                        std::cmp::Ordering::Equal => {
-                            hint.set(i);
-                            return Some(self.values[i].2);
-                        }
-                        std::cmp::Ordering::Less => {
-                            hint.set(i);
-                            return None;
-                        }
-                        std::cmp::Ordering::Greater => {}
-                    }
-                }
-                hint.set(i);
-                None
-            }
+        if self.values.is_empty() {
+            get_hinted_slice(&self.sync_values, hint, entity, component).map(|v| v as &dyn Any)
+        } else {
+            get_hinted_slice(&self.values, hint, entity, component)
         }
     }
 
@@ -159,20 +130,132 @@ impl<'world> RuntimeValidationValues<'world> {
         entity: &str,
         component: &str,
     ) -> Option<&dyn Any> {
-        let target = (entity, component);
-        while *cursor < self.values.len() {
-            let entry = self.values[*cursor];
-            match (entry.0, entry.1).cmp(&target) {
-                std::cmp::Ordering::Less => *cursor += 1,
-                std::cmp::Ordering::Equal => {
-                    *cursor += 1;
-                    return Some(entry.2);
-                }
-                std::cmp::Ordering::Greater => return None,
-            }
+        if self.values.is_empty() {
+            get_from_slice(&self.sync_values, cursor, entity, component).map(|v| v as &dyn Any)
+        } else {
+            get_from_slice(&self.values, cursor, entity, component)
         }
-        None
     }
+}
+
+pub(crate) fn get_from_sync_slice<'w>(
+    slice: &[(&'w str, &'w str, &'w (dyn Any + Sync))],
+    cursor: &mut usize,
+    entity: &str,
+    component: &str,
+) -> Option<&'w (dyn Any + Sync)> {
+    get_from_slice(slice, cursor, entity, component)
+}
+
+pub(crate) fn partition_point_sync_slice<'w>(
+    slice: &[(&'w str, &'w str, &'w (dyn Any + Sync))],
+    entity: &str,
+) -> usize {
+    slice.partition_point(|&(e, _, _)| e < entity)
+}
+
+fn get_hinted_slice<V: Copy>(
+    values: &[(&str, &str, V)],
+    hint: &Cell<usize>,
+    entity: &str,
+    component: &str,
+) -> Option<V> {
+    let len = values.len();
+    if len == 0 {
+        return None;
+    }
+    let mut idx = hint.get().min(len - 1);
+    let target = (entity, component);
+    // Fast path: same entity or sequential forward walk in sorted entity order.
+    if values[idx].0 != entity {
+        let limit = (idx + 8).min(len);
+        let mut probe = idx + 1;
+        while probe < limit && values[probe].0 < entity {
+            probe += 1;
+        }
+        if probe < limit && values[probe].0 == entity {
+            idx = probe;
+            hint.set(idx);
+        } else {
+            return match values.binary_search_by(|&(e, c, _)| (e, c).cmp(&target)) {
+                Ok(found) => {
+                    hint.set(found);
+                    Some(values[found].2)
+                }
+                Err(pos) => {
+                    if pos < len {
+                        hint.set(pos);
+                    }
+                    None
+                }
+            };
+        }
+    }
+    // `values[idx].0 == entity`: walk the small contiguous slice for this entity.
+    match values[idx].1.cmp(component) {
+        std::cmp::Ordering::Equal => {
+            hint.set(idx);
+            Some(values[idx].2)
+        }
+        std::cmp::Ordering::Less => {
+            let mut i = idx + 1;
+            while i < len && values[i].0 == entity {
+                match values[i].1.cmp(component) {
+                    std::cmp::Ordering::Equal => {
+                        hint.set(i);
+                        return Some(values[i].2);
+                    }
+                    std::cmp::Ordering::Greater => {
+                        hint.set(i);
+                        return None;
+                    }
+                    std::cmp::Ordering::Less => i += 1,
+                }
+            }
+            hint.set(i.min(len - 1));
+            None
+        }
+        std::cmp::Ordering::Greater => {
+            let mut i = idx;
+            while i > 0 && values[i - 1].0 == entity {
+                i -= 1;
+                match values[i].1.cmp(component) {
+                    std::cmp::Ordering::Equal => {
+                        hint.set(i);
+                        return Some(values[i].2);
+                    }
+                    std::cmp::Ordering::Less => {
+                        hint.set(i);
+                        return None;
+                    }
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            hint.set(i);
+            None
+        }
+    }
+}
+
+fn get_from_slice<V: Copy>(
+    values: &[(&str, &str, V)],
+    cursor: &mut usize,
+    entity: &str,
+    component: &str,
+) -> Option<V> {
+    let target = (entity, component);
+    while *cursor < values.len() {
+        let entry = values[*cursor];
+        match (entry.0, entry.1).cmp(&target) {
+            std::cmp::Ordering::Less => *cursor += 1,
+            std::cmp::Ordering::Equal => {
+                *cursor += 1;
+                return Some(entry.2);
+            }
+            std::cmp::Ordering::Greater => return None,
+        }
+    }
+    None
 }
 
 /// An ephemeral view supplied to opt-in scene validators. `decode` reuses a

@@ -8,7 +8,7 @@ pub use engine_model::{
     AssetKind, AssetPathSegment, AssetReferenceDeclaration, MAX_SPRITE_BATCHES2D,
     MAX_SPRITE_TINT_RGB, ResolvedAssetReference, SPRITE_BATCHES2D, SpriteBatch2d, SpriteBatches2d,
     SpriteBlend, SpriteInstance2d, asset_reference_limits, interpolate_sprite_batches,
-    interpolate_sprite_batches_validated_into,
+    interpolate_sprite_batches_validated_into, parallel,
 };
 use engine_model::{ComponentRegistry, EntityDef, Scene};
 use glam::{Mat4, Quat, Vec3};
@@ -541,8 +541,9 @@ struct ComponentBinding {
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
     check_wire: fn(&EcsWorld, Entity, &str) -> Result<(), String>,
-    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
-    read_ref: for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world dyn Any>,
+    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
+    read_ref:
+        for<'world> fn(bevy_ecs::world::EntityRef<'world>) -> Option<&'world (dyn Any + Sync)>,
     runtime_eligible: Option<RuntimeComponentBinding>,
     trusted_decode: bool,
 }
@@ -1073,8 +1074,12 @@ impl EngineBuilder {
             name.into(),
             ComponentBinding {
                 ty: TypeId::of::<T>(),
-                read: |world, entity| world.get::<T>(entity).map(|value| value as &dyn Any),
-                read_ref: |entity| entity.get::<T>().map(|value| value as &dyn Any),
+                read: |world, entity| {
+                    world
+                        .get::<T>(entity)
+                        .map(|value| value as &(dyn Any + Sync))
+                },
+                read_ref: |entity| entity.get::<T>().map(|value| value as &(dyn Any + Sync)),
                 runtime_eligible: None,
                 copy: |source, from, destination, to| {
                     destination
@@ -3166,6 +3171,9 @@ impl EngineWorld {
         live_components: Option<&BTreeSet<String>>,
         skip: impl Fn(&str) -> bool,
     ) -> Result<(Option<Scene>, engine_model::RuntimeValidationValues<'_>), String> {
+        const PARALLEL_PROJECTION_THRESHOLD: usize = 512;
+        const PARALLEL_PROJECTION_MIN_CHUNK: usize = 64;
+
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let _staging_phase = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::SceneEncoding,
@@ -3184,6 +3192,90 @@ impl EngineWorld {
             Projection::Discard
         };
         let mut codecs = SceneCodecs::new(self, projection);
+        if self.entities.len() >= PARALLEL_PROJECTION_THRESHOLD && parallel::worker_count() > 1 {
+            let entries: Vec<(&String, &EntityMeta)> =
+                self.entities.iter().filter(|(id, _)| !skip(id)).collect();
+            if entries.len() >= PARALLEL_PROJECTION_THRESHOLD {
+                codecs.precompute_all_archetypes();
+                let ecs = &self.ecs;
+                let codecs_ref = &codecs;
+                if MATERIALIZE {
+                    type ProjectedRow<'w> = (
+                        &'w String,
+                        EntityDef,
+                        Vec<(&'w String, &'w (dyn Any + Sync))>,
+                    );
+                    let chunks: Vec<Result<Vec<ProjectedRow<'_>>, String>> = parallel::map_chunks(
+                        entries.len(),
+                        PARALLEL_PROJECTION_MIN_CHUNK,
+                        |range| {
+                            let mut rows = Vec::with_capacity(range.len());
+                            for &(id, meta) in &entries[range] {
+                                let mut components = BTreeMap::new();
+                                let mut live_slots = Vec::new();
+                                for slot in codecs_ref.for_entity_precomputed(meta.entity) {
+                                    let name = slot.name;
+                                    let binding = slot.binding;
+                                    if let Some((_, value)) = slot.live {
+                                        components.insert(name.clone(), Value::Null);
+                                        live_slots.push((name, value));
+                                        continue;
+                                    }
+                                    if let Some(value) =
+                                        (binding.encode_checked)(ecs, meta.entity, name)?
+                                    {
+                                        components.insert(name.clone(), value);
+                                    }
+                                }
+                                rows.push((
+                                    id,
+                                    EntityDef {
+                                        label: meta.label.clone(),
+                                        parent: meta.parent.clone(),
+                                        components,
+                                    },
+                                    live_slots,
+                                ));
+                            }
+                            Ok(rows)
+                        },
+                    );
+                    for chunk in chunks {
+                        for (id, entity_def, live_slots) in chunk? {
+                            entities.insert(id.clone(), entity_def);
+                            for (name, value) in live_slots {
+                                live.insert_sync(id, name, value);
+                            }
+                        }
+                    }
+                } else {
+                    parallel::try_for_each_chunk(
+                        entries.len(),
+                        PARALLEL_PROJECTION_MIN_CHUNK,
+                        |range| -> Result<(), String> {
+                            for &(_, meta) in &entries[range] {
+                                for slot in codecs_ref.for_entity_precomputed(meta.entity) {
+                                    if slot.live.is_some() {
+                                        continue;
+                                    }
+                                    (slot.binding.check_wire)(ecs, meta.entity, slot.name)?;
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                return Ok((
+                    MATERIALIZE.then(|| Scene {
+                        schema_version: scene_projection::SCHEMA_VERSION,
+                        id: self.scene_id.clone(),
+                        label: self.scene_label.clone(),
+                        entities,
+                    }),
+                    live,
+                ));
+            }
+        }
         for (id, meta) in &self.entities {
             if skip(id) {
                 continue;
@@ -3197,7 +3289,7 @@ impl EngineWorld {
                         // Membership remains complete. The private projection
                         // records exactly which nulls stand for borrowed values.
                         components.insert(name.clone(), Value::Null);
-                        live.insert(id, name, value);
+                        live.insert_sync(id, name, value);
                     }
                     continue;
                 }
@@ -3319,10 +3411,13 @@ impl EngineWorld {
             &ComponentBinding,
             &RuntimeComponentBinding,
         )],
-        skip: impl Fn(&str) -> bool,
+        skip: impl Fn(&str) -> bool + Sync,
         reparent: Option<(&str, Option<&str>)>,
         bail_on_error: bool,
     ) -> Result<Option<()>, String> {
+        const PARALLEL_LIVE_VALIDATION_THRESHOLD: usize = 512;
+        const PARALLEL_LIVE_VALIDATION_MIN_CHUNK: usize = 64;
+
         if self.entities.len() > engine_model::MAX_ENTITIES {
             return Ok(None);
         }
@@ -3367,9 +3462,6 @@ impl EngineWorld {
         if bail_on_error && !diagnostics.is_empty() {
             return Ok(None);
         }
-        // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
-        // per-entity and per-component string formatting on valid frames.
-        let mut path = String::new();
         let ensure_entity_path = |path: &mut String, id: &str, canonical_uuid: bool| {
             if path.is_empty() {
                 path.push_str("/entities/");
@@ -3380,7 +3472,286 @@ impl EngineWorld {
                 }
             }
         };
+
         let mut any_parent = false;
+        if self.entities.len() >= PARALLEL_LIVE_VALIDATION_THRESHOLD && parallel::worker_count() > 1
+        {
+            let entries: Vec<(&String, &EntityMeta)> =
+                self.entities.iter().filter(|(id, _)| !skip(id)).collect();
+            if entries.len() >= PARALLEL_LIVE_VALIDATION_THRESHOLD {
+                for archetype in self.ecs.archetypes().iter() {
+                    if archetype.is_empty() {
+                        continue;
+                    }
+                    let arch_idx = archetype.id().index();
+                    let s = arch_codecs.len();
+                    let mut has_live_assets = false;
+                    for (codec_idx, &(comp_id, _, _, _)) in codecs.iter().enumerate() {
+                        if archetype.contains(comp_id) {
+                            if validators[codec_idx].1.has_live_asset_refs() {
+                                has_live_assets = true;
+                            }
+                            let first = missing_requirements.len();
+                            for &(name, id) in &codec_requires[codec_idx] {
+                                if !id.is_some_and(|id| archetype.contains(id)) {
+                                    missing_requirements.push(name);
+                                }
+                            }
+                            arch_codecs.push((codec_idx, first..missing_requirements.len()));
+                        }
+                    }
+                    arch_ranges[arch_idx] = Some((s, arch_codecs.len(), has_live_assets));
+                }
+
+                let ecs = &self.ecs;
+                let entities_map = &self.entities;
+                let scene_id = &self.scene_id;
+                let arch_ranges_ref = &arch_ranges;
+                let arch_codecs_ref = &arch_codecs;
+                let missing_requirements_ref = &missing_requirements;
+                let validators_ref = &validators;
+                let skip_ref = &skip;
+
+                let chunks = parallel::map_chunks(
+                    entries.len(),
+                    PARALLEL_LIVE_VALIDATION_MIN_CHUNK,
+                    |range| -> Option<(Vec<engine_model::Diagnostic>, bool)> {
+                        let mut chunk_diags = Vec::new();
+                        let mut chunk_any_parent = false;
+                        let mut path = String::new();
+                        let mut last_valid_texture: Option<&str> = None;
+                        for &(id, meta) in &entries[range] {
+                            path.clear();
+                            if !meta.canonical_uuid {
+                                ensure_entity_path(&mut path, id, false);
+                                engine_model::validate_id(id, &path, &mut chunk_diags);
+                            }
+                            if id == scene_id {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                chunk_diags.push(engine_model::Diagnostic::new(
+                                    "duplicate_id",
+                                    &path,
+                                    "The scene and an entity cannot share an ID.",
+                                ));
+                            }
+                            if !meta.label_valid {
+                                let before_label = chunk_diags.len();
+                                engine_model::validate_label(&meta.label, "", &mut chunk_diags);
+                                if chunk_diags.len() > before_label {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    for diag in &mut chunk_diags[before_label..] {
+                                        diag.path = format!("{path}/label");
+                                    }
+                                }
+                            }
+                            let effective_parent = if let Some((target, new_parent)) = reparent
+                                && id == target
+                            {
+                                new_parent
+                            } else {
+                                meta.parent.as_deref()
+                            };
+                            if let Some(parent) = effective_parent {
+                                chunk_any_parent = true;
+                                let before_parent = chunk_diags.len();
+                                engine_model::validate_id(parent, "", &mut chunk_diags);
+                                let missing_parent =
+                                    !entities_map.contains_key(parent) || skip_ref(parent);
+                                if chunk_diags.len() > before_parent || missing_parent {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    let parent_path = format!("{path}/parent");
+                                    for diag in &mut chunk_diags[before_parent..] {
+                                        diag.path = parent_path.clone();
+                                    }
+                                    if missing_parent {
+                                        chunk_diags.push(engine_model::Diagnostic::new(
+                                            "missing_parent",
+                                            parent_path,
+                                            format!("Parent entity {parent} does not exist."),
+                                        ));
+                                    }
+                                }
+                            }
+                            if bail_on_error && !chunk_diags.is_empty() {
+                                return None;
+                            }
+                            let entity = ecs.entity(meta.entity);
+                            let arch_idx = entity.archetype().id().index();
+                            let (start, end, has_live_assets) = arch_ranges_ref[arch_idx]
+                                .expect("precomputed archetype covers live entity");
+                            let members = &arch_codecs_ref[start..end];
+                            if members.len() > engine_model::MAX_COMPONENTS_PER_ENTITY {
+                                return None;
+                            }
+                            let mut visits = 0usize;
+                            let mut references = 0usize;
+                            let mut asset_error: Option<engine_model::Diagnostic> = None;
+                            for &(codec_idx, ref missing) in members {
+                                let (_, _, binding, adapter) = codecs[codec_idx];
+                                match adapter.fast_kind {
+                                    FastLiveKind::BuiltinTransform => {
+                                        if let Some(t) = entity.get::<Transform>()
+                                            && is_valid_builtin_transform(t)
+                                        {
+                                            if !missing.is_empty() {
+                                                ensure_entity_path(
+                                                    &mut path,
+                                                    id,
+                                                    meta.canonical_uuid,
+                                                );
+                                                for req_name in
+                                                    &missing_requirements_ref[missing.clone()]
+                                                {
+                                                    chunk_diags.push(engine_model::Diagnostic::new(
+                                                        "missing_component",
+                                                        format!("{path}/components"),
+                                                        format!(
+                                                            "This entity requires component {req_name}."
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    FastLiveKind::BuiltinSprite => {
+                                        let asset_budget_ok = !has_live_assets
+                                            || asset_error.is_some()
+                                            || (visits + 2
+                                                <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                                && references
+                                                    < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                                        if asset_budget_ok
+                                            && let Some(s) = entity.get::<Sprite>()
+                                            && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                                        {
+                                            if !missing.is_empty() {
+                                                ensure_entity_path(
+                                                    &mut path,
+                                                    id,
+                                                    meta.canonical_uuid,
+                                                );
+                                                for req_name in
+                                                    &missing_requirements_ref[missing.clone()]
+                                                {
+                                                    chunk_diags.push(engine_model::Diagnostic::new(
+                                                        "missing_component",
+                                                        format!("{path}/components"),
+                                                        format!(
+                                                            "This entity requires component {req_name}."
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                            if has_live_assets && asset_error.is_none() {
+                                                visits += 2;
+                                                references += 1;
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    FastLiveKind::BuiltinPresentation => {
+                                        if let Some(p) = entity.get::<Presentation>()
+                                            && p.role.len() <= 96
+                                        {
+                                            if !missing.is_empty() {
+                                                ensure_entity_path(
+                                                    &mut path,
+                                                    id,
+                                                    meta.canonical_uuid,
+                                                );
+                                                for req_name in
+                                                    &missing_requirements_ref[missing.clone()]
+                                                {
+                                                    chunk_diags.push(engine_model::Diagnostic::new(
+                                                        "missing_component",
+                                                        format!("{path}/components"),
+                                                        format!(
+                                                            "This entity requires component {req_name}."
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    FastLiveKind::Generic => {}
+                                }
+                                let (segment, validator) = &validators_ref[codec_idx];
+                                let value = (binding.read_ref)(entity)?;
+                                if !(adapter.eligible)(value) {
+                                    return None;
+                                }
+                                let live_diags = validator.validate_at(value, "")?;
+                                if !live_diags.is_empty() {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    for mut diag in live_diags {
+                                        diag.path =
+                                            format!("{path}/components/{segment}{}", diag.path);
+                                        chunk_diags.push(diag);
+                                    }
+                                }
+                                if !missing.is_empty() {
+                                    ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                    for req_name in &missing_requirements_ref[missing.clone()] {
+                                        chunk_diags.push(engine_model::Diagnostic::new(
+                                            "missing_component",
+                                            format!("{path}/components"),
+                                            format!("This entity requires component {req_name}."),
+                                        ));
+                                    }
+                                }
+                                if has_live_assets
+                                    && asset_error.is_none()
+                                    && validator.has_live_asset_refs()
+                                {
+                                    let asset_result = validator.validate_asset_refs(
+                                        value,
+                                        &mut visits,
+                                        &mut references,
+                                    )?;
+                                    if let Err(mut error) = asset_result {
+                                        ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                        error.path =
+                                            format!("{path}/components/{segment}{}", error.path);
+                                        asset_error = Some(error);
+                                    }
+                                }
+                            }
+                            if let Some(error) = asset_error {
+                                chunk_diags.push(error);
+                            }
+                            if bail_on_error && !chunk_diags.is_empty() {
+                                return None;
+                            }
+                        }
+                        Some((chunk_diags, chunk_any_parent))
+                    },
+                );
+
+                for chunk in chunks {
+                    let Some((chunk_diags, chunk_any_parent)) = chunk else {
+                        return Ok(None);
+                    };
+                    any_parent |= chunk_any_parent;
+                    diagnostics.extend(chunk_diags);
+                }
+                if any_parent {
+                    self.validate_world_hierarchy_filtered(&mut diagnostics, &skip, reparent);
+                }
+                if !diagnostics.is_empty() {
+                    if bail_on_error {
+                        return Ok(None);
+                    }
+                    return Err(serde_json::to_string(&diagnostics).unwrap());
+                }
+                return Ok(Some(()));
+            }
+        }
+
+        // Format `/entities/<id>` lazily only when an entity emits a diagnostic, avoiding
+        // per-entity and per-component string formatting on valid frames.
+        let mut path = String::new();
         let mut last_valid_texture: Option<&str> = None;
         for (id, meta) in &self.entities {
             if skip(id) {
@@ -6186,5 +6557,69 @@ mod sprite_live_validation_tests {
             actions: BTreeMap::from([("nan".into(), f32::NAN)]),
         };
         assert!(encode_previous_actions_checked(&bad_prev, PREVIOUS_ACTIONS).is_err());
+    }
+
+    #[test]
+    fn parallel_direct_live_and_projected_validation_match_sequential_at_scale() {
+        let mut entities = BTreeMap::new();
+        for i in 0..640usize {
+            entities.insert(
+                format!("c1000000-0000-4000-8000-{i:012}"),
+                EntityDef {
+                    label: format!("Unit {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("engine.transform3d@1".into(), json!(Transform::default())),
+                        (
+                            "engine.shape@1".into(),
+                            json!({"kind":"box","color":[0.25,0.5,0.75]}),
+                        ),
+                        (
+                            "engine.presentation@1".into(),
+                            json!({"active":true,"role":"unit"}),
+                        ),
+                    ]),
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "c0000000-0000-4000-8000-000000000000".into(),
+            label: "Parallel direct-live validation parity".into(),
+            entities,
+        };
+        let mut engine = EngineBuilder::new().build(scene.clone(), 11).unwrap();
+        engine.step(InputState::default()).unwrap();
+
+        // Inject invalid transforms in both early and late chunks and verify exact
+        // diagnostic ordering matches full scene validation.
+        let world = &mut engine.world;
+        world
+            .get_mut::<Transform>("c1000000-0000-4000-8000-000000000012")
+            .unwrap()
+            .scale = [0.0, 1.0, 1.0];
+        world
+            .get_mut::<Transform>("c1000000-0000-4000-8000-000000000610")
+            .unwrap()
+            .scale = [0.0, 1.0, 1.0];
+
+        let direct_err = world.validate().unwrap_err();
+        let projected_scene = world.scene().unwrap();
+        let model_diags = projected_scene.validate_with_registry(&world.registry.model);
+        let model_err = serde_json::to_string(&model_diags).unwrap();
+        assert_eq!(direct_err, model_err);
+        assert_eq!(model_diags.len(), 2);
+
+        // Inject an ineligible NaN transform in the last chunk: direct-live must bail
+        // cleanly so scene_projection produces the exact wire-number error.
+        world
+            .get_mut::<Transform>("c1000000-0000-4000-8000-000000000639")
+            .unwrap()
+            .translation[0] = f32::NAN;
+        let nan_err = world.validate().unwrap_err();
+        assert!(
+            nan_err.contains("finite") || nan_err.contains("NaN") || nan_err.contains("wire"),
+            "unexpected NaN error: {nan_err}"
+        );
     }
 }

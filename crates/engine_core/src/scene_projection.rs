@@ -24,11 +24,11 @@ struct Registered<'w> {
 pub(super) struct Slot<'w> {
     pub name: &'w String,
     pub binding: &'w ComponentBinding,
-    pub live: Option<(&'w RuntimeComponentBinding, &'w dyn Any)>,
+    pub live: Option<(&'w RuntimeComponentBinding, &'w (dyn Any + Sync))>,
 }
 
 pub(super) struct SceneCodecs<'w> {
-    world: &'w EngineWorld,
+    ecs: &'w crate::EcsWorld,
     registered: Vec<Registered<'w>>,
     // Each archetype has a range of codec indices and a mixed-asset flag.
     ranges: Vec<Option<(usize, usize, bool)>>,
@@ -68,16 +68,37 @@ impl<'w> SceneCodecs<'w> {
         }
         let indices = Vec::with_capacity(registered.len().saturating_mul(2));
         Self {
-            world,
+            ecs: &world.ecs,
             registered,
             indices,
             ranges: vec![None; world.ecs.archetypes().len()],
         }
     }
 
+    pub fn precompute_all_archetypes(&mut self) {
+        for archetype in self.ecs.archetypes().iter() {
+            if archetype.is_empty() {
+                continue;
+            }
+            let arch_idx = archetype.id().index();
+            if self.ranges[arch_idx].is_some() {
+                continue;
+            }
+            let start = self.indices.len();
+            let mut asset_components = 0usize;
+            for (index, codec) in self.registered.iter().enumerate() {
+                if archetype.contains(codec.id) {
+                    self.indices.push(index);
+                    asset_components += usize::from(codec.asset_refs);
+                }
+            }
+            self.ranges[arch_idx] = Some((start, self.indices.len(), asset_components >= 2));
+        }
+    }
+
     pub fn for_entity(&mut self, entity: Entity) -> impl ExactSizeIterator<Item = Slot<'w>> + '_ {
-        let world = self.world;
-        let entity_ref = world.ecs.entity(entity);
+        let ecs = self.ecs;
+        let entity_ref = ecs.entity(entity);
         let archetype = entity_ref.archetype();
         let range = &mut self.ranges[archetype.id().index()];
         let (start, end, mixed_assets) = *range.get_or_insert_with(|| {
@@ -99,7 +120,35 @@ impl<'w> SceneCodecs<'w> {
                 .adapter
                 .filter(|_| !codec.asset_refs || !mixed_assets)
                 .and_then(|adapter| {
-                    let value = (codec.binding.read)(&world.ecs, entity)?;
+                    let value = (codec.binding.read)(ecs, entity)?;
+                    (adapter.eligible)(value).then_some((adapter, value))
+                });
+            Slot {
+                name: codec.name,
+                binding: codec.binding,
+                live,
+            }
+        })
+    }
+
+    /// Read-only concurrent entity codec lookup after [`Self::precompute_all_archetypes`].
+    pub fn for_entity_precomputed(
+        &self,
+        entity: Entity,
+    ) -> impl ExactSizeIterator<Item = Slot<'w>> + '_ {
+        let ecs = self.ecs;
+        let entity_ref = ecs.entity(entity);
+        let archetype = entity_ref.archetype();
+        let (start, end, mixed_assets) = self.ranges[archetype.id().index()]
+            .expect("precompute_all_archetypes covers every live entity archetype");
+        let registered = &self.registered;
+        self.indices[start..end].iter().map(move |&index| {
+            let codec = &registered[index];
+            let live = codec
+                .adapter
+                .filter(|_| !codec.asset_refs || !mixed_assets)
+                .and_then(|adapter| {
+                    let value = (codec.binding.read)(ecs, entity)?;
                     (adapter.eligible)(value).then_some((adapter, value))
                 });
             Slot {

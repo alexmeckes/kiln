@@ -26,7 +26,7 @@ struct CachedCodec {
     ty: TypeId,
     name: String,
     encode_checked: fn(&EcsWorld, Entity, &str) -> Result<Option<Value>, String>,
-    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
+    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world (dyn Any + Sync)>,
     runtime_eligible: Option<RuntimeComponentBinding>,
 }
 

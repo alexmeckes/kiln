@@ -57,6 +57,7 @@ mod particle_shapes;
 pub use particle_billboards::ParticleBillboard;
 pub use particle_shapes::{ParticleShape, ParticleVelocityShape};
 pub mod instances;
+pub mod parallel;
 mod pixel_mode;
 mod render_lut;
 mod render_pipeline;
@@ -184,6 +185,34 @@ pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
         .join("\n")
 }
 
+type SyncLiveSlice<'a> = &'a [(&'a str, &'a str, &'a (dyn std::any::Any + Sync))];
+
+struct EntityValidationScratch<'a> {
+    path: String,
+    component_path: String,
+    asset_path: String,
+    live_asset_ref_checks: Vec<(&'a str, &'a dyn std::any::Any, &'a LiveAssetRefValidator)>,
+    spec_cache: Vec<(
+        &'a str,
+        Option<&'a ComponentSpec>,
+        std::borrow::Cow<'a, str>,
+    )>,
+}
+
+impl EntityValidationScratch<'_> {
+    fn new() -> Self {
+        let mut path = String::with_capacity(64);
+        path.push_str("/entities/");
+        Self {
+            path,
+            component_path: String::with_capacity(96),
+            asset_path: String::new(),
+            live_asset_ref_checks: Vec::new(),
+            spec_cache: Vec::new(),
+        }
+    }
+}
+
 impl Scene {
     /// Parses strict JSON, rejecting duplicate object keys before deserialization
     /// can overwrite them, then validates all supported authoring invariants.
@@ -259,6 +288,169 @@ impl Scene {
         registry: &'a ComponentRegistry,
         live: Option<&'a RuntimeValidationValues<'a>>,
     ) -> Vec<Diagnostic> {
+        const PARALLEL_SCENE_VALIDATION_THRESHOLD: usize = 512;
+        const PARALLEL_SCENE_VALIDATION_MIN_CHUNK: usize = 64;
+
+        let live_sync = match live {
+            None => Some(None),
+            Some(values) => values.as_sync_slice().map(Some),
+        };
+        if self.entities.len() >= PARALLEL_SCENE_VALIDATION_THRESHOLD
+            && self.entities.len() <= MAX_ENTITIES
+            && parallel::worker_count() > 1
+            && let Some(live_sync) = live_sync
+        {
+            return self.validate_registry_values_parallel(
+                registry,
+                live,
+                live_sync,
+                PARALLEL_SCENE_VALIDATION_MIN_CHUNK,
+            );
+        }
+        self.validate_registry_values_sequential(registry, live)
+    }
+
+    fn validate_registry_values_parallel<'a>(
+        &'a self,
+        registry: &'a ComponentRegistry,
+        live: Option<&'a RuntimeValidationValues<'a>>,
+        live_sync: Option<SyncLiveSlice<'a>>,
+        min_chunk: usize,
+    ) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        if self.schema_version != 1 {
+            diagnostics.push(Diagnostic::new(
+                "unsupported_schema",
+                "/schema_version",
+                "Only scene schema version 1 is supported.",
+            ));
+        }
+        validate_id(&self.id, "/id", &mut diagnostics);
+        validate_label(&self.label, "/label", &mut diagnostics);
+        if self.entities.len() > MAX_ENTITIES {
+            diagnostics.push(Diagnostic::new(
+                "entity_limit",
+                "/entities",
+                format!("A scene may contain at most {MAX_ENTITIES} entities."),
+            ));
+            return diagnostics;
+        }
+
+        let entries: Vec<(&'a String, &'a EntityDef)> = self.entities.iter().collect();
+        let has_cache_decode = registry.has_cache_decode;
+
+        struct ChunkOutput<'a> {
+            diagnostics: Vec<Diagnostic>,
+            deferred: Vec<(usize, usize)>,
+            present_components: Vec<&'a str>,
+            any_parent: bool,
+        }
+
+        let chunks = parallel::map_chunks(entries.len(), min_chunk, |range| {
+            let mut chunk_diags = Vec::new();
+            let mut deferred = Vec::new();
+            let mut present_components: Vec<&'a str> = Vec::new();
+            let mut any_parent = false;
+            let mut live_cursor = live_sync.map_or(0, |slice| {
+                validation::partition_point_sync_slice(slice, entries[range.start].0)
+            });
+            let mut scratch = EntityValidationScratch::new();
+            for idx in range {
+                let (id, entity) = entries[idx];
+                if has_cache_decode
+                    && entity.components.keys().any(|kind| {
+                        registry
+                            .components
+                            .get(kind.as_str())
+                            .is_some_and(|spec| spec.cache_decode)
+                    })
+                {
+                    deferred.push((chunk_diags.len(), idx));
+                    continue;
+                }
+                self.validate_entity_entry(
+                    registry,
+                    None,
+                    live_sync.map(|slice| (slice, &mut live_cursor)),
+                    None,
+                    id,
+                    entity,
+                    &mut scratch,
+                    &mut present_components,
+                    &mut any_parent,
+                    &mut chunk_diags,
+                );
+            }
+            ChunkOutput {
+                diagnostics: chunk_diags,
+                deferred,
+                present_components,
+                any_parent,
+            }
+        });
+
+        let mut context = ValidationContext::new_without_names(self, registry, live);
+        let mut present_components: Vec<&'a str> = Vec::new();
+        let mut any_parent = false;
+        let mut deferred_scratch: Option<EntityValidationScratch<'a>> = None;
+
+        for chunk in chunks {
+            any_parent |= chunk.any_parent;
+            for name in chunk.present_components {
+                if let Err(pos) = present_components.binary_search(&name) {
+                    present_components.insert(pos, name);
+                }
+            }
+            if chunk.deferred.is_empty() {
+                diagnostics.extend(chunk.diagnostics);
+            } else {
+                let scratch = deferred_scratch.get_or_insert_with(EntityValidationScratch::new);
+                let mut chunk_iter = chunk.diagnostics.into_iter();
+                let mut emitted = 0usize;
+                for (diag_pos, entity_idx) in chunk.deferred {
+                    while emitted < diag_pos {
+                        if let Some(diag) = chunk_iter.next() {
+                            diagnostics.push(diag);
+                        }
+                        emitted += 1;
+                    }
+                    let (id, entity) = entries[entity_idx];
+                    let mut live_cursor = live_sync.map_or(0, |slice| {
+                        validation::partition_point_sync_slice(slice, id.as_str())
+                    });
+                    self.validate_entity_entry(
+                        registry,
+                        Some(&context),
+                        live_sync.map(|slice| (slice, &mut live_cursor)),
+                        None,
+                        id,
+                        entity,
+                        scratch,
+                        &mut present_components,
+                        &mut any_parent,
+                        &mut diagnostics,
+                    );
+                }
+                diagnostics.extend(chunk_iter);
+            }
+        }
+
+        context.finish_components(
+            present_components,
+            diagnostics.is_empty().then_some(registry),
+        );
+        if any_parent {
+            self.validate_hierarchy(&mut diagnostics);
+        }
+        self.run_scene_validators(registry, &context, &mut diagnostics);
+        diagnostics
+    }
+
+    fn validate_registry_values_sequential<'a>(
+        &'a self,
+        registry: &'a ComponentRegistry,
+        live: Option<&'a RuntimeValidationValues<'a>>,
+    ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         if self.schema_version != 1 {
             diagnostics.push(Diagnostic::new(
@@ -280,199 +472,21 @@ impl Scene {
         let mut context = ValidationContext::new_without_names(self, registry, live);
         let mut present_components: Vec<&str> = Vec::new();
         let mut live_cursor = 0usize;
-        // Callbacks borrow the path only for this invocation; diagnostics own
-        // their strings. Reuse capacity without retaining any validation result.
-        let mut path = String::with_capacity(64);
-        path.push_str("/entities/");
-        let mut component_path = String::with_capacity(96);
-        let mut asset_path = String::new();
-        let mut live_asset_ref_checks: Vec<(&str, &dyn std::any::Any, &LiveAssetRefValidator)> =
-            Vec::new();
-        // Per-pass component spec + escaped pointer segment cache: typical scenes have
-        // 2-12 distinct component types, avoiding repeated BTreeMap lookups and scans.
-        let mut spec_cache: Vec<(&str, Option<&ComponentSpec>, std::borrow::Cow<'_, str>)> =
-            Vec::new();
+        let mut scratch = EntityValidationScratch::new();
         let mut any_parent = false;
         for (id, entity) in &self.entities {
-            path.truncate("/entities/".len());
-            let id_valid = is_canonical_uuid(id);
-            if id_valid {
-                path.push_str(id);
-            } else {
-                path.push_str(&pointer_segment(id));
-                diagnostics.push(Diagnostic::new(
-                    "invalid_id",
-                    &path,
-                    "IDs must be lowercase, hyphenated UUID strings.",
-                ));
-            }
-            let entity_path_len = path.len();
-            if id == &self.id {
-                diagnostics.push(Diagnostic::new(
-                    "duplicate_id",
-                    &path,
-                    "The scene and an entity cannot share an ID.",
-                ));
-            }
-            if !label_is_valid(&entity.label) {
-                path.push_str("/label");
-                validate_label(&entity.label, &path, &mut diagnostics);
-                path.truncate(entity_path_len);
-            }
-            if let Some(parent) = &entity.parent {
-                any_parent = true;
-                path.push_str("/parent");
-                validate_id(parent, &path, &mut diagnostics);
-                if !self.entities.contains_key(parent) {
-                    diagnostics.push(Diagnostic::new(
-                        "missing_parent",
-                        &path,
-                        format!("Parent entity {parent} does not exist."),
-                    ));
-                }
-                path.truncate(entity_path_len);
-            }
-            if entity.components.len() > MAX_COMPONENTS_PER_ENTITY {
-                for kind in entity.components.keys() {
-                    if let Err(pos) = present_components.binary_search(&kind.as_str()) {
-                        present_components.insert(pos, kind.as_str());
-                    }
-                }
-                diagnostics.push(Diagnostic::new(
-                    "component_limit",
-                    format!("{path}/components"),
-                    format!("At most {MAX_COMPONENTS_PER_ENTITY} components are allowed."),
-                ));
-                continue;
-            }
-            let mut all_known = true;
-            let mut has_json_asset_refs = false;
-            live_asset_ref_checks.clear();
-            for (kind, value) in &entity.components {
-                let kind_str = kind.as_str();
-                let (spec_opt, escaped_kind): (Option<&ComponentSpec>, &str) = if let Some((
-                    _,
-                    spec,
-                    seg,
-                )) =
-                    spec_cache.iter().find(|(k, _, _)| *k == kind_str)
-                {
-                    (*spec, seg.as_ref())
-                } else {
-                    if let Err(pos) = present_components.binary_search(&kind_str) {
-                        present_components.insert(pos, kind_str);
-                    }
-                    let spec = registry.components.get(kind_str);
-                    let seg = pointer_segment(kind_str);
-                    spec_cache.push((kind_str, spec, seg));
-                    let last = spec_cache.last().unwrap();
-                    (last.1, last.2.as_ref())
-                };
-                component_path.clear();
-                component_path.push_str(&path);
-                component_path.push_str("/components/");
-                component_path.push_str(escaped_kind);
-                match spec_opt {
-                    Some(spec) => {
-                        let declares_asset_refs = spec
-                            .asset_references
-                            .as_ref()
-                            .is_some_and(|r| !r.is_empty());
-                        if let Some(value) =
-                            live.and_then(|live| live.get_from(&mut live_cursor, id, kind))
-                        {
-                            let Some(live_spec) = spec.live.as_ref().filter(|live_spec| {
-                                spec.runtime_live && live_spec.type_id == value.type_id()
-                            }) else {
-                                diagnostics.push(Diagnostic::new(
-                                    "invalid_runtime_projection",
-                                    &component_path,
-                                    "Live value does not match its enabled typed registration",
-                                ));
-                                continue;
-                            };
-                            if let Some(live_diags) = (live_spec.validate)(value, &component_path) {
-                                diagnostics.extend(live_diags);
-                            } else {
-                                diagnostics.push(Diagnostic::new(
-                                    "invalid_runtime_projection",
-                                    &component_path,
-                                    "Live value failed typed runtime eligibility",
-                                ));
-                                continue;
-                            }
-                            if declares_asset_refs {
-                                if let Some(check_assets) = &live_spec.live_asset_refs {
-                                    live_asset_ref_checks.push((
-                                        kind.as_str(),
-                                        value,
-                                        check_assets,
-                                    ));
-                                } else {
-                                    has_json_asset_refs = true;
-                                }
-                            }
-                        } else {
-                            if declares_asset_refs {
-                                has_json_asset_refs = true;
-                            }
-                            if spec.cache_decode {
-                                let typed = spec
-                                    .typed
-                                    .as_ref()
-                                    .expect("Only typed components can opt in");
-                                diagnostics.extend((typed.validate)(
-                                    &context,
-                                    kind,
-                                    value,
-                                    &component_path,
-                                ));
-                            } else {
-                                diagnostics.extend((spec.validate)(value, &component_path));
-                            }
-                        }
-                        for required in &spec.requires {
-                            require_component(entity, required, &path, &mut diagnostics);
-                        }
-                    }
-                    None => {
-                        all_known = false;
-                        diagnostics.push(Diagnostic::new(
-                            "unknown_component",
-                            &component_path,
-                            format!("Component {kind} is not registered."),
-                        ));
-                    }
-                }
-            }
-            // One shared budget covers all component selectors on this entity.
-            // Unknown components already have precise diagnostics above.
-            if all_known {
-                if has_json_asset_refs {
-                    if let Err(errors) =
-                        registry.validate_entity_asset_references_with_buf(entity, &mut asset_path)
-                    {
-                        diagnostics.extend(errors.into_iter().map(|mut error| {
-                            error.path = format!("{path}{}", error.path);
-                            error
-                        }));
-                    }
-                } else if !live_asset_ref_checks.is_empty() {
-                    let mut visits = 0usize;
-                    let mut references = 0usize;
-                    for &(kind, value, check_assets) in &live_asset_ref_checks {
-                        if let Err(mut error) = check_assets(value, &mut visits, &mut references) {
-                            error.path = format!(
-                                "{path}/components/{}{}",
-                                pointer_segment(kind),
-                                error.path
-                            );
-                            diagnostics.push(error);
-                            break;
-                        }
-                    }
-                }
-            }
+            self.validate_entity_entry(
+                registry,
+                Some(&context),
+                None,
+                live.map(|values| (values, &mut live_cursor)),
+                id,
+                entity,
+                &mut scratch,
+                &mut present_components,
+                &mut any_parent,
+                &mut diagnostics,
+            );
         }
         context.finish_components(
             present_components,
@@ -481,6 +495,220 @@ impl Scene {
         if any_parent {
             self.validate_hierarchy(&mut diagnostics);
         }
+        self.run_scene_validators(registry, &context, &mut diagnostics);
+        diagnostics
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_entity_entry<'a>(
+        &'a self,
+        registry: &'a ComponentRegistry,
+        context: Option<&ValidationContext<'a>>,
+        mut live_sync: Option<(SyncLiveSlice<'a>, &mut usize)>,
+        mut live_any: Option<(&'a RuntimeValidationValues<'a>, &mut usize)>,
+        id: &'a String,
+        entity: &'a EntityDef,
+        scratch: &mut EntityValidationScratch<'a>,
+        present_components: &mut Vec<&'a str>,
+        any_parent: &mut bool,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        scratch.path.truncate("/entities/".len());
+        let id_valid = is_canonical_uuid(id);
+        if id_valid {
+            scratch.path.push_str(id);
+        } else {
+            scratch.path.push_str(&pointer_segment(id));
+            diagnostics.push(Diagnostic::new(
+                "invalid_id",
+                &scratch.path,
+                "IDs must be lowercase, hyphenated UUID strings.",
+            ));
+        }
+        let entity_path_len = scratch.path.len();
+        if id == &self.id {
+            diagnostics.push(Diagnostic::new(
+                "duplicate_id",
+                &scratch.path,
+                "The scene and an entity cannot share an ID.",
+            ));
+        }
+        if !label_is_valid(&entity.label) {
+            scratch.path.push_str("/label");
+            validate_label(&entity.label, &scratch.path, diagnostics);
+            scratch.path.truncate(entity_path_len);
+        }
+        if let Some(parent) = &entity.parent {
+            *any_parent = true;
+            scratch.path.push_str("/parent");
+            validate_id(parent, &scratch.path, diagnostics);
+            if !self.entities.contains_key(parent) {
+                diagnostics.push(Diagnostic::new(
+                    "missing_parent",
+                    &scratch.path,
+                    format!("Parent entity {parent} does not exist."),
+                ));
+            }
+            scratch.path.truncate(entity_path_len);
+        }
+        if entity.components.len() > MAX_COMPONENTS_PER_ENTITY {
+            for kind in entity.components.keys() {
+                if let Err(pos) = present_components.binary_search(&kind.as_str()) {
+                    present_components.insert(pos, kind.as_str());
+                }
+            }
+            diagnostics.push(Diagnostic::new(
+                "component_limit",
+                format!("{}/components", scratch.path),
+                format!("At most {MAX_COMPONENTS_PER_ENTITY} components are allowed."),
+            ));
+            return;
+        }
+        let mut all_known = true;
+        let mut has_json_asset_refs = false;
+        scratch.live_asset_ref_checks.clear();
+        for (kind, value) in &entity.components {
+            let kind_str = kind.as_str();
+            let (spec_opt, escaped_kind): (Option<&ComponentSpec>, &str) =
+                if let Some((_, spec, seg)) =
+                    scratch.spec_cache.iter().find(|(k, _, _)| *k == kind_str)
+                {
+                    (*spec, seg.as_ref())
+                } else {
+                    if let Err(pos) = present_components.binary_search(&kind_str) {
+                        present_components.insert(pos, kind_str);
+                    }
+                    let spec = registry.components.get(kind_str);
+                    let seg = pointer_segment(kind_str);
+                    scratch.spec_cache.push((kind_str, spec, seg));
+                    let last = scratch.spec_cache.last().unwrap();
+                    (last.1, last.2.as_ref())
+                };
+            scratch.component_path.clear();
+            scratch.component_path.push_str(&scratch.path);
+            scratch.component_path.push_str("/components/");
+            scratch.component_path.push_str(escaped_kind);
+            match spec_opt {
+                Some(spec) => {
+                    let declares_asset_refs = spec
+                        .asset_references
+                        .as_ref()
+                        .is_some_and(|r| !r.is_empty());
+                    let live_value: Option<&'a dyn std::any::Any> =
+                        if let Some((slice, cursor)) = live_sync.as_mut() {
+                            validation::get_from_sync_slice(slice, cursor, id, kind)
+                                .map(|v| v as &'a dyn std::any::Any)
+                        } else if let Some((values, cursor)) = live_any.as_mut() {
+                            values.get_from(cursor, id, kind)
+                        } else {
+                            None
+                        };
+                    if let Some(value) = live_value {
+                        let Some(live_spec) = spec.live.as_ref().filter(|live_spec| {
+                            spec.runtime_live && live_spec.type_id == value.type_id()
+                        }) else {
+                            diagnostics.push(Diagnostic::new(
+                                "invalid_runtime_projection",
+                                &scratch.component_path,
+                                "Live value does not match its enabled typed registration",
+                            ));
+                            continue;
+                        };
+                        if let Some(live_diags) =
+                            (live_spec.validate)(value, &scratch.component_path)
+                        {
+                            diagnostics.extend(live_diags);
+                        } else {
+                            diagnostics.push(Diagnostic::new(
+                                "invalid_runtime_projection",
+                                &scratch.component_path,
+                                "Live value failed typed runtime eligibility",
+                            ));
+                            continue;
+                        }
+                        if declares_asset_refs {
+                            if let Some(check_assets) = &live_spec.live_asset_refs {
+                                scratch.live_asset_ref_checks.push((
+                                    kind.as_str(),
+                                    value,
+                                    check_assets,
+                                ));
+                            } else {
+                                has_json_asset_refs = true;
+                            }
+                        }
+                    } else {
+                        if declares_asset_refs {
+                            has_json_asset_refs = true;
+                        }
+                        if spec.cache_decode {
+                            let typed = spec
+                                .typed
+                                .as_ref()
+                                .expect("Only typed components can opt in");
+                            let context =
+                                context.expect("cache_decode entity runs with ValidationContext");
+                            diagnostics.extend((typed.validate)(
+                                context,
+                                kind,
+                                value,
+                                &scratch.component_path,
+                            ));
+                        } else {
+                            diagnostics.extend((spec.validate)(value, &scratch.component_path));
+                        }
+                    }
+                    for required in &spec.requires {
+                        require_component(entity, required, &scratch.path, diagnostics);
+                    }
+                }
+                None => {
+                    all_known = false;
+                    diagnostics.push(Diagnostic::new(
+                        "unknown_component",
+                        &scratch.component_path,
+                        format!("Component {kind} is not registered."),
+                    ));
+                }
+            }
+        }
+        // One shared budget covers all component selectors on this entity.
+        // Unknown components already have precise diagnostics above.
+        if all_known {
+            if has_json_asset_refs {
+                if let Err(errors) = registry
+                    .validate_entity_asset_references_with_buf(entity, &mut scratch.asset_path)
+                {
+                    diagnostics.extend(errors.into_iter().map(|mut error| {
+                        error.path = format!("{}{}", scratch.path, error.path);
+                        error
+                    }));
+                }
+            } else if !scratch.live_asset_ref_checks.is_empty() {
+                let mut visits = 0usize;
+                let mut references = 0usize;
+                for &(kind, value, check_assets) in &scratch.live_asset_ref_checks {
+                    if let Err(mut error) = check_assets(value, &mut visits, &mut references) {
+                        error.path = format!(
+                            "{}/components/{}{}",
+                            scratch.path,
+                            pointer_segment(kind),
+                            error.path
+                        );
+                        diagnostics.push(error);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_scene_validators(
+        &self,
+        registry: &ComponentRegistry,
+        context: &ValidationContext<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
         for validator in registry.scene_validators.values() {
             if let Some(reads) = validator.runtime_reads.as_ref()
                 && let Some(triggers) = reads.active_when_present.as_ref()
@@ -494,10 +722,9 @@ impl Scene {
             }
             diagnostics.extend(match &validator.callback {
                 SceneValidatorCallback::Raw(validate) => validate(self),
-                SceneValidatorCallback::Context(validate) => validate(&context),
+                SceneValidatorCallback::Context(validate) => validate(context),
             });
         }
-        diagnostics
     }
 
     /// Revision is a SHA-256 digest of canonical, recursively key-sorted JSON.
@@ -963,6 +1190,7 @@ struct ComponentSpec {
 pub struct ComponentRegistry {
     components: BTreeMap<String, ComponentSpec>,
     scene_validators: BTreeMap<String, RegisteredSceneValidator>,
+    has_cache_decode: bool,
     has_shared_decode: bool,
 }
 impl ComponentRegistry {
@@ -1520,6 +1748,7 @@ impl ComponentRegistry {
             ));
         }
         spec.cache_decode = true;
+        self.has_cache_decode = true;
         Ok(())
     }
     /// Built-in fast path for validators that can inspect borrowed JSON without
@@ -2586,5 +2815,152 @@ mod tests {
             Sha256::digest(serde_json::to_vec(&canonical).unwrap())
         );
         assert_eq!(scene.revision(), oracle);
+    }
+
+    #[test]
+    fn parallel_scene_validation_matches_sequential_exact_diagnostics_and_order() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CachedTag {
+            rank: u32,
+        }
+
+        let mut registry = builtin_registry();
+        registry
+            .register::<CachedTag>("test.cached_tag@1", json!({}), |tag| {
+                if tag.rank > 500 {
+                    Err("rank exceeds 500".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        registry
+            .cache_component_decode::<CachedTag>("test.cached_tag@1")
+            .unwrap();
+        registry
+            .register_context_scene_validator("test.cached_tag_scene@1", |ctx| {
+                let mut diags = Vec::new();
+                for (id, entity) in &ctx.scene().entities {
+                    if entity.components.contains_key("test.cached_tag@1")
+                        && let Ok(Some(tag)) = ctx.decode::<CachedTag>(id, "test.cached_tag@1")
+                        && tag.rank == 499
+                    {
+                        diags.push(Diagnostic::new(
+                            "scene_rank_499",
+                            format!("/entities/{id}/components/test.cached_tag@1"),
+                            "rank 499 flagged by scene validator",
+                        ));
+                    }
+                }
+                diags
+            })
+            .unwrap();
+
+        let scene_id = "b0000000-0000-4000-8000-000000000000".to_string();
+        let mut entities = BTreeMap::new();
+        for i in 0..700usize {
+            let id = if i == 17 {
+                "NOT-A-UUID".into()
+            } else if i == 350 {
+                scene_id.clone()
+            } else {
+                format!("b1000000-0000-4000-8000-{i:012}")
+            };
+            let mut components = BTreeMap::new();
+            let scale = if i == 99 || i == 611 { 0.0 } else { 1.0 };
+            components.insert(
+                TRANSFORM.into(),
+                json!({
+                    "translation": [i as f64, 0.0, 0.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [scale, 1.0, 1.0]
+                }),
+            );
+            if i == 250 {
+                components.insert("unknown.comp@1".into(), json!({}));
+            }
+            if i % 25 == 0 {
+                components.insert(
+                    "test.cached_tag@1".into(),
+                    json!({"rank": if i == 500 { 499 } else { i as u32 }}),
+                );
+            }
+            let parent = if i == 400 {
+                Some("b1000000-0000-4000-8000-999999999999".into())
+            } else if i == 520 {
+                Some("b1000000-0000-4000-8000-000000000521".into())
+            } else if i == 521 {
+                Some("b1000000-0000-4000-8000-000000000520".into())
+            } else {
+                None
+            };
+            entities.insert(
+                id,
+                EntityDef {
+                    label: if i == 640 {
+                        "   ".into()
+                    } else {
+                        format!("Entity {i}")
+                    },
+                    parent,
+                    components,
+                },
+            );
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: scene_id,
+            label: "Parallel validation parity".into(),
+            entities,
+        };
+
+        let parallel_diags = scene.validate_with_registry(&registry);
+        let sequential_diags = scene.validate_registry_values_sequential(&registry, None);
+        assert!(!sequential_diags.is_empty());
+        assert_eq!(parallel_diags, sequential_diags);
+
+        // Also verify parallel live-projection validation with `insert_sync`.
+        let mut live_registry = ComponentRegistry::new();
+        live_registry
+            .register::<u64>("test.live_counter@1", json!({}), |v| {
+                if *v % 137 == 0 && *v > 0 {
+                    Err("counter divisible by 137".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        live_registry
+            .enable_runtime_component_validation::<u64>("test.live_counter@1")
+            .unwrap();
+        let values: Vec<u64> = (0..640u64).collect();
+        let mut live_entities = BTreeMap::new();
+        let mut live = RuntimeValidationValues::with_capacity(values.len());
+        let ids: Vec<String> = (0..values.len())
+            .map(|i| format!("b2000000-0000-4000-8000-{i:012}"))
+            .collect();
+        for (id, value) in ids.iter().zip(values.iter()) {
+            live_entities.insert(
+                id.clone(),
+                EntityDef {
+                    label: format!("Live {value}"),
+                    parent: None,
+                    components: BTreeMap::from([("test.live_counter@1".into(), Value::Null)]),
+                },
+            );
+            live.insert_sync(id.as_str(), "test.live_counter@1", value);
+        }
+        let live_scene = Scene {
+            schema_version: 1,
+            id: "b2000000-0000-4000-8000-ffffffffffff".into(),
+            label: "Parallel live parity".into(),
+            entities: live_entities,
+        };
+        let parallel_live = live_scene.validate_runtime_projection(&live_registry, &live);
+        let sequential_live =
+            live_scene.validate_registry_values_sequential(&live_registry, Some(&live));
+        assert_eq!(sequential_live.len(), 4);
+        assert_eq!(parallel_live, sequential_live);
     }
 }

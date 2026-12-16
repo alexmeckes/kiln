@@ -52,7 +52,7 @@ fn capability_bit(name: &str) -> u8 {
 
 /// Precomputed O(1) lookup index for checked systems' declared reads and writes.
 /// Derived solely from `SystemDescriptor`; never serialized or included in catalog.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct AccessIndex {
     cap_read: u8,
     cap_write: u8,
@@ -90,6 +90,227 @@ impl AccessIndex {
     #[inline]
     fn allows_cap(&self, bit: u8, write: bool) -> bool {
         (self.cap_write & bit) != 0 || (!write && (self.cap_read & bit) != 0)
+    }
+
+    /// True iff two checked systems declare a read-write, write-read, or write-write
+    /// overlap (including broad `$scopes` write cancellation across scoped subsystems).
+    pub(crate) fn conflicts_with(&self, other: &Self) -> bool {
+        const SCOPED_SUBSYSTEMS: u8 = CAP_COMMANDS | CAP_JOBS | CAP_VALUES | CAP_RESERVATIONS;
+        let self_write_caps = if (self.cap_write & CAP_SCOPES) != 0 {
+            self.cap_write | SCOPED_SUBSYSTEMS
+        } else {
+            self.cap_write
+        };
+        let other_write_caps = if (other.cap_write & CAP_SCOPES) != 0 {
+            other.cap_write | SCOPED_SUBSYSTEMS
+        } else {
+            other.cap_write
+        };
+        if (self_write_caps & (other.cap_read | other.cap_write)) != 0
+            || (other_write_caps & self.cap_read) != 0
+        {
+            return true;
+        }
+        self.writes.iter().any(|name| other.allows(name, false))
+            || other.writes.iter().any(|name| self.reads.contains(name))
+    }
+}
+
+/// Execution mode of a system in a [`StagePlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemMode {
+    Trusted,
+    Checked,
+}
+
+/// One deterministic conflict-free wave of systems in a stage execution DAG.
+///
+/// Systems within a single wave have disjoint write sets, no read-write overlaps,
+/// no explicit `before`/`after` ordering edges between them, and no opaque `Trusted`
+/// barriers. Indices and names appear in strictly ascending stage order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParallelWave {
+    pub system_indices: Vec<usize>,
+    pub systems: Vec<String>,
+}
+
+/// One pairwise access or barrier conflict between two ordered systems in a stage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemConflict {
+    pub first: String,
+    pub second: String,
+    pub targets: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct PlannedSystem {
+    descriptor: SystemDescriptor,
+    mode: SystemMode,
+    access: Option<AccessIndex>,
+}
+
+/// Deterministic access-conflict and parallel-wave planner for one execution stage
+/// (`tick`, `startup`, or `reconcile`).
+#[derive(Clone, Debug, Default)]
+pub struct StagePlan {
+    systems: Vec<PlannedSystem>,
+}
+
+impl StagePlan {
+    pub fn new() -> Self {
+        Self {
+            systems: Vec::new(),
+        }
+    }
+
+    pub fn from_checked(descriptors: &[SystemDescriptor]) -> Self {
+        let mut plan = Self::new();
+        for descriptor in descriptors {
+            plan.push_checked(descriptor.clone());
+        }
+        plan
+    }
+
+    pub fn push_checked(&mut self, descriptor: SystemDescriptor) -> &mut Self {
+        let access = AccessIndex::from_descriptor(&descriptor);
+        self.systems.push(PlannedSystem {
+            descriptor,
+            mode: SystemMode::Checked,
+            access: Some(access),
+        });
+        self
+    }
+
+    pub fn push_trusted(&mut self, descriptor: SystemDescriptor) -> &mut Self {
+        self.systems.push(PlannedSystem {
+            descriptor,
+            mode: SystemMode::Trusted,
+            access: None,
+        });
+        self
+    }
+
+    pub(crate) fn from_registered(systems: &[RegisteredSystem]) -> Self {
+        Self {
+            systems: systems
+                .iter()
+                .map(|system| match system.run {
+                    SystemRunner::Trusted(_) => PlannedSystem {
+                        descriptor: system.descriptor.clone(),
+                        mode: SystemMode::Trusted,
+                        access: None,
+                    },
+                    SystemRunner::Checked(_) => {
+                        PlannedSystem {
+                            descriptor: system.descriptor.clone(),
+                            mode: SystemMode::Checked,
+                            access: Some(system.access.as_deref().cloned().unwrap_or_else(|| {
+                                AccessIndex::from_descriptor(&system.descriptor)
+                            })),
+                        }
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.systems.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.systems.is_empty()
+    }
+
+    fn has_ordering_or_access_conflict(&self, earlier_idx: usize, later_idx: usize) -> bool {
+        let a = &self.systems[earlier_idx];
+        let b = &self.systems[later_idx];
+        if a.mode == SystemMode::Trusted || b.mode == SystemMode::Trusted {
+            return true;
+        }
+        if a.descriptor
+            .before
+            .iter()
+            .any(|target| target == &b.descriptor.name)
+            || b.descriptor
+                .after
+                .iter()
+                .any(|target| target == &a.descriptor.name)
+        {
+            return true;
+        }
+        let a_access = a.access.as_ref().expect("Checked system AccessIndex");
+        let b_access = b.access.as_ref().expect("Checked system AccessIndex");
+        a_access.conflicts_with(b_access)
+    }
+
+    /// Return all pairwise declared conflicts in deterministic stage-pair order.
+    pub fn conflicts(&self) -> Vec<SystemConflict> {
+        let mut conflicts = Vec::new();
+        for (i, a) in self.systems.iter().enumerate() {
+            for b in &self.systems[i + 1..] {
+                let mut targets: BTreeSet<&str> = BTreeSet::new();
+                if a.mode == SystemMode::Trusted || b.mode == SystemMode::Trusted {
+                    targets.insert("*");
+                } else {
+                    let a_access = a.access.as_ref().expect("Checked system AccessIndex");
+                    let b_access = b.access.as_ref().expect("Checked system AccessIndex");
+                    for name in &a.descriptor.writes {
+                        if b_access.allows(name, false) {
+                            targets.insert(name.as_str());
+                        }
+                    }
+                    for name in &b.descriptor.writes {
+                        if a_access.reads.contains(name.as_str()) {
+                            targets.insert(name.as_str());
+                        }
+                    }
+                }
+                if !targets.is_empty() {
+                    conflicts.push(SystemConflict {
+                        first: a.descriptor.name.clone(),
+                        second: b.descriptor.name.clone(),
+                        targets: targets.into_iter().map(str::to_owned).collect(),
+                    });
+                }
+            }
+        }
+        conflicts
+    }
+
+    /// Compute deterministic conflict-free parallel execution waves from `AccessIndex`
+    /// and explicit ordering edges (`before` / `after`).
+    ///
+    /// Every conflicting pair `(i, j)` with `i < j` is placed in strictly ordered waves
+    /// (`wave[i] < wave[j]`), opaque `Trusted` systems form full serial barriers, and
+    /// systems inside every wave appear in strictly ascending stage order.
+    pub fn parallel_waves(&self) -> Vec<ParallelWave> {
+        if self.systems.is_empty() {
+            return Vec::new();
+        }
+        let mut assigned_wave = vec![0usize; self.systems.len()];
+        let mut waves: Vec<ParallelWave> = Vec::new();
+        for j in 0..self.systems.len() {
+            let mut min_wave = 0usize;
+            for (i, &prior_wave) in assigned_wave.iter().enumerate().take(j) {
+                if self.has_ordering_or_access_conflict(i, j) {
+                    min_wave = min_wave.max(prior_wave + 1);
+                }
+            }
+            assigned_wave[j] = min_wave;
+            if min_wave == waves.len() {
+                waves.push(ParallelWave {
+                    system_indices: Vec::new(),
+                    systems: Vec::new(),
+                });
+            }
+            waves[min_wave].system_indices.push(j);
+            waves[min_wave]
+                .systems
+                .push(self.systems[j].descriptor.name.clone());
+        }
+        waves
     }
 }
 
@@ -822,6 +1043,30 @@ impl EngineBuilder {
         }
         Ok(plan(&self.systems, &self.startup, &self.reconcile))
     }
+
+    /// Build a validated, topologically ordered [`system_access::StagePlan`] for the
+    /// tick stage, exposing deterministic conflict-free [`system_access::StagePlan::parallel_waves`].
+    pub fn tick_stage_plan(&self) -> Result<StagePlan, String> {
+        let systems = ordered(self.systems.clone())?;
+        validate(&self.registry, &systems)?;
+        Ok(StagePlan::from_registered(&systems))
+    }
+
+    /// Build a validated, topologically ordered [`system_access::StagePlan`] for the
+    /// startup stage.
+    pub fn startup_stage_plan(&self) -> Result<StagePlan, String> {
+        let systems = ordered(self.startup.clone())?;
+        validate(&self.registry, &systems)?;
+        Ok(StagePlan::from_registered(&systems))
+    }
+
+    /// Build a validated, topologically ordered [`system_access::StagePlan`] for the
+    /// reconcile stage.
+    pub fn reconcile_stage_plan(&self) -> Result<StagePlan, String> {
+        let systems = ordered(self.reconcile.clone())?;
+        validate(&self.registry, &systems)?;
+        Ok(StagePlan::from_registered(&systems))
+    }
 }
 
 fn add(
@@ -995,4 +1240,117 @@ pub(crate) fn descriptor(system: &RegisteredSystem) -> Value {
         value["access_enforcement"] = json!("checked");
     }
     value
+}
+
+#[cfg(test)]
+mod stage_plan_tests {
+    use super::*;
+
+    #[test]
+    fn parallel_waves_groups_disjoint_reads_and_writes_and_separates_conflicts() {
+        let empty = StagePlan::new();
+        assert!(empty.is_empty());
+        assert!(empty.parallel_waves().is_empty());
+
+        // r1, r2 read X; w1 writes X; r3 reads X; w2 writes Y (disjoint from X).
+        let plan = StagePlan::from_checked(&[
+            SystemDescriptor::new("r1").reads("comp.x@1"),
+            SystemDescriptor::new("r2").reads("comp.x@1"),
+            SystemDescriptor::new("w1").writes("comp.x@1"),
+            SystemDescriptor::new("r3").reads("comp.x@1"),
+            SystemDescriptor::new("w2").writes("comp.y@1"),
+        ]);
+        let waves = plan.parallel_waves();
+        assert_eq!(
+            waves,
+            vec![
+                ParallelWave {
+                    system_indices: vec![0, 1, 4],
+                    systems: vec!["r1".into(), "r2".into(), "w2".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![2],
+                    systems: vec!["w1".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![3],
+                    systems: vec!["r3".into()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parallel_waves_respects_trusted_barriers_explicit_edges_and_scope_writes() {
+        let mut plan = StagePlan::new();
+        plan.push_checked(SystemDescriptor::new("a").reads("comp.x@1"))
+            .push_checked(SystemDescriptor::new("b").reads("comp.y@1").after("a"))
+            .push_trusted(SystemDescriptor::new("legacy_barrier"))
+            .push_checked(SystemDescriptor::new("scope_mut").writes(SCOPES))
+            .push_checked(SystemDescriptor::new("cmd_user").reads(COMMANDS))
+            .push_checked(SystemDescriptor::new("independent").reads("comp.z@1"));
+
+        let waves = plan.parallel_waves();
+        // Wave 0: [a] (b explicitly after a)
+        // Wave 1: [b] (legacy_barrier blocks everything after it)
+        // Wave 2: [legacy_barrier]
+        // Wave 3: [scope_mut, independent] (cmd_user conflicts with $scopes write)
+        // Wave 4: [cmd_user]
+        assert_eq!(
+            waves,
+            vec![
+                ParallelWave {
+                    system_indices: vec![0],
+                    systems: vec!["a".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![1],
+                    systems: vec!["b".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![2],
+                    systems: vec!["legacy_barrier".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![3, 5],
+                    systems: vec!["scope_mut".into(), "independent".into()],
+                },
+                ParallelWave {
+                    system_indices: vec![4],
+                    systems: vec!["cmd_user".into()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn engine_builder_tick_stage_plan_orders_and_validates_systems() {
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_checked_system(
+                SystemDescriptor::new("second")
+                    .reads("engine.transform3d@1")
+                    .after("first"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        builder
+            .add_checked_system(
+                SystemDescriptor::new("first").writes("engine.transform3d@1"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        builder
+            .add_checked_system(
+                SystemDescriptor::new("parallel_shape").writes("engine.shape@1"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        let stage = builder.tick_stage_plan().unwrap();
+        let waves = stage.parallel_waves();
+        assert_eq!(waves.len(), 2);
+        assert!(waves[0].systems.contains(&"first".to_string()));
+        assert!(waves[0].systems.contains(&"parallel_shape".to_string()));
+        assert_eq!(waves[1].systems, vec!["second".to_string()]);
+    }
 }

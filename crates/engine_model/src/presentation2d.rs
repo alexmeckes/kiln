@@ -900,17 +900,30 @@ fn copy_batch_into(src: &SpriteBatch2d, dst: &mut SpriteBatch2d) {
     dst.instances.extend_from_slice(&src.instances);
 }
 
+const PARALLEL_SPRITE_THRESHOLD: usize = 4_096;
+const PARALLEL_SPRITE_MIN_CHUNK: usize = 1_024;
+
+#[inline]
+fn resize_instance_output(out: &mut Vec<SpriteInstance2d>, len: usize) {
+    if out.len() < len {
+        out.resize(len, SpriteInstance2d::default());
+    } else {
+        out.truncate(len);
+    }
+}
+
 fn interpolate_batch_instances_into(
     prev: &[SpriteInstance2d],
     curr: &[SpriteInstance2d],
     alpha: f32,
     out: &mut Vec<SpriteInstance2d>,
 ) {
-    out.clear();
     if curr.is_empty() {
+        out.clear();
         return;
     }
-    out.reserve(curr.len());
+    let use_parallel =
+        curr.len() >= PARALLEL_SPRITE_THRESHOLD && crate::parallel::worker_count() > 1;
 
     // Fast path A (zero-alloc direct loop): same length, strictly ascending non-zero IDs
     // matching 1:1 (strict ascent proves uniqueness with zero HashMap).
@@ -931,8 +944,27 @@ fn interpolate_batch_instances_into(
             prev_id = p.id;
         }
         if all_same_ascending || all_zero {
-            for (p, c) in prev.iter().zip(curr.iter()) {
-                out.push(interpolate_instance(p, c, alpha));
+            if use_parallel {
+                resize_instance_output(out, curr.len());
+                crate::parallel::for_each_chunk_mut(
+                    out,
+                    PARALLEL_SPRITE_MIN_CHUNK,
+                    |offset, dst_chunk| {
+                        let end = offset + dst_chunk.len();
+                        for (dst, (p, c)) in dst_chunk
+                            .iter_mut()
+                            .zip(prev[offset..end].iter().zip(&curr[offset..end]))
+                        {
+                            *dst = interpolate_instance(p, c, alpha);
+                        }
+                    },
+                );
+            } else {
+                out.clear();
+                out.reserve(curr.len());
+                for (p, c) in prev.iter().zip(curr.iter()) {
+                    out.push(interpolate_instance(p, c, alpha));
+                }
             }
             return;
         }
@@ -941,16 +973,41 @@ fn interpolate_batch_instances_into(
     // Fast path B (zero-alloc two-pointer merge): strictly ascending non-zero IDs with
     // spawns or despawns between ticks.
     if is_strictly_ascending_nonzero_ids(prev) && is_strictly_ascending_nonzero_ids(curr) {
-        let mut pi = 0usize;
-        for c in curr {
-            while pi < prev.len() && prev[pi].id < c.id {
-                pi += 1;
-            }
-            if pi < prev.len() && prev[pi].id == c.id {
-                out.push(interpolate_instance(&prev[pi], c, alpha));
-                pi += 1;
-            } else {
-                out.push(*c);
+        if use_parallel {
+            resize_instance_output(out, curr.len());
+            crate::parallel::for_each_chunk_mut(
+                out,
+                PARALLEL_SPRITE_MIN_CHUNK,
+                |offset, dst_chunk| {
+                    let curr_chunk = &curr[offset..offset + dst_chunk.len()];
+                    let mut pi = prev.partition_point(|p| p.id < curr_chunk[0].id);
+                    for (dst, c) in dst_chunk.iter_mut().zip(curr_chunk) {
+                        while pi < prev.len() && prev[pi].id < c.id {
+                            pi += 1;
+                        }
+                        if pi < prev.len() && prev[pi].id == c.id {
+                            *dst = interpolate_instance(&prev[pi], c, alpha);
+                            pi += 1;
+                        } else {
+                            *dst = *c;
+                        }
+                    }
+                },
+            );
+        } else {
+            out.clear();
+            out.reserve(curr.len());
+            let mut pi = 0usize;
+            for c in curr {
+                while pi < prev.len() && prev[pi].id < c.id {
+                    pi += 1;
+                }
+                if pi < prev.len() && prev[pi].id == c.id {
+                    out.push(interpolate_instance(&prev[pi], c, alpha));
+                    pi += 1;
+                } else {
+                    out.push(*c);
+                }
             }
         }
         return;
@@ -973,22 +1030,49 @@ fn interpolate_batch_instances_into(
         None
     };
     let positional_ok = prev.len() == curr.len();
-    for (idx, c) in curr.iter().enumerate() {
-        let matched = if c.id != 0 {
-            prev_by_id
-                .as_ref()
-                .and_then(|map| map.get(&c.id).copied().flatten())
-                .map(|prev_idx| &prev[prev_idx])
-        } else if positional_ok {
-            let candidate = &prev[idx];
-            (candidate.id == 0).then_some(candidate)
-        } else {
-            None
-        };
-        out.push(match matched {
-            Some(p) => interpolate_instance(p, c, alpha),
-            None => *c,
+    if use_parallel {
+        resize_instance_output(out, curr.len());
+        crate::parallel::for_each_chunk_mut(out, PARALLEL_SPRITE_MIN_CHUNK, |offset, dst_chunk| {
+            let curr_chunk = &curr[offset..offset + dst_chunk.len()];
+            for (local_idx, (dst, c)) in dst_chunk.iter_mut().zip(curr_chunk).enumerate() {
+                let idx = offset + local_idx;
+                let matched = if c.id != 0 {
+                    prev_by_id
+                        .as_ref()
+                        .and_then(|map| map.get(&c.id).copied().flatten())
+                        .map(|prev_idx| &prev[prev_idx])
+                } else if positional_ok {
+                    let candidate = &prev[idx];
+                    (candidate.id == 0).then_some(candidate)
+                } else {
+                    None
+                };
+                *dst = match matched {
+                    Some(p) => interpolate_instance(p, c, alpha),
+                    None => *c,
+                };
+            }
         });
+    } else {
+        out.clear();
+        out.reserve(curr.len());
+        for (idx, c) in curr.iter().enumerate() {
+            let matched = if c.id != 0 {
+                prev_by_id
+                    .as_ref()
+                    .and_then(|map| map.get(&c.id).copied().flatten())
+                    .map(|prev_idx| &prev[prev_idx])
+            } else if positional_ok {
+                let candidate = &prev[idx];
+                (candidate.id == 0).then_some(candidate)
+            } else {
+                None
+            };
+            out.push(match matched {
+                Some(p) => interpolate_instance(p, c, alpha),
+                None => *c,
+            });
+        }
     }
 }
 
@@ -1007,6 +1091,77 @@ fn interpolate_sprite_batches_core(
                 out.batches.push(curr_batch.clone());
             }
         }
+        return;
+    }
+
+    let mut total_instances = 0usize;
+    let mut max_batch_len = 0usize;
+    for batch in &current.batches {
+        total_instances += batch.instances.len();
+        max_batch_len = max_batch_len.max(batch.instances.len());
+    }
+    let parallelize_across_batches = current.batches.len() >= 2
+        && total_instances >= PARALLEL_SPRITE_THRESHOLD
+        && max_batch_len < PARALLEL_SPRITE_THRESHOLD
+        && crate::parallel::worker_count() > 1;
+
+    if parallelize_across_batches {
+        let mut prev_matches: Vec<Option<usize>> = Vec::with_capacity(current.batches.len());
+        for (batch_idx, curr_batch) in current.batches.iter().enumerate() {
+            let key = batch_key(curr_batch);
+            let prev_idx = previous
+                .batches
+                .get(batch_idx)
+                .filter(|candidate| batch_key(candidate) == key)
+                .map(|_| batch_idx)
+                .or_else(|| {
+                    let rank = current.batches[..batch_idx]
+                        .iter()
+                        .filter(|prior| batch_key(prior) == key)
+                        .count();
+                    previous
+                        .batches
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, candidate)| batch_key(candidate) == key)
+                        .nth(rank)
+                        .map(|(idx, _)| idx)
+                });
+            prev_matches.push(prev_idx);
+            if batch_idx == out.batches.len() {
+                out.batches.push(SpriteBatch2d {
+                    texture: curr_batch.texture.clone(),
+                    filter: curr_batch.filter.clone(),
+                    layer: curr_batch.layer,
+                    blend: curr_batch.blend,
+                    instances: Vec::with_capacity(curr_batch.instances.len()),
+                });
+            }
+        }
+        crate::parallel::for_each_chunk_mut(&mut out.batches, 1, |offset, dst_chunk| {
+            for (local_idx, dst) in dst_chunk.iter_mut().enumerate() {
+                let batch_idx = offset + local_idx;
+                let curr_batch = &current.batches[batch_idx];
+                let Some(prev_idx) = prev_matches[batch_idx] else {
+                    copy_batch_into(curr_batch, dst);
+                    continue;
+                };
+                if dst.texture != curr_batch.texture {
+                    dst.texture.clone_from(&curr_batch.texture);
+                }
+                if dst.filter != curr_batch.filter {
+                    dst.filter.clone_from(&curr_batch.filter);
+                }
+                dst.layer = curr_batch.layer;
+                dst.blend = curr_batch.blend;
+                interpolate_batch_instances_into(
+                    &previous.batches[prev_idx].instances,
+                    &curr_batch.instances,
+                    alpha,
+                    &mut dst.instances,
+                );
+            }
+        });
         return;
     }
 
@@ -1528,5 +1683,235 @@ mod wave2_tests {
         };
         let dup_out = interpolate_sprite_batches(&prev_dup, &curr_dup, 0.5).unwrap();
         assert_eq!(dup_out.batches[0].instances[0].position[0], 10.0);
+    }
+
+    fn assert_instances_bit_exact(actual: &[SpriteInstance2d], expected: &[SpriteInstance2d]) {
+        assert_eq!(actual.len(), expected.len());
+        for (idx, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(a.id, b.id, "id mismatch at {idx}");
+            assert_eq!(
+                [
+                    a.position[0].to_bits(),
+                    a.position[1].to_bits(),
+                    a.position[2].to_bits()
+                ],
+                [
+                    b.position[0].to_bits(),
+                    b.position[1].to_bits(),
+                    b.position[2].to_bits()
+                ],
+                "position bits mismatch at {idx}"
+            );
+            assert_eq!(
+                a.rotation.to_bits(),
+                b.rotation.to_bits(),
+                "rotation bits mismatch at {idx}"
+            );
+            assert_eq!(a.flip_x, b.flip_x, "flip_x mismatch at {idx}");
+            assert_eq!(a.flip_y, b.flip_y, "flip_y mismatch at {idx}");
+            assert_eq!(a, b, "instance mismatch at {idx}");
+        }
+    }
+
+    fn sequential_oracle_batch(
+        prev: &[SpriteInstance2d],
+        curr: &[SpriteInstance2d],
+        alpha: f32,
+    ) -> Vec<SpriteInstance2d> {
+        let any_prev_id = prev.iter().any(|i| i.id != 0);
+        let any_curr_id = curr.iter().any(|i| i.id != 0);
+        let prev_by_id = if any_prev_id && any_curr_id {
+            let mut map =
+                std::collections::HashMap::<u32, Option<usize>>::with_capacity(prev.len());
+            for (idx, inst) in prev.iter().enumerate() {
+                if inst.id != 0 {
+                    map.entry(inst.id)
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(idx));
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+        let positional_ok = prev.len() == curr.len();
+        curr.iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let matched = if c.id != 0 {
+                    prev_by_id
+                        .as_ref()
+                        .and_then(|map| map.get(&c.id).copied().flatten())
+                        .map(|prev_idx| &prev[prev_idx])
+                } else if positional_ok {
+                    let candidate = &prev[idx];
+                    (candidate.id == 0).then_some(candidate)
+                } else {
+                    None
+                };
+                match matched {
+                    Some(p) => interpolate_instance(p, c, alpha),
+                    None => *c,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parallel_sprite_interpolation_matches_sequential_bit_exact() {
+        let tex = "c".repeat(64);
+        let n = 8_192u32;
+        let alpha = 0.375f32;
+
+        // 1. Fast path A: strictly ascending 1:1 non-zero IDs (N >= 4,096) + buffer reuse.
+        let prev_a: Vec<SpriteInstance2d> = (1..=n)
+            .map(|id| SpriteInstance2d {
+                id,
+                position: [id as f32 * 0.25, -(id as f32) * 0.5, (id % 17) as f32],
+                rotation: if id % 3 == 0 {
+                    3.0
+                } else {
+                    (id % 7) as f32 * 0.3
+                },
+                ..Default::default()
+            })
+            .collect();
+        let curr_a: Vec<SpriteInstance2d> = (1..=n)
+            .map(|id| SpriteInstance2d {
+                id,
+                position: [
+                    id as f32 * 0.25 + 1.75,
+                    -(id as f32) * 0.5 + 3.25,
+                    (id % 17) as f32 + 0.5,
+                ],
+                rotation: if id % 3 == 0 {
+                    -3.0
+                } else {
+                    (id % 7) as f32 * 0.3 + 0.15
+                },
+                ..Default::default()
+            })
+            .collect();
+        let expected_a = sequential_oracle_batch(&prev_a, &curr_a, alpha);
+        let prev_batches_a = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: prev_a.clone(),
+                ..Default::default()
+            }],
+        };
+        let curr_batches_a = SpriteBatches2d {
+            batches: vec![SpriteBatch2d {
+                texture: tex.clone(),
+                instances: curr_a.clone(),
+                ..Default::default()
+            }],
+        };
+        let mut out = SpriteBatches2d::default();
+        interpolate_sprite_batches_validated_into(
+            &prev_batches_a,
+            &curr_batches_a,
+            alpha,
+            &mut out,
+        )
+        .unwrap();
+        assert_instances_bit_exact(&out.batches[0].instances, &expected_a);
+
+        // Second call reuses existing allocation pointer without reallocating.
+        let ptr_before = out.batches[0].instances.as_ptr();
+        interpolate_sprite_batches_validated_into(
+            &prev_batches_a,
+            &curr_batches_a,
+            alpha,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out.batches[0].instances.as_ptr(), ptr_before);
+        assert_instances_bit_exact(&out.batches[0].instances, &expected_a);
+
+        // 2. Fast path A (all-zero IDs, positional).
+        let prev_zero: Vec<SpriteInstance2d> = prev_a
+            .iter()
+            .map(|inst| SpriteInstance2d { id: 0, ..*inst })
+            .collect();
+        let curr_zero: Vec<SpriteInstance2d> = curr_a
+            .iter()
+            .map(|inst| SpriteInstance2d { id: 0, ..*inst })
+            .collect();
+        let expected_zero = sequential_oracle_batch(&prev_zero, &curr_zero, alpha);
+        let mut out_zero = Vec::new();
+        interpolate_batch_instances_into(&prev_zero, &curr_zero, alpha, &mut out_zero);
+        assert_instances_bit_exact(&out_zero, &expected_zero);
+
+        // 3. Fast path B: strictly ascending non-zero IDs with despawns & spawns.
+        let prev_b: Vec<SpriteInstance2d> = prev_a
+            .iter()
+            .copied()
+            .filter(|inst| inst.id % 5 != 0)
+            .collect();
+        let curr_b: Vec<SpriteInstance2d> = curr_a
+            .iter()
+            .copied()
+            .filter(|inst| inst.id % 7 != 0)
+            .collect();
+        let expected_b = sequential_oracle_batch(&prev_b, &curr_b, alpha);
+        let mut out_b = Vec::new();
+        interpolate_batch_instances_into(&prev_b, &curr_b, alpha, &mut out_b);
+        assert_instances_bit_exact(&out_b, &expected_b);
+
+        // 4. General fallback: reversed/unsorted + duplicate + zero IDs.
+        let mut prev_c = prev_a;
+        prev_c[100].id = 0;
+        prev_c[200].id = prev_c[201].id;
+        let mut curr_c = curr_a;
+        curr_c[100].id = 0;
+        curr_c.reverse();
+        let expected_c = sequential_oracle_batch(&prev_c, &curr_c, alpha);
+        let mut out_c = Vec::new();
+        interpolate_batch_instances_into(&prev_c, &curr_c, alpha, &mut out_c);
+        assert_instances_bit_exact(&out_c, &expected_c);
+
+        // 5. Multi-batch path (8 batches x 600 instances = 4,800 >= 4,096).
+        let mut multi_prev = SpriteBatches2d::default();
+        let mut multi_curr = SpriteBatches2d::default();
+        let mut multi_expected = Vec::new();
+        for layer in 0..8i32 {
+            let p: Vec<SpriteInstance2d> = (1..=600u32)
+                .map(|id| SpriteInstance2d {
+                    id,
+                    position: [id as f32, layer as f32, 0.0],
+                    rotation: 0.1 * layer as f32,
+                    ..Default::default()
+                })
+                .collect();
+            let c: Vec<SpriteInstance2d> = (1..=600u32)
+                .map(|id| SpriteInstance2d {
+                    id,
+                    position: [id as f32 + 2.0, layer as f32 - 1.0, 0.5],
+                    rotation: 0.1 * layer as f32 + 0.5,
+                    ..Default::default()
+                })
+                .collect();
+            multi_expected.push(sequential_oracle_batch(&p, &c, alpha));
+            multi_prev.batches.push(SpriteBatch2d {
+                texture: tex.clone(),
+                layer,
+                instances: p,
+                ..Default::default()
+            });
+            multi_curr.batches.push(SpriteBatch2d {
+                texture: tex.clone(),
+                layer,
+                instances: c,
+                ..Default::default()
+            });
+        }
+        let mut multi_out = SpriteBatches2d::default();
+        interpolate_sprite_batches_validated_into(&multi_prev, &multi_curr, alpha, &mut multi_out)
+            .unwrap();
+        assert_eq!(multi_out.batches.len(), 8);
+        for (batch, expected) in multi_out.batches.iter().zip(multi_expected.iter()) {
+            assert_instances_bit_exact(&batch.instances, expected);
+        }
     }
 }
