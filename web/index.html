@@ -169,6 +169,7 @@
             <button data-bottom="sprites">Sprites</button>
             <button data-bottom="tiles">Level maps</button>
             <button data-bottom="audio">Audio mixer</button>
+            <button data-bottom="script">Scripts</button>
             <div class="bottom-actions">
               <span id="tick-label" class="mono">TICK 0</span
               ><button id="checkpoint-button">Capture checkpoint</button
@@ -403,6 +404,162 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
             <p data-effect="status" role="status">
               Refresh emitters to preview an effect without running gameplay.
             </p>
+            <div class="effect-extras-grid">
+              <div class="effect-subcard" id="effects-postfx-card">
+                <div class="effect-subcard-header">
+                  <strong>Post-FX &amp; 3D Atmosphere</strong>
+                  <div class="effect-subcard-actions">
+                    <button data-effect="fxReset" type="button">Reset</button>
+                    <button data-effect="fxApply" type="button" class="primary">
+                      Apply Post-FX
+                    </button>
+                  </div>
+                </div>
+                <div class="effect-postfx-grid">
+                  <label
+                    >Vignette<input
+                      data-effect="fxVignette"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value="0"
+                  /></label>
+                  <label
+                    >Chromatic<input
+                      data-effect="fxChromatic"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value="0"
+                  /></label>
+                  <label
+                    >Film grain<input
+                      data-effect="fxGrain"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value="0"
+                  /></label>
+                  <label
+                    >CRT scan<input
+                      data-effect="fxScanlines"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value="0"
+                  /></label>
+                  <label class="effect-checkbox"
+                    ><input data-effect="fxSsaoEnabled" type="checkbox" />SSAO</label
+                  >
+                  <label
+                    >SSAO rad<input
+                      data-effect="fxSsaoRadius"
+                      type="range"
+                      min="0.05"
+                      max="4"
+                      step="0.05"
+                      value="0.5"
+                  /></label>
+                  <label
+                    >SSAO str<input
+                      data-effect="fxSsaoIntensity"
+                      type="range"
+                      min="0"
+                      max="2"
+                      step="0.05"
+                      value="1"
+                  /></label>
+                  <label
+                    >Height fog<input
+                      data-effect="fxFogFalloff"
+                      type="range"
+                      min="0"
+                      max="2"
+                      step="0.05"
+                      value="0"
+                  /></label>
+                  <label
+                    >IBL spec<input
+                      data-effect="fxIblSpecular"
+                      type="range"
+                      min="0"
+                      max="4"
+                      step="0.1"
+                      value="0"
+                  /></label>
+                </div>
+                <p data-effect="fxStatus" class="mono effect-mini-status">
+                  Adjust Wave 19–21 Post-FX &amp; 3D atmosphere sliders and apply to
+                  engine.render_pipeline@1.
+                </p>
+              </div>
+              <div class="effect-subcard" id="effects-curve-card">
+                <div class="effect-subcard-header">
+                  <strong>Ease / Particle Curve Preview</strong>
+                  <select data-effect="curvePreset" aria-label="Ease curve preset"></select>
+                </div>
+                <svg
+                  class="effect-curve-svg"
+                  viewBox="0 0 220 72"
+                  role="img"
+                  aria-label="Ease and particle curve preview"
+                >
+                  <rect x="6" y="6" width="208" height="60" rx="3" class="effect-curve-frame" />
+                  <path data-effect="curvePath" class="effect-curve-path" d="M 6 66 L 214 6" />
+                </svg>
+                <p data-effect="curveReadout" class="mono effect-mini-status">
+                  Ease In-Out · f(0)=0.00 · f(0.5)=0.50 · f(1)=1.00
+                </p>
+              </div>
+            </div>
+          </section>
+          <section id="script-panel" class="bottom-content content2d-panel">
+            <div class="script-controls">
+              <span data-script="entity" class="mono script-entity-pill">No entity selected</span>
+              <label>Preset<select data-script="preset" aria-label="Script preset"></select></label>
+              <button data-script="loadPreset" type="button">Load preset</button>
+              <label class="script-checkbox"
+                ><input data-script="enabled" type="checkbox" checked />Enabled</label
+              >
+              <label
+                >Fuel<input
+                  data-script="fuel"
+                  type="number"
+                  min="64"
+                  max="16384"
+                  step="64"
+                  value="2048"
+              /></label>
+              <button data-script="apply" type="button" class="primary" disabled>
+                Apply to entity
+              </button>
+            </div>
+            <div class="script-workspace">
+              <label
+                >Script source (engine.script@1)<textarea
+                  data-script="source"
+                  spellcheck="false"
+                  aria-label="Deterministic script source"
+                ></textarea>
+              </label>
+              <label
+                >Params JSON (max 32)<textarea
+                  data-script="params"
+                  spellcheck="false"
+                  aria-label="Script params JSON"
+                ></textarea>
+              </label>
+            </div>
+            <div class="script-footer">
+              <span data-script="budget" class="mono script-budget">0/16384 B · 0 lines</span>
+              <p data-script="status" role="status">
+                Select an entity to author or hot-reload engine.script@1.
+              </p>
+            </div>
           </section>
           <section id="audio-panel" class="bottom-content content2d-panel">
             <div class="content2d-controls">

@@ -1,0 +1,150 @@
+# Deterministic gameplay scripting & rules
+
+The engine ships two complementary, opt-in, hot-reloadable gameplay authoring
+layers inside `engine_features` so designers and coding agents can iterate on
+entity logic without recompiling Rust or sacrificing bit-exact native / `wasm32`
+determinism:
+
+1. **Declarative Rules (`RulesPlugin`, `engine.rules@1`)** — JSON-authored
+   trigger / condition / action lists for lightweight state machines, triggers,
+   and counters (`crates/engine_features/src/rules.rs`).
+2. **Deterministic Script VM (`ScriptPlugin`, `engine.script@1`)** — a
+   zero-dependency, fuel-bounded, compiled-AST scripting language with
+   `libm`-backed math, persistent checkpointed variables, signals, and Studio
+   editing (`crates/engine_features/src/script_vm/`, `web/script-panel.js`).
+
+Both plugins are **opt-in**: installing `FeaturesPlugin` alone does not alter
+the default component catalog hash or save schema.
+
+---
+
+## 1. Deterministic Script VM (`ScriptPlugin`)
+
+### Plugins & registration
+
+- `ScriptTypesPlugin`: registers the `engine.script@1` component schema,
+  `engine.script_state@1` resource schema, and compile-time syntax validation
+  at scene admission time (reporting line/column diagnostics before the scene
+  ever steps).
+- `ScriptPlugin`: installs `ScriptTypesPlugin`, registers the
+  `features.script_vm` fixed-tick system, and installs the checkpoint restore
+  validator so tampered or over-limit script state is rejected deterministically.
+
+### Component & checkpointed resource
+
+- **Component `engine.script@1` (`ScriptComponent`)** (`#[serde(deny_unknown_fields)]`):
+  - `enabled: bool` — disables execution without discarding source or persisted vars.
+  - `source: String` — UTF-8 script source, capped at `16_384` bytes.
+  - `fuel_limit: u32` — per-entity per-tick instruction fuel budget; default
+    `4_096`, validated in `64..=16_384`.
+  - `params: BTreeMap<String, ScriptValue>` — up to `32` authored parameters
+    read via `get_param(key, default)`.
+- **Resource `engine.script_state@1` (`ScriptState`)**:
+  - `entity_vars: BTreeMap<String, BTreeMap<String, ScriptValue>>` — per-entity
+    persistent variables surviving across ticks, `F6` hot-reloads, and
+    checkpoints.
+  - `globals: BTreeMap<String, ScriptValue>` — shared cross-entity variables.
+  - `signals` / `next_tick_signals` — zero-cycle next-tick signal delivery.
+  - `last_fuel_used` — fuel consumed on the most recent tick.
+  - `last_events` / `last_errors` — bounded execution receipts (including
+    `"script_fuel_exhausted"` on runaway loops).
+
+### Language syntax & value types
+
+Values are strictly deterministic and reject `NaN` / `Infinity` cleanly:
+
+- `Null`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `Str(String)` (bounded),
+  `Vec2([f64; 2])`, `Vec3([f64; 3])`.
+
+Statements & operators:
+
+- Bindings & assignment: `let x = expr;`, `x = expr;`
+- Control flow: `if cond { ... } else { ... }`, `while cond { ... }`,
+  `for i in start..end { ... }`, `break;`, `continue;`
+- Functions: `fn name(a, b) { ... return expr; }` (call stack capped at
+  `MAX_CALL_DEPTH = 32`)
+- Comments: `// single-line comment`
+- Operators: `+ - * / %` (with `vec2`/`vec3` component operations and explicit
+  divide-by-zero errors), `== != < <= > >=`, `&& || !`, unary `-`, and vector
+  field access `.x`, `.y`, `.z`.
+
+### Deterministic `libm` math builtins
+
+All transcendental and vector helpers use `libm` so native and `wasm32`
+execution remain bit-for-bit identical:
+
+- Scalar math: `sin`, `cos`, `tan`, `atan2`, `sqrt`, `abs`, `min`, `max`,
+  `clamp`, `lerp`, `floor`, `ceil`, `round`
+- Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `dot(a, b)`,
+  `normalize(v)`
+
+### Engine host builtins
+
+| Builtin | Purpose |
+| --- | --- |
+| `tick()` / `dt()` | Current fixed tick index and fixed step delta in seconds. |
+| `get_pos()` / `set_pos(x, y, z)` / `translate(dx, dy, dz)` | Read or mutate the entity's transform deterministically. |
+| `get_var(key, default)` / `set_var(key, value)` | Per-entity persistent variables stored in `engine.script_state@1`. |
+| `get_global(key, default)` / `set_global(key, value)` | Scene-wide shared variables in `engine.script_state@1`. |
+| `get_param(key, default)` | Read authored parameter from `engine.script@1.params`. |
+| `action_pressed(name)` / `action_value(name)` | Sample logical input actions admitted on the current tick. |
+| `emit_signal(name)` / `has_signal(name)` | Broadcast and inspect next-tick signals without ordering cycles. |
+| `emit_event(name, value)` | Append a structured script event receipt for telemetry or tests. |
+| `set_active(bool)` / `despawn_self()` | Toggle activation or schedule entity removal cleanly. |
+
+### Fuel safety, AST cache & `F6` hot-reload
+
+- **Fuel & call-depth guards**: every statement, loop iteration, and operator
+  decrements the entity's fuel counter (`64..=16_384`), and recursive calls cap
+  at depth `32`. An infinite `while true {}` loop halts deterministically with
+  `"script_fuel_exhausted"` rather than stalling the simulation thread.
+- **Compiled AST cache**: parsed ASTs are cached by `(entity_id, source_hash)`
+  so steady-state 60 Hz ticks never re-parse unchanged scripts.
+- **Live hot-reload (`F6`)**: when running native desktop play with
+  `engine play --hot-reload` (see
+  [desktop hot-reload](desktop-exports.md#live-scene-hot-reload-development)),
+  editing `engine.script@1.source` in the scene JSON and pressing `F6`
+  re-validates and re-parses the modified script immediately while preserving
+  persistent `entity_vars` in `engine.script_state@1`.
+
+### Studio visual script editor (`web/script-panel.js`)
+
+In Browser Studio, open the **Scripts** bottom tab (`#script-panel`) to author,
+validate, and hot-apply `engine.script@1` components on the selected entity:
+
+- Includes four ready-to-use presets (**Orbiting Turret**, **Boss Wave
+  Director**, **Dash + Stamina**, **Patrol Guard**).
+- Displays live UTF-8 byte count (`<= 16,384` B), line count, and estimated
+  per-tick fuel usage alongside client-side delimiter/bounds validation.
+- Commits changes through guarded Studio document operations (`component.add`
+  or field-level `component.set` with `expected` guards), preserving undo
+  history and optimistic concurrency checks.
+
+---
+
+## 2. Declarative Gameplay Rules (`RulesPlugin`)
+
+For compact data-only triggers that do not need full expression control flow,
+`RulesPlugin` (`crates/engine_features/src/rules.rs`) provides bounded JSON
+rules evaluated in ascending entity UUID and declared rule order:
+
+- **Component `engine.rules@1` (`RuleSet`)**: up to `32` rules per entity
+  (`256` rule entities max), each with up to `8` conditions (`RuleCondition`)
+  and `8` actions (`RuleAction`), optional `cooldown_ticks` (`<= 216_000`), and
+  trigger comparisons (`CompareOp`: `eq`, `ne`, `lt`, `le`, `gt`, `ge`).
+- **Resource `engine.rules_state@1` (`RulesState`)**: checkpoint-serialized
+  flags (`<= 256`), integer stats (`<= 256`), signals (`<= 256`), per-rule
+  tracked keys (`<= 512`), and recent firing receipts (`<= 64`).
+- **Opt-in plugins**: `RulesTypesPlugin` and `RulesPlugin` follow the same
+  zero-impact-on-`FeaturesPlugin` isolation contract as `ScriptPlugin`.
+
+---
+
+## 3. Verification
+
+- Script VM & rules unit tests:
+  `cargo test -p engine_features --lib --locked -j2`
+- `wasm32` compilation check:
+  `cargo check -p engine_features --target wasm32-unknown-unknown --lib --locked -j2`
+- Browser Studio Script Editor, Post-FX & Curve Inspector host check:
+  `node scripts/check-studio-script-fx.mjs`

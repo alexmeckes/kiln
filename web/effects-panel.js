@@ -1,6 +1,384 @@
 // Studio is a client of Project.effects. It never implements particle simulation.
 import { loadAssetBytes } from './player-runtime.js';
 const EMITTER = 'engine.particle_emitter@1';
+export const RENDER_PIPELINE_COMPONENT = 'engine.render_pipeline@1';
+
+export const POST_FX_BOUNDS = Object.freeze({
+  vignette: Object.freeze([0, 1]),
+  chromatic_aberration: Object.freeze([0, 1]),
+  film_grain: Object.freeze([0, 1]),
+  crt_scanlines: Object.freeze([0, 1]),
+  ssao_radius: Object.freeze([0.05, 4.0]),
+  ssao_bias: Object.freeze([0, 0.5]),
+  ssao_intensity: Object.freeze([0, 2.0]),
+  fog_height_falloff: Object.freeze([0, 2.0]),
+  fog_base_height: Object.freeze([-10000, 10000]),
+  ibl_specular: Object.freeze([0, 4.0]),
+  pcf_radius: Object.freeze([0, 4.0]),
+});
+
+export const POST_FX_DEFAULTS = Object.freeze({
+  vignette: 0,
+  chromatic_aberration: 0,
+  film_grain: 0,
+  crt_scanlines: 0,
+  ssao: Object.freeze({
+    enabled: false,
+    radius: 0.5,
+    bias: 0.025,
+    intensity: 1.0,
+  }),
+  fog: Object.freeze({
+    height_falloff: 0,
+    base_height: 0,
+  }),
+  ibl_specular: 0,
+  pcf_radius: 1.0,
+});
+
+export const CURVE_PRESETS = Object.freeze({
+  linear: Object.freeze({
+    id: 'linear',
+    label: 'Linear',
+    monotonic: true,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0.3333, 0.3333]),
+      Object.freeze([0.6667, 0.6667]),
+      Object.freeze([1, 1]),
+    ]),
+  }),
+  ease_in: Object.freeze({
+    id: 'ease_in',
+    label: 'Ease In',
+    monotonic: true,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0.42, 0]),
+      Object.freeze([1, 1]),
+      Object.freeze([1, 1]),
+    ]),
+  }),
+  ease_out: Object.freeze({
+    id: 'ease_out',
+    label: 'Ease Out',
+    monotonic: true,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0, 0]),
+      Object.freeze([0.58, 1]),
+      Object.freeze([1, 1]),
+    ]),
+  }),
+  ease_in_out: Object.freeze({
+    id: 'ease_in_out',
+    label: 'Ease In-Out',
+    monotonic: true,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0.42, 0]),
+      Object.freeze([0.58, 1]),
+      Object.freeze([1, 1]),
+    ]),
+  }),
+  punch_out: Object.freeze({
+    id: 'punch_out',
+    label: 'Punch Out',
+    monotonic: true,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0.08, 1]),
+      Object.freeze([0.22, 1]),
+      Object.freeze([1, 1]),
+    ]),
+  }),
+  bell: Object.freeze({
+    id: 'bell',
+    label: 'Bell (Fade In/Out)',
+    monotonic: false,
+    points: Object.freeze([
+      Object.freeze([0, 0]),
+      Object.freeze([0.25, 4 / 3]),
+      Object.freeze([0.75, 4 / 3]),
+      Object.freeze([1, 0]),
+    ]),
+  }),
+});
+
+function cloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function checkRange(name, value, [min, max], errors) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    errors.push(`${name} must be a finite number in ${min}..=${max} (got ${value}).`);
+  }
+}
+
+export function validatePostFxValues(input = {}) {
+  const errors = [];
+  const ssaoInput = input.ssao && typeof input.ssao === 'object' ? input.ssao : {};
+  const fogInput = input.fog && typeof input.fog === 'object' ? input.fog : {};
+  const normalized = {
+    vignette: input.vignette ?? POST_FX_DEFAULTS.vignette,
+    chromatic_aberration: input.chromatic_aberration ?? POST_FX_DEFAULTS.chromatic_aberration,
+    film_grain: input.film_grain ?? POST_FX_DEFAULTS.film_grain,
+    crt_scanlines: input.crt_scanlines ?? POST_FX_DEFAULTS.crt_scanlines,
+    ssao: {
+      enabled: input.ssao_enabled ?? ssaoInput.enabled ?? POST_FX_DEFAULTS.ssao.enabled,
+      radius: input.ssao_radius ?? ssaoInput.radius ?? POST_FX_DEFAULTS.ssao.radius,
+      bias: input.ssao_bias ?? ssaoInput.bias ?? POST_FX_DEFAULTS.ssao.bias,
+      intensity: input.ssao_intensity ?? ssaoInput.intensity ?? POST_FX_DEFAULTS.ssao.intensity,
+    },
+    fog: {
+      height_falloff:
+        input.fog_height_falloff ?? fogInput.height_falloff ?? POST_FX_DEFAULTS.fog.height_falloff,
+      base_height:
+        input.fog_base_height ?? fogInput.base_height ?? POST_FX_DEFAULTS.fog.base_height,
+    },
+    ibl_specular: input.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular,
+    pcf_radius: input.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius,
+  };
+
+  if (typeof normalized.ssao.enabled !== 'boolean') {
+    errors.push('ssao.enabled must be a boolean.');
+  }
+  checkRange('vignette', normalized.vignette, POST_FX_BOUNDS.vignette, errors);
+  checkRange(
+    'chromatic_aberration',
+    normalized.chromatic_aberration,
+    POST_FX_BOUNDS.chromatic_aberration,
+    errors,
+  );
+  checkRange('film_grain', normalized.film_grain, POST_FX_BOUNDS.film_grain, errors);
+  checkRange('crt_scanlines', normalized.crt_scanlines, POST_FX_BOUNDS.crt_scanlines, errors);
+  checkRange('ssao.radius', normalized.ssao.radius, POST_FX_BOUNDS.ssao_radius, errors);
+  checkRange('ssao.bias', normalized.ssao.bias, POST_FX_BOUNDS.ssao_bias, errors);
+  checkRange('ssao.intensity', normalized.ssao.intensity, POST_FX_BOUNDS.ssao_intensity, errors);
+  checkRange(
+    'fog.height_falloff',
+    normalized.fog.height_falloff,
+    POST_FX_BOUNDS.fog_height_falloff,
+    errors,
+  );
+  checkRange('fog.base_height', normalized.fog.base_height, POST_FX_BOUNDS.fog_base_height, errors);
+  checkRange('ibl_specular', normalized.ibl_specular, POST_FX_BOUNDS.ibl_specular, errors);
+  checkRange('pcf_radius', normalized.pcf_radius, POST_FX_BOUNDS.pcf_radius, errors);
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    normalized,
+  };
+}
+
+export function extractPostFxValues(pipelineComponent) {
+  const post = pipelineComponent?.post ?? {};
+  const env = pipelineComponent?.environment ?? {};
+  const ssao = post.ssao ?? {};
+  const fog = env.fog ?? {};
+  return {
+    vignette: Number(post.vignette ?? POST_FX_DEFAULTS.vignette),
+    chromatic_aberration: Number(
+      post.chromatic_aberration ?? POST_FX_DEFAULTS.chromatic_aberration,
+    ),
+    film_grain: Number(post.film_grain ?? POST_FX_DEFAULTS.film_grain),
+    crt_scanlines: Number(post.crt_scanlines ?? POST_FX_DEFAULTS.crt_scanlines),
+    ssao: {
+      enabled: Boolean(ssao.enabled ?? POST_FX_DEFAULTS.ssao.enabled),
+      radius: Number(ssao.radius ?? POST_FX_DEFAULTS.ssao.radius),
+      bias: Number(ssao.bias ?? POST_FX_DEFAULTS.ssao.bias),
+      intensity: Number(ssao.intensity ?? POST_FX_DEFAULTS.ssao.intensity),
+    },
+    fog: {
+      height_falloff: Number(
+        fog.height_falloff ?? env.fog_height_falloff ?? POST_FX_DEFAULTS.fog.height_falloff,
+      ),
+      base_height: Number(
+        fog.base_height ?? env.fog_base_height ?? POST_FX_DEFAULTS.fog.base_height,
+      ),
+    },
+    ibl_specular: Number(env.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular),
+    pcf_radius: Number(env.shadow?.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius),
+  };
+}
+
+function isDefaultSsao(ssao) {
+  return (
+    ssao.enabled === POST_FX_DEFAULTS.ssao.enabled &&
+    ssao.radius === POST_FX_DEFAULTS.ssao.radius &&
+    ssao.bias === POST_FX_DEFAULTS.ssao.bias &&
+    ssao.intensity === POST_FX_DEFAULTS.ssao.intensity
+  );
+}
+
+export function buildPostFxPatch(existingPipeline = {}, values = {}) {
+  const validation = validatePostFxValues(values);
+  if (!validation.ok) {
+    throw new Error(validation.errors[0]);
+  }
+  const { normalized } = validation;
+  const next = cloneJson(
+    existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
+  );
+  const post = { ...(next.post ?? {}) };
+
+  for (const key of ['vignette', 'chromatic_aberration', 'film_grain', 'crt_scanlines']) {
+    if (normalized[key] === 0) {
+      delete post[key];
+    } else {
+      post[key] = normalized[key];
+    }
+  }
+
+  if (isDefaultSsao(normalized.ssao)) {
+    delete post.ssao;
+  } else {
+    post.ssao = {
+      enabled: normalized.ssao.enabled,
+      radius: normalized.ssao.radius,
+      bias: normalized.ssao.bias,
+      intensity: normalized.ssao.intensity,
+    };
+  }
+  next.post = post;
+
+  const hasEnvironmentFx =
+    normalized.fog.height_falloff !== 0 ||
+    normalized.fog.base_height !== 0 ||
+    normalized.ibl_specular !== 0 ||
+    normalized.pcf_radius !== POST_FX_DEFAULTS.pcf_radius ||
+    Boolean(next.environment);
+
+  if (hasEnvironmentFx) {
+    const environment = { ...(next.environment ?? {}) };
+    if (normalized.fog.height_falloff === 0 && normalized.fog.base_height === 0) {
+      delete environment.fog;
+    } else {
+      environment.fog = {
+        ...(environment.fog ?? {}),
+        height_falloff: normalized.fog.height_falloff,
+        base_height: normalized.fog.base_height,
+      };
+    }
+    if (normalized.ibl_specular === 0) {
+      delete environment.ibl_specular;
+    } else {
+      environment.ibl_specular = normalized.ibl_specular;
+    }
+    if (normalized.pcf_radius === POST_FX_DEFAULTS.pcf_radius) {
+      if (environment.shadow && 'pcf_radius' in environment.shadow) {
+        const shadow = { ...environment.shadow };
+        delete shadow.pcf_radius;
+        if (Object.keys(shadow).length === 0) {
+          delete environment.shadow;
+        } else {
+          environment.shadow = shadow;
+        }
+      }
+    } else {
+      environment.shadow = {
+        ...(environment.shadow ?? {}),
+        pcf_radius: normalized.pcf_radius,
+      };
+    }
+    next.environment = environment;
+  }
+
+  return next;
+}
+
+export function buildRenderPipelineApplyOperations(scene, entityId, nextPipeline) {
+  const entity = scene?.entities?.[entityId];
+  if (!entity) {
+    throw new Error(`Entity "${entityId}" does not exist in the active scene.`);
+  }
+  const existing = entity.components?.[RENDER_PIPELINE_COMPONENT];
+  if (!existing) {
+    return [
+      {
+        op: 'component.add',
+        entity_id: entityId,
+        component: RENDER_PIPELINE_COMPONENT,
+        value: cloneJson(nextPipeline),
+      },
+    ];
+  }
+  const operations = [];
+  for (const field of ['post', 'environment']) {
+    if (JSON.stringify(existing[field]) !== JSON.stringify(nextPipeline[field])) {
+      if (nextPipeline[field] === undefined) continue;
+      operations.push({
+        op: 'component.set',
+        entity_id: entityId,
+        component: RENDER_PIPELINE_COMPONENT,
+        pointer: `/${field}`,
+        expected: cloneJson(existing[field]),
+        value: cloneJson(nextPipeline[field]),
+      });
+    }
+  }
+  return operations;
+}
+
+export function sampleCubicBezier(points, t) {
+  if (!Array.isArray(points) || points.length !== 4) {
+    throw new Error('sampleCubicBezier requires exactly 4 control points.');
+  }
+  const clamped = Math.max(0, Math.min(1, Number(t)));
+  const u = 1 - clamped;
+  const b0 = u * u * u;
+  const b1 = 3 * u * u * clamped;
+  const b2 = 3 * u * clamped * clamped;
+  const b3 = clamped * clamped * clamped;
+  const [p0, p1, p2, p3] = points;
+  return {
+    x: b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0],
+    y: b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1],
+  };
+}
+
+export function sampleCurvePreset(presetId, t) {
+  const preset = CURVE_PRESETS[presetId];
+  if (!preset) {
+    throw new Error(`Unknown curve preset "${presetId}".`);
+  }
+  return sampleCubicBezier(preset.points, t);
+}
+
+export function renderCurvePath(
+  presetOrPoints,
+  { width = 220, height = 72, padding = 6, steps = 24 } = {},
+) {
+  const points =
+    typeof presetOrPoints === 'string' ? CURVE_PRESETS[presetOrPoints]?.points : presetOrPoints;
+  if (!points) {
+    throw new Error(`Unknown curve preset "${presetOrPoints}".`);
+  }
+  const count = Math.max(2, Math.trunc(steps));
+  const innerW = Math.max(1, width - padding * 2);
+  const innerH = Math.max(1, height - padding * 2);
+  const sampled = [];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const commands = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const pt = sampleCubicBezier(points, t);
+    minY = Math.min(minY, pt.y);
+    maxY = Math.max(maxY, pt.y);
+    const sx = Number((padding + pt.x * innerW).toFixed(2));
+    const sy = Number((padding + (1 - Math.max(0, Math.min(1, pt.y))) * innerH).toFixed(2));
+    sampled.push({ t, x: pt.x, y: pt.y, sx, sy });
+    commands.push(`${i === 0 ? 'M' : 'L'} ${sx} ${sy}`);
+  }
+  return {
+    d: commands.join(' '),
+    points: sampled,
+    minY,
+    maxY,
+  };
+}
 
 export function matchesEffectObservation(report, context) {
   return Boolean(
@@ -14,8 +392,8 @@ export function matchesEffectObservation(report, context) {
 }
 
 export class EffectsPanel {
-  constructor({ root, api, context, createRenderer, publish, onError }) {
-    Object.assign(this, { root, api, context, createRenderer, publish, onError });
+  constructor({ root, api, context, createRenderer, publish, applyPostFx, onError }) {
+    Object.assign(this, { root, api, context, createRenderer, publish, applyPostFx, onError });
     this.controls = Object.fromEntries(
       [...root.querySelectorAll('[data-effect]')].map((element) => [
         element.dataset.effect,
@@ -29,6 +407,8 @@ export class EffectsPanel {
     this.authored = new Map();
     this.sourceObservation = null;
     this.importedTexture = null;
+    this.lastPostFx = null;
+    this.activeCurvePreset = 'ease_in_out';
     this.controls.refresh.addEventListener('click', () => this.refresh().catch(onError));
     this.controls.emitter.addEventListener('change', () => this.select());
     for (const name of ['candidate', 'ticks', 'seed', 'burst'])
@@ -45,6 +425,181 @@ export class EffectsPanel {
       this.preview().catch(onError);
     });
     this.controls.apply.addEventListener('click', () => this.apply().catch(onError));
+    this.mountPostFxAndCurveControls();
+  }
+
+  mountPostFxAndCurveControls() {
+    const fxSliderKeys = [
+      'fxVignette',
+      'fxChromatic',
+      'fxGrain',
+      'fxScanlines',
+      'fxSsaoEnabled',
+      'fxSsaoRadius',
+      'fxSsaoIntensity',
+      'fxFogFalloff',
+      'fxIblSpecular',
+    ];
+    for (const key of fxSliderKeys) {
+      this.controls[key]?.addEventListener?.('input', () => this.updatePostFxReadout());
+      this.controls[key]?.addEventListener?.('change', () => this.updatePostFxReadout());
+    }
+    this.controls.fxReset?.addEventListener?.('click', () =>
+      this.writePostFxControls(POST_FX_DEFAULTS),
+    );
+    this.controls.fxApply?.addEventListener?.('click', () =>
+      this.commitPostFx().catch((error) => this.onError?.(error)),
+    );
+    if (this.controls.curvePreset) {
+      this.controls.curvePreset.innerHTML = '';
+      for (const preset of Object.values(CURVE_PRESETS)) {
+        const option = this.root.ownerDocument?.createElement?.('option') ?? {
+          value: preset.id,
+          textContent: preset.label,
+        };
+        option.value = preset.id;
+        option.textContent = preset.label;
+        this.controls.curvePreset.append?.(option);
+      }
+      this.controls.curvePreset.value = this.activeCurvePreset;
+      this.controls.curvePreset.addEventListener?.('change', () => {
+        this.activeCurvePreset = this.controls.curvePreset.value || 'ease_in_out';
+        this.renderCurvePreview();
+      });
+    }
+    this.writePostFxControls(POST_FX_DEFAULTS);
+    this.renderCurvePreview();
+  }
+
+  writePostFxControls(values) {
+    const normalized = validatePostFxValues(values).normalized;
+    if (this.controls.fxVignette) this.controls.fxVignette.value = String(normalized.vignette);
+    if (this.controls.fxChromatic) {
+      this.controls.fxChromatic.value = String(normalized.chromatic_aberration);
+    }
+    if (this.controls.fxGrain) this.controls.fxGrain.value = String(normalized.film_grain);
+    if (this.controls.fxScanlines) {
+      this.controls.fxScanlines.value = String(normalized.crt_scanlines);
+    }
+    if (this.controls.fxSsaoEnabled) {
+      this.controls.fxSsaoEnabled.checked = Boolean(normalized.ssao.enabled);
+    }
+    if (this.controls.fxSsaoRadius) {
+      this.controls.fxSsaoRadius.value = String(normalized.ssao.radius);
+    }
+    if (this.controls.fxSsaoIntensity) {
+      this.controls.fxSsaoIntensity.value = String(normalized.ssao.intensity);
+    }
+    if (this.controls.fxFogFalloff) {
+      this.controls.fxFogFalloff.value = String(normalized.fog.height_falloff);
+    }
+    if (this.controls.fxIblSpecular) {
+      this.controls.fxIblSpecular.value = String(normalized.ibl_specular);
+    }
+    this.updatePostFxReadout();
+  }
+
+  readPostFxControls() {
+    return {
+      vignette: Number(this.controls.fxVignette?.value ?? POST_FX_DEFAULTS.vignette),
+      chromatic_aberration: Number(
+        this.controls.fxChromatic?.value ?? POST_FX_DEFAULTS.chromatic_aberration,
+      ),
+      film_grain: Number(this.controls.fxGrain?.value ?? POST_FX_DEFAULTS.film_grain),
+      crt_scanlines: Number(this.controls.fxScanlines?.value ?? POST_FX_DEFAULTS.crt_scanlines),
+      ssao: {
+        enabled: Boolean(this.controls.fxSsaoEnabled?.checked ?? POST_FX_DEFAULTS.ssao.enabled),
+        radius: Number(this.controls.fxSsaoRadius?.value ?? POST_FX_DEFAULTS.ssao.radius),
+        bias: POST_FX_DEFAULTS.ssao.bias,
+        intensity: Number(this.controls.fxSsaoIntensity?.value ?? POST_FX_DEFAULTS.ssao.intensity),
+      },
+      fog: {
+        height_falloff: Number(
+          this.controls.fxFogFalloff?.value ?? POST_FX_DEFAULTS.fog.height_falloff,
+        ),
+        base_height: POST_FX_DEFAULTS.fog.base_height,
+      },
+      ibl_specular: Number(this.controls.fxIblSpecular?.value ?? POST_FX_DEFAULTS.ibl_specular),
+      pcf_radius: POST_FX_DEFAULTS.pcf_radius,
+    };
+  }
+
+  updatePostFxReadout() {
+    const validation = validatePostFxValues(this.readPostFxControls());
+    const { normalized } = validation;
+    if (this.controls.fxStatus) {
+      this.controls.fxStatus.textContent = validation.ok
+        ? `Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        : validation.errors[0];
+    }
+    if (this.controls.fxApply) {
+      this.controls.fxApply.disabled = !validation.ok;
+    }
+    return validation;
+  }
+
+  syncPostFxFromScene(scene, preferredEntityId = null) {
+    if (!scene?.entities) return;
+    const entities = Object.entries(scene.entities);
+    const match =
+      (preferredEntityId &&
+      scene.entities[preferredEntityId]?.components?.[RENDER_PIPELINE_COMPONENT]
+        ? [preferredEntityId, scene.entities[preferredEntityId]]
+        : null) ??
+      entities.find(([, entity]) => entity?.components?.[RENDER_PIPELINE_COMPONENT]) ??
+      null;
+    if (match) {
+      this.writePostFxControls(extractPostFxValues(match[1].components[RENDER_PIPELINE_COMPONENT]));
+    }
+  }
+
+  async commitPostFx() {
+    if (typeof this.applyPostFx !== 'function') {
+      throw new Error('Post-FX commit handler is not configured.');
+    }
+    const values = this.readPostFxControls();
+    const validation = validatePostFxValues(values);
+    if (!validation.ok) {
+      throw new Error(validation.errors[0]);
+    }
+    const result = await this.applyPostFx(validation.normalized);
+    this.lastPostFx = validation.normalized;
+    if (this.controls.fxStatus) {
+      this.controls.fxStatus.textContent = `Applied ${RENDER_PIPELINE_COMPONENT} Post-FX & 3D Atmosphere.`;
+    }
+    return result;
+  }
+
+  renderCurvePreview() {
+    const presetId = this.controls.curvePreset?.value || this.activeCurvePreset || 'ease_in_out';
+    const preset = CURVE_PRESETS[presetId] ?? CURVE_PRESETS.ease_in_out;
+    this.activeCurvePreset = preset.id;
+    const pathData = renderCurvePath(preset.id);
+    if (this.controls.curvePath) {
+      this.controls.curvePath.setAttribute?.('d', pathData.d);
+    }
+    const mid = sampleCurvePreset(preset.id, 0.5);
+    if (this.controls.curveReadout) {
+      this.controls.curveReadout.textContent = `${preset.label} · f(0)=${sampleCurvePreset(preset.id, 0).y.toFixed(2)} · f(0.5)=${mid.y.toFixed(2)} · f(1)=${sampleCurvePreset(preset.id, 1).y.toFixed(2)}`;
+    }
+    const ctx = this.controls.curveCanvas?.getContext?.('2d');
+    if (ctx) {
+      const width = this.controls.curveCanvas.width || 220;
+      const height = this.controls.curveCanvas.height || 72;
+      ctx.clearRect?.(0, 0, width, height);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect?.(6, 6, width - 12, height - 12);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath?.();
+      pathData.points.forEach((pt, index) => {
+        if (index === 0) ctx.moveTo?.(pt.sx, pt.sy);
+        else ctx.lineTo?.(pt.sx, pt.sy);
+      });
+      ctx.stroke?.();
+    }
+    return pathData;
   }
 
   invalidate() {
@@ -183,6 +738,8 @@ export class EffectsPanel {
       report: this.report,
       can_apply: Boolean(this.report && matchesEffectObservation(this.report, this.context())),
       renderer: this.renderer ? JSON.parse(this.renderer.capabilities_json()) : null,
+      post_fx: this.lastPostFx,
+      curve: this.activeCurvePreset,
     };
   }
 }
