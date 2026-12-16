@@ -718,21 +718,12 @@ impl OnDemandPresentation {
     /// dependency graph, no full modifier pass, and all active modifiers are per-row gated,
     /// resolve `(entity, position)` directly from `tick_dirty.dirty_scratch` without
     /// `RuntimeEntityId`, `BTreeMap<String>` lookups, or building `DirtySet`.
-    #[allow(clippy::type_complexity)]
     fn try_compute_direct_flat(
         &self,
         world: &EngineWorld,
         rows: &Rows,
         changes: &StepChanges<'_>,
-    ) -> Option<
-        Result<
-            (
-                usize,
-                (Commit, Option<FullPresentationReason>, ComputeStats),
-            ),
-            String,
-        >,
-    > {
+    ) -> Option<Result<DirectFlatOutcome, String>> {
         if !changes.structural.is_empty() {
             return None;
         }
@@ -1324,3 +1315,8 @@ fn check_failure(world: &EngineWorld, error: &str) -> Result<(), String> {
         )),
     }
 }
+
+type DirectFlatOutcome = (
+    usize,
+    (Commit, Option<FullPresentationReason>, ComputeStats),
+);
