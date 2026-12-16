@@ -92,7 +92,10 @@ pub mod spatial_volumes;
 pub(crate) mod swept_geometry;
 pub mod swept_triggers;
 pub mod system_access;
-pub use system_access::{ParallelCommandBuffer, ParallelSystemFn, ParallelWaveStats, ReadWorld};
+pub use system_access::{
+    ParallelCommandBuffer, ParallelSystemFn, ParallelWave, ParallelWaveStats, ParallelWriteBuffer,
+    ParallelWriteSystemFn, ReadWorld, StagePlan, StagePlanSummary, SystemConflict, SystemMode,
+};
 mod tick_dirty;
 pub mod time;
 pub mod typed_queries;

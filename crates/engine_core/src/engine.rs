@@ -155,6 +155,8 @@ impl LastStepRecord {
     }
 }
 
+type ParallelWaveOutcome = Option<(Result<(), String>, system_access::ParallelOutput)>;
+
 pub struct Engine {
     pub(crate) world: EngineWorld,
     pub(crate) registry: Arc<Registry>,
@@ -252,7 +254,8 @@ impl Engine {
     pub fn presentation_mode(&self) -> PresentationMode {
         self.presentation.mode()
     }
-    /// Toggle deterministic parallel execution for conflict-free `ParallelSystemFn` waves.
+    /// Toggle deterministic parallel execution for conflict-free `ParallelSystemFn` and
+    /// `ParallelWriteSystemFn` waves.
     /// Host policy only: never affects catalog identity, checkpoints, or state hashes.
     pub fn set_parallel_systems(&mut self, enabled: bool) {
         self.parallel_systems = enabled;
@@ -263,6 +266,10 @@ impl Engine {
     /// Execution wave counters recorded during the most recent step.
     pub fn parallel_wave_stats(&self) -> system_access::ParallelWaveStats {
         self.last_wave_stats
+    }
+    /// Serializable summary of this engine's tick stage schedule (waves, max width, conflicts).
+    pub fn tick_stage_summary(&self) -> system_access::StagePlanSummary {
+        system_access::StagePlan::from_registered(&self.systems).summary()
     }
     /// Rows, dirty rows of the latest step, full passes and the latest full pass's reason.
     /// Deterministic summary of mutations recorded during the latest completed `step()`.
@@ -596,6 +603,12 @@ impl Engine {
                 )?;
             }
         } else if trace.is_none() {
+            let system_count = self.systems.len();
+            let mut pending_finalizers: Vec<ParallelWaveOutcome> =
+                (0..system_count).map(|_| None).collect();
+            let mut serial_done = vec![false; system_count];
+            let mut next_commit_idx = 0usize;
+
             for wave_idx in 0..self.tick_waves.len() {
                 wave_stats.waves_executed += 1;
                 let (parallel_indices, serial_indices): (Vec<usize>, Vec<usize>) = self.tick_waves
@@ -604,30 +617,88 @@ impl Engine {
                     .iter()
                     .copied()
                     .partition(|&idx| self.systems[idx].is_parallel());
+
                 if parallel_indices.len() >= 2 {
-                    self.execute_parallel_system_batch(
+                    let computed = self.compute_parallel_system_batch(
                         &parallel_indices,
                         gameplay_admitted,
                         &domain_before,
                         &gameplay_context,
-                        &mut None,
                         &mut wave_stats,
                     )?;
+                    for (system_idx, outcome) in computed {
+                        match outcome {
+                            None => {
+                                pending_finalizers[system_idx] =
+                                    Some((Ok(()), system_access::ParallelOutput::default()));
+                            }
+                            Some((Ok(()), mut output)) => {
+                                if system_idx > next_commit_idx {
+                                    if let Err(err) = output.apply_writes(&mut self.world) {
+                                        pending_finalizers[system_idx] = Some((
+                                            Err(err),
+                                            system_access::ParallelOutput::default(),
+                                        ));
+                                    } else {
+                                        pending_finalizers[system_idx] = Some((Ok(()), output));
+                                    }
+                                } else {
+                                    pending_finalizers[system_idx] = Some((Ok(()), output));
+                                }
+                            }
+                            Some((Err(err), _)) => {
+                                pending_finalizers[system_idx] =
+                                    Some((Err(err), system_access::ParallelOutput::default()));
+                            }
+                        }
+                    }
                 } else {
                     for system_idx in parallel_indices {
-                        self.execute_tick_system_serial(
+                        let outcome = self.compute_parallel_system_single(
                             system_idx,
                             gameplay_admitted,
                             &domain_before,
                             &gameplay_context,
-                            &mut None,
-                            &mut profiler,
-                            None,
-                            &mut watch_budget,
                         )?;
+                        match outcome {
+                            None => {
+                                pending_finalizers[system_idx] =
+                                    Some((Ok(()), system_access::ParallelOutput::default()));
+                            }
+                            Some((Ok(()), mut output)) => {
+                                if system_idx > next_commit_idx {
+                                    if let Err(err) = output.apply_writes(&mut self.world) {
+                                        pending_finalizers[system_idx] = Some((
+                                            Err(err),
+                                            system_access::ParallelOutput::default(),
+                                        ));
+                                    } else {
+                                        pending_finalizers[system_idx] = Some((Ok(()), output));
+                                    }
+                                } else {
+                                    pending_finalizers[system_idx] = Some((Ok(()), output));
+                                }
+                            }
+                            Some((Err(err), _)) => {
+                                pending_finalizers[system_idx] =
+                                    Some((Err(err), system_access::ParallelOutput::default()));
+                            }
+                        }
                     }
                 }
+
+                self.drain_parallel_finalizers(
+                    &mut pending_finalizers,
+                    &serial_done,
+                    &mut next_commit_idx,
+                )?;
+
                 for system_idx in serial_indices {
+                    self.drain_parallel_finalizers(
+                        &mut pending_finalizers,
+                        &serial_done,
+                        &mut next_commit_idx,
+                    )?;
                     self.execute_tick_system_serial(
                         system_idx,
                         gameplay_admitted,
@@ -638,17 +709,38 @@ impl Engine {
                         None,
                         &mut watch_budget,
                     )?;
+                    serial_done[system_idx] = true;
+                    self.drain_parallel_finalizers(
+                        &mut pending_finalizers,
+                        &serial_done,
+                        &mut next_commit_idx,
+                    )?;
                 }
             }
+            self.drain_parallel_finalizers(
+                &mut pending_finalizers,
+                &serial_done,
+                &mut next_commit_idx,
+            )?;
         } else {
             // Traced execution preserves exact 0..N registration trace ordering while still
-            // dispatching contiguous runs of `>= 2` parallel systems concurrently.
+            // dispatching contiguous same-wave runs of `>= 2` parallel systems concurrently.
+            let mut wave_of = vec![0usize; self.systems.len()];
+            for (wave_idx, wave) in self.tick_waves.iter().enumerate() {
+                for &sys_idx in &wave.system_indices {
+                    wave_of[sys_idx] = wave_idx;
+                }
+            }
             let mut idx = 0usize;
             while idx < self.systems.len() {
                 wave_stats.waves_executed += 1;
                 if self.systems[idx].is_parallel() {
                     let start = idx;
-                    while idx < self.systems.len() && self.systems[idx].is_parallel() {
+                    let start_wave = wave_of[start];
+                    while idx < self.systems.len()
+                        && self.systems[idx].is_parallel()
+                        && wave_of[idx] == start_wave
+                    {
                         idx += 1;
                     }
                     let run_indices: Vec<usize> = (start..idx).collect();
@@ -840,6 +932,122 @@ impl Engine {
         Ok(())
     }
 
+    fn drain_parallel_finalizers(
+        &mut self,
+        pending_finalizers: &mut [ParallelWaveOutcome],
+        serial_done: &[bool],
+        next_commit_idx: &mut usize,
+    ) -> Result<(), String> {
+        while *next_commit_idx < self.systems.len() {
+            let idx = *next_commit_idx;
+            if serial_done[idx] {
+                *next_commit_idx += 1;
+                continue;
+            }
+            let Some((run_result, output)) = pending_finalizers[idx].take() else {
+                break;
+            };
+            let final_result = match run_result {
+                Ok(()) => output.apply_all(&mut self.world),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = final_result {
+                self.fault = Some(format!("{}: {error}", self.systems[idx].descriptor.name));
+                return Err(self.fault.clone().unwrap());
+            }
+            *next_commit_idx += 1;
+        }
+        Ok(())
+    }
+
+    fn compute_parallel_system_single(
+        &mut self,
+        system_idx: usize,
+        gameplay_admitted: bool,
+        domain_before: &BTreeMap<String, u64>,
+        gameplay_context: &TickContext,
+    ) -> Result<ParallelWaveOutcome, String> {
+        let system = &self.systems[system_idx];
+        if system.descriptor.input_context.is_some()
+            || system.descriptor.processing.is_some()
+            || system.descriptor.owner.is_some()
+        {
+            processing::validate_system(&self.world, &system.descriptor)
+                .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        let Some(context) = processing::sample(
+            &system.descriptor,
+            &self.world,
+            gameplay_admitted,
+            domain_before,
+            gameplay_context,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(system.invoke_parallel(&self.world, context.as_ref())))
+    }
+
+    fn compute_parallel_system_batch(
+        &mut self,
+        indices: &[usize],
+        gameplay_admitted: bool,
+        domain_before: &BTreeMap<String, u64>,
+        gameplay_context: &TickContext,
+        wave_stats: &mut system_access::ParallelWaveStats,
+    ) -> Result<Vec<(usize, ParallelWaveOutcome)>, String> {
+        let mut results: Vec<(usize, ParallelWaveOutcome)> =
+            indices.iter().map(|&idx| (idx, None)).collect();
+        let mut active: Vec<(usize, usize, std::borrow::Cow<'_, TickContext>)> =
+            Vec::with_capacity(indices.len());
+        for (slot_pos, &system_idx) in indices.iter().enumerate() {
+            let system = &self.systems[system_idx];
+            if system.descriptor.input_context.is_some()
+                || system.descriptor.processing.is_some()
+                || system.descriptor.owner.is_some()
+            {
+                processing::validate_system(&self.world, &system.descriptor)
+                    .inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
+            if let Some(context) = processing::sample(
+                &system.descriptor,
+                &self.world,
+                gameplay_admitted,
+                domain_before,
+                gameplay_context,
+            ) {
+                active.push((slot_pos, system_idx, context));
+            }
+        }
+        if active.is_empty() {
+            return Ok(results);
+        }
+        if active.len() < 2 {
+            let (slot_pos, system_idx, context) = active.pop().unwrap();
+            let outcome = self.systems[system_idx].invoke_parallel(&self.world, context.as_ref());
+            results[slot_pos].1 = Some(outcome);
+            return Ok(results);
+        }
+
+        wave_stats.parallel_waves_run += 1;
+        wave_stats.systems_run_in_parallel += active.len();
+
+        let world_ref = &self.world;
+        let systems_ref = &self.systems;
+        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelOutput)>> =
+            (0..active.len()).map(|_| None).collect();
+        parallel::for_each_chunk_mut(&mut outputs, 1, |offset, slot_chunk| {
+            for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
+                let (_, system_idx, ref context) = active[offset + local_idx];
+                *slot = Some(systems_ref[system_idx].invoke_parallel(world_ref, context.as_ref()));
+            }
+        });
+
+        for ((slot_pos, _, _), output) in active.into_iter().zip(outputs) {
+            results[slot_pos].1 = Some(output.expect("every parallel system slot executed"));
+        }
+        Ok(results)
+    }
+
     fn execute_parallel_system_batch(
         &mut self,
         indices: &[usize],
@@ -905,7 +1113,7 @@ impl Engine {
 
         let world_ref = &self.world;
         let systems_ref = &self.systems;
-        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelCommandBuffer)>> =
+        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelOutput)>> =
             (0..active.len()).map(|_| None).collect();
         parallel::for_each_chunk_mut(&mut outputs, 1, |offset, slot_chunk| {
             for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
@@ -922,7 +1130,7 @@ impl Engine {
                 self.world.trace_events_dropped = 0;
             }
             let final_result = match run_result {
-                Ok(()) => buffer.apply(&mut self.world),
+                Ok(()) => buffer.apply_all(&mut self.world),
                 Err(error) => Err(error),
             };
             if let Some(trace) = trace {
