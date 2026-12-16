@@ -421,7 +421,8 @@ fn follow_camera_validation_names_offending_field_with_preserved_prefix() {
         target: demo::ROOT.into(),
         ..Default::default()
     };
-    let cases: [(&str, fn(&mut FollowCamera)); 13] = [
+    type CameraCase = (&'static str, fn(&mut FollowCamera));
+    let cases: [CameraCase; 13] = [
         ("target", |c| c.target = "not-a-uuid".into()),
         ("offset", |c| c.offset = [20000., 0., 0.]),
         ("distance", |c| c.distance = 0.0),
