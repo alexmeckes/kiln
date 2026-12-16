@@ -80,7 +80,8 @@ pub use render_lut::{
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, FogSettings, HdrMode, MAX_RENDER_VIEW_PIXELS,
     MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView,
-    RenderViewCamera, SsaoSettings, SurfaceDefinition, TransparencyMode, ViewProjection,
+    RenderViewCamera, SkySettings, SsaoSettings, SurfaceDefinition, TransparencyMode,
+    ViewProjection,
 };
 pub use stability::{
     DITHER_FADE, DitherFade, PIXEL_SNAP, PixelSnap, SHADOW_CENTER_LIMIT, SHADOW_MAP_SIZES,

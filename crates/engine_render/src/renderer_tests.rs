@@ -2391,3 +2391,8 @@ fn sprite_domain_shaders_and_stdlib_prelude_translate_to_webgl_glsl() {
         validate_shader(&wgsl);
     }
 }
+
+#[test]
+fn sky_wgsl_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    validate_shader(include_str!("sky.wgsl"));
+}

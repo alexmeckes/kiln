@@ -1749,6 +1749,24 @@ impl SceneRenderer {
             ],
             lights,
             local_projections: local_plan.projections,
+            sky_zenith: [
+                self.sky_settings.zenith_color[0],
+                self.sky_settings.zenith_color[1],
+                self.sky_settings.zenith_color[2],
+                if self.sky_settings.enabled { 1.0 } else { 0.0 },
+            ],
+            sky_horizon: [
+                self.sky_settings.horizon_color[0],
+                self.sky_settings.horizon_color[1],
+                self.sky_settings.horizon_color[2],
+                0.0,
+            ],
+            sky_ground: [
+                self.sky_settings.ground_color[0],
+                self.sky_settings.ground_color[1],
+                self.sky_settings.ground_color[2],
+                0.0,
+            ],
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.effective_camera().eye().extend(1.).to_array(),
@@ -2077,6 +2095,15 @@ impl SceneRenderer {
                 self.draw_mesh_batch_stateful(&mut pass, batch, true, None, &mut state);
             }
         }
+        if self.sky_settings.enabled {
+            self.sky_pass.upload(
+                &self.queue,
+                &self.sky_settings,
+                self.light_direction,
+                self.view_projection,
+                self.effective_camera().eye(),
+            );
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
@@ -2105,6 +2132,9 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, target.size);
+            if self.sky_settings.enabled {
+                self.sky_pass.draw(&mut pass, self.active_accumulation);
+            }
             // The editor grid is a background reference. Draw it first without depth writes so
             // opaque geometry covers it consistently, including low-precision WebGL depth paths.
             if grid_count > 0 {
