@@ -214,6 +214,18 @@ add an MTU-safe UDP datagram transport and deterministic checkpoint rollback:
   the earliest mispredicted `Checkpoint` via `restored_candidate` and resimulates
   deterministically to `current_tick`, returning `RollbackReport { rolled_back,
   from_tick, resimulated_ticks, mispredictions }`.
+- **Playable native desktop UDP rollback co-op (`engine_desktop/src/native/udp_coop.rs`)**:
+  launch directly from the CLI via `engine play --udp-join <IP:PORT> --ticket-file <PATH>`
+  (direct peer) or `engine play --udp-relay <IP:PORT> --room <CODE> --ticket-file <PATH>`
+  (NAT room relay), with optional `--rollback-window <1..=30>` (default `8`).
+  `PlayerRuntime::UdpCoop(Box<NativeUdpCoopSession>)` sends redundant 4-tick
+  `UdpInputDatagram` frames, polls non-blockingly each render step, runs atomic
+  rollback/resimulation with `PresentationHistory` reconciliation, enforces
+  uniform offline F5/F9 save & pause guards alongside TCP co-op, and renders
+  redacted 2-line F3 HUD telemetry (`UDP` / `UDP-RELAY`, peer, current & confirmed
+  tick, rollback count, resimulated ticks, packets sent/received, status). Invalid
+  combinations (`--target web`, `--coop-join`, `--hot-reload`, `--offscreen`,
+  partial relay flags, or out-of-range rollback window) are rejected before launch.
 
 ### Scaling horde games past the 512 replicated-entity view cap
 
@@ -239,10 +251,13 @@ and 2 MiB wire frame limit.
   `RollbackSession` bit-exact `Checkpoint` convergence under simulated packet
   loss and out-of-order delay.
 - `cargo test -p engine_desktop --features native --lib --locked -- coop`:
-  `NativeCoopSession` deterministic convergence, delta reconciliation, config
-  validation, and ticket redaction in `Debug`.
+  `NativeCoopSession` and `NativeUdpCoopSession` deterministic convergence, live
+  direct-UDP and 2-peer `UdpRoomRelay` rollback convergence, delta reconciliation,
+  offline save/pause guards, F3 HUD formatting, config validation, and ticket
+  redaction in `Debug`.
 - `cargo test -p engine_cli --lib --locked -- network_native`: native co-op CLI
-  host/join spec validation, ticket-file loading, and secret redaction.
+  host/join and `--udp-join` / `--udp-relay --room` / `--rollback-window` spec
+  validation, ticket-file loading, and secret redaction.
 
 - `node scripts/check-network-lifecycle.mjs test-results/NEW`: the combined
   preload/travel/save/return fixture compares native authority with Chromium and

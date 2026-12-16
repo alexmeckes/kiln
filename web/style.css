@@ -453,7 +453,8 @@ a {
   outline: none;
   touch-action: none;
 }
-.viewport .navigation-overlay {
+.viewport .navigation-overlay,
+.viewport .ui-bounds-overlay {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -462,8 +463,14 @@ a {
   color: #a3dce5;
   font: 10px var(--mono);
 }
+.ui-overlay-status {
+  color: #f9a8d4;
+  font: 10px var(--mono);
+}
 .navigation-overlay[hidden],
-.navigation-status[hidden] {
+.navigation-status[hidden],
+.ui-bounds-overlay[hidden],
+.ui-overlay-status[hidden] {
   display: none;
 }
 .viewport-top {
@@ -1855,6 +1862,57 @@ button[data-tile='viewportBrush'].active {
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+}
+.sprite-timeline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid #2b3544;
+  border-radius: 5px;
+  background: #121821;
+}
+.sprite-timeline-track {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sprite-timeline-track input[type='range'] {
+  width: 100%;
+  margin: 0;
+}
+.sprite-timeline-markers {
+  position: relative;
+  height: 12px;
+}
+.timeline-marker {
+  position: absolute;
+  top: 1px;
+  width: 7px;
+  height: 10px;
+  padding: 0;
+  margin-left: -3px;
+  border: 0;
+  border-radius: 2px;
+  background: #57e1f5;
+  cursor: pointer;
+}
+.timeline-marker-marker {
+  background: #ffce73;
+}
+.timeline-marker.active {
+  background: #f472b6;
+  outline: 1px solid #ffffff;
+}
+.sprite-timeline-readout {
+  font-size: 11px;
+  color: #cbd5e1;
+  white-space: nowrap;
 }
 .debug-profiler-card {
   margin: 8px 12px 4px;

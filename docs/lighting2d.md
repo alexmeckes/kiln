@@ -23,7 +23,11 @@ mask `0` receives ambient only.
   "shadow_mask": 1,
   "min_layer": -32768,
   "max_layer": 32767,
-  "enabled": true
+  "enabled": true,
+  "direction": [1, 0],
+  "cone_angle_deg": 60,
+  "inner_cone_angle_deg": 35,
+  "falloff": 1.0
 }
 ```
 
@@ -34,6 +38,19 @@ inside the inclusive layer interval. Light defaults are white, intensity `1`,
 radius `5`, both masks `1`, all layers, enabled. Intensity is within `[0,100]`,
 radius within `[0.001,10000]`; color uses linear `[0,1]` RGB. Light strength is an
 engine-relative value, not a photometric unit.
+
+Optional spot-cone and falloff fields default to full 360° quadratic point lighting
+(and are omitted on serialization at defaults for legacy JSON parity):
+
+- `direction: Option<[f32; 2]>` (finite nonzero local XY vector in `[-1, 1]`,
+  transformed through the entity's planar XY matrix; `null`/omitted = 360° point light).
+- `cone_angle_deg: f32` (default `360.0`, validated `[1.0, 360.0]`) and
+  `inner_cone_angle_deg: f32` (default `360.0`, validated `[0.0, cone_angle_deg]`):
+  smooth penumbra attenuation across `[cos(outer/2), cos(inner/2)]` with early-out
+  before shadow raycasts when outside the outer cone.
+- `falloff: f32` (default `1.0`, validated `[0.25, 8.0]`): radial attenuation
+  exponent `pow(max(1 - (distance/radius)², 0), 2 * falloff)` (using the exact
+  quadratic fast path when `falloff == 1.0`).
 
 One active `engine.light2d_environment@1` can specify:
 
@@ -92,11 +109,11 @@ is lit, while their emission is added independently. Alpha, UV evaluation,
 painter order, shared batching and geometric picking are unchanged. Lighting
 accumulates before existing HDR/bloom/tone-mapping. Optional normal textures and bounded soft shadows are described below. Cookie textures and physically integrated area lighting are outside this contract.
 
-A frame permits **8 active point lights, 32 active occluders, 128 total active
+A frame permits **32 active point/spot lights, 32 active occluders, 128 total active
 polygon edges and one active environment**. Disabled/inactive declarations do
 not consume slots. Source validation and raw renderer admission reject overflow;
-lights and edges are never silently dropped. A 4,640-byte uniform carries the
-complete frame, within the WebGL2 uniform-block minimum. No shadow texture or
+lights and edges are never silently dropped. A 6,688-byte uniform carries the
+complete frame, staying well within the 16 KiB WebGL2 uniform-block minimum. No shadow texture or
 extra render pass is allocated. The shader's worst-case work scales with covered
 pixels × selected lights × eligible polygon edges; these bounds are resource
 limits, not a frame-rate guarantee.
@@ -154,6 +171,26 @@ receivers without a normal texture retain their previous flat response. Ambient
 is independent of the normal. Portable material programs receive the mapped normal
 and may replace it; their UV changes affect base color, not the normal-atlas lookup.
 Emission remains unlit. Adjacent batches also require equal normal texture identity.
+
+### Normal relief, specular glint, selective emissive masks & HDR bloom
+
+`engine.light2d_receiver@1` also supports optional `#[serde(default)]` material
+response fields (omitted on serialization at defaults; `sprites::Instance` remains
+at its exact 160-byte browser culling stride):
+
+- `normal_strength: f32` (default `1.0`, range `[0.0, 4.0]`): scales tangent-space
+  XY normal relief before re-normalization.
+- `specular_intensity: f32` (default `0.0`, range `[0.0, 4.0]`) and
+  `shininess: f32` (default `32.0`, range `[1.0, 256.0]`): adds Blinn-Phong 2D
+  specular highlights from active point and spot lights.
+- `emissive_color: [f32; 3]` (default `[0, 0, 0]`, linear `[0, 1]`),
+  `emissive_intensity: f32` (default `0.0`, range `[0.0, 20.0]`), and optional
+  `emissive_texture: Option<String>` (lowercase SHA-256 asset ID tracked as a
+  declared asset dependency, falling back to 1×1 white when omitted): adds
+  selective unlit HDR emission (`emissive_color * emissive_intensity * mask.rgb`).
+  HDR values above `1.0` from either `Light2dReceiver` or custom
+  `ProgramDomain::Sprite` `SpriteOutput.emission` flow directly into the post
+  HDR bloom pass when bloom is enabled.
 
 ## Physics-derived outlines
 

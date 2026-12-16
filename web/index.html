@@ -71,6 +71,13 @@
             <button id="select-tool" class="tool active" title="Select (Q)">↖</button
             ><button id="move-tool" class="tool" title="Move (W)">✥</button
             ><button id="tile-brush-tool" class="tool" title="Tile brush (B)">✎</button
+            ><button
+              id="ui-overlay-tool"
+              class="tool"
+              title="UI bounds overlay (U)"
+              aria-pressed="false"
+            >
+              ⊞</button
             ><button id="frame-button" class="tool" title="Frame selection (F)">⊡</button
             ><span class="separator"></span
             ><button id="undo-button" title="Undo (⌘Z)" disabled>↶</button
@@ -103,6 +110,7 @@
             Routes
           </button>
           <span id="navigation-status" class="navigation-status" hidden></span>
+          <span id="ui-overlay-status" class="ui-overlay-status" hidden></span>
         </div>
         <div class="viewport" id="viewport">
           <canvas
@@ -113,6 +121,12 @@
           <canvas
             id="navigation-overlay"
             class="navigation-overlay"
+            aria-hidden="true"
+            hidden
+          ></canvas>
+          <canvas
+            id="ui-bounds-overlay"
+            class="ui-bounds-overlay"
             aria-hidden="true"
             hidden
           ></canvas>
@@ -433,6 +447,40 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
               <button data-sprite="step" disabled>+1 tick</button>
               <button data-sprite="restart" disabled>Restart</button>
               <button data-sprite="apply" disabled>Apply animation</button>
+            </div>
+            <div
+              class="sprite-timeline-bar"
+              role="group"
+              aria-label="Animation clip timeline scrubber"
+            >
+              <button data-sprite="timelinePlay" type="button" aria-pressed="false" disabled>
+                ▶ Play
+              </button>
+              <button data-sprite="timelinePrev" type="button" title="Previous frame" disabled>
+                -1 frame
+              </button>
+              <button data-sprite="timelineNext" type="button" title="Next frame" disabled>
+                +1 frame
+              </button>
+              <div class="sprite-timeline-track">
+                <input
+                  data-sprite="timelineScrubber"
+                  type="range"
+                  min="0"
+                  max="60"
+                  value="0"
+                  aria-label="Animation clip tick scrubber"
+                  disabled
+                />
+                <div
+                  data-sprite="timelineMarkers"
+                  class="sprite-timeline-markers"
+                  aria-label="Animation clip markers"
+                ></div>
+              </div>
+              <span data-sprite="timelineReadout" class="sprite-timeline-readout mono">
+                t=0 / 0 (0.00s) · no clip
+              </span>
             </div>
             <div class="content2d-workspace sprite-workspace">
               <div class="content2d-preview">
