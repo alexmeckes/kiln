@@ -624,7 +624,7 @@ impl SceneRenderer {
                         if let std::collections::hash_map::Entry::Vacant(slot) =
                             sprite_material_cache.entry(cache_key)
                         {
-                            let key = self.sprite_material(surface, normal)?;
+                            let key = self.sprite_material(surface, normal, true)?;
                             let idx = sprite_materials.len();
                             sprite_materials.push(key);
                             sprite_material_used.push(false);
@@ -1501,7 +1501,8 @@ impl SceneRenderer {
         #[cfg(feature = "allocation-tracing")]
         work.stage(5);
         let mut resolve_sprite_material = |surface: Option<&engine_model::SurfaceDefinition>,
-                                           normal: Option<&str>|
+                                           normal: Option<&str>,
+                                           allow_sprite_domain: bool|
          -> Result<usize, RenderError> {
             let normal_id = match normal {
                 Some(id) => Some(
@@ -1516,10 +1517,23 @@ impl SceneRenderer {
                 normal_id,
             );
             if let Some(&idx) = sprite_material_cache.get(&cache_key) {
+                if !allow_sprite_domain
+                    && let Some(program_id) = sprite_materials[idx].program
+                    && self
+                        .programs
+                        .borrow()
+                        .programs
+                        .by_id(program_id)
+                        .source
+                        .domain
+                        != engine_assets::ProgramDomain::Surface
+                {
+                    return Err(error("Shader program domain does not match its binding"));
+                }
                 sprite_material_used[idx] = true;
                 return Ok(idx);
             }
-            let key = self.sprite_material(surface, normal)?;
+            let key = self.sprite_material(surface, normal, allow_sprite_domain)?;
             let idx = sprite_materials.len();
             sprite_materials.push(key);
             sprite_material_used.push(true);
@@ -1530,9 +1544,11 @@ impl SceneRenderer {
         for draw in xy_draws.iter() {
             let idx = match draw {
                 trails::XyDraw::Quads(batch) => {
-                    resolve_sprite_material(batch.surface, batch.normal_texture)?
+                    resolve_sprite_material(batch.surface, batch.normal_texture, true)?
                 }
-                trails::XyDraw::Trail(batch) => resolve_sprite_material(batch.surface, None)?,
+                trails::XyDraw::Trail(batch) => {
+                    resolve_sprite_material(batch.surface, None, false)?
+                }
             };
             xy_materials.push(idx);
         }
@@ -1541,6 +1557,7 @@ impl SceneRenderer {
             cutout_materials.push(resolve_sprite_material(
                 batch.surface,
                 batch.normal_texture,
+                true,
             )?);
         }
         let transparent_materials = &mut staging.containers.transparent_materials;
@@ -1548,10 +1565,10 @@ impl SceneRenderer {
             let idx = match draw {
                 TransparentDraw::Mesh(_) => None,
                 TransparentDraw::Particles(batch) => {
-                    Some(resolve_sprite_material(batch.surface, None)?)
+                    Some(resolve_sprite_material(batch.surface, None, false)?)
                 }
                 TransparentDraw::Trail(batch) => {
-                    Some(resolve_sprite_material(batch.surface, None)?)
+                    Some(resolve_sprite_material(batch.surface, None, false)?)
                 }
             };
             transparent_materials.push(idx);
@@ -2206,17 +2223,12 @@ impl SceneRenderer {
                 if xy_quad_pipeline != Some(pipeline_key) {
                     if let Some(id) = material.program {
                         let programs = self.programs.borrow();
-                        let program = programs.programs.by_id(id).surface();
-                        let color = if self.active_hdr {
-                            program.hdr.as_ref().unwrap_or(&program.ldr)
-                        } else {
-                            &program.ldr
-                        };
-                        pass.set_pipeline(if batch.additive {
-                            &color.sprite_additive
-                        } else {
-                            &color.sprite
-                        });
+                        pass.set_pipeline(
+                            programs
+                                .programs
+                                .by_id(id)
+                                .sprite_pipeline(self.active_hdr, batch.additive),
+                        );
                     } else {
                         pass.set_pipeline(if batch.additive {
                             &self.scene_pipelines().additive_sprites

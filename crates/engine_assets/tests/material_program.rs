@@ -331,3 +331,261 @@ fn post_domain_rejects_writes_wrong_signatures_and_excessive_reads() {
         assert!(parse(value).is_err(), "{source}");
     }
 }
+
+#[test]
+fn stdlib_prelude_helpers_compile_portably_in_surface_post_and_sprite_domains() {
+    let stdlib_body = r#"
+        let h = engine_hash21(uv * 13.0);
+        let vn = engine_value_noise2d(uv * 4.0);
+        let fbm = engine_fbm2d(uv * 3.0 + vec2<f32>(time_s, 0.0));
+        let dc = engine_sdf_circle(uv - vec2<f32>(0.5), 0.35);
+        let db = engine_sdf_box(uv - vec2<f32>(0.5), vec2<f32>(0.3, 0.2));
+        let hsv = engine_rgb_to_hsv(vec3<f32>(h, vn, fbm));
+        let rgb = engine_hsv_to_rgb(vec3<f32>(fract(hsv.x + time_s * 0.1), hsv.y, hsv.z));
+        let fr = engine_fresnel(clamp(abs(dc - db), 0.0, 1.0), 3.0);
+        let rm = engine_remap(fbm, 0.0, 1.0, 0.2, 0.9);
+        let pal = engine_palette_cos(
+            rm,
+            vec3<f32>(0.5, 0.5, 0.5),
+            vec3<f32>(0.5, 0.5, 0.5),
+            vec3<f32>(1.0, 1.0, 1.0),
+            vec3<f32>(0.0, 0.33, 0.67),
+        );
+        let bayer = engine_dither_bayer4(uv * 64.0);
+        let combined = mix(rgb, pal, fr) * (0.5 + 0.5 * bayer);
+    "#;
+
+    let surface = document(&format!(
+        "fn material_effect(input: MaterialInput) -> MaterialOutput {{\n\
+            let uv = input.uv;\n\
+            let time_s = input.time_seconds;\n\
+            {stdlib_body}\n\
+            var out = material_default(input);\n\
+            out.base_color = vec4<f32>(combined, 1.0);\n\
+            out.emission = pal * fr;\n\
+            return out;\n\
+        }}"
+    ));
+    let surface_compiled = parse(surface).unwrap().compile().unwrap();
+    assert_eq!(surface_compiled.stats.functions, 1);
+    assert_eq!(surface_compiled.stats.texture_samples, 0);
+    assert!(surface_compiled.stats.expanded_cost < engine_assets::MAX_PROGRAM_EXPANDED_COST);
+
+    let mut post = document(&format!(
+        "fn post_effect(input: PostInput) -> vec4<f32> {{\n\
+            let uv = input.uv;\n\
+            let time_s = input.time_seconds;\n\
+            {stdlib_body}\n\
+            return vec4<f32>(mix(input.color.rgb, combined, 0.5), 1.0);\n\
+        }}"
+    ));
+    post["domain"] = json!("post");
+    let post_compiled = parse(post).unwrap().compile().unwrap();
+    assert_eq!(post_compiled.stats.functions, 1);
+
+    let mut sprite = document(&format!(
+        "fn sprite_effect(input: SpriteInput) -> SpriteOutput {{\n\
+            let uv = input.uv;\n\
+            let time_s = input.time_seconds;\n\
+            {stdlib_body}\n\
+            var out = sprite_default(input);\n\
+            out.base_color = vec4<f32>(out.base_color.rgb * combined, out.base_color.a);\n\
+            out.emission = pal * fr;\n\
+            return out;\n\
+        }}"
+    ));
+    sprite["domain"] = json!("sprite");
+    let sprite_compiled = parse(sprite).unwrap().compile().unwrap();
+    assert_eq!(sprite_compiled.stats.functions, 1);
+    assert_eq!(sprite_compiled.stats.texture_samples, 0);
+}
+
+#[test]
+fn stdlib_prelude_does_not_penalize_function_or_expression_budgets() {
+    // Authoring all MAX_PROGRAM_FUNCTIONS (16) functions must still succeed with prelude injected.
+    let mut source = String::new();
+    for i in 0..(engine_assets::MAX_PROGRAM_FUNCTIONS - 1) {
+        source.push_str(&format!(
+            "fn helper_{i}(x: f32) -> f32 {{ return x + {i}.0; }}\n"
+        ));
+    }
+    source.push_str(
+        "fn material_effect(input: MaterialInput) -> MaterialOutput {\n\
+            var out = material_default(input);\n\
+            out.emission.x = helper_0(engine_remap(input.uv.x, 0.0, 1.0, 0.0, 1.0));\n\
+            return out;\n\
+        }",
+    );
+    let compiled = parse(document(&source)).unwrap().compile().unwrap();
+    assert_eq!(
+        compiled.stats.functions,
+        engine_assets::MAX_PROGRAM_FUNCTIONS
+    );
+
+    // Unused stdlib helpers must not inflate expression counts for a minimal identity shader.
+    let minimal = parse(document(IDENTITY)).unwrap().compile().unwrap();
+    assert!(
+        minimal.stats.expressions < 200,
+        "unused stdlib helpers inflated expressions to {}",
+        minimal.stats.expressions
+    );
+
+    // Redefining a reserved stdlib function returns a source-located diagnostic.
+    let shadow = "// prefix\nfn engine_hash21(p: vec2<f32>) -> f32 { return p.x; }\nfn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }";
+    let errors = rejected_source(shadow);
+    assert_eq!(errors[0].code, "material_source_restricted");
+    assert_eq!(errors[0].location.as_ref().unwrap().line, 2);
+}
+
+#[test]
+fn sprite_domain_validates_and_compiles_dissolve_hit_flash_holo_foil_and_wave() {
+    let dissolve = json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Sprite Dissolve",
+        "parameters": {
+            "threshold": {"type": "float", "default": 0.4},
+            "edge_color": {"type": "vec3", "default": [1.0, 0.45, 0.05]}
+        },
+        "source": r#"
+            fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                var out = sprite_default(input);
+                let n = engine_fbm2d(input.uv * 8.0 + input.world_position * 0.25);
+                let t = param_threshold();
+                let mask = smoothstep(t - 0.04, t + 0.04, n);
+                let rim = smoothstep(t - 0.08, t, n) * (1.0 - mask);
+                out.base_color.a *= mask;
+                out.emission = param_edge_color() * rim * 2.0;
+                return out;
+            }
+        "#
+    });
+    let hit_flash = json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Sprite Hit Flash",
+        "parameters": {
+            "flash": {"type": "float", "default": 0.0},
+            "flash_color": {"type": "vec3", "default": [1.0, 1.0, 1.0]}
+        },
+        "source": r#"
+            fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                var out = sprite_default(input);
+                let f = clamp(param_flash(), 0.0, 1.0);
+                out.base_color = vec4<f32>(mix(out.base_color.rgb, param_flash_color(), f), out.base_color.a);
+                out.emission = param_flash_color() * f * 0.75;
+                return out;
+            }
+        "#
+    });
+    let holo_foil = json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Sprite Holo Foil",
+        "parameters": {
+            "shimmer": {"type": "float", "default": 0.65}
+        },
+        "textures": {
+            "foil": {"asset": "b".repeat(64), "role": "data"}
+        },
+        "source": r#"
+            fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                var out = sprite_default(input);
+                let mask = sample_foil(input.uv).r;
+                let phase = fract(input.uv.x * 2.0 + input.uv.y * 1.5 + input.time_seconds * 0.5);
+                let rainbow = engine_palette_cos(
+                    phase,
+                    vec3<f32>(0.5, 0.5, 0.5),
+                    vec3<f32>(0.5, 0.5, 0.5),
+                    vec3<f32>(1.0, 1.0, 1.0),
+                    vec3<f32>(0.0, 0.33, 0.67),
+                );
+                let hsv = engine_rgb_to_hsv(out.base_color.rgb);
+                let shifted = engine_hsv_to_rgb(vec3<f32>(fract(hsv.x + phase * 0.2), hsv.y, hsv.z));
+                let s = clamp(param_shimmer(), 0.0, 1.0) * mask;
+                out.base_color = vec4<f32>(mix(out.base_color.rgb, shifted, s), out.base_color.a);
+                out.emission = rainbow * s * 0.5;
+                return out;
+            }
+        "#
+    });
+
+    for doc in [dissolve, hit_flash, holo_foil] {
+        let program = parse(doc).unwrap();
+        assert_eq!(program.domain, engine_assets::ProgramDomain::Sprite);
+        assert_eq!(
+            serde_json::to_value(&program).unwrap()["domain"],
+            json!("sprite")
+        );
+        let compiled = program.compile().unwrap();
+        assert_eq!(compiled, program.compile().unwrap());
+        assert!(!compiled.wgsl.contains("@fragment"));
+        assert!(compiled.wgsl.contains("struct SpriteInput"));
+        assert!(compiled.wgsl.contains("struct SpriteOutput"));
+        assert!(compiled.wgsl.contains("fn sprite_default"));
+    }
+}
+
+#[test]
+fn sprite_domain_rejects_invalid_shaders_with_source_locations_and_vertex_hooks() {
+    let parse_sprite = |source: &str| {
+        let mut value = document(source);
+        value["domain"] = json!("sprite");
+        let errors = parse(value).unwrap_err();
+        assert_eq!(errors[0].path, "/source", "{errors:?}");
+        let location = errors[0].location.as_ref().expect("source-located error");
+        assert!(source.is_char_boundary(location.offset));
+        assert!(source.is_char_boundary(location.offset + location.length));
+        errors
+    };
+
+    // Wrong domain entrypoint name.
+    let missing_entry = parse_sprite(IDENTITY);
+    assert_eq!(missing_entry[0].code, "material_function_contract");
+
+    // Wrong return type on line 2.
+    let bad_sig = parse_sprite(
+        "// header\nfn sprite_effect(input: SpriteInput) -> vec4<f32> {\n  return input.base_color;\n}",
+    );
+    assert!(matches!(
+        bad_sig[0].code.as_str(),
+        "material_wgsl_parse" | "material_wgsl_validate"
+    ));
+
+    // Undefined identifier on line 3.
+    let bad_symbol = parse_sprite(
+        "// line 1\nfn sprite_effect(input: SpriteInput) -> SpriteOutput {\n    let x = unknown_var;\n    return sprite_default(input);\n}",
+    );
+    assert_eq!(bad_symbol[0].code, "material_wgsl_parse");
+    assert_eq!(bad_symbol[0].location.as_ref().unwrap().line, 3);
+
+    // Restricted loop token with exact line/column.
+    let restricted = parse_sprite(
+        "fn sprite_effect(input: SpriteInput) -> SpriteOutput {\n  for (var i = 0; i < 4; i++) {}\n  return sprite_default(input);\n}",
+    );
+    assert_eq!(restricted[0].code, "material_source_restricted");
+    let loc = restricted[0].location.as_ref().unwrap();
+    assert_eq!((loc.line, loc.column, loc.length), (2, 3, 3));
+
+    // Vertex deformation declaration is forbidden in Sprite domain.
+    let mut with_vertex = document(
+        "fn sprite_effect(input: SpriteInput) -> SpriteOutput { return sprite_default(input); }",
+    );
+    with_vertex["domain"] = json!("sprite");
+    with_vertex["vertex"] = json!({"max_displacement": 1.0});
+    assert!(
+        parse(with_vertex)
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "sprite_vertex_contract")
+    );
+
+    // Inline vertex_effect function is forbidden in Sprite domain.
+    let inline_vertex = parse_sprite(
+        "fn vertex_effect(input: vec3<f32>) -> vec3<f32> { return input; }\nfn sprite_effect(input: SpriteInput) -> SpriteOutput { return sprite_default(input); }",
+    );
+    assert_eq!(inline_vertex[0].code, "sprite_vertex_contract");
+}

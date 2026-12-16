@@ -6,6 +6,10 @@
 
 pub mod parallel;
 mod source_stamp;
+#[path = "renderer_sprite_programs.rs"]
+pub(crate) mod sprite_programs;
+
+pub use sprite_programs::{DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY, SpritePipelineCacheStats};
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod platform;

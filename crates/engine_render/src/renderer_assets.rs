@@ -924,8 +924,11 @@ impl SceneRenderer {
                 return Err(error("Compute particle surface programs are unsupported"));
             }
             if let Some(surface) = e.surface.as_deref() {
-                let resolved =
-                    self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?;
+                let resolved = if entity_allows_sprite_domain(e) {
+                    self.resolve_sprite_program(surface)?
+                } else {
+                    self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?
+                };
                 if let Some(cache) = surface_cache.as_deref_mut() {
                     cache.insert(
                         surface as *const engine_model::SurfaceDefinition as usize,
@@ -1072,6 +1075,24 @@ impl SceneRenderer {
         surface: &engine_model::SurfaceDefinition,
         domain: engine_assets::ProgramDomain,
     ) -> Result<ResolvedProgram, RenderError> {
+        self.resolve_program_with(surface, |actual| actual == domain)
+    }
+    fn resolve_sprite_program(
+        &self,
+        surface: &engine_model::SurfaceDefinition,
+    ) -> Result<ResolvedProgram, RenderError> {
+        self.resolve_program_with(surface, |actual| {
+            matches!(
+                actual,
+                engine_assets::ProgramDomain::Surface | engine_assets::ProgramDomain::Sprite
+            )
+        })
+    }
+    fn resolve_program_with(
+        &self,
+        surface: &engine_model::SurfaceDefinition,
+        accepts: impl FnOnce(engine_assets::ProgramDomain) -> bool,
+    ) -> Result<ResolvedProgram, RenderError> {
         surface.validate().map_err(error)?;
         let programs = self.programs.borrow();
         let (program_id, program) =
@@ -1081,7 +1102,7 @@ impl SceneRenderer {
                 .ok_or_else(|| {
                     missing_asset_error("Material program", &surface.program, "is not loaded")
                 })?;
-        if program.source.domain != domain {
+        if !accepts(program.source.domain) {
             return Err(error("Shader program domain does not match its binding"));
         }
         let values = program
@@ -1143,13 +1164,34 @@ impl SceneRenderer {
         &self,
         surface: Option<&engine_model::SurfaceDefinition>,
         normal_texture: Option<&str>,
+        allow_sprite_domain: bool,
     ) -> Result<MaterialKey, RenderError> {
         let mut textures = [TextureKey::White; 5];
         textures[1] = self.external_texture(normal_texture)?;
-        self.attach_surface(
-            MaterialKey::new(textures, material::Values::default().parameters(false)),
-            surface,
-        )
+        let mut key = MaterialKey::new(textures, material::Values::default().parameters(false));
+        let Some(surface) = surface else {
+            return Ok(key);
+        };
+        if !allow_sprite_domain {
+            return self.attach_surface(key, Some(surface));
+        }
+        let resolved = if let Some(&cached) = self
+            .surface_cache
+            .get(&(surface as *const engine_model::SurfaceDefinition as usize))
+        {
+            cached
+        } else {
+            self.resolve_sprite_program(surface)?
+        };
+        key.program = Some(resolved.id);
+        key.parameters[7] = 0f32.to_bits();
+        key.program_parameters = resolved.parameters;
+        key.program_textures = resolved.textures;
+        key.program_data = resolved.data;
+        Ok(key)
+    }
+    pub fn sprite_pipeline_cache_stats(&self) -> crate::SpritePipelineCacheStats {
+        self.programs.borrow().sprite_pipelines.stats()
     }
     pub fn import_material_program(
         &mut self,
@@ -1205,6 +1247,19 @@ impl SceneRenderer {
         cache.generation = cache.generation.wrapping_add(1);
         let generation = cache.generation;
         let epoch = cache.epoch;
+        let (cached_sprite, sprite_cache_miss_key) = if source.domain
+            == engine_assets::ProgramDomain::Sprite
+        {
+            let key = crate::sprite_programs::wgsl_cache_key(&compiled.wgsl, self.hdr_supported);
+            if let Some(existing) = cache.sprite_pipelines.get(&key).cloned() {
+                (Some(existing), None)
+            } else {
+                cache.sprite_pipelines.record_miss();
+                (None, Some(key))
+            }
+        } else {
+            (None, None)
+        };
         cache.tickets.insert(
             generation,
             program_gpu::Pending {
@@ -1220,20 +1275,23 @@ impl SceneRenderer {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let candidate = program_gpu::prepare(
             &self.device,
-            source,
-            compiled,
-            program_gpu::Layouts {
-                post: &self.post_passes.effects,
-                camera: &self.camera_layout,
-                shadows: &self.shadow_layout,
-                material: &self.material_layout,
-                skin: &self.skin_layout,
-                texture: &self.texture_layout,
-                soft: &self.soft_layout,
+            program_gpu::PrepareRequest {
+                source,
+                compiled,
+                layouts: program_gpu::Layouts {
+                    post: &self.post_passes.effects,
+                    camera: &self.camera_layout,
+                    shadows: &self.shadow_layout,
+                    material: &self.material_layout,
+                    skin: &self.skin_layout,
+                    texture: &self.texture_layout,
+                    soft: &self.soft_layout,
+                },
+                hdr: self.hdr_supported,
+                bytes: bytes.len(),
+                asset_id: id,
+                cached_sprite,
             },
-            self.hdr_supported,
-            bytes.len(),
-            id,
         );
         let checked = scope.pop();
         let allocated = allocation.pop();
@@ -1256,6 +1314,13 @@ impl SceneRenderer {
             }
             if cache.epoch != epoch || !owns_ticket {
                 return Err(error("Material program admission was superseded"));
+            }
+            if let Some(cache_key) = sprite_cache_miss_key
+                && let Some(sprite_pipelines) = &candidate.sprite
+            {
+                cache
+                    .sprite_pipelines
+                    .insert(cache_key, sprite_pipelines.clone());
             }
             let result = Some(candidate.metadata.clone());
             cache.programs.insert(id, candidate);
@@ -1447,4 +1512,15 @@ impl SceneRenderer {
             .ok_or("Terrain mesh is not prepared")?;
         Ok(Geometry::Terrain(id, source.tier(distance)))
     }
+}
+
+fn entity_allows_sprite_domain(e: &RenderEntity) -> bool {
+    (e.sprite.is_some() || e.tilemap.is_some())
+        && e.mesh_id.is_none()
+        && e.terrain.is_none()
+        && e.instance_set.is_none()
+        && e.instance_burst.is_none()
+        && e.procedural_mesh.is_none()
+        && e.decal.is_none()
+        && !["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
 }
