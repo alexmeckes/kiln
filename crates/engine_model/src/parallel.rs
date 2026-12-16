@@ -217,6 +217,170 @@ impl ParallelPool {
         }
     }
 
+    /// Execute fallible `f(offset, chunk)` over disjoint mutable slices covering `slice`,
+    /// returning the **exact first** error in ascending chunk order.
+    #[inline]
+    pub fn try_for_each_chunk_mut<T, E, F>(
+        &self,
+        slice: &mut [T],
+        min_chunk: usize,
+        f: F,
+    ) -> Result<(), E>
+    where
+        T: Send,
+        E: Send,
+        F: Fn(usize, &mut [T]) -> Result<(), E> + Sync,
+    {
+        let len = slice.len();
+        if len == 0 {
+            return Ok(());
+        }
+        let chunks = self.chunk_count(len, min_chunk);
+        if chunks <= 1 {
+            return f(0, slice);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let slots = native::SyncSlotArray::<(usize, &mut [T])>::new();
+            let errors = native::SyncSlotArray::<E>::new();
+            let mut rest = slice;
+            let mut offset = 0usize;
+            for idx in 0..chunks {
+                let range = chunk_range(len, chunks, idx);
+                let chunk_len = range.end - range.start;
+                let (head, tail) = rest.split_at_mut(chunk_len);
+                // SAFETY: exclusive before dispatch starts; `idx < chunks <= MAX_WORKERS`.
+                unsafe {
+                    slots.write_slot(idx, (offset, head));
+                }
+                offset += chunk_len;
+                rest = tail;
+            }
+            self.inner.dispatch(chunks, |worker_id| {
+                // SAFETY: each participating `worker_id` in `0..chunks` is unique per thread.
+                let (chunk_offset, chunk_slice) = unsafe {
+                    slots
+                        .take_slot(worker_id)
+                        .expect("assigned mutable slice chunk")
+                };
+                if let Err(err) = f(chunk_offset, chunk_slice) {
+                    // SAFETY: each participating `worker_id` in `0..chunks` is unique per thread.
+                    unsafe {
+                        errors.write_slot(worker_id, err);
+                    }
+                }
+            });
+            for idx in 0..chunks {
+                // SAFETY: dispatch has joined all workers before returning.
+                if let Some(err) = unsafe { errors.take_slot(idx) } {
+                    return Err(err);
+                }
+            }
+            Ok(())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            f(0, slice)
+        }
+    }
+
+    /// Execute fallible `f` over contiguous chunks covering `0..len`, returning either the
+    /// mapped chunks in ascending order or the **exact first** error in ascending chunk order.
+    #[inline]
+    pub fn try_map_chunks<T, E, F>(&self, len: usize, min_chunk: usize, f: F) -> Result<Vec<T>, E>
+    where
+        T: Send,
+        E: Send,
+        F: Fn(Range<usize>) -> Result<T, E> + Sync,
+    {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let chunks = self.chunk_count(len, min_chunk);
+        if chunks <= 1 {
+            return Ok(vec![f(0..len)?]);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let outputs = native::SyncSlotArray::<Result<T, E>>::new();
+            self.inner.dispatch(chunks, |worker_id| {
+                let outcome = f(chunk_range(len, chunks, worker_id));
+                // SAFETY: each participating `worker_id` in `0..chunks` is unique per thread.
+                unsafe {
+                    outputs.write_slot(worker_id, outcome);
+                }
+            });
+            let mut result = Vec::with_capacity(chunks);
+            for idx in 0..chunks {
+                // SAFETY: dispatch has joined all workers before returning.
+                if let Some(outcome) = unsafe { outputs.take_slot(idx) } {
+                    result.push(outcome?);
+                }
+            }
+            Ok(result)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(vec![f(0..len)?])
+        }
+    }
+
+    /// Execute `f(start_row, band)` over row-aligned disjoint mutable slices of `slice`,
+    /// where each row occupies `row_stride` elements (`slice.len() % row_stride == 0`).
+    #[inline]
+    pub fn for_each_row_band_mut<T, F>(
+        &self,
+        slice: &mut [T],
+        row_stride: usize,
+        min_rows: usize,
+        f: F,
+    ) where
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        if row_stride == 0 || slice.is_empty() {
+            return;
+        }
+        debug_assert_eq!(slice.len() % row_stride, 0);
+        let total_rows = slice.len() / row_stride;
+        if total_rows == 0 {
+            return;
+        }
+        let chunks = self.chunk_count(total_rows, min_rows);
+        if chunks <= 1 {
+            f(0, slice);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let slots = native::SyncSlotArray::<(usize, &mut [T])>::new();
+            let mut rest = slice;
+            for idx in 0..chunks {
+                let row_range = chunk_range(total_rows, chunks, idx);
+                let take = (row_range.end - row_range.start) * row_stride;
+                let (head, tail) = rest.split_at_mut(take);
+                // SAFETY: exclusive before dispatch starts; `idx < chunks <= MAX_WORKERS`.
+                unsafe {
+                    slots.write_slot(idx, (row_range.start, head));
+                }
+                rest = tail;
+            }
+            self.inner.dispatch(chunks, |worker_id| {
+                // SAFETY: each participating `worker_id` in `0..chunks` is unique per thread.
+                let (start_row, band) = unsafe {
+                    slots
+                        .take_slot(worker_id)
+                        .expect("assigned mutable row band")
+                };
+                f(start_row, band);
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            f(0, slice);
+        }
+    }
+
     #[inline]
     fn chunk_count(&self, len: usize, min_chunk: usize) -> usize {
         let workers = self.worker_count();
@@ -268,6 +432,17 @@ where
     ParallelPool::global().try_for_each_chunk(len, min_chunk, f)
 }
 
+/// Convenience wrapper for [`ParallelPool::try_for_each_chunk_mut`] on the global pool.
+#[inline]
+pub fn try_for_each_chunk_mut<T, E, F>(slice: &mut [T], min_chunk: usize, f: F) -> Result<(), E>
+where
+    T: Send,
+    E: Send,
+    F: Fn(usize, &mut [T]) -> Result<(), E> + Sync,
+{
+    ParallelPool::global().try_for_each_chunk_mut(slice, min_chunk, f)
+}
+
 /// Convenience wrapper for [`ParallelPool::map_chunks`] on the global pool.
 #[inline]
 pub fn map_chunks<T, F>(len: usize, min_chunk: usize, f: F) -> Vec<T>
@@ -276,6 +451,27 @@ where
     F: Fn(Range<usize>) -> T + Sync,
 {
     ParallelPool::global().map_chunks(len, min_chunk, f)
+}
+
+/// Convenience wrapper for [`ParallelPool::try_map_chunks`] on the global pool.
+#[inline]
+pub fn try_map_chunks<T, E, F>(len: usize, min_chunk: usize, f: F) -> Result<Vec<T>, E>
+where
+    T: Send,
+    E: Send,
+    F: Fn(Range<usize>) -> Result<T, E> + Sync,
+{
+    ParallelPool::global().try_map_chunks(len, min_chunk, f)
+}
+
+/// Convenience wrapper for [`ParallelPool::for_each_row_band_mut`] on the global pool.
+#[inline]
+pub fn for_each_row_band_mut<T, F>(slice: &mut [T], row_stride: usize, min_rows: usize, f: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    ParallelPool::global().for_each_row_band_mut(slice, row_stride, min_rows, f);
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
