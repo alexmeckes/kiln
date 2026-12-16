@@ -1,0 +1,876 @@
+//! Device/surface initialization and scene pipeline builder for `SceneRenderer`.
+use super::*;
+
+/// Everything needed to compile a [`ScenePipelines`] for one scene format. The sRGB set
+/// is built on first use (pixel mode with `tone_mapping: none`), so the inputs are kept.
+pub(super) struct SceneBuilder {
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    material_pipeline_layout: wgpu::PipelineLayout,
+    simple_layout: wgpu::PipelineLayout,
+    camera_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
+    soft_layout: wgpu::BindGroupLayout,
+    default_program: String,
+}
+impl SceneBuilder {
+    /// The render pipelines in one [`ScenePipelines`].
+    pub(super) const PIPELINES: u32 = 17;
+
+    pub(super) fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
+        let (device, shader) = (&self.device, &self.shader);
+        let (material_pipeline_layout, simple_layout) =
+            (&self.material_pipeline_layout, &self.simple_layout);
+        let (camera_layout, texture_layout) = (&self.camera_layout, &self.texture_layout);
+        let (material_layout, soft_layout) = (&self.material_layout, &self.soft_layout);
+        let default_program = &self.default_program;
+        let make_trails = |format, depth_test, additive| {
+            trails_gpu::pipeline(
+                device,
+                trails_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                trails_gpu::Configuration {
+                    oit: None,
+                    depth_test,
+                    additive,
+                    format,
+                    program: default_program,
+                },
+            )
+        };
+        let make_cutout = |kind| {
+            sprites_gpu::cutout_pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                kind,
+                format,
+                default_program,
+            )
+        };
+        ScenePipelines {
+            outline_depth: geometry_pipeline_mode(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                GeometryPass::Outline,
+            ),
+            outline_normals: geometry_pipeline_mode(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                GeometryPass::OutlineNormals,
+            ),
+            soft_depth: geometry_pipeline_kind(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
+                false,
+                true,
+            ),
+            trails: make_trails(format, true, false),
+            additive_trails: make_trails(format, true, true),
+            trails_xy: make_trails(format, false, false),
+            additive_trails_xy: make_trails(format, false, true),
+            sprites: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: false,
+                    additive: false,
+                    format,
+                    program: default_program,
+                },
+            ),
+            additive_sprites: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: false,
+                    additive: true,
+                    format,
+                    program: default_program,
+                },
+            ),
+            sprites_cutout: make_cutout(sprites_gpu::Cutout::Color),
+            sprites_cutout_outline: make_cutout(sprites_gpu::Cutout::Outline),
+            sprites_cutout_outline_normals: make_cutout(sprites_gpu::Cutout::OutlineNormals),
+            opaque: geometry_pipeline(
+                device,
+                shader,
+                material_pipeline_layout,
+                format,
+                false,
+                false,
+            ),
+            blend: geometry_pipeline(
+                device,
+                shader,
+                material_pipeline_layout,
+                format,
+                false,
+                true,
+            ),
+            grid: line_pipeline(device, shader, simple_layout, format, false),
+            particles: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: true,
+                    additive: false,
+                    format,
+                    program: default_program,
+                },
+            ),
+            additive_particles: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: true,
+                    additive: true,
+                    format,
+                    program: default_program,
+                },
+            ),
+        }
+    }
+}
+
+impl SceneRenderer {
+    #[cfg(target_arch = "wasm32")]
+    pub async fn create(
+        canvas: web_sys::HtmlCanvasElement,
+        backend: &str,
+    ) -> Result<SceneRenderer, RenderError> {
+        let requested = match backend {
+            "auto" => wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
+            "webgpu" => {
+                if !cfg!(feature = "webgpu") {
+                    return Err(error("WebGPU is not compiled into this build"));
+                }
+                wgpu::Backends::BROWSER_WEBGPU
+            }
+            "webgl" => {
+                if !cfg!(feature = "webgl") {
+                    return Err(error("WebGL2 is not compiled into this build"));
+                }
+                wgpu::Backends::GL
+            }
+            _ => return Err(error("Backend must be auto, webgpu, or webgl")),
+        };
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = requested;
+        let instance = if backend == "auto" {
+            wgpu::util::new_instance_with_webgpu_detection(descriptor).await
+        } else {
+            wgpu::Instance::new(descriptor)
+        };
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .map_err(error)?;
+        let size = [canvas.width(), canvas.height()];
+        Self::create_for_surface(instance, Some(surface), size, backend, canvas).await
+    }
+
+    /// Create the same scene renderer on a host-owned native window surface.
+    /// The surface must retain its window owner (for example an `Arc<Window>`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+    ) -> Result<Self, RenderError> {
+        Self::create_for_surface(instance, Some(surface), size, "native").await
+    }
+
+    /// Native GPU renderer with no window, display handle, surface or event loop.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_offscreen(size: [u32; 2]) -> Result<Self, RenderError> {
+        capture::dimensions(size)?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::create_for_surface(instance, None, size, "native_offscreen").await
+    }
+    async fn create_for_surface(
+        instance: wgpu::Instance,
+        surface: Option<wgpu::Surface<'static>>,
+        size: [u32; 2],
+        backend: &str,
+        #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<Self, RenderError> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: surface.as_ref(),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(error)?;
+        let info = adapter.get_info();
+        let backend_name = backend_label(info.backend);
+        let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+        let hdr_supported = hdr_features.allowed_usages.contains(
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ) && hdr_features
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
+        let adapter_limits = adapter.limits();
+        let gpu_particles_supported = info.backend != wgpu::Backend::Gl
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            && adapter_limits.max_storage_buffers_per_shader_stage >= 1
+            && adapter_limits.max_storage_buffer_binding_size >= 393216
+            && adapter_limits.max_compute_invocations_per_workgroup >= 64
+            && adapter_limits.max_compute_workgroup_size_x >= 64
+            && adapter_limits.max_compute_workgroups_per_dimension >= 128;
+        let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
+        if gpu_particles_supported {
+            limits.max_storage_buffers_per_shader_stage = 1;
+            limits.max_storage_buffer_binding_size = 393216;
+            limits.max_compute_invocations_per_workgroup = 64;
+            limits.max_compute_workgroup_size_x = 64;
+            limits.max_compute_workgroup_size_y = 1;
+            limits.max_compute_workgroup_size_z = 1;
+            limits.max_compute_workgroups_per_dimension = 128;
+        }
+        let max_dimension = limits.max_texture_dimension_2d;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Scene renderer"),
+                required_limits: limits,
+                required_features: wgpu::Features::empty(),
+                ..Default::default()
+            })
+            .await
+            .map_err(error)?;
+        let fault = Arc::new(Mutex::new(None));
+        let validation_fault = fault.clone();
+        device.on_uncaptured_error(Arc::new(move |gpu_error| {
+            let message = format!("GPU validation error: {gpu_error}");
+            platform::log_error(&message);
+            if let Ok(mut slot) = validation_fault.lock() {
+                *slot = Some(message);
+            }
+        }));
+        let lost = status::LostSlot::default();
+        device.set_device_lost_callback(status::on_device_lost(lost.clone()));
+        let width = size[0].clamp(1, max_dimension);
+        let height = size[1].clamp(1, max_dimension);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut supported_present_modes = vec![wgpu::PresentMode::Fifo];
+        let config = if let Some(surface) = &surface {
+            let mut config = surface
+                .get_default_config(&adapter, width, height)
+                .ok_or_else(|| error("No supported surface format"))?;
+            let surface_caps = surface.get_capabilities(&adapter);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !surface_caps.present_modes.is_empty() {
+                supported_present_modes = surface_caps.present_modes;
+            }
+            if let Some(format) = surface_caps
+                .formats
+                .into_iter()
+                .find(wgpu::TextureFormat::is_srgb)
+            {
+                config.format = format;
+            }
+            // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
+            // pixel mode's translucent `rect` views blend through.
+            config.view_formats = compose::surface_view_formats(config.format);
+            surface.configure(&device, &config);
+            config
+        } else {
+            wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: post::DISPLAY_FORMAT,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+            }
+        };
+        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Scene lighting and camera"),
+            contents: bytemuck::bytes_of(&Uniforms::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let lighting2d_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Flat XY lights and occluder edges"),
+            contents: bytemuck::bytes_of(&lighting2d::Uniforms::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Scene uniform layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Scene uniforms"),
+            layout: &camera_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: lighting2d_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let shadow_size = 2048.min(max_dimension);
+        let shadow_depth = texture_view(
+            &device,
+            1,
+            1,
+            wgpu::TextureFormat::Depth32Float,
+            true,
+            "Directional shadow placeholder",
+        );
+        let local_shadow_depth = texture_view(
+            &device,
+            1,
+            1,
+            wgpu::TextureFormat::Depth32Float,
+            true,
+            "Local shadow atlas placeholder",
+        );
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("PCF shadow comparison"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Shadow sampling layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Shadow comparison map"),
+            layout: &shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&local_shadow_depth),
+                },
+            ],
+        });
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Per-draw skin palette"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(4096),
+                },
+                count: None,
+            }],
+        });
+        let identity_skin = skin_binding(&device, &skin_layout, &[Mat4::IDENTITY; 64]);
+        let texture_layout = texture_gpu::layout(&device);
+        let soft_layout = soft_particles::layout(&device);
+        let white_image = texture::from_rgba(1, 1, vec![255; 4]);
+        let white_texture = GpuTexture {
+            srgb: texture_gpu::upload(&device, &queue, &white_image),
+            linear: texture_gpu::upload_encoded(&device, &queue, &white_image, false),
+            sampler: texture_gpu::create_sampler(&device, texture::Sampler::default()),
+        };
+        let material_layout = material_gpu::layout(&device);
+        let default_program = program_shader::default_program();
+        // Renderer pipelines, including optional outline entrypoints, are admitted
+        // as one device candidate. Backend validation errors must not escape uncaught.
+        let pipeline_oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let pipeline_validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Scene PBR and editor overlays"),
+            source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&default_program).into()),
+        });
+        let material_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Scene material pipeline"),
+                bind_group_layouts: &[
+                    Some(&camera_layout),
+                    Some(&shadow_layout),
+                    Some(&material_layout),
+                    Some(&skin_layout),
+                ],
+                immediate_size: 0,
+            });
+        let simple_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Shadow and editor pipeline"),
+            bind_group_layouts: &[Some(&camera_layout)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Shadow skin pipeline"),
+                bind_group_layouts: &[
+                    Some(&camera_layout),
+                    None,
+                    Some(&material_layout),
+                    Some(&skin_layout),
+                ],
+                immediate_size: 0,
+            });
+        let scene_builder = SceneBuilder {
+            device: device.clone(),
+            shader: shader.clone(),
+            material_pipeline_layout: material_pipeline_layout.clone(),
+            simple_layout: simple_layout.clone(),
+            camera_layout: camera_layout.clone(),
+            texture_layout: texture_layout.clone(),
+            material_layout: material_layout.clone(),
+            soft_layout: soft_layout.clone(),
+            default_program: default_program.clone(),
+        };
+        let scene_ldr = scene_builder.build(wgpu::TextureFormat::Rgba8Unorm);
+        let scene_hdr =
+            hdr_supported.then(|| scene_builder.build(wgpu::TextureFormat::Rgba16Float));
+        let oit = hdr_supported.then(|| {
+            oit::Pipelines::new(
+                &device,
+                &shader,
+                &material_pipeline_layout,
+                sprites_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                    soft: &soft_layout,
+                },
+                trails_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                    soft: &soft_layout,
+                },
+                &default_program,
+            )
+        });
+        let shadow_pipeline = geometry_pipeline(
+            &device,
+            &shader,
+            &shadow_pipeline_layout,
+            config.format,
+            true,
+            false,
+        );
+        let overlay_pipeline =
+            line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
+        let debug_depth_pipeline = line_pipeline(
+            &device,
+            &shader,
+            &simple_layout,
+            post::DISPLAY_FORMAT,
+            false,
+        );
+        let trail_capacity = 256;
+        let trail_buffer = trails_gpu::vertex_buffer(&device, trail_capacity);
+        let particle_capacity = 256;
+        let particle_buffer = sprites_gpu::instance_buffer(&device, particle_capacity);
+        let white_sprite = texture_gpu::bind(
+            &device,
+            &texture_layout,
+            &white_texture.srgb,
+            texture::Sampler::default(),
+        );
+        let sprite_capacity = 256;
+        let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
+        let post_passes =
+            post::Passes::new(&device, config.format, hdr_supported, soft_layout.clone());
+        let default_pipeline = engine_model::RenderPipeline::default();
+        let default_key = post::AllocationKey::new(
+            &default_pipeline,
+            [width, height],
+            hdr_supported,
+            shadow_size,
+        );
+        let prepared =
+            post::prepare(&device, &post_passes, default_key, max_dimension).map_err(error)?;
+        let render_cache = Rc::new(RefCell::new(post::Cache {
+            manual: default_pipeline.clone(),
+            manual_key: prepared.key.clone(),
+            active_key: prepared.key.clone(),
+            presentation_config: default_pipeline.clone(),
+            active_config: default_pipeline,
+            allocations: 1,
+            allocation_bytes: prepared.bytes,
+            prepared: vec![Rc::new(prepared)],
+            generation: 0,
+            pending_bytes: 0,
+        }));
+        let cube_geometry = primitives::cube_geometry();
+        let sphere_geometry = primitives::sphere_geometry();
+        let cube = mesh(
+            &device,
+            cube_geometry.0,
+            cube_geometry.1.into_iter().map(u32::from).collect(),
+            [1.; 3],
+            0.65,
+            0.0,
+        );
+        let sphere = mesh(
+            &device,
+            sphere_geometry.0,
+            sphere_geometry.1.into_iter().map(u32::from).collect(),
+            [1.; 3],
+            0.65,
+            0.0,
+        );
+        let curved = ["capsule", "cylinder", "ring"].map(|kind| {
+            let (v, i) = primitives::curved_geometry(kind);
+            mesh(
+                &device,
+                v,
+                i.into_iter().map(u32::from).collect(),
+                [1.; 3],
+                0.65,
+                0.,
+            )
+        });
+        let instance_capacity = 256;
+        let instance_buffer = instance_buffer(&device, instance_capacity);
+        let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Editor world lines"),
+            size: (4096 + 2 * engine_model::MAX_DEBUG_SEGMENTS) as u64
+                * std::mem::size_of::<LineVertex>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let capabilities = serde_json::json!({
+            "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
+            "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
+            "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
+            "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
+            "lighting":"GGX metallic/roughness + directional + ambient + 16 authored point/spot/rect lights",
+            "shadows":true, "shadow_map_size":shadow_size, "shadow_filter":"four-tap comparison PCF",
+            "tone_mapping":"ACES approximation", "fog":"exponential squared",
+            "camera":["perspective","orthographic","orbit","pan","zoom"],
+            "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
+            "mesh_limitations":["UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions","default sorted transparency; opt-in bounded weighted OIT is approximate, without exact refraction","point/spot/rect shadows bounded to twelve atlas faces; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
+            "textures":{
+                "formats":["PNG 8-bit","JPEG 8-bit"],
+                "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
+                "mipmaps":"role-specific linear-light color or linear data box filtering", "external_sampler":"repeat / trilinear",
+                "max_dimension":texture::MAX_DIMENSION, "max_decoded_bytes":texture::MAX_DECODED_BYTES,
+                "cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES
+            },
+            "persistence":"renderer GPU cache; project asset persistence belongs to host"
+        });
+        let environment_sampler = texture_gpu::create_sampler(
+            &device,
+            texture::Sampler {
+                v: texture::Wrap::Clamp,
+                ..Default::default()
+            },
+        );
+        let ui_views = ui_views::Views::new(&device, config.format);
+        #[cfg(not(target_arch = "wasm32"))]
+        let ui_overlay = ui_overlay::Overlay::new(&device, config.format);
+        #[cfg(not(target_arch = "wasm32"))]
+        let offscreen_output = surface
+            .is_none()
+            .then(|| capture::target(&device, [width, height]));
+        let view_texture_sampler = texture_gpu::create_sampler(
+            &device,
+            texture::Sampler {
+                u: texture::Wrap::Clamp,
+                v: texture::Wrap::Clamp,
+                ..Default::default()
+            },
+        );
+        let pipeline_failure = pipeline_validation.pop().await;
+        let allocation_failure = pipeline_oom.pop().await;
+        if let Some(failure) = pipeline_failure.or(allocation_failure) {
+            return Err(error(format!(
+                "Renderer pipeline admission failed: {failure}"
+            )));
+        }
+        let mut result = Self {
+            #[cfg(target_arch = "wasm32")]
+            canvas,
+            #[cfg(not(target_arch = "wasm32"))]
+            logical_size: [width as f32, height as f32],
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay,
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay_signature: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay_uploads: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_ui_upload_mode: UiUploadMode::None,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_ui_upload_bytes: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            supported_present_modes,
+            backend_name,
+            ui_views,
+            ui_view_surfaces: Vec::new(),
+            surface,
+            #[cfg(not(target_arch = "wasm32"))]
+            offscreen_output,
+            #[cfg(not(target_arch = "wasm32"))]
+            offscreen_ready: false,
+            device,
+            queue,
+            config,
+            scene_ldr,
+            scene_hdr,
+            scene_srgb: None,
+            scene_builder,
+            oit,
+            shadow_pipeline,
+            overlay_pipeline,
+            debug_depth_pipeline,
+            particle_buffer,
+            particle_capacity,
+            particle_count: 0,
+            effects_receipts: [0; 3],
+            decal_receiver_visits: 0,
+            particle_culled: 0,
+            particle_hidden: 0,
+            particle_batch_count: 0,
+            trail_buffer,
+            trail_capacity,
+            trail_statistics: Default::default(),
+            trail_vertex_count: 0,
+            trail_batch_count: 0,
+            white_sprite,
+            lighting2d_buffer,
+            lighting2d_counts: [0; 3],
+            lighting2d_uploaded: None,
+            #[cfg(test)]
+            lighting2d_uploads: 0,
+            sprite_buffer,
+            sprite_capacity,
+            sprite_count: 0,
+            sprite_batch_count: 0,
+            sprite_visibility: Default::default(),
+            sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            empty_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            interpolated_sprite_batches: Arc::new(engine_model::SpriteBatches2d::default()),
+            validated_sprite_batch_pair: None,
+            post_passes,
+            render_cache,
+            hdr_supported,
+            active_hdr: hdr_supported,
+            active_accumulation: if hdr_supported {
+                post::Accumulation::Rgba16Float
+            } else {
+                post::Accumulation::Rgba8Unorm
+            },
+            grade: None,
+            active_view_size: [width, height],
+            drawing_views: false,
+            post_pass_count: 0,
+            outline_frame: outline::Frame::default(),
+            outline_pass_count: 0,
+            outline_params: None,
+            pixel_ortho: false,
+            view_receipts: Vec::new(),
+            presentation_time: 0.,
+            camera_buffer,
+            camera_layout,
+            camera_group,
+            shadow_group,
+            shadow_depth,
+            local_shadow_depth,
+            shadow_depth_dirty: true,
+            local_shadow_depth_dirty: true,
+            local_shadow_uniforms: Vec::new(),
+            shadow_sampler,
+            shadow_alloc: stability::ShadowAlloc::default(),
+            shadow_settings: None,
+            snap_receipt: stability::SnapReceipt::default(),
+            pixel_sprite_receipt: pixel_sprites::Receipt::default(),
+            dither_skipped: 0,
+            local_shadow_faces: 0,
+            mesh_instance_count: 0,
+            mesh_batch_count: 0,
+            lod_culled: 0,
+            mesh_lod_receipts: Vec::new(),
+            skin_layout,
+            identity_skin,
+            skin_pool: Vec::new(),
+            skin_draws: 0,
+            toon_row_clamped: std::cell::Cell::new(0),
+            skin_vertices: 0,
+            texture_layout,
+            soft_layout,
+            environment_sampler,
+            view_texture_sampler,
+            environment_receipts: diagnostics::EnvironmentDraws::default(),
+            white_texture,
+            material_layout,
+            shadow_layout,
+            programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
+            materials: material_cache::MaterialTable::default(),
+            retired_materials: material_cache::RetiredPool::default(),
+            surface_cache: FastMap::default(),
+            cpu_staging: staging::Pool::default(),
+            particle_scratch: particle_scratch::Pool::default(),
+            view_containers: ViewContainers::default(),
+            material_binding_creations: 0,
+            material_binding_reuses: 0,
+            material_uniform_upload_bytes: 0,
+            copied_view_entities: 0,
+            textures: AssetMap::new(),
+            view_textures: Vec::new(),
+            instance_buffer,
+            instance_capacity,
+            instance_tables: BTreeMap::new(),
+            instance_sets: BTreeMap::new(),
+            instance_set_receipts: Vec::new(),
+            burst_receipts: Vec::new(),
+            presentation_tick: 0,
+            presentation_fraction: 0.,
+            burst_scale: 1.,
+            instance_set_uploads: 0,
+            line_buffer,
+            cube,
+            sphere,
+            curved,
+            assets: AssetMap::new(),
+            terrain_meshes: AssetMap::new(),
+            procedural_meshes: AssetMap::new(),
+            gpu_particles_supported,
+            gpu_particles: Rc::new(RefCell::new(gpu_particles::State::default())),
+            gpu_particle_receipts: Vec::new(),
+            gpu_particles_population: String::new(),
+            terrain_active: BTreeSet::new(),
+            terrain_receipts: Vec::new(),
+            morph_pool: Vec::new(),
+            morph_uploads: 0,
+            morph_vertices: 0,
+            camera: Camera::default(),
+            camera_revision: 1,
+            last_camera_bits: camera_bits(&Camera::default()),
+            snapping_primary: true,
+            render_camera: Camera::default(),
+            view_projection: Mat4::IDENTITY,
+            capabilities,
+            selected: String::new(),
+            fault,
+            lost,
+            pipeline_prepares: 0,
+            frame_count: 0,
+            pending_upload: None,
+            light_count: 0,
+            max_dimension,
+            shadow_size,
+            grid: true,
+            gizmos: true,
+            clear_color: [0.04, 0.055, 0.08],
+            shadows: true,
+            light_direction: Vec3::new(-0.5, 0.8, 0.35).normalize(),
+            light_color: Vec3::new(4.8, 4.5, 4.1),
+            ambient: Vec3::new(0.25, 0.3, 0.38),
+            exposure: 1.0,
+            fog_color: Vec3::new(0.08, 0.12, 0.18),
+            fog_density: 0.003,
+        };
+        result.update_camera();
+        Ok(result)
+    }
+}

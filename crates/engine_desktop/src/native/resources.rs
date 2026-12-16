@@ -71,7 +71,7 @@ pub(super) struct Resources {
     settlement_epoch: u64,
 }
 impl Resources {
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    #[cfg(feature = "native")]
     pub fn new(package: VerifiedPackage) -> Result<Self> {
         Self::build(package, None)
     }
