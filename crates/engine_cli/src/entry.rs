@@ -306,6 +306,7 @@ pub(crate) fn execute_with_application(
             | Command::Feedback { .. }
             | Command::FeedbackSession { .. }
             | Command::NativeAuthoring { .. }
+            | Command::SceneDiff { .. }
     ) {
         return execute(cli);
     }

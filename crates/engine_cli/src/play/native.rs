@@ -256,6 +256,13 @@ pub(super) fn resolve_data_dir(path: &Path, cwd: &Path) -> Result<PathBuf, CliEr
     Ok(resolved)
 }
 
+pub(super) fn resolve_hot_reload_scene(
+    project: &Project,
+    scene: &str,
+) -> Result<PathBuf, CliError> {
+    project.scene_path(scene)
+}
+
 pub(super) fn run(
     root: &Path,
     scene: &str,
@@ -297,6 +304,11 @@ pub(super) fn run(
         ..Default::default()
     };
     let project = Project::open(root)?;
+    let hot_reload_scene = if options.hot_reload {
+        Some(resolve_hot_reload_scene(&project, scene)?)
+    } else {
+        None
+    };
     // Reject malformed app metadata before any build.
     let config = export::desktop_config(&project, &settings)?;
     let mut cache = Cache::acquire(root)?;
@@ -367,10 +379,16 @@ pub(super) fn run(
     if let Some(spec) = coop {
         command.args(spec.player_args());
     }
+    if let Some(path) = &hot_reload_scene {
+        command.arg("--hot-reload").arg(path);
+    }
     let mut child = cache.spawn(&mut command)?;
     let mut started = json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."});
     if let Some(spec) = coop {
         started["coop"] = spec.redacted_summary();
+    }
+    if let Some(path) = &hot_reload_scene {
+        started["hot_reload"] = json!(path);
     }
     eprintln!("{started}");
     let status = match child.wait() {
@@ -391,6 +409,9 @@ pub(super) fn run(
     let mut receipt = json!({"played":true,"target":"native","build_profile":profile,"app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"});
     if let Some(spec) = coop {
         receipt["coop"] = spec.redacted_summary();
+    }
+    if let Some(path) = &hot_reload_scene {
+        receipt["hot_reload"] = json!(path);
     }
     Ok(receipt)
 }

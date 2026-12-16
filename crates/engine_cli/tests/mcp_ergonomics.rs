@@ -1099,3 +1099,80 @@ fn ui_layout_entity_ids_and_diagnostics_only_preserve_guards_and_diagnostics() {
     assert_eq!(mcp_res["element_count"], 2);
     assert!(mcp_res["layout"].get("elements").is_none());
 }
+
+#[test]
+fn mcp_engine_scene_diff_returns_compact_diff_and_enforces_project_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/before.scene.json", sample_entities());
+    write_scene(
+        dir.path(),
+        "scenes/after.scene.json",
+        json!({
+            E1: {
+                "label": "player_renamed",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [7.0, 2.0, 3.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}
+                }
+            },
+            E3: {
+                "label": "spawned",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}
+                }
+            }
+        }),
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let diff = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_diff",
+                "arguments": {
+                    "from": "scenes/before.scene.json",
+                    "to": "scenes/after.scene.json",
+                    "max_changes": 32
+                }
+            }
+        }))
+        .unwrap();
+    let res = &diff["result"]["structuredContent"]["result"];
+    assert_eq!(res["from_path"], "scenes/before.scene.json");
+    assert_eq!(res["to_path"], "scenes/after.scene.json");
+    assert_eq!(res["truncated"], false);
+    assert_eq!(res["summary"]["added_entities"], 1);
+    assert_eq!(res["summary"]["removed_entities"], 1);
+    assert_eq!(res["summary"]["modified_entities"], 1);
+    assert_eq!(res["summary"]["changed_components"], 1);
+    assert_eq!(res["entities_added"][0]["id"], E3);
+    assert_eq!(res["entities_removed"][0]["id"], E2);
+    assert_eq!(res["entities_modified"][0]["label"]["to"], "player_renamed");
+    assert_eq!(
+        res["entities_modified"][0]["components_changed"][0]["changes"][0]["path"],
+        "/translation/0"
+    );
+
+    // Path traversal outside the project root is refused.
+    let escape = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_scene_diff",
+                "arguments": {
+                    "from": "../outside.scene.json",
+                    "to": "scenes/after.scene.json"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(escape["result"]["isError"], true);
+}

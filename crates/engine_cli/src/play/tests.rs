@@ -45,6 +45,7 @@ fn command_defaults_and_explicit_project_entry_selection() {
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
+        hot_reload: false,
     };
     let (root, scene, web) = selection(&options).unwrap();
     assert_eq!(root, fs::canonicalize(&options.project).unwrap());
@@ -73,6 +74,7 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         coop_peer: None,
         coop_ticket_file: None,
         coop_lead: None,
+        hot_reload: false,
     };
     assert_eq!(selection(&options).unwrap_err().code, "play_scene_required");
     options.scene = Some("main.scene.json".into());
@@ -275,4 +277,56 @@ fn relative_data_dir_with_parent_components_resolves_before_any_build() {
         std::os::unix::fs::symlink(base.join("missing"), base.join("dangling")).unwrap();
         assert!(native::resolve_data_dir(Path::new("dangling/saves"), &base).is_err());
     }
+}
+
+#[test]
+fn hot_reload_parses_resolves_scene_and_rejects_web_or_coop_combinations() {
+    let cli = Cli::try_parse_from(["engine", "play", "--hot-reload"]).unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command");
+    };
+    assert!(options.hot_reload);
+
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ticket_file = dir.path().join("alice.ticket");
+    fs::write(
+        &ticket_file,
+        "hot-reload-test-ticket-0123456789abcdef0123456789\n",
+    )
+    .unwrap();
+
+    for flags in [
+        vec!["--target", "web", "--hot-reload"],
+        vec![
+            "--hot-reload",
+            "--coop-join",
+            "127.0.0.1:7777",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket_file.to_str().unwrap(),
+        ],
+    ] {
+        let mut args = vec![
+            "engine",
+            "play",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+        ];
+        args.extend(flags);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            crate::execute(cli).unwrap_err().code,
+            "invalid_play_options"
+        );
+    }
+
+    let project = Project::open(&sdk).unwrap();
+    let resolved =
+        native::resolve_hot_reload_scene(&project, "examples/physics.scene.json").unwrap();
+    assert!(resolved.is_file());
+    assert!(resolved.ends_with("examples/physics.scene.json"));
 }

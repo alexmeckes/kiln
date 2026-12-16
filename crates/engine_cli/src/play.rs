@@ -78,6 +78,9 @@ pub struct PlayOptions {
     /// Client input lead in simulation ticks (1..=7, default 2).
     #[arg(long)]
     pub coop_lead: Option<u8>,
+    /// Watch the authored scene file and hot-reload valid edits in the native player (dev-only; incompatible with --target web and --coop-join).
+    #[arg(long)]
+    pub hot_reload: bool,
 }
 
 fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliError> {
@@ -327,6 +330,13 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
             options.coop_ticket_file.as_deref(),
             options.coop_lead,
         )?;
+        if options.hot_reload && coop.is_some() {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--hot-reload cannot be combined with native co-op flags (--coop-join)",
+                json!({}),
+            ));
+        }
         if let Some(spec) = &coop {
             let _ = spec.load_ticket()?;
         }
@@ -341,10 +351,11 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         || options.coop_peer.is_some()
         || options.coop_ticket_file.is_some()
         || options.coop_lead.is_some()
+        || options.hot_reload
     {
         return Err(CliError::new(
             "invalid_play_options",
-            "Native app, save, script and co-op options require --target native",
+            "Native app, save, script, hot-reload and co-op options require --target native",
             json!({}),
         ));
     }

@@ -32,6 +32,10 @@ pub const DEFAULT_COOP_LEAD: u8 = 2;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 16;
 /// Upper bound on concurrent TCP connections for native co-op hosting.
 pub const MAX_CONNECTIONS_LIMIT: usize = 64;
+/// Minimum relay room code length in bytes (`4..=16` ASCII `[A-Z0-9-]`).
+pub const MIN_ROOM_CODE_LEN: usize = 4;
+/// Maximum relay room code length in bytes (`4..=16` ASCII `[A-Z0-9-]`).
+pub const MAX_ROOM_CODE_LEN: usize = 16;
 
 /// A validated private invitation ticket whose formatting always redacts its value.
 #[derive(Clone, PartialEq, Eq)]
@@ -300,6 +304,107 @@ pub fn prepare_native_host(
     spec.tickets_path = spec.canonicalize_outside_web(web_root)?;
     let tickets = spec.load_tickets()?;
     Ok(PreparedNativeCoopHost { spec, tickets })
+}
+
+/// Validated configuration for hosting or joining a room-code WAN co-op relay
+/// (`--relay <IP:PORT> --room <CODE>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeRelaySpec {
+    pub relay: SocketAddr,
+    pub room_code: String,
+}
+
+impl NativeRelaySpec {
+    pub fn parse(relay: &str, room_code: &str) -> Result<Self, CliError> {
+        let relay = relay.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_coop_relay",
+                "Co-op --relay must be a valid IP:PORT socket address (e.g. 127.0.0.1:7780)",
+                json!({ "relay": relay }),
+            )
+        })?;
+        let spec = Self {
+            relay,
+            room_code: room_code.to_owned(),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        if self.relay.port() == 0 {
+            return Err(CliError::new(
+                "invalid_coop_relay",
+                "Co-op --relay requires a nonzero server port",
+                json!({ "relay": self.relay.to_string() }),
+            ));
+        }
+        if self.relay.ip().is_unspecified() {
+            return Err(CliError::new(
+                "invalid_coop_relay",
+                "Co-op --relay requires a concrete host address, not an unspecified wildcard address",
+                json!({ "relay": self.relay.to_string() }),
+            ));
+        }
+        validate_room_code(&self.room_code)?;
+        Ok(())
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        json!({
+            "relay": self.relay.to_string(),
+            "room_code": self.room_code,
+        })
+    }
+}
+
+/// Returns `true` when `code` is 4..=16 uppercase ASCII `[A-Z0-9-]` starting and
+/// ending with an alphanumeric character.
+pub fn valid_room_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if !(MIN_ROOM_CODE_LEN..=MAX_ROOM_CODE_LEN).contains(&bytes.len()) {
+        return false;
+    }
+    let is_alnum = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    is_alnum(bytes[0])
+        && is_alnum(bytes[bytes.len() - 1])
+        && bytes.iter().all(|&b| is_alnum(b) || b == b'-')
+}
+
+pub fn validate_room_code(code: &str) -> Result<(), CliError> {
+    if !valid_room_code(code) {
+        return Err(CliError::new(
+            "invalid_coop_room",
+            "Co-op room code must be 4..=16 uppercase ASCII [A-Z0-9-] starting and ending with an alphanumeric character",
+            json!({
+                "length": code.len(),
+                "minimum": MIN_ROOM_CODE_LEN,
+                "maximum": MAX_ROOM_CODE_LEN,
+            }),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates paired `--relay <IP:PORT>` and `--room <CODE>` flags.
+///
+/// Returns `Ok(None)` when neither flag is provided, and rejects partial flag pairs.
+pub fn validate_relay_flags(
+    relay: Option<&str>,
+    room: Option<&str>,
+) -> Result<Option<NativeRelaySpec>, CliError> {
+    match (relay, room) {
+        (None, None) => Ok(None),
+        (Some(relay), Some(room)) => Ok(Some(NativeRelaySpec::parse(relay, room)?)),
+        _ => Err(CliError::new(
+            "invalid_coop_relay",
+            "Relay co-op requires both --relay <IP:PORT> and --room <CODE> together",
+            json!({
+                "has_relay": relay.is_some(),
+                "has_room": room.is_some(),
+            }),
+        )),
+    }
 }
 
 /// Validates `--coop-*` flags passed to `engine play`.
@@ -841,5 +946,69 @@ mod tests {
         let err =
             prepare_native_host("127.0.0.1:0", &web_ticket_path, &web_canon, None).unwrap_err();
         assert_eq!(err.code, "network");
+    }
+
+    #[test]
+    fn relay_spec_and_room_code_validation_enforce_bounds_and_paired_flags() {
+        for ok in ["ABCD", "COOP-1234", "A1-B2-C3-D4-E5-F", "9999"] {
+            assert!(valid_room_code(ok), "expected valid room code: {ok}");
+            validate_room_code(ok).unwrap();
+        }
+        for bad in [
+            "",
+            "ABC",
+            "12345678901234567",
+            "abcd",
+            "-ABCD",
+            "ABCD-",
+            "AB_CD",
+            "AB CD",
+        ] {
+            assert!(!valid_room_code(bad), "expected invalid room code: {bad}");
+            assert_eq!(
+                validate_room_code(bad).unwrap_err().code,
+                "invalid_coop_room"
+            );
+        }
+
+        let spec = NativeRelaySpec::parse("127.0.0.1:7780", "COOP-42").unwrap();
+        assert_eq!(spec.relay.port(), 7780);
+        assert_eq!(spec.room_code, "COOP-42");
+        assert_eq!(
+            spec.redacted_summary(),
+            json!({ "relay": "127.0.0.1:7780", "room_code": "COOP-42" })
+        );
+
+        let v6 = NativeRelaySpec::parse("[::1]:7780", "ROOM-99").unwrap();
+        assert_eq!(v6.room_code, "ROOM-99");
+
+        for bad_addr in ["not-an-addr", "127.0.0.1:0", "0.0.0.0:7780"] {
+            assert_eq!(
+                NativeRelaySpec::parse(bad_addr, "COOP-42")
+                    .unwrap_err()
+                    .code,
+                "invalid_coop_relay"
+            );
+        }
+
+        assert!(validate_relay_flags(None, None).unwrap().is_none());
+        assert_eq!(
+            validate_relay_flags(Some("127.0.0.1:7780"), Some("COOP-42"))
+                .unwrap()
+                .unwrap(),
+            spec
+        );
+        assert_eq!(
+            validate_relay_flags(Some("127.0.0.1:7780"), None)
+                .unwrap_err()
+                .code,
+            "invalid_coop_relay"
+        );
+        assert_eq!(
+            validate_relay_flags(None, Some("COOP-42"))
+                .unwrap_err()
+                .code,
+            "invalid_coop_relay"
+        );
     }
 }

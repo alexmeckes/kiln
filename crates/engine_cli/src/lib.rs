@@ -39,6 +39,7 @@ pub mod project;
 pub mod query;
 mod regression_suite;
 pub mod scenario;
+pub mod scene_diff;
 mod schema;
 pub mod sequence;
 pub mod service;
@@ -430,6 +431,18 @@ pub enum Command {
     },
     /// Play in a native desktop window (or --target web), without Studio.
     Play(play::PlayOptions),
+    /// Compute a compact structural diff between two authored scene files.
+    SceneDiff {
+        /// Baseline scene file path.
+        #[arg(long)]
+        from: PathBuf,
+        /// Candidate scene file path.
+        #[arg(long)]
+        to: PathBuf,
+        /// Maximum component-level JSON pointer changes to retain (1..=512, default 64).
+        #[arg(long, default_value_t = scene_diff::DEFAULT_MAX_CHANGES)]
+        max_changes: usize,
+    },
     /// Build and watch a game project, serving its last successful build.
     Dev {
         #[arg(long, default_value = ".")]
@@ -1147,6 +1160,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             }
         }
         Command::BuildStatus { project } => toolchain::status(&project),
+        Command::SceneDiff {
+            from,
+            to,
+            max_changes,
+        } => scene_diff::diff_files(&from, &to, scene_diff::SceneDiffOptions { max_changes }),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
