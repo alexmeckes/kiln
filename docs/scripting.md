@@ -91,6 +91,27 @@ execution remain bit-for-bit identical:
 | `emit_signal(name)` / `has_signal(name)` | Broadcast and inspect next-tick signals without ordering cycles. |
 | `emit_event(name, value)` | Append a structured script event receipt for telemetry or tests. |
 | `set_active(bool)` / `despawn_self()` | Toggle activation or schedule entity removal cleanly. |
+| `entity_id()` / `get_entity_pos(id)` / `set_entity_pos(id, x, y, z)` | Query current entity UUID and read or update another entity's position (`Null`/`false` if missing). |
+| `distance(a, b)` / `find_nearest_entity(name_prefix, max_radius)` | Compute deterministic distance between `Vec2`/`Vec3`/entity IDs, or scan active entities in ascending-UUID order (excluding self, ascending-UUID tie-break) within `max_radius`. |
+| `get_rotation()` / `set_rotation(yaw_rad)` / `set_rotation_euler(rx, ry, rz)` | Read yaw radians or set deterministic `libm`-backed Y-axis / Euler rotation quaternion. |
+| `get_scale()` / `set_scale(x, y, z)` | Read or mutate entity scale (`Vec3`). |
+| `play_cue(name)` | Record a bounded `ScriptCueRequest { entity_id, cue, tick }` in `ScriptState::last_cues` and dispatch to `AudioMixer` when registered (without requiring `AudioPlugin`). |
+| `rand_f32(seed)` / `rand_range(seed, min, max)` | Deterministic SplitMix64 hash mixing `(seed, tick)` returning `[0.0, 1.0)` or `[min, max)` with zero hidden RNG state and bit-exact native/`wasm32` parity. |
+
+### Fast script validation & dry-run (`kiln script-check` & MCP `engine_script_check`)
+
+Before launching a full game or committing scene edits, use `kiln script-check`
+(and MCP `engine_script_check`, implemented in `crates/engine_cli/src/script_check.rs`
+backed by `engine_features::script_vm::dry_run_script`) to validate syntax,
+parameter bounds, and fuel consumption with zero game-startup overhead:
+
+- Accepts `--file <PATH>`, `--source <CODE>`, or `--scene <SCENE_JSON>`
+  (validating every `engine.script@1` component in the scene) with project
+  confinement.
+- Optional `--dry-run-ticks <N>` (`0..=120`), `--fuel-limit <N>`, and
+  `--compact` return a structured `ScriptDryRunReport { valid, diagnostics,
+  source_bytes, fuel_limit, ticks_run, total_fuel_used, max_tick_fuel, events,
+  signals, cues, vars, final_pos }`.
 
 ### Fuel safety, AST cache & `F6` hot-reload
 
@@ -144,7 +165,11 @@ rules evaluated in ascending entity UUID and declared rule order:
 
 - Script VM & rules unit tests:
   `cargo test -p engine_features --lib --locked -j2`
+- `kiln script-check` CLI & MCP tests:
+  `cargo test -p engine_cli --lib --locked -j2 -- script_check`
 - `wasm32` compilation check:
   `cargo check -p engine_features --target wasm32-unknown-unknown --lib --locked -j2`
+- 3D scripting vertical-slice showcase (`examples/sky-citadel/`):
+  `cargo test --manifest-path examples/sky-citadel/game/Cargo.toml --offline --locked -j2`
 - Browser Studio Script Editor, Post-FX & Curve Inspector host check:
   `node scripts/check-studio-script-fx.mjs`

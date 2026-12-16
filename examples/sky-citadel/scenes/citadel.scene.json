@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "40000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.input_map@1": {
+          "bindings": [
+            { "action": "boost", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "boost", "code": "KeyE", "kind": "keyboard", "value": 1 },
+            { "action": "restart", "code": "KeyR", "kind": "keyboard", "value": 1 }
+          ]
+        },
+        "engine.render_pipeline@1": {
+          "environment": {
+            "ambient": [0.22, 0.28, 0.42],
+            "clear_color": [0.1, 0.16, 0.28],
+            "exposure": 1.1,
+            "fog": {
+              "base_height": -0.5,
+              "height_falloff": 0.22
+            },
+            "fog_color": [0.28, 0.4, 0.58],
+            "fog_density": 0.025,
+            "ibl_specular": 1.2,
+            "light_color": [4.6, 4.2, 3.6],
+            "light_direction": [-0.45, 0.82, 0.35],
+            "shadow": {
+              "bounds": {
+                "center": [0.0, 2.0, 0.0],
+                "radius": 14.0
+              },
+              "map_size": 1024,
+              "pcf_radius": 2.0,
+              "snap": true
+            },
+            "shadows": true
+          },
+          "hdr": "auto",
+          "post": {
+            "bloom": {
+              "enabled": true,
+              "radius": 3.0,
+              "strength": 0.35,
+              "threshold": 1.0
+            },
+            "contrast": 1.04,
+            "exposure": 1.05,
+            "fxaa": true,
+            "saturation": 1.06,
+            "ssao": {
+              "bias": 0.025,
+              "enabled": true,
+              "intensity": 1.15,
+              "radius": 0.65
+            },
+            "tint": [1.0, 1.0, 1.0],
+            "vignette": 0.18
+          },
+          "transparency": "sorted",
+          "views": []
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1],
+          "translation": [0, 0, 0]
+        },
+        "sky_citadel.config@1": {
+          "boost_bonus": 2,
+          "orbit_radius": 4.2,
+          "pulse_interval": 20
+        }
+      },
+      "label": "Citadel Director",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.42, 0.44, 0.48],
+          "metallic": 0.05,
+          "roughness": 0.82
+        },
+        "engine.shape@1": {
+          "color": [0.42, 0.44, 0.48],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [14.0, 1.0, 14.0],
+          "translation": [0.0, -0.5, 0.0]
+        }
+      },
+      "label": "Courtyard Floor",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.56, 0.54, 0.5],
+          "metallic": 0.04,
+          "roughness": 0.78
+        },
+        "engine.shape@1": {
+          "color": [0.56, 0.54, 0.5],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.1, 5.0, 1.1],
+          "translation": [4.8, 2.5, 4.8]
+        }
+      },
+      "label": "Stone Pillar NE",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.56, 0.54, 0.5],
+          "metallic": 0.04,
+          "roughness": 0.78
+        },
+        "engine.shape@1": {
+          "color": [0.56, 0.54, 0.5],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.1, 5.0, 1.1],
+          "translation": [-4.8, 2.5, 4.8]
+        }
+      },
+      "label": "Stone Pillar NW",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000005": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.56, 0.54, 0.5],
+          "metallic": 0.04,
+          "roughness": 0.78
+        },
+        "engine.shape@1": {
+          "color": [0.56, 0.54, 0.5],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.1, 5.0, 1.1],
+          "translation": [4.8, 2.5, -4.8]
+        }
+      },
+      "label": "Stone Pillar SE",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000006": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.56, 0.54, 0.5],
+          "metallic": 0.04,
+          "roughness": 0.78
+        },
+        "engine.shape@1": {
+          "color": [0.56, 0.54, 0.5],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.1, 5.0, 1.1],
+          "translation": [-4.8, 2.5, -4.8]
+        }
+      },
+      "label": "Stone Pillar SW",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000007": {
+      "components": {
+        "engine.light@1": {
+          "cast_shadows": false,
+          "color": [0.35, 0.72, 1.0],
+          "enabled": true,
+          "intensity": 6.5,
+          "kind": "point",
+          "range": 14.0
+        },
+        "engine.material@1": {
+          "color": [0.82, 0.88, 0.96],
+          "emissive": [0.12, 0.45, 0.95],
+          "metallic": 0.9,
+          "roughness": 0.15
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 2048,
+          "params": {
+            "boost_bonus": 2
+          },
+          "source": "// Citadel Spire Beacon — accumulates charge from sentinel pulses & boost input\nlet charge = get_var(\"charge\", 0);\nlet delta = 0;\nif has_signal(\"pulse\") {\n  delta = delta + 1;\n}\nif action_pressed(\"boost\") {\n  delta = delta + get_param(\"boost_bonus\", 2);\n}\nif delta > 0 {\n  charge = charge + delta;\n  set_var(\"charge\", charge);\n  set_global(\"beacon_charge\", charge);\n  emit_event(\"citadel.charge\", charge);\n}\n"
+        },
+        "engine.shape@1": {
+          "color": [0.82, 0.88, 0.96],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.4, 1.4, 1.4],
+          "translation": [0.0, 2.4, 0.0]
+        }
+      },
+      "label": "Citadel Spire Beacon",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000008": {
+      "components": {
+        "engine.material@1": {
+          "color": [0.35, 0.95, 1.0],
+          "emissive": [0.2, 0.85, 1.0],
+          "metallic": 0.65,
+          "roughness": 0.2
+        },
+        "engine.script@1": {
+          "enabled": true,
+          "fuel_limit": 2048,
+          "params": {
+            "base_y": 2.8,
+            "orbit_radius": 4.2,
+            "orbit_speed": 1.25,
+            "pulse_interval": 20
+          },
+          "source": "// Orbiting Sentinel Crystal — deterministic libm orbit + periodic pulse signal\nlet t = tick();\nlet speed = get_param(\"orbit_speed\", 1.25);\nlet radius = get_param(\"orbit_radius\", 4.2);\nlet base_y = get_param(\"base_y\", 2.8);\nlet angle = get_var(\"angle\", 0.0) + speed * dt();\nset_var(\"angle\", angle);\nlet x = cos(angle) * radius;\nlet y = base_y + sin(angle * 2.0) * 0.35;\nlet z = sin(angle) * radius;\nset_pos(x, y, z);\nlet interval = get_param(\"pulse_interval\", 20);\nif t > 0 && t % interval == 0 {\n  emit_signal(\"pulse\");\n  emit_event(\"sentinel.pulse\", t);\n}\n"
+        },
+        "engine.shape@1": {
+          "color": [0.35, 0.95, 1.0],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.55, 0.95, 0.55],
+          "translation": [4.2, 2.8, 0.0]
+        }
+      },
+      "label": "Orbiting Sentinel Crystal",
+      "parent": null
+    },
+    "40000000-0000-4000-8000-000000000009": {
+      "components": {
+        "engine.ui@1": {
+          "background": [0.06, 0.09, 0.16, 0.82],
+          "color": [0.8, 0.92, 1.0, 1.0],
+          "font_size": 15,
+          "kind": "text",
+          "rect": [12, 12, 480, 32],
+          "text": "SKY CITADEL // CHARGE 0 // PULSES 0 // FUEL 0",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Citadel HUD Status",
+      "parent": null
+    }
+  },
+  "id": "40000000-0000-4000-8000-000000000000",
+  "label": "Sky Citadel Courtyard",
+  "schema_version": 1
+}
