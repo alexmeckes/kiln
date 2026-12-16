@@ -134,6 +134,31 @@ pub enum TransparencyMode {
     Sorted,
     Weighted,
 }
+/// Optional height-based exponential fog modulation. Zero `height_falloff` preserves
+/// uniform distance fog identically.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FogSettings {
+    /// Exponential vertical falloff rate above `base_height` (`0..=2`, default `0`).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub height_falloff: f32,
+    /// World-space Y reference altitude for height fog (`-10000..=10000`, default `0`).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub base_height: f32,
+}
+impl FogSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if !bounded(self.height_falloff, 0., 2.) || !bounded(self.base_height, -10000., 10000.) {
+            return Err(
+                "Fog settings require height_falloff 0..2 and base_height -10000..10000".into(),
+            );
+        }
+        Ok(())
+    }
+}
 /// Scene-wide presentation lighting. Clear color uses sRGB; lighting/fog use linear RGB.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -145,6 +170,12 @@ pub struct EnvironmentSettings {
     pub clear_color: [f64; 3],
     pub exposure: f64,
     pub fog_density: f64,
+    /// Height-based exponential fog modulation; omitted when default (all zero).
+    #[serde(skip_serializing_if = "FogSettings::is_default")]
+    pub fog: FogSettings,
+    /// Analytic sky/ground hemisphere IBL specular reflection intensity (`0..=4`, default `0`).
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub ibl_specular: f32,
     pub shadows: bool,
     /// Authored stable shadow box; absent keeps the per-frame scene refit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +191,8 @@ impl Default for EnvironmentSettings {
             clear_color: [0.04, 0.055, 0.08],
             exposure: 1.,
             fog_density: 0.003,
+            fog: FogSettings::default(),
+            ibl_specular: 0.,
             shadows: true,
             shadow: None,
         }
@@ -167,20 +200,22 @@ impl Default for EnvironmentSettings {
 }
 impl EnvironmentSettings {
     pub fn validate(&self) -> Result<(), String> {
-        let bounded = |v: &[f64], low: f64, high: f64| {
+        let bounded_f64 = |v: &[f64], low: f64, high: f64| {
             v.iter().all(|x| x.is_finite() && (low..=high).contains(x))
         };
-        if !bounded(&self.light_direction, -1., 1.)
+        if !bounded_f64(&self.light_direction, -1., 1.)
             || self.light_direction.iter().map(|x| x * x).sum::<f64>() < 0.000001
-            || !bounded(&self.light_color, 0., 100.)
-            || !bounded(&self.ambient, 0., 100.)
-            || !bounded(&self.fog_color, 0., 1.)
-            || !bounded(&self.clear_color, 0., 1.)
-            || !bounded(&[self.exposure], 0.01, 20.)
-            || !bounded(&[self.fog_density], 0., 1.)
+            || !bounded_f64(&self.light_color, 0., 100.)
+            || !bounded_f64(&self.ambient, 0., 100.)
+            || !bounded_f64(&self.fog_color, 0., 1.)
+            || !bounded_f64(&self.clear_color, 0., 1.)
+            || !bounded_f64(&[self.exposure], 0.01, 20.)
+            || !bounded_f64(&[self.fog_density], 0., 1.)
+            || !bounded(self.ibl_specular, 0., 4.)
         {
-            return Err("Environment requires nonzero direction in -1..1, linear light/ambient 0..100, fog and sRGB clear RGB 0..1, exposure 0.01..20 and fog density 0..1".into());
+            return Err("Environment requires nonzero direction in -1..1, linear light/ambient 0..100, fog and sRGB clear RGB 0..1, exposure 0.01..20, fog density 0..1, and ibl_specular 0..4".into());
         }
+        self.fog.validate()?;
         if let Some(shadow) = &self.shadow {
             shadow.validate()?;
         }
@@ -303,23 +338,51 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
             1.,
             "/environment/fog_density",
         )?;
-        if let Some(bounds) = environment.get("shadow").and_then(|s| s.get("bounds")) {
-            if let Some(center) = bounds.get("center").and_then(Value::as_array) {
-                for number in center {
-                    authored_number(
-                        Some(number),
-                        -crate::SHADOW_CENTER_LIMIT,
-                        crate::SHADOW_CENTER_LIMIT,
-                        "/environment/shadow/bounds/center",
-                    )?;
-                }
-            }
+        authored_number(
+            environment.get("ibl_specular"),
+            0.,
+            4.,
+            "/environment/ibl_specular",
+        )?;
+        if let Some(fog) = environment.get("fog") {
             authored_number(
-                bounds.get("radius"),
-                crate::SHADOW_RADIUS_RANGE.0,
-                crate::SHADOW_RADIUS_RANGE.1,
-                "/environment/shadow/bounds/radius",
+                fog.get("height_falloff"),
+                0.,
+                2.,
+                "/environment/fog/height_falloff",
             )?;
+            authored_number(
+                fog.get("base_height"),
+                -10000.,
+                10000.,
+                "/environment/fog/base_height",
+            )?;
+        }
+        if let Some(shadow) = environment.get("shadow") {
+            authored_number(
+                shadow.get("pcf_radius"),
+                0.,
+                4.,
+                "/environment/shadow/pcf_radius",
+            )?;
+            if let Some(bounds) = shadow.get("bounds") {
+                if let Some(center) = bounds.get("center").and_then(Value::as_array) {
+                    for number in center {
+                        authored_number(
+                            Some(number),
+                            -crate::SHADOW_CENTER_LIMIT,
+                            crate::SHADOW_CENTER_LIMIT,
+                            "/environment/shadow/bounds/center",
+                        )?;
+                    }
+                }
+                authored_number(
+                    bounds.get("radius"),
+                    crate::SHADOW_RADIUS_RANGE.0,
+                    crate::SHADOW_RADIUS_RANGE.1,
+                    "/environment/shadow/bounds/radius",
+                )?;
+            }
         }
     }
     if let Some(post) = value.get("post") {
@@ -339,6 +402,11 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
             authored_number(bloom.get("strength"), 0., 4., "/post/bloom/strength")?;
             authored_number(bloom.get("threshold"), 0., 64., "/post/bloom/threshold")?;
             authored_number(bloom.get("radius"), 0.5, 8., "/post/bloom/radius")?;
+        }
+        if let Some(ssao) = post.get("ssao") {
+            authored_number(ssao.get("radius"), 0.05, 4., "/post/ssao/radius")?;
+            authored_number(ssao.get("bias"), 0., 0.5, "/post/ssao/bias")?;
+            authored_number(ssao.get("intensity"), 0., 2., "/post/ssao/intensity")?;
         }
         if let Some(lut) = post.get("lut") {
             authored_number(lut.get("blend"), 0., 1., "/post/lut/blend")?;
@@ -466,6 +534,42 @@ impl Default for BloomSettings {
         }
     }
 }
+/// Screen-space ambient occlusion driven by the view's portable packed opaque depth buffer.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SsaoSettings {
+    pub enabled: bool,
+    /// World-space occlusion sample radius in metres (`0.05..=4.0`, default `0.5`).
+    pub radius: f32,
+    /// Horizon cosine bias to prevent self-occlusion on flat planes (`0.0..=0.5`, default `0.025`).
+    pub bias: f32,
+    /// Occlusion darkening strength (`0.0..=2.0`, default `1.0`).
+    pub intensity: f32,
+}
+impl Default for SsaoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            radius: 0.5,
+            bias: 0.025,
+            intensity: 1.0,
+        }
+    }
+}
+impl SsaoSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if !bounded(self.radius, 0.05, 4.)
+            || !bounded(self.bias, 0., 0.5)
+            || !bounded(self.intensity, 0., 2.)
+        {
+            return Err("SSAO requires radius 0.05..4, bias 0..0.5, and intensity 0..2".into());
+        }
+        Ok(())
+    }
+}
 fn is_zero_f32(value: &f32) -> bool {
     *value == 0.
 }
@@ -481,6 +585,9 @@ pub struct PostProcessSettings {
     /// Multiplier of the scene environment exposure, applied during presentation.
     pub exposure: f32,
     pub bloom: BloomSettings,
+    /// Depth-buffer screen-space ambient occlusion; omitted when default (`enabled: false`).
+    #[serde(skip_serializing_if = "SsaoSettings::is_default")]
+    pub ssao: SsaoSettings,
     pub saturation: f32,
     pub contrast: f32,
     pub tint: [f32; 3],
@@ -508,6 +615,7 @@ impl Default for PostProcessSettings {
             tone_mapping: ToneMapping::Aces,
             exposure: 1.,
             bloom: BloomSettings::default(),
+            ssao: SsaoSettings::default(),
             saturation: 1.,
             contrast: 1.,
             tint: [1.; 3],
@@ -528,6 +636,7 @@ impl PostProcessSettings {
         for effect in &self.effects {
             effect.validate()?;
         }
+        self.ssao.validate()?;
         if !bounded(self.exposure, 0., 16.)
             || !bounded(self.saturation, 0., 4.)
             || !bounded(self.contrast, 0., 4.)
@@ -668,7 +777,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     });
     registry.register_raw("engine.render_pipeline@1", json!({
         "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id); engine.view_texture@1 can sample their output as base color in the primary view. Consumers are excluded from all secondary views; no recursive feedback. Adapter HDR fallback is observable, never a simulation change.",
-        "fields":{"resolution":{"description":"Optional primary world target policy; UI and secondary view composition remain full-surface. Omission preserves legacy rendering.","size":"optional integer [width,height], each 16..4096; requires scale 1","scale":"0.125..1 default 1; multiplies surface dimensions when size is absent","filter":"linear (default) or nearest","fit":"stretch (default), contain or integer; contain/integer require size; integer falls back to contain below 1x","backdrop":"sRGB float3 0..1 default [0,0,0]; letterbox fill","overscan":"integer 0..4 default 0; extra internal texels on each side, excluded from visible dimensions and included in target budgets","subpixel_compensation":"bool default false; requires snap_camera and overscan >=1; compensate the supported primary camera residual during composition without changing simulation","snap_camera":"bool default false; snap primary orthographic/2d presentation camera in its view plane to internal-pixel world steps; perspective unsupported and unchanged, reported by viewport mapping; does not snap objects"},"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool,shadow:optional {bounds:{center:float3 within +-10000 metres,radius:0.1..1000 metres},map_size:512|1024|2048 part of the allocation key,snap:bool default true} a fixed light-space box centred on bounds.center whose light-space translation snaps to shadow texels (2*radius/map_size); absent keeps the per-frame scene refit and the 2048 map}; defaults match host environment","transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"effects":"ordered array, at most4 {program:material_program SHA-256 with domain post, parameters:typed overrides}; preceding linear color and original normalized opaque depth, before tone/UI; omission preserves rendering","tone_mapping":"aces|none default aces; none is clamp(color*exposure*tint) with saturation and contrast in the usual order, no curve","exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse","vignette":"0..1 default0; smooth radial edge darkening","chromatic_aberration":"0..1 default0; radial RGB edge channel split","film_grain":"0..1 default0; deterministic UV+time luma grain","crt_scanlines":"0..1 default0; horizontal scanline modulation","lut":"optional {texture:sha256 texture asset of an N*N by N PNG strip,size:16|32,filter:nearest|linear default nearest,blend_to:optional sha256 texture of a second strip,blend:0..1 default0 and needs blend_to,blend_mode:dither|mix default dither}; the strip texel for sRGB channel indices (r,g,b) is x=b*N+r,y=g with row0 at the top; applied after tone mapping on each view's display image; dither picks one strip per internal pixel by a 4x4 Bayer threshold with blend quantized to 1/16, so a palette both strips map into is preserved; mix interpolates; both textures are declared references even while dormant"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}","pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false"},
+        "fields":{"resolution":{"description":"Optional primary world target policy; UI and secondary view composition remain full-surface. Omission preserves legacy rendering.","size":"optional integer [width,height], each 16..4096; requires scale 1","scale":"0.125..1 default 1; multiplies surface dimensions when size is absent","filter":"linear (default) or nearest","fit":"stretch (default), contain or integer; contain/integer require size; integer falls back to contain below 1x","backdrop":"sRGB float3 0..1 default [0,0,0]; letterbox fill","overscan":"integer 0..4 default 0; extra internal texels on each side, excluded from visible dimensions and included in target budgets","subpixel_compensation":"bool default false; requires snap_camera and overscan >=1; compensate the supported primary camera residual during composition without changing simulation","snap_camera":"bool default false; snap primary orthographic/2d presentation camera in its view plane to internal-pixel world steps; perspective unsupported and unchanged, reported by viewport mapping; does not snap objects"},"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,fog:optional {height_falloff:0..2 default 0,base_height:-10000..10000 default 0},ibl_specular:0..4 default 0 analytic sky/ground hemisphere Fresnel specular reflection,shadows:bool,shadow:optional {bounds:{center:float3 within +-10000 metres,radius:0.1..1000 metres},map_size:512|1024|2048 part of the allocation key,snap:bool default true,pcf_radius:0..4 default 1 soft PCF filter radius} a fixed light-space box centred on bounds.center whose light-space translation snaps to shadow texels (2*radius/map_size); absent keeps the per-frame scene refit and the 2048 map}; defaults match host environment","transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"effects":"ordered array, at most4 {program:material_program SHA-256 with domain post, parameters:typed overrides}; preceding linear color and original normalized opaque depth, before tone/UI; omission preserves rendering","tone_mapping":"aces|none default aces; none is clamp(color*exposure*tint) with saturation and contrast in the usual order, no curve","exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","ssao":"{enabled:false,radius:0.05..4 default0.5,bias:0..0.5 default0.025,intensity:0..2 default1}; portable packed-depth horizon SSAO","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse","vignette":"0..1 default0; smooth radial edge darkening","chromatic_aberration":"0..1 default0; radial RGB edge channel split","film_grain":"0..1 default0; deterministic UV+time luma grain","crt_scanlines":"0..1 default0; horizontal scanline modulation","lut":"optional {texture:sha256 texture asset of an N*N by N PNG strip,size:16|32,filter:nearest|linear default nearest,blend_to:optional sha256 texture of a second strip,blend:0..1 default0 and needs blend_to,blend_mode:dither|mix default dither}; the strip texel for sRGB channel indices (r,g,b) is x=b*N+r,y=g with row0 at the top; applied after tone mapping on each view's display image; dither picks one strip per internal pixel by a 4x4 Bayer threshold with blend quantized to 1/16, so a palette both strips map into is preserved; mix interpolates; both textures are declared references even while dormant"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}","pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false"},
         "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
     }), |value, path| {
         RenderPipeline::parse_value_ref(value).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
@@ -775,6 +884,109 @@ mod game_feel_postfx_tests {
             },
         ] {
             assert!(bad.validate().is_err(), "expected invalid post: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn wave21_3d_fx_defaults_roundtrip_and_bounds() {
+        // Legacy JSON omits ssao, fog, ibl_specular, and pcf_radius identically.
+        let legacy = RenderPipeline::parse_value(json!({"environment": {}})).unwrap();
+        assert!(!legacy.post.ssao.enabled);
+        assert_eq!(legacy.post.ssao.radius, 0.5);
+        assert_eq!(legacy.post.ssao.bias, 0.025);
+        assert_eq!(legacy.post.ssao.intensity, 1.0);
+        let env = legacy.environment.as_ref().unwrap();
+        assert_eq!(env.fog.height_falloff, 0.0);
+        assert_eq!(env.fog.base_height, 0.0);
+        assert_eq!(env.ibl_specular, 0.0);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized["post"].get("ssao").is_none());
+        assert!(serialized["environment"].get("fog").is_none());
+        assert!(serialized["environment"].get("ibl_specular").is_none());
+
+        // Configured Wave 21 3D visuals round-trip cleanly.
+        let configured = RenderPipeline::parse_value(json!({
+            "environment": {
+                "fog_density": 0.08,
+                "fog": { "height_falloff": 0.45, "base_height": 1.25 },
+                "ibl_specular": 1.5,
+                "shadow": {
+                    "bounds": { "center": [0, 0, 0], "radius": 12 },
+                    "map_size": 1024,
+                    "pcf_radius": 2.25
+                }
+            },
+            "post": {
+                "ssao": { "enabled": true, "radius": 0.8, "bias": 0.04, "intensity": 1.4 }
+            }
+        }))
+        .unwrap();
+        let cfg_env = configured.environment.as_ref().unwrap();
+        assert_eq!(cfg_env.fog.height_falloff, 0.45);
+        assert_eq!(cfg_env.fog.base_height, 1.25);
+        assert_eq!(cfg_env.ibl_specular, 1.5);
+        assert_eq!(cfg_env.shadow.unwrap().pcf_radius, 2.25);
+        assert!(configured.post.ssao.enabled);
+        assert_eq!(configured.post.ssao.radius, 0.8);
+        assert_eq!(configured.post.ssao.bias, 0.04);
+        assert_eq!(configured.post.ssao.intensity, 1.4);
+        let roundtrip: RenderPipeline =
+            serde_json::from_value(serde_json::to_value(&configured).unwrap()).unwrap();
+        assert_eq!(roundtrip, configured);
+
+        // Bounds rejection for all authored pointers.
+        for (doc, expected_path) in [
+            (
+                json!({"post": {"ssao": {"radius": 0.01}}}),
+                "/post/ssao/radius",
+            ),
+            (
+                json!({"post": {"ssao": {"radius": 4.5}}}),
+                "/post/ssao/radius",
+            ),
+            (
+                json!({"post": {"ssao": {"bias": -0.01}}}),
+                "/post/ssao/bias",
+            ),
+            (json!({"post": {"ssao": {"bias": 0.6}}}), "/post/ssao/bias"),
+            (
+                json!({"post": {"ssao": {"intensity": -0.1}}}),
+                "/post/ssao/intensity",
+            ),
+            (
+                json!({"post": {"ssao": {"intensity": 2.5}}}),
+                "/post/ssao/intensity",
+            ),
+            (
+                json!({"environment": {"fog": {"height_falloff": -0.1}}}),
+                "/environment/fog/height_falloff",
+            ),
+            (
+                json!({"environment": {"fog": {"height_falloff": 2.5}}}),
+                "/environment/fog/height_falloff",
+            ),
+            (
+                json!({"environment": {"fog": {"base_height": 20000.0}}}),
+                "/environment/fog/base_height",
+            ),
+            (
+                json!({"environment": {"ibl_specular": -0.1}}),
+                "/environment/ibl_specular",
+            ),
+            (
+                json!({"environment": {"ibl_specular": 4.5}}),
+                "/environment/ibl_specular",
+            ),
+            (
+                json!({"environment": {"shadow": {"bounds": {"center": [0, 0, 0], "radius": 10}, "map_size": 1024, "pcf_radius": 5.0}}}),
+                "/environment/shadow/pcf_radius",
+            ),
+        ] {
+            let err = RenderPipeline::parse_value(doc).unwrap_err();
+            assert!(
+                err.contains(expected_path),
+                "expected {expected_path} in error: {err}"
+            );
         }
     }
 }

@@ -87,9 +87,21 @@ pub struct ShadowSettings {
     pub map_size: u32,
     #[serde(default = "default_snap")]
     pub snap: bool,
+    /// Soft 3D PCF filter radius in shadow-map texels (`0..=4`, default `1.0`).
+    #[serde(
+        default = "default_pcf_radius",
+        skip_serializing_if = "is_default_pcf_radius"
+    )]
+    pub pcf_radius: f32,
 }
 fn default_snap() -> bool {
     true
+}
+fn default_pcf_radius() -> f32 {
+    1.0
+}
+fn is_default_pcf_radius(value: &f32) -> bool {
+    *value == 1.0
 }
 impl ShadowSettings {
     pub fn validate(&self) -> Result<(), String> {
@@ -102,9 +114,11 @@ impl ShadowSettings {
             || !self.bounds.radius.is_finite()
             || !(low..=high).contains(&self.bounds.radius)
             || !SHADOW_MAP_SIZES.contains(&self.map_size)
+            || !self.pcf_radius.is_finite()
+            || !(0.0..=4.0).contains(&self.pcf_radius)
         {
             return Err(format!(
-                "Shadow requires bounds.center within +-{SHADOW_CENTER_LIMIT}, bounds.radius {low}..{high} and map_size 512, 1024 or 2048"
+                "Shadow requires bounds.center within +-{SHADOW_CENTER_LIMIT}, bounds.radius {low}..{high}, map_size 512, 1024 or 2048, and pcf_radius 0..4"
             ));
         }
         Ok(())

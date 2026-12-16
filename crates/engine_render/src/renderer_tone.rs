@@ -26,13 +26,53 @@ struct ToneSettings {
     lut: [f32; 4],
     view: [f32; 4],
     feel: [f32; 4],
+    ssao: [f32; 4],
+    ssao_eye: [f32; 4],
+    ssao_forward: [f32; 4],
+    ssao_inv_vp: [[f32; 4]; 4],
 }
+const TONE_SETTINGS_WORDS: usize = std::mem::size_of::<ToneSettings>() / 4;
+
+/// View reconstruction inputs supplied only when SSAO is active.
+#[derive(Clone, Copy)]
+pub(super) struct SsaoCamera {
+    pub inverse_view_projection: [[f32; 4]; 4],
+    pub eye: [f32; 3],
+    pub forward: [f32; 3],
+    pub pixels_per_meter: f32,
+    pub perspective: bool,
+}
+impl SsaoCamera {
+    pub fn from_view(
+        camera: &super::camera::Camera,
+        size: [u32; 2],
+        projection: glam::Mat4,
+    ) -> Self {
+        let eye = camera.eye();
+        let forward = (camera.target - eye).normalize();
+        let height = size[1].max(1) as f32;
+        let pixels_per_meter = if camera.perspective {
+            height / (2.0 * (camera.fov_y * 0.5).tan().max(1e-4))
+        } else {
+            height / camera.ortho_height.max(1e-4)
+        };
+        Self {
+            inverse_view_projection: projection.inverse().to_cols_array_2d(),
+            eye: eye.to_array(),
+            forward: forward.to_array(),
+            pixels_per_meter,
+            perspective: camera.perspective,
+        }
+    }
+}
+
 pub(super) struct ToneParams<'a> {
     pub post: &'a PostProcessSettings,
     pub exposure: f32,
     pub hdr: bool,
     pub time_seconds: f32,
     pub grade: Option<&'a Grade>,
+    pub ssao_camera: Option<SsaoCamera>,
 }
 impl ToneSettings {
     fn new(params: &ToneParams<'_>) -> Self {
@@ -43,6 +83,20 @@ impl ToneSettings {
         } else {
             0.
         };
+        let ssao_active = post.ssao.enabled && post.ssao.intensity > 0.;
+        let (px_scale, persp_flag, ssao_vec, ssao_eye, ssao_forward, ssao_inv_vp) =
+            if ssao_active && let Some(cam) = params.ssao_camera {
+                (
+                    cam.pixels_per_meter,
+                    if cam.perspective { 1. } else { 0. },
+                    [post.ssao.radius, post.ssao.bias, post.ssao.intensity, 1.],
+                    [cam.eye[0], cam.eye[1], cam.eye[2], 0.],
+                    [cam.forward[0], cam.forward[1], cam.forward[2], 0.],
+                    cam.inverse_view_projection,
+                )
+            } else {
+                (0., 0., [0.; 4], [0.; 4], [0.; 4], [[0.; 4]; 4])
+            };
         Self {
             tone: [
                 post.exposure * params.exposure,
@@ -65,8 +119,8 @@ impl ToneSettings {
             view: [
                 params.grade.map_or(0, |grade| grade.overscan) as f32,
                 grain_time,
-                0.,
-                0.,
+                px_scale,
+                persp_flag,
             ],
             feel: [
                 post.vignette,
@@ -74,6 +128,10 @@ impl ToneSettings {
                 post.film_grain,
                 post.crt_scanlines,
             ],
+            ssao: ssao_vec,
+            ssao_eye,
+            ssao_forward,
+            ssao_inv_vp,
         }
     }
 }
@@ -91,6 +149,7 @@ pub(super) struct Textures<'a> {
     pub scene: &'a wgpu::TextureView,
     pub bloom_a: &'a wgpu::TextureView,
     pub bloom_b: &'a wgpu::TextureView,
+    pub depth: &'a wgpu::TextureView,
     pub tone: &'a wgpu::TextureView,
     pub antialiased: &'a wgpu::TextureView,
 }
@@ -104,7 +163,7 @@ struct Stage {
 #[derive(Clone)]
 pub(super) struct Bindings {
     settings: wgpu::Buffer,
-    last_settings: Rc<Cell<Option<[u32; 24]>>>,
+    last_settings: Rc<Cell<Option<[u32; TONE_SETTINGS_WORDS]>>>,
     bloom: [Stage; 3],
     tone: Stage,
     /// Tone mapping into `antialiased`, for a frame with a grade.
@@ -117,11 +176,12 @@ pub(super) struct Bindings {
 impl Tone {
     pub fn new(device: &wgpu::Device, hdr_supported: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tone source/bloom/settings"),
+            label: Some("Tone source/bloom/settings/depth"),
             entries: &[
                 texture_layout(0),
                 texture_layout(1),
                 uniform_layout(2, std::mem::size_of::<ToneSettings>()),
+                texture_layout(3),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -177,6 +237,10 @@ impl Tone {
                         binding: 2,
                         resource: settings.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(textures.depth),
+                    },
                 ],
             }),
             output: output.clone(),
@@ -207,7 +271,7 @@ impl Tone {
     ) -> usize {
         let post = params.post;
         let settings_value = ToneSettings::new(params);
-        let settings_bits: [u32; 24] = bytemuck::cast(settings_value);
+        let settings_bits: [u32; TONE_SETTINGS_WORDS] = bytemuck::cast(settings_value);
         if bindings.last_settings.get() != Some(settings_bits) {
             bindings.last_settings.set(Some(settings_bits));
             queue.write_buffer(&bindings.settings, 0, bytemuck::bytes_of(&settings_value));
@@ -268,9 +332,11 @@ mod tests {
             hdr: true,
             time_seconds: 0.,
             grade: None,
+            ssao_camera: None,
         });
         assert_eq!(aces.tone, [1., 1., 1., 0.]);
         assert_eq!(aces.feel, [0., 0., 0., 0.]);
+        assert_eq!(aces.ssao, [0., 0., 0., 0.]);
         let none_post = PostProcessSettings {
             tone_mapping: engine_model::ToneMapping::None,
             ..default.clone()
@@ -281,27 +347,44 @@ mod tests {
             hdr: true,
             time_seconds: 0.,
             grade: None,
+            ssao_camera: None,
         });
         assert_eq!(&none.tone[..3], &aces.tone[..3]);
         assert_eq!(none.tone[3], 1.);
         assert_eq!(none.tint, aces.tint);
         assert_eq!(none.bloom, aces.bloom);
         assert_eq!(none.feel, aces.feel);
-        // Presentation time only enters the uniform when film_grain is active so
-        // static non-grain frames continue skipping redundant uniform uploads.
+        assert_eq!(none.ssao, aces.ssao);
+        // Presentation time and camera state only enter the uniform when film_grain / SSAO are
+        // active so static non-grain/non-SSAO frames continue skipping redundant uniform uploads.
         let idle = ToneSettings::new(&ToneParams {
             post: &default,
             exposure: 1.,
             hdr: true,
             time_seconds: 12.5,
             grade: None,
+            ssao_camera: Some(SsaoCamera {
+                inverse_view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                eye: [1., 2., 3.],
+                forward: [0., 0., -1.],
+                pixels_per_meter: 120.,
+                perspective: true,
+            }),
         });
         assert_eq!(idle.view[1], 0.);
+        assert_eq!(idle.view[2], 0.);
+        assert_eq!(idle.ssao, [0.; 4]);
         let feel_post = PostProcessSettings {
             vignette: 0.5,
             chromatic_aberration: 0.3,
             film_grain: 0.4,
             crt_scanlines: 0.7,
+            ssao: engine_model::SsaoSettings {
+                enabled: true,
+                radius: 0.9,
+                bias: 0.03,
+                intensity: 1.3,
+            },
             ..default
         };
         let feel = ToneSettings::new(&ToneParams {
@@ -310,8 +393,18 @@ mod tests {
             hdr: true,
             time_seconds: 12.5,
             grade: None,
+            ssao_camera: Some(SsaoCamera {
+                inverse_view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                eye: [1., 2., 3.],
+                forward: [0., 0., -1.],
+                pixels_per_meter: 120.,
+                perspective: true,
+            }),
         });
         assert_eq!(feel.feel, [0.5, 0.3, 0.4, 0.7]);
         assert_eq!(feel.view[1], 12.5);
+        assert_eq!(feel.view[2], 120.);
+        assert_eq!(feel.view[3], 1.);
+        assert_eq!(feel.ssao, [0.9, 0.03, 1.3, 1.]);
     }
 }

@@ -287,12 +287,23 @@ fn _engine_shadow_visibility(position: vec4<f32>, ndotl: f32) -> f32 {
     // Sampling occurs uniformly; outside the light frustum is explicitly unshadowed.
     let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
     let texel = _engine_camera.settings.x;
-    var visibility = textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
-    visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
-    visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
-    visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+    let pcf = _engine_camera.lights_info.w;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
-    return select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+    if abs(pcf - 1.0) < 0.0001 {
+        var visibility = textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
+        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+        return select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+    }
+    let step = texel * pcf;
+    var visibility = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
+        }
+    }
+    return select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
 }
 // Cube-face order matches the CPU atlas planner: +X,-X,+Y,-Y,+Z,-Z.
 fn _engine_point_shadow_face(delta: vec3<f32>) -> u32 {
@@ -314,14 +325,44 @@ fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, 
     let high = origin + vec2<f32>(0.25 - texel * 0.5);
     let uv = origin + face_uv * 0.25;
     let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    let pcf = _engine_camera.lights_info.w;
+    let outside = any(face_uv < vec2<f32>(0.0)) || any(face_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 || clip.w <= 0.0;
     // Explicit level avoids implicit-derivative uniformity requirements inside
     // per-light branches on WebGL2. Clamp each tap to its own atlas rectangle.
-    var visible = textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5,-0.5) * texel,low,high),depth);
-    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5,-0.5) * texel,low,high),depth);
-    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5,0.5) * texel,low,high),depth);
-    visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5,0.5) * texel,low,high),depth);
-    let outside = any(face_uv < vec2<f32>(0.0)) || any(face_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 || clip.w <= 0.0;
-    return select(visible * 0.25, 1.0, outside);
+    if abs(pcf - 1.0) < 0.0001 {
+        var visible = textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5,-0.5) * texel,low,high),depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5,-0.5) * texel,low,high),depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5,0.5) * texel,low,high),depth);
+        visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5,0.5) * texel,low,high),depth);
+        return select(visible * 0.25, 1.0, outside);
+    }
+    let step = texel * pcf;
+    var visible = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visible += textureSampleCompareLevel(_engine_local_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
+        }
+    }
+    return select(visible * (1.0 / 9.0), 1.0, outside);
+}
+fn _engine_analytic_ibl_specular(reflection: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let up = clamp(reflection.y, -1.0, 1.0);
+    let ambient = _engine_camera.ambient_exposure.rgb;
+    let fog_rgb = _engine_camera.fog_color_density.rgb;
+    let sun_rgb = _engine_camera.light_color.rgb;
+    let zenith = max(ambient * 1.45 + vec3<f32>(0.12, 0.22, 0.42), vec3<f32>(0.0));
+    let horizon = max(mix(ambient, fog_rgb, 0.45) * 1.2 + vec3<f32>(0.18, 0.20, 0.24), vec3<f32>(0.0));
+    let ground = max(ambient * 0.35 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(0.0));
+    let sky_t = smoothstep(0.0, 0.75, up);
+    let ground_t = smoothstep(0.0, -0.55, up);
+    let sharp = mix(mix(horizon, zenith, sky_t), ground, ground_t);
+    let hemi_avg = (zenith + horizon * 2.0 + ground) * 0.25;
+    var env = mix(sharp, hemi_avg, roughness * roughness);
+    let sun_l = normalize(_engine_camera.light_direction.xyz);
+    let r_dot_l = max(dot(reflection, sun_l), 0.0);
+    let sun_exp = mix(48.0, 4.0, roughness);
+    env += sun_rgb * (0.12 * (1.0 - roughness * 0.85) * pow(r_dot_l, sun_exp));
+    return env;
 }
 fn _engine_aces(color: vec3<f32>) -> vec3<f32> {
     return clamp((color * (2.51 * color + vec3<f32>(0.03))) / (color * (2.43 * color + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -543,6 +584,15 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
             let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
             color += reflected * fresnel * occlusion;
         }
+        if _engine_camera.lights_info.y > 0.0 {
+            let reflected = _engine_analytic_ibl_specular(reflect(-v, n), roughness);
+            let f0 = mix(vec3<f32>(0.04), base, metallic);
+            let omt = 1.0 - max(dot(n, v), 0.0);
+            let omt2 = omt * omt;
+            let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omt2 * omt2 * omt);
+            let spec_att = (1.0 - roughness * 0.65) * _engine_camera.lights_info.y;
+            color += reflected * fresnel * (spec_att * occlusion);
+        }
         if nl > 0.0 {
             color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
         }
@@ -589,7 +639,14 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     color += effect.emission * emissive;
     let fog_density = _engine_camera.fog_color_density.w;
     if fog_density > 0.0 {
-        let fog = 1.0 - exp(-fog_density * fog_density * eye_dist_sq);
+        let height_falloff = _engine_camera.light_direction.w;
+        let height_factor = select(
+            1.0,
+            exp(-max(input.world.y - _engine_camera.light_color.w, 0.0) * height_falloff),
+            height_falloff > 0.0,
+        );
+        let eff_density = fog_density * height_factor;
+        let fog = 1.0 - exp(-eff_density * eff_density * eye_dist_sq);
         color = mix(color, _engine_camera.fog_color_density.rgb, clamp(fog, 0.0, 1.0));
     }
     // Accumulate radiance before blending. Exposure and tone mapping belong to

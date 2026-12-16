@@ -1160,6 +1160,9 @@ pub struct SceneRenderer {
     exposure: f32,
     fog_color: Vec3,
     fog_density: f32,
+    fog_height_falloff: f32,
+    fog_base_height: f32,
+    ibl_specular: f32,
 }
 
 impl SceneRenderer {
@@ -2501,6 +2504,9 @@ impl SceneRenderer {
             self.clear_color,
             self.exposure,
             self.fog_density,
+            self.fog_height_falloff,
+            self.fog_base_height,
+            self.ibl_specular,
             self.shadows,
         );
         if let Some(environment) = &config.environment {
@@ -2512,6 +2518,9 @@ impl SceneRenderer {
             self.clear_color = environment.clear_color.map(|value| value as f32);
             self.exposure = environment.exposure as f32;
             self.fog_density = environment.fog_density as f32;
+            self.fog_height_falloff = environment.fog.height_falloff;
+            self.fog_base_height = environment.fog.base_height;
+            self.ibl_specular = environment.ibl_specular;
             self.shadows = environment.shadows;
             self.shadow_settings = environment.shadow;
         }
@@ -2653,6 +2662,9 @@ impl SceneRenderer {
             self.clear_color,
             self.exposure,
             self.fog_density,
+            self.fog_height_falloff,
+            self.fog_base_height,
+            self.ibl_specular,
             self.shadows,
         ) = host_environment;
         self.shadow_settings = None;

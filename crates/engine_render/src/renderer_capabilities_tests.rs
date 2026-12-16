@@ -1613,3 +1613,418 @@ fn postfx_gamefeel_and_2d_soft_shadow_penumbra_render_on_gpu() {
     assert!(soft_frame.rgba[world_to_pixel(0.5, 0.0)] < 15);
     assert!(soft_frame.rgba[world_to_pixel(1.5, 3.5)] > 140);
 }
+
+#[test]
+fn wave21_3d_ssao_height_fog_ibl_specular_and_pcf_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let make_box = |id: &str,
+                    pos: [f32; 3],
+                    scale: [f32; 3],
+                    color: [f32; 3],
+                    roughness: f32,
+                    metallic: f32|
+     -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": roughness,
+            "metallic": metallic,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let make_pipeline = |id: &str, config: serde_json::Value| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": "Pipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": config
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    // 1) Default Wave 21 fields match legacy omitted fields bit-for-bit (exact SHA-256).
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 1.0, 0.0],
+                "yaw": 0.45,
+                "pitch": 0.35,
+                "distance": 6.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let floor = make_box(
+        "e8210000-0000-4000-8000-000000000001",
+        [0.0, -0.5, 0.0],
+        [10.0, 1.0, 10.0],
+        [0.85, 0.85, 0.85],
+        0.85,
+        0.0,
+    );
+    let back_wall = make_box(
+        "e8210000-0000-4000-8000-000000000002",
+        [0.0, 2.0, -1.5],
+        [10.0, 5.0, 1.0],
+        [0.85, 0.85, 0.85],
+        0.85,
+        0.0,
+    );
+    let side_wall = make_box(
+        "e8210000-0000-4000-8000-000000000003",
+        [-1.5, 2.0, 0.0],
+        [1.0, 5.0, 10.0],
+        [0.85, 0.85, 0.85],
+        0.85,
+        0.0,
+    );
+    let legacy_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000010",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.7, 0.7, 0.7],
+                "light_color": [1.5, 1.5, 1.5],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }),
+    );
+    let explicit_default_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000010",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.7, 0.7, 0.7],
+                "light_color": [1.5, 1.5, 1.5],
+                "fog_density": 0.0,
+                "fog": { "height_falloff": 0.0, "base_height": 0.0 },
+                "ibl_specular": 0.0,
+                "shadows": false
+            },
+            "post": {
+                "ssao": { "enabled": false, "radius": 0.5, "bias": 0.025, "intensity": 1.0 }
+            }
+        }),
+    );
+    let f_legacy = render(
+        &mut renderer,
+        &[
+            legacy_pipe.clone(),
+            floor.clone(),
+            back_wall.clone(),
+            side_wall.clone(),
+        ],
+    );
+    let f_default = render(
+        &mut renderer,
+        &[
+            explicit_default_pipe,
+            floor.clone(),
+            back_wall.clone(),
+            side_wall.clone(),
+        ],
+    );
+    assert_eq!(
+        sha(&f_legacy),
+        sha(&f_default),
+        "explicit Wave 21 defaults must match legacy render bit-for-bit"
+    );
+
+    // 2) SSAO darkens the concave room corner crease significantly more than open flat surfaces.
+    let ssao_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000010",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.7, 0.7, 0.7],
+                "light_color": [1.5, 1.5, 1.5],
+                "fog_density": 0.0,
+                "shadows": false
+            },
+            "post": {
+                "ssao": { "enabled": true, "radius": 1.4, "bias": 0.025, "intensity": 1.8 }
+            }
+        }),
+    );
+    let f_ssao = render(&mut renderer, &[ssao_pipe, floor, back_wall, side_wall]);
+    assert_ne!(sha(&f_legacy), sha(&f_ssao));
+    // Measure max darkening in the inner concave crease band vs flat open floor in bottom-right.
+    let mut max_crease_drop = 0i32;
+    for y in 44..88usize {
+        for x in 36..84usize {
+            let idx = (y * 128 + x) * 4;
+            let drop = i32::from(f_legacy.rgba[idx]) - i32::from(f_ssao.rgba[idx]);
+            max_crease_drop = max_crease_drop.max(drop);
+        }
+    }
+    let flat_base = sample_avg_rgb(&f_legacy, 110, 114, 3);
+    let flat_ssao = sample_avg_rgb(&f_ssao, 110, 114, 3);
+    let flat_drop = (flat_base[0] - flat_ssao[0]).abs();
+    assert!(
+        max_crease_drop >= 18 && f32::from(max_crease_drop as i16) > flat_drop + 12.0,
+        "expected SSAO to darken concave corner much more than flat floor: max_crease_drop={max_crease_drop}, flat_drop={flat_drop:.1}"
+    );
+
+    // 3) Height-based exponential fog keeps elevated geometry clear while low geometry stays fogged.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 2.5, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 12.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let low_box = make_box(
+        "e8210000-0000-4000-8000-000000000021",
+        [0.0, 0.0, 0.0],
+        [3.0, 1.5, 1.0],
+        [0.95, 0.08, 0.05],
+        0.9,
+        0.0,
+    );
+    let high_box = make_box(
+        "e8210000-0000-4000-8000-000000000022",
+        [0.0, 5.0, 0.0],
+        [3.0, 1.5, 1.0],
+        [0.95, 0.08, 0.05],
+        0.9,
+        0.0,
+    );
+    let uniform_fog_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000020",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [1.0, 1.0, 1.0],
+                "light_color": [0.5, 0.5, 0.5],
+                "fog_color": [0.05, 0.25, 0.95],
+                "fog_density": 0.14,
+                "fog": { "height_falloff": 0.0, "base_height": 0.0 },
+                "shadows": false
+            }
+        }),
+    );
+    let height_fog_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000020",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [1.0, 1.0, 1.0],
+                "light_color": [0.5, 0.5, 0.5],
+                "fog_color": [0.05, 0.25, 0.95],
+                "fog_density": 0.14,
+                "fog": { "height_falloff": 0.65, "base_height": 0.0 },
+                "shadows": false
+            }
+        }),
+    );
+    let f_ufog = render(
+        &mut renderer,
+        &[uniform_fog_pipe, low_box.clone(), high_box.clone()],
+    );
+    let f_hfog = render(&mut renderer, &[height_fog_pipe, low_box, high_box]);
+    // Ortho target y=2.5, height=10 -> y=5.0 maps to pixel y=32, y=0.0 maps to pixel y=96.
+    let ufog_low = sample_avg_rgb(&f_ufog, 64, 96, 2);
+    let ufog_high = sample_avg_rgb(&f_ufog, 64, 32, 2);
+    let hfog_low = sample_avg_rgb(&f_hfog, 64, 96, 2);
+    let hfog_high = sample_avg_rgb(&f_hfog, 64, 32, 2);
+    assert!(
+        (ufog_low[2] - ufog_high[2]).abs() < 6.0,
+        "uniform fog should affect low and high boxes equally: low={ufog_low:?} high={ufog_high:?}"
+    );
+    assert!(
+        hfog_low[2] > hfog_high[2] + 30.0 && hfog_high[0] > hfog_low[0] + 20.0,
+        "height fog should keep elevated box clearer (redder, less blue): low={hfog_low:?} high={hfog_high:?}"
+    );
+
+    // 4) Analytic sky/ground IBL specular adds sky reflection to a glossy metallic 3D sphere.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.2,
+                "distance": 3.2,
+                "ortho_height": 4.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let chrome_sphere: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8210000-0000-4000-8000-000000000031",
+        "label": "ChromeSphere",
+        "kind": "sphere",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.8, 1.8, 1.8],
+        "color": [0.9, 0.92, 0.98],
+        "roughness": 0.08,
+        "metallic": 1.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let no_ibl_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000030",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.15, 0.2, 0.3],
+                "light_color": [0.2, 0.2, 0.2],
+                "fog_density": 0.0,
+                "ibl_specular": 0.0,
+                "shadows": false
+            }
+        }),
+    );
+    let with_ibl_pipe = make_pipeline(
+        "e8210000-0000-4000-8000-000000000030",
+        serde_json::json!({
+            "hdr": "auto",
+            "environment": {
+                "ambient": [0.15, 0.2, 0.3],
+                "light_color": [0.2, 0.2, 0.2],
+                "fog_density": 0.0,
+                "ibl_specular": 2.2,
+                "shadows": false
+            }
+        }),
+    );
+    let f_no_ibl = render(&mut renderer, &[no_ibl_pipe, chrome_sphere.clone()]);
+    let f_ibl = render(&mut renderer, &[with_ibl_pipe, chrome_sphere]);
+    // Upper hemisphere of chrome sphere reflects sky zenith -> strongly brighter blue/white.
+    let sphere_no_ibl = sample_avg_rgb(&f_no_ibl, 64, 48, 4);
+    let sphere_ibl = sample_avg_rgb(&f_ibl, 64, 48, 4);
+    let bg_no_ibl = sample_avg_rgb(&f_no_ibl, 4, 4, 1);
+    let bg_ibl = sample_avg_rgb(&f_ibl, 4, 4, 1);
+    assert!(
+        sphere_ibl[2] > sphere_no_ibl[2] + 40.0 && sphere_ibl[0] > sphere_no_ibl[0] + 15.0,
+        "expected analytic IBL sky reflection on metallic sphere: base={sphere_no_ibl:?} ibl={sphere_ibl:?}"
+    );
+    assert_eq!(
+        bg_no_ibl, bg_ibl,
+        "background pixels must be unaffected by IBL"
+    );
+
+    // 5) 3D Soft PCF shadows (`pcf_radius`) render cleanly and soften shadow boundary vs hard `0.0`.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.15,
+                "distance": 10.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.8,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let ground = make_box(
+        "e8210000-0000-4000-8000-000000000041",
+        [0.0, -0.5, 0.0],
+        [12.0, 1.0, 12.0],
+        [0.85, 0.85, 0.85],
+        0.9,
+        0.0,
+    );
+    let caster = make_box(
+        "e8210000-0000-4000-8000-000000000042",
+        [-1.0, 1.2, 0.0],
+        [1.4, 1.4, 1.4],
+        [0.7, 0.7, 0.7],
+        0.9,
+        0.0,
+    );
+    let make_shadow_pipe = |pcf_radius: f32| {
+        make_pipeline(
+            "e8210000-0000-4000-8000-000000000040",
+            serde_json::json!({
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [-0.6, 0.8, 0.0],
+                    "light_color": [3.5, 3.5, 3.5],
+                    "ambient": [0.1, 0.1, 0.1],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 6.0 },
+                        "map_size": 512,
+                        "snap": true,
+                        "pcf_radius": pcf_radius
+                    }
+                }
+            }),
+        )
+    };
+    let f_pcf_hard = render(
+        &mut renderer,
+        &[make_shadow_pipe(0.0), ground.clone(), caster.clone()],
+    );
+    let f_pcf_soft = render(&mut renderer, &[make_shadow_pipe(3.5), ground, caster]);
+    assert_ne!(
+        sha(&f_pcf_hard),
+        sha(&f_pcf_soft),
+        "pcf_radius=3.5 should produce softer shadow penumbra than pcf_radius=0.0"
+    );
+}
