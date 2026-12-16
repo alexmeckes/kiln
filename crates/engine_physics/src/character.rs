@@ -329,6 +329,7 @@ pub(super) fn step(
     let mut push_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
+        physics.invalidate_query_cache();
         physics.ensure_collider_index();
         physics.world.integration_parameters.dt = context.dt;
         // Reconciliation may add/remove/teleport colliders. A separate derived query

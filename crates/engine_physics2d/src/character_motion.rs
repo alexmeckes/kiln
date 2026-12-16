@@ -426,6 +426,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let mut updates = Vec::with_capacity(inputs.len());
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
+        physics.invalidate_query_cache();
         physics
             .world
             .bodies
