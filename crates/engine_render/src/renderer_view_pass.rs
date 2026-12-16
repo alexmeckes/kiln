@@ -2357,10 +2357,13 @@ impl SceneRenderer {
             &self.queue,
             &mut encoder,
             &target.post,
-            settings,
-            self.exposure,
-            self.active_hdr,
-            self.grade.as_ref(),
+            &tone::ToneParams {
+                post: settings,
+                exposure: self.exposure,
+                hdr: self.active_hdr,
+                time_seconds: self.presentation_time,
+                grade: self.grade.as_ref(),
+            },
         );
         let has_overlay_lines = debug_depth_end > editor_count
             || editor_count > grid_count

@@ -48,6 +48,10 @@ pub(super) fn palette_exact(
         && post.tint == [1.; 3]
         && !post.bloom.enabled
         && !post.fxaa
+        && post.vignette == 0.
+        && post.chromatic_aberration == 0.
+        && post.film_grain == 0.
+        && post.crt_scanlines == 0.
         && post.lut.as_ref().is_none_or(|lut| {
             lut.filter == LutFilter::Nearest && lut.blend_mode == LutBlendMode::Dither
         })
@@ -458,6 +462,10 @@ mod tests {
             json!({"tint": [1, 1, 0.9]}),
             json!({"bloom": {"enabled": true}}),
             json!({"fxaa": true}),
+            json!({"vignette": 0.2}),
+            json!({"chromatic_aberration": 0.2}),
+            json!({"film_grain": 0.2}),
+            json!({"crt_scanlines": 0.2}),
         ] {
             let changed = post(|v| {
                 v.as_object_mut()

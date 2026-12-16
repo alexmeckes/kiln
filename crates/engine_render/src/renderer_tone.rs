@@ -25,13 +25,27 @@ struct ToneSettings {
     bloom: [f32; 4],
     lut: [f32; 4],
     view: [f32; 4],
+    feel: [f32; 4],
+}
+pub(super) struct ToneParams<'a> {
+    pub post: &'a PostProcessSettings,
+    pub exposure: f32,
+    pub hdr: bool,
+    pub time_seconds: f32,
+    pub grade: Option<&'a Grade>,
 }
 impl ToneSettings {
-    fn new(post: &PostProcessSettings, exposure: f32, hdr: bool, grade: Option<&Grade>) -> Self {
+    fn new(params: &ToneParams<'_>) -> Self {
+        let post = params.post;
         let none = post.tone_mapping == ToneMapping::None;
+        let grain_time = if post.film_grain > 0. {
+            params.time_seconds
+        } else {
+            0.
+        };
         Self {
             tone: [
-                post.exposure * exposure,
+                post.exposure * params.exposure,
                 post.contrast,
                 post.saturation,
                 if none { 1. } else { 0. },
@@ -41,10 +55,25 @@ impl ToneSettings {
                 post.bloom.threshold,
                 post.bloom.strength,
                 post.bloom.radius,
-                if post.bloom.enabled && hdr { 1. } else { 0. },
+                if post.bloom.enabled && params.hdr {
+                    1.
+                } else {
+                    0.
+                },
             ],
-            lut: grade.map_or([0.; 4], |grade| grade.settings),
-            view: [grade.map_or(0, |grade| grade.overscan) as f32, 0., 0., 0.],
+            lut: params.grade.map_or([0.; 4], |grade| grade.settings),
+            view: [
+                params.grade.map_or(0, |grade| grade.overscan) as f32,
+                grain_time,
+                0.,
+                0.,
+            ],
+            feel: [
+                post.vignette,
+                post.chromatic_aberration,
+                post.film_grain,
+                post.crt_scanlines,
+            ],
         }
     }
 }
@@ -75,7 +104,7 @@ struct Stage {
 #[derive(Clone)]
 pub(super) struct Bindings {
     settings: wgpu::Buffer,
-    last_settings: Rc<Cell<Option<[u32; 20]>>>,
+    last_settings: Rc<Cell<Option<[u32; 24]>>>,
     bloom: [Stage; 3],
     tone: Stage,
     /// Tone mapping into `antialiased`, for a frame with a grade.
@@ -167,27 +196,24 @@ impl Tone {
         }
     }
 
-    /// Record bloom, tone mapping, the optional LUT grade and FXAA for one target;
-    /// returns the pass count.
-    #[allow(clippy::too_many_arguments)]
+    /// Record bloom, tone mapping, game-feel post FX, the optional LUT grade and FXAA
+    /// for one target; returns the pass count.
     pub fn process(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         bindings: &Bindings,
-        post: &PostProcessSettings,
-        exposure: f32,
-        hdr: bool,
-        grade: Option<&Grade>,
+        params: &ToneParams<'_>,
     ) -> usize {
-        let settings_value = ToneSettings::new(post, exposure, hdr, grade);
-        let settings_bits: [u32; 20] = bytemuck::cast(settings_value);
+        let post = params.post;
+        let settings_value = ToneSettings::new(params);
+        let settings_bits: [u32; 24] = bytemuck::cast(settings_value);
         if bindings.last_settings.get() != Some(settings_bits) {
             bindings.last_settings.set(Some(settings_bits));
             queue.write_buffer(&bindings.settings, 0, bytemuck::bytes_of(&settings_value));
         }
         let mut count = 1;
-        if post.bloom.enabled && hdr {
+        if post.bloom.enabled && params.hdr {
             let pipelines = self
                 .bloom_hdr
                 .as_ref()
@@ -197,7 +223,7 @@ impl Tone {
             }
             count += 3;
         }
-        let stage = if grade.is_some() {
+        let stage = if params.grade.is_some() {
             &bindings.graded_tone
         } else {
             &bindings.tone
@@ -209,7 +235,7 @@ impl Tone {
             &stage.output,
             "Final exposure and tone mapping",
         );
-        if let Some(grade) = grade {
+        if let Some(grade) = params.grade {
             let stage = &bindings.lut;
             fullscreen_pass_groups(
                 encoder,
@@ -236,20 +262,56 @@ mod tests {
     #[test]
     fn tone_mapping_selection_changes_only_reserved_uniform_lane() {
         let default = PostProcessSettings::default();
-        let aces = ToneSettings::new(&default, 1., true, None);
+        let aces = ToneSettings::new(&ToneParams {
+            post: &default,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+        });
         assert_eq!(aces.tone, [1., 1., 1., 0.]);
-        let none = ToneSettings::new(
-            &PostProcessSettings {
-                tone_mapping: engine_model::ToneMapping::None,
-                ..default
-            },
-            1.,
-            true,
-            None,
-        );
+        assert_eq!(aces.feel, [0., 0., 0., 0.]);
+        let none_post = PostProcessSettings {
+            tone_mapping: engine_model::ToneMapping::None,
+            ..default.clone()
+        };
+        let none = ToneSettings::new(&ToneParams {
+            post: &none_post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+        });
         assert_eq!(&none.tone[..3], &aces.tone[..3]);
         assert_eq!(none.tone[3], 1.);
         assert_eq!(none.tint, aces.tint);
         assert_eq!(none.bloom, aces.bloom);
+        assert_eq!(none.feel, aces.feel);
+        // Presentation time only enters the uniform when film_grain is active so
+        // static non-grain frames continue skipping redundant uniform uploads.
+        let idle = ToneSettings::new(&ToneParams {
+            post: &default,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 12.5,
+            grade: None,
+        });
+        assert_eq!(idle.view[1], 0.);
+        let feel_post = PostProcessSettings {
+            vignette: 0.5,
+            chromatic_aberration: 0.3,
+            film_grain: 0.4,
+            crt_scanlines: 0.7,
+            ..default
+        };
+        let feel = ToneSettings::new(&ToneParams {
+            post: &feel_post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 12.5,
+            grade: None,
+        });
+        assert_eq!(feel.feel, [0.5, 0.3, 0.4, 0.7]);
+        assert_eq!(feel.view[1], 12.5);
     }
 }
