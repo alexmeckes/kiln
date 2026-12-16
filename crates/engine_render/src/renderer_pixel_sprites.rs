@@ -197,13 +197,12 @@ impl SceneRenderer {
             pass.set_pipeline(&self.scene_pipelines().sprites_cutout);
             if let Some(id) = material.program {
                 let programs = self.programs.borrow();
-                let program = programs.programs.by_id(id).surface();
-                let color = if self.active_hdr {
-                    program.hdr.as_ref().unwrap_or(&program.ldr)
-                } else {
-                    &program.ldr
-                };
-                pass.set_pipeline(&color.sprite_cutout);
+                pass.set_pipeline(
+                    programs
+                        .programs
+                        .by_id(id)
+                        .sprite_cutout_pipeline(self.active_hdr),
+                );
             }
             pass.set_bind_group(1, self.quad_texture(batch), &[]);
             pass.set_bind_group(

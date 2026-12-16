@@ -30,6 +30,18 @@ pub(super) fn pipeline(
         label: Some("Transparent atlas sprites"),
         source: wgpu::ShaderSource::Wgsl(super::program_shader::sprite(program).into()),
     });
+    pipeline_with_shader(device, &shader, layouts, depth_test, additive, oit, format)
+}
+
+pub(super) fn pipeline_with_shader(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layouts: Layouts<'_>,
+    depth_test: bool,
+    additive: bool,
+    oit: Option<super::oit::Phase>,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Sprite camera and atlas"),
         bind_group_layouts: &[
@@ -72,7 +84,7 @@ pub(super) fn pipeline(
         label: Some("Ordered alpha sprite batches"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("_engine_sprite_vertex"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
@@ -82,7 +94,7 @@ pub(super) fn pipeline(
             })],
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some(match oit {
                 Some(super::oit::Phase::Accumulation) => "_engine_sprite_oit",
                 Some(super::oit::Phase::Revealage) => "_engine_sprite_reveal",
@@ -136,6 +148,16 @@ pub(super) fn cutout_pipeline(
         label: Some("Cutout atlas sprites"),
         source: wgpu::ShaderSource::Wgsl(super::program_shader::sprite(program).into()),
     });
+    cutout_pipeline_with_shader(device, &shader, layouts, kind, format)
+}
+
+pub(super) fn cutout_pipeline_with_shader(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layouts: Layouts<'_>,
+    kind: Cutout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Cutout sprite camera and atlas"),
         bind_group_layouts: &[
@@ -170,7 +192,7 @@ pub(super) fn cutout_pipeline(
         label: Some("Opaque cutout sprite batches"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("_engine_sprite_vertex"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
@@ -180,7 +202,7 @@ pub(super) fn cutout_pipeline(
             })],
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             targets,

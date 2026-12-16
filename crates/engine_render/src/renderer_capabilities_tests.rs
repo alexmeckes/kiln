@@ -573,3 +573,177 @@ fn instance_with_model_affine_cofactor_matches_full_inverse_transpose() {
         assert_eq!(instance.material[3], expected_neg);
     }
 }
+
+#[test]
+fn sprite_domain_pipelines_render_and_reuse_bounded_cache_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 4.0,
+                "ortho_height": 2.0,
+                "fov_y": 0.8,
+                "near": 0.05,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // Solid dark-blue 4x4 PNG texture for the sprite.
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 120, 255]));
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let tex_id = format!("{:x}", Sha256::digest(&png));
+    renderer.import_texture(&tex_id, &png).unwrap();
+
+    let hit_flash_source = r#"
+        fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+            var out = sprite_default(input);
+            let f = clamp(param_flash(), 0.0, 1.0);
+            out.base_color = vec4<f32>(mix(out.base_color.rgb, vec3<f32>(1.0, 1.0, 1.0), f), out.base_color.a);
+            out.emission = vec3<f32>(f * 0.5);
+            return out;
+        }
+    "#;
+    let doc_a = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Hit Flash A",
+        "parameters": {"flash": {"type": "float", "default": 0.0}},
+        "source": hit_flash_source
+    }))
+    .unwrap();
+    let id_a = format!("{:x}", Sha256::digest(&doc_a));
+    let meta_a: serde_json::Value = serde_json::from_str(
+        &pollster::block_on(renderer.import_material_program(&id_a, &doc_a).unwrap())
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta_a["domain"], "sprite");
+    assert_eq!(
+        meta_a["shader_stages"],
+        serde_json::json!(["sprite", "tilemap"])
+    );
+
+    // Distinct asset SHA-256 (different label & default) compiling to identical WGSL hits cache!
+    let doc_b = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Hit Flash B",
+        "parameters": {"flash": {"type": "float", "default": 0.5}},
+        "source": hit_flash_source
+    }))
+    .unwrap();
+    let id_b = format!("{:x}", Sha256::digest(&doc_b));
+    assert_ne!(id_a, id_b);
+    pollster::block_on(renderer.import_material_program(&id_b, &doc_b).unwrap()).unwrap();
+
+    let doc_dissolve = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "Dissolve",
+        "parameters": {"threshold": {"type": "float", "default": 0.3}},
+        "source": "fn sprite_effect(input: SpriteInput) -> SpriteOutput { var out = sprite_default(input); let n = engine_fbm2d(input.uv * 8.0); out.base_color.a *= step(param_threshold(), n); return out; }"
+    }))
+    .unwrap();
+    let id_dissolve = format!("{:x}", Sha256::digest(&doc_dissolve));
+    pollster::block_on(
+        renderer
+            .import_material_program(&id_dissolve, &doc_dissolve)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let stats = renderer.sprite_pipeline_cache_stats();
+    assert_eq!(stats.entries, 2);
+    assert_eq!(stats.misses, 2);
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.evictions, 0);
+
+    // Render sprite with flash=0.0 vs flash=1.0 and verify pixel brightness changes cleanly.
+    let make_sprite_entity = |flash: f64| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e7960000-0000-4000-8000-000000000001",
+            "label": "CustomSprite",
+            "kind": "sprite",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "actor",
+            "active": true,
+            "sprite": {
+                "texture": tex_id,
+                "size": [1.5, 1.5],
+                "anchor": [0.5, 0.5],
+                "uv_rect": [0.0, 0.0, 1.0, 1.0],
+                "tint": [1.0, 1.0, 1.0, 1.0],
+                "layer": 0,
+                "flip_x": false,
+                "flip_y": false
+            },
+            "surface": {
+                "program": id_a,
+                "parameters": {"flash": flash}
+            }
+        }))
+        .unwrap()
+    };
+
+    renderer
+        .draw_entities(&[make_sprite_entity(0.0)], &[])
+        .unwrap();
+    let normal_frame = renderer.capture_rgba().unwrap();
+
+    renderer
+        .draw_entities(&[make_sprite_entity(1.0)], &[])
+        .unwrap();
+    let flash_frame = renderer.capture_rgba().unwrap();
+
+    let center = (32 * 64 + 32) * 4;
+    assert_ne!(normal_frame.pixel_sha256(), flash_frame.pixel_sha256());
+    assert!(
+        flash_frame.rgba[center] > normal_frame.rgba[center] + 100,
+        "expected hit-flash red channel to brighten: normal={} flash={}",
+        normal_frame.rgba[center],
+        flash_frame.rgba[center]
+    );
+
+    // Binding a Sprite-domain shader to a 3D box must fail with domain mismatch.
+    let box_entity: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e7960000-0000-4000-8000-000000000002",
+        "label": "Box",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "surface": {
+            "program": id_a,
+            "parameters": {"flash": 0.0}
+        }
+    }))
+    .unwrap();
+    let mismatch = renderer.draw_entities(&[box_entity], &[]).unwrap_err();
+    assert!(
+        mismatch.contains("domain"),
+        "expected domain mismatch error, got: {mismatch}"
+    );
+}

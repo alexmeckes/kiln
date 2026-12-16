@@ -57,7 +57,7 @@ pub(super) fn mesh(program: &str) -> String {
     }
     let mut source = include_str!("arena.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{bindings}\n{SANITIZE}\n{OIT}"),
+        &format!("{program}\n{bindings}\n{SANITIZE_COMMON}\n{SANITIZE_MATERIAL}\n{OIT}"),
     );
     source.push_str(include_str!("toon.wgsl"));
     for module in PRESENTATION_MODULES {
@@ -69,15 +69,30 @@ pub(super) fn mesh(program: &str) -> String {
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{SANITIZE}\n{OIT}\n{SOFT_DEPTH}"),
+        &format!("{program}\n{SANITIZE_COMMON}\n{SANITIZE_MATERIAL}\n{OIT}\n{SOFT_DEPTH}"),
     )
+}
+/// Dedicated 2D `ProgramDomain::Sprite` assembly: samples the sprite atlas first
+/// and passes `SpriteInput { base_color, uv, world_position, time_seconds, tint }`
+/// into authored `sprite_effect`.
+pub(super) fn sprite_domain(program: &str) -> String {
+    let base = include_str!("sprites.wgsl").replace(
+        "// ENGINE_MATERIAL_PROGRAM",
+        &format!("{program}\n{SANITIZE_COMMON}\n{SANITIZE_SPRITE}\n{OIT}\n{SOFT_DEPTH}"),
+    );
+    let assembled = base.replace(SPRITE_SURFACE_BODY, SPRITE_DOMAIN_BODY);
+    debug_assert!(
+        assembled.contains("_engine_sprite_effect("),
+        "sprites.wgsl surface body anchor must match"
+    );
+    assembled
 }
 /// Ribbons share the unlit sprite fragment path while supplying their own
 /// sampled world-space triangle vertices rather than affine quad instances.
 pub(super) fn trail(program: &str) -> String {
     format!("{}\n{}", sprite(program), include_str!("trails.wgsl"))
 }
-const SANITIZE: &str = r#"
+const SANITIZE_COMMON: &str = r#"
 // Fragment arithmetic may overflow despite finite authored parameters. Keep
 // outputs bounded before they enter lighting or half-float attachments.
 fn _engine_finite(value:f32, fallback:f32, low:f32, high:f32)->f32 {
@@ -89,6 +104,8 @@ fn _engine_radiance_channel(value:f32)->f32 {
 fn _engine_radiance(value:vec3<f32>)->vec3<f32> {
     return vec3<f32>(_engine_radiance_channel(value.r),_engine_radiance_channel(value.g),_engine_radiance_channel(value.b));
 }
+"#;
+const SANITIZE_MATERIAL: &str = r#"
 fn _engine_material(input:MaterialInput)->MaterialOutput {
     let authored=material_effect(input);
     var result=material_default(input);
@@ -107,6 +124,40 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {
     return result;
 }
 "#;
+const SANITIZE_SPRITE: &str = r#"
+fn _engine_sprite_effect(input:SpriteInput)->SpriteOutput {
+    let authored=sprite_effect(input);
+    let fallback=sprite_default(input);
+    var result=fallback;
+    result.base_color=vec4<f32>(
+        _engine_finite(authored.base_color.r,fallback.base_color.r,0.,64.),
+        _engine_finite(authored.base_color.g,fallback.base_color.g,0.,64.),
+        _engine_finite(authored.base_color.b,fallback.base_color.b,0.,64.),
+        _engine_finite(authored.base_color.a,fallback.base_color.a,0.,1.));
+    result.emission=vec3<f32>(
+        _engine_finite(authored.emission.r,0.,0.,64.),
+        _engine_finite(authored.emission.g,0.,0.,64.),
+        _engine_finite(authored.emission.b,0.,0.,64.));
+    return result;
+}
+"#;
+const SPRITE_SURFACE_BODY: &str = r#"    let effect = _engine_material(MaterialInput(input.tint,vec3(0.),normal,input.uv,input.world,_engine_camera.lights_info.z));
+    let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
+    // Clamp inside the selected frame to prevent adjacent _engine_atlas bleed.
+    // Pre-clamp gradients enable trilinear mip selection for linear samplers while
+    // nearest samplers clamp lod_max to 0 for crisp mip-0 pixel art.
+    let inset = min(texel,frame_half);
+    let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
+    let color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv)) * effect.base_color;
+    let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
+    return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting,effect.normal)+effect.emission),color.a*fade);"#;
+const SPRITE_DOMAIN_BODY: &str = r#"    let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
+    let inset = min(texel,frame_half);
+    let uv = clamp(input.uv,frame_min+inset,frame_max-inset);
+    let atlas_color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(input.uv),dpdy(input.uv));
+    let effect = _engine_sprite_effect(SpriteInput(atlas_color,input.uv,input.world.xy,_engine_camera.lights_info.z,input.tint));
+    let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
+    return vec4(_engine_radiance(effect.base_color.rgb*_engine_illumination2d(input.world.xy,input.lighting,normal)+effect.emission),effect.base_color.a*fade);"#;
 
 const SOFT_DEPTH: &str = include_str!("soft-depth.wgsl");
 const OIT: &str = include_str!("oit-output.wgsl");

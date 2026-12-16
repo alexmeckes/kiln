@@ -30,6 +30,35 @@ pub(super) fn compile(
 }
 
 #[cfg(feature = "shader-compiler")]
+const STDLIB: &str = include_str!("stdlib.wgsl");
+#[cfg(feature = "shader-compiler")]
+const SPRITE_TYPES: &str = r#"
+struct SpriteInput {
+    base_color: vec4<f32>,
+    uv: vec2<f32>,
+    world_position: vec2<f32>,
+    time_seconds: f32,
+    tint: vec4<f32>,
+};
+struct SpriteOutput {
+    base_color: vec4<f32>,
+    emission: vec3<f32>,
+};
+struct _engine_program_Parameters { values: array<vec4<f32>, 16> };
+@group(2) @binding(11) var<uniform> _engine_program_parameters: _engine_program_Parameters;
+fn sprite_default(input: SpriteInput) -> SpriteOutput {
+    return SpriteOutput(input.base_color * input.tint, vec3<f32>(0.0));
+}
+"#;
+#[cfg(feature = "shader-compiler")]
+const SPRITE_WRAPPER: &str = r#"
+@fragment fn _engine_program_validate(@location(0) uv: vec2<f32>, @builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let input = SpriteInput(vec4<f32>(1.0), uv, position.xy, position.w, vec4<f32>(1.0));
+    let output = sprite_effect(input);
+    return output.base_color + vec4<f32>(output.emission, 0.0);
+}
+"#;
+#[cfg(feature = "shader-compiler")]
 const TYPES: &str = r#"
 struct VertexInput { position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, time_seconds: f32 };
 struct VertexOutput { position: vec3<f32>, normal: vec3<f32> };
@@ -68,12 +97,24 @@ pub(super) fn compile(
     program: &MaterialProgram,
 ) -> Result<CompiledMaterialProgram, MaterialProgramDiagnostic> {
     let post = program.domain == ProgramDomain::Post;
-    let entry_name = if post {
-        "post_effect"
-    } else {
-        "material_effect"
+    let surface = program.domain == ProgramDomain::Surface;
+    let entry_name = match program.domain {
+        ProgramDomain::Surface => "material_effect",
+        ProgramDomain::Post => "post_effect",
+        ProgramDomain::Sprite => "sprite_effect",
     };
     let functions = source::validate(&program.source)?;
+    if let Some((reserved, offset)) = functions
+        .iter()
+        .find(|(name, _)| STDLIB_FUNCTION_NAMES.contains(&name.as_str()))
+    {
+        return Err(at_source_owned(
+            program,
+            "material_source_restricted",
+            format!("Function {reserved} is reserved by the engine WGSL standard library"),
+            *offset,
+        ));
+    }
     if functions.len() > MAX_PROGRAM_FUNCTIONS
         || !functions.iter().any(|(name, _)| name == entry_name)
     {
@@ -107,12 +148,15 @@ pub(super) fn compile(
             role: value.role,
         })
         .collect();
-    let mut prelude = if post {
-        include_str!("post.wgsl")
-    } else {
-        TYPES
+    let mut prelude = match program.domain {
+        ProgramDomain::Post => include_str!("post.wgsl"),
+        ProgramDomain::Surface => TYPES,
+        ProgramDomain::Sprite => SPRITE_TYPES,
     }
     .to_string();
+    prelude.push('\n');
+    prelude.push_str(STDLIB);
+    prelude.push('\n');
     for binding in &parameter_bindings {
         let swizzle = ["x", "xy", "xyz", "xyzw"][binding.kind.width() - 1];
         let _ = writeln!(
@@ -135,7 +179,19 @@ pub(super) fn compile(
         );
     }
     let has_vertex = functions.iter().any(|(name, _)| name == "vertex_effect");
-    if has_vertex != program.vertex.is_some() {
+    if !surface && has_vertex {
+        return Err(at_source(
+            program,
+            if post {
+                "post_vertex_contract"
+            } else {
+                "sprite_vertex_contract"
+            },
+            "Only surface programs may define vertex_effect",
+            0,
+        ));
+    }
+    if surface && has_vertex != program.vertex.is_some() {
         return Err(at_source(
             program,
             "vertex_function_contract",
@@ -143,20 +199,30 @@ pub(super) fn compile(
             0,
         ));
     }
-    if !has_vertex && !post {
+    if surface && !has_vertex {
         prelude.push_str("fn vertex_effect(input: VertexInput) -> VertexOutput { return vertex_default(input); }\n");
     }
-    let radius = program.vertex.as_ref().map_or(0., |v| v.max_displacement);
-    let _ = writeln!(prelude, "const _engine_vertex_radius: f32 = {radius:?};");
+    if surface {
+        let radius = program.vertex.as_ref().map_or(0., |v| v.max_displacement);
+        let _ = writeln!(prelude, "const _engine_vertex_radius: f32 = {radius:?};");
+    }
     let source_start = prelude.len();
     let wgsl = format!("{prelude}{}\n", program.source);
     let vertex_wrapper = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { let result = vertex_effect(VertexInput(position, vec3<f32>(0.,1.,0.), vec2<f32>(0.), 0.)); return vec4<f32>(result.position + result.normal * 0.001, 1.); }";
     let post_wrapper = "@fragment fn _engine_program_validate(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { return post_effect(PostInput(uv, screen_color(uv), screen_depth(uv), _engine_post_settings.time_seconds)); }";
-    let post_vertex = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(position,1.); }";
+    let passthrough_vertex = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(position,1.); }";
     let complete = format!(
         "{wgsl}{}{}",
-        if post { post_wrapper } else { WRAPPER },
-        if post { post_vertex } else { vertex_wrapper }
+        match program.domain {
+            ProgramDomain::Post => post_wrapper,
+            ProgramDomain::Surface => WRAPPER,
+            ProgramDomain::Sprite => SPRITE_WRAPPER,
+        },
+        if surface {
+            vertex_wrapper
+        } else {
+            passthrough_vertex
+        }
     );
     let source_location = |location: Option<naga::SourceLocation>| -> usize {
         location
@@ -205,6 +271,11 @@ pub(super) fn compile(
     let expressions = module
         .functions
         .iter()
+        .filter(|(_, f)| {
+            !f.name
+                .as_deref()
+                .is_some_and(|name| STDLIB_FUNCTION_NAMES.contains(&name))
+        })
         .map(|(_, f)| f.expressions.len())
         .sum::<usize>()
         + module.global_expressions.len();

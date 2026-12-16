@@ -2,7 +2,8 @@
 //! Only the owned promise commits them; a failed candidate leaves prior handles live.
 use super::interner::{AssetMap, ProgramId};
 use super::{geometry_pipeline, geometry_pipeline_kind, program_shader, sprites_gpu};
-use engine_assets::{CompiledMaterialProgram, MaterialProgram};
+use crate::sprite_programs::BoundedPipelineCache;
+use engine_assets::{CompiledMaterialProgram, MaterialProgram, ProgramDomain};
 use std::collections::BTreeMap;
 pub(super) const MAX_PROGRAMS: usize = 32;
 pub(super) const MAX_PROGRAM_BYTES: usize = 512 * 1024;
@@ -16,11 +17,23 @@ pub(super) struct ColorPipelines {
     pub effects: super::effect_programs::Color,
 }
 #[derive(Clone)]
+pub(super) struct SpriteColorPipelines {
+    pub sprite: wgpu::RenderPipeline,
+    pub sprite_additive: wgpu::RenderPipeline,
+    pub sprite_cutout: wgpu::RenderPipeline,
+}
+#[derive(Clone)]
+pub(super) struct SpritePipelines {
+    pub ldr: SpriteColorPipelines,
+    pub hdr: Option<SpriteColorPipelines>,
+}
+#[derive(Clone)]
 pub(super) struct Program {
     pub source: MaterialProgram,
     pub compiled: CompiledMaterialProgram,
     pub surface: Option<SurfacePipelines>,
     pub post: Option<super::effects::Pipelines>,
+    pub sprite: Option<SpritePipelines>,
     pub bytes: usize,
     pub metadata: String,
 }
@@ -39,6 +52,48 @@ impl Program {
     pub fn surface(&self) -> &SurfacePipelines {
         self.surface.as_ref().expect("surface domain was admitted")
     }
+    pub fn sprite_pipeline(&self, hdr: bool, additive: bool) -> &wgpu::RenderPipeline {
+        if let Some(sprite) = &self.sprite {
+            let color = if hdr {
+                sprite.hdr.as_ref().unwrap_or(&sprite.ldr)
+            } else {
+                &sprite.ldr
+            };
+            return if additive {
+                &color.sprite_additive
+            } else {
+                &color.sprite
+            };
+        }
+        let surface = self.surface();
+        let color = if hdr {
+            surface.hdr.as_ref().unwrap_or(&surface.ldr)
+        } else {
+            &surface.ldr
+        };
+        if additive {
+            &color.sprite_additive
+        } else {
+            &color.sprite
+        }
+    }
+    pub fn sprite_cutout_pipeline(&self, hdr: bool) -> &wgpu::RenderPipeline {
+        if let Some(sprite) = &self.sprite {
+            let color = if hdr {
+                sprite.hdr.as_ref().unwrap_or(&sprite.ldr)
+            } else {
+                &sprite.ldr
+            };
+            return &color.sprite_cutout;
+        }
+        let surface = self.surface();
+        let color = if hdr {
+            surface.hdr.as_ref().unwrap_or(&surface.ldr)
+        } else {
+            &surface.ldr
+        };
+        &color.sprite_cutout
+    }
 }
 pub(super) struct Pending {
     pub id: String,
@@ -50,6 +105,7 @@ pub(super) struct Pending {
 #[derive(Default)]
 pub(super) struct Cache {
     pub programs: AssetMap<ProgramId, Program>,
+    pub sprite_pipelines: BoundedPipelineCache<([u8; 32], bool), SpritePipelines>,
     pub tickets: BTreeMap<u64, Pending>,
     pub generation: u64,
     pub epoch: u64,
@@ -63,15 +119,30 @@ pub(super) struct Layouts<'a> {
     pub post: &'a wgpu::BindGroupLayout,
     pub soft: &'a wgpu::BindGroupLayout,
 }
-pub(super) fn prepare(
-    device: &wgpu::Device,
-    source: MaterialProgram,
-    compiled: CompiledMaterialProgram,
-    layouts: Layouts<'_>,
-    hdr: bool,
-    bytes: usize,
-    asset_id: &str,
-) -> Program {
+pub(super) struct PrepareRequest<'a> {
+    pub source: MaterialProgram,
+    pub compiled: CompiledMaterialProgram,
+    pub layouts: Layouts<'a>,
+    pub hdr: bool,
+    pub bytes: usize,
+    pub asset_id: &'a str,
+    pub cached_sprite: Option<SpritePipelines>,
+}
+pub(super) fn prepare(device: &wgpu::Device, request: PrepareRequest<'_>) -> Program {
+    let PrepareRequest {
+        source,
+        compiled,
+        layouts,
+        hdr,
+        bytes,
+        asset_id,
+        cached_sprite,
+    } = request;
+    let shader_stages = match source.domain {
+        ProgramDomain::Post => vec!["post"],
+        ProgramDomain::Sprite => vec!["sprite", "tilemap"],
+        ProgramDomain::Surface => vec!["mesh", "shadow", "sprite", "particle", "trail"],
+    };
     let metadata = serde_json::json!({
         "asset": asset_id,
         "kind": "material_program",
@@ -80,10 +151,81 @@ pub(super) fn prepare(
         "texture_bindings": compiled.texture_bindings,
         "stats": compiled.stats,
         "domain": source.domain,
-        "shader_stages": if source.domain == engine_assets::ProgramDomain::Post { vec!["post"] } else { vec!["mesh", "shadow", "sprite", "particle", "trail"] },
+        "shader_stages": shader_stages,
         "vertex_deformation": source.vertex.is_some(),
     }).to_string();
-    if source.domain == engine_assets::ProgramDomain::Post {
+    if source.domain == ProgramDomain::Sprite {
+        let sprite = cached_sprite.unwrap_or_else(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Candidate 2D sprite shader program"),
+                source: wgpu::ShaderSource::Wgsl(
+                    program_shader::sprite_domain(&compiled.wgsl).into(),
+                ),
+            });
+            let sprite_layouts = sprites_gpu::Layouts {
+                camera: layouts.camera,
+                texture: layouts.texture,
+                material: layouts.material,
+                soft: layouts.soft,
+            };
+            let build_color = |format| SpriteColorPipelines {
+                sprite: sprites_gpu::pipeline_with_shader(
+                    device,
+                    &shader,
+                    sprites_gpu::Layouts {
+                        camera: sprite_layouts.camera,
+                        texture: sprite_layouts.texture,
+                        material: sprite_layouts.material,
+                        soft: sprite_layouts.soft,
+                    },
+                    false,
+                    false,
+                    None,
+                    format,
+                ),
+                sprite_additive: sprites_gpu::pipeline_with_shader(
+                    device,
+                    &shader,
+                    sprites_gpu::Layouts {
+                        camera: sprite_layouts.camera,
+                        texture: sprite_layouts.texture,
+                        material: sprite_layouts.material,
+                        soft: sprite_layouts.soft,
+                    },
+                    false,
+                    true,
+                    None,
+                    format,
+                ),
+                sprite_cutout: sprites_gpu::cutout_pipeline_with_shader(
+                    device,
+                    &shader,
+                    sprites_gpu::Layouts {
+                        camera: sprite_layouts.camera,
+                        texture: sprite_layouts.texture,
+                        material: sprite_layouts.material,
+                        soft: sprite_layouts.soft,
+                    },
+                    sprites_gpu::Cutout::Color,
+                    format,
+                ),
+            };
+            SpritePipelines {
+                ldr: build_color(wgpu::TextureFormat::Rgba8Unorm),
+                hdr: hdr.then(|| build_color(wgpu::TextureFormat::Rgba16Float)),
+            }
+        });
+        return Program {
+            source,
+            compiled,
+            surface: None,
+            post: None,
+            sprite: Some(sprite),
+            bytes,
+            metadata,
+        };
+    }
+    if source.domain == ProgramDomain::Post {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Candidate post effect"),
             source: wgpu::ShaderSource::Wgsl(super::effects::shader(&compiled.wgsl).into()),
@@ -112,6 +254,7 @@ pub(super) fn prepare(
             compiled,
             surface: None,
             post: Some(post),
+            sprite: None,
             bytes,
             metadata,
         };
@@ -247,6 +390,7 @@ pub(super) fn prepare(
         compiled,
         surface: Some(surface),
         post: None,
+        sprite: None,
         bytes,
         metadata,
     }

@@ -2146,3 +2146,76 @@ fn particle_billboard_geometry_aligns_caps_and_falls_back_without_mutating_input
         .is_err()
     );
 }
+
+#[test]
+fn sprite_domain_shaders_and_stdlib_prelude_translate_to_webgl_glsl() {
+    let cases = [
+        serde_json::json!({
+            "format": "engine-material-program",
+            "version": 1,
+            "domain": "sprite",
+            "parameters": {
+                "threshold": {"type": "float", "default": 0.45},
+                "edge": {"type": "vec3", "default": [1.0, 0.4, 0.0]}
+            },
+            "source": r#"
+                fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                    var out = sprite_default(input);
+                    let n = engine_fbm2d(input.uv * 8.0 + input.world_position * 0.1);
+                    let m = smoothstep(param_threshold() - 0.04, param_threshold() + 0.04, n);
+                    let rim = smoothstep(param_threshold() - 0.08, param_threshold(), n) * (1.0 - m);
+                    out.base_color.a *= m;
+                    out.emission = param_edge() * rim;
+                    return out;
+                }
+            "#
+        }),
+        serde_json::json!({
+            "format": "engine-material-program",
+            "version": 1,
+            "domain": "sprite",
+            "parameters": {
+                "flash": {"type": "float", "default": 1.0}
+            },
+            "source": r#"
+                fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                    var out = sprite_default(input);
+                    let f = clamp(param_flash(), 0.0, 1.0);
+                    out.base_color = vec4<f32>(mix(out.base_color.rgb, vec3<f32>(1.0), f), out.base_color.a);
+                    out.emission = vec3<f32>(f);
+                    return out;
+                }
+            "#
+        }),
+        serde_json::json!({
+            "format": "engine-material-program",
+            "version": 1,
+            "domain": "sprite",
+            "source": r#"
+                fn sprite_effect(input: SpriteInput) -> SpriteOutput {
+                    var out = sprite_default(input);
+                    let h = engine_hash21(input.uv * 10.0);
+                    let vn = engine_value_noise2d(input.uv * 6.0);
+                    let dc = engine_sdf_circle(input.uv - vec2<f32>(0.5), 0.4);
+                    let db = engine_sdf_box(input.uv - vec2<f32>(0.5), vec2<f32>(0.3, 0.25));
+                    let hsv = engine_rgb_to_hsv(out.base_color.rgb);
+                    let rgb = engine_hsv_to_rgb(vec3<f32>(fract(hsv.x + input.time_seconds * 0.25), hsv.y, hsv.z));
+                    let fr = engine_fresnel(clamp(abs(dc + db), 0.0, 1.0), 2.5);
+                    let rm = engine_remap(vn, 0.0, 1.0, 0.2, 0.8);
+                    let pal = engine_palette_cos(rm + h * 0.05, vec3<f32>(0.5), vec3<f32>(0.5), vec3<f32>(1.0), vec3<f32>(0.0, 0.33, 0.67));
+                    let d = engine_dither_bayer4(input.world_position * 8.0);
+                    out.base_color = vec4<f32>(mix(rgb, pal, fr) * (0.75 + 0.25 * d), out.base_color.a);
+                    out.emission = pal * fr * 0.5;
+                    return out;
+                }
+            "#
+        }),
+    ];
+    for doc in cases {
+        let program =
+            engine_assets::MaterialProgram::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let compiled = program.compile().unwrap();
+        let wgsl = program_shader::sprite_domain(&compiled.wgsl);
+        validate_shader(&wgsl);
+    }
+}

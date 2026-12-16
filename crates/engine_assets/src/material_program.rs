@@ -17,6 +17,19 @@ pub const MAX_PROGRAM_FUNCTIONS: usize = 16;
 pub const MAX_PROGRAM_EXPRESSIONS: usize = 4096;
 pub const MAX_PROGRAM_EXPANDED_COST: usize = 8192;
 pub const MAX_PROGRAM_TEXTURE_SAMPLES: usize = 32;
+pub const STDLIB_FUNCTION_NAMES: &[&str] = &[
+    "engine_hash21",
+    "engine_value_noise2d",
+    "engine_fbm2d",
+    "engine_sdf_circle",
+    "engine_sdf_box",
+    "engine_hsv_to_rgb",
+    "engine_rgb_to_hsv",
+    "engine_fresnel",
+    "engine_remap",
+    "engine_palette_cos",
+    "engine_dither_bayer4",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +181,7 @@ pub enum ProgramDomain {
     #[default]
     Surface,
     Post,
+    Sprite,
 }
 impl ProgramDomain {
     pub fn is_surface(&self) -> bool {
@@ -324,6 +338,13 @@ impl MaterialProgram {
                 "Post effects cannot declare vertex deformation",
             ));
         }
+        if self.domain == ProgramDomain::Sprite && self.vertex.is_some() {
+            errors.push(MaterialProgramDiagnostic::new(
+                "sprite_vertex_contract",
+                "/vertex",
+                "Sprite effects cannot declare vertex deformation",
+            ));
+        }
         if self.format != MATERIAL_PROGRAM_FORMAT || self.version != 1 {
             errors.push(MaterialProgramDiagnostic::new(
                 "material_program_format",
@@ -459,5 +480,20 @@ mod disabled_compiler_tests {
         assert_eq!(err.len(), 1);
         assert_eq!(err[0].code, "feature_disabled");
         assert_eq!(err[0].message, "Shader compiler is disabled in this build");
+
+        let sprite_source = json!({
+            "format": MATERIAL_PROGRAM_FORMAT,
+            "version": 1,
+            "domain": "sprite",
+            "source": "fn sprite_effect(input: SpriteInput) -> SpriteOutput { return sprite_default(input); }"
+        })
+        .to_string();
+        let sprite_err = MaterialProgram::parse(sprite_source.as_bytes()).unwrap_err();
+        assert_eq!(sprite_err.len(), 1);
+        assert_eq!(sprite_err[0].code, "feature_disabled");
+        assert_eq!(
+            sprite_err[0].message,
+            "Shader compiler is disabled in this build"
+        );
     }
 }
