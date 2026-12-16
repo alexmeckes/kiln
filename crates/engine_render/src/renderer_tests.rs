@@ -1782,7 +1782,8 @@ fn lighting2d_extracts_exact_composed_geometry_and_keeps_legacy_unlit() {
     );
     assert_eq!(before, serde_json::to_value(&entities).unwrap());
     assert!(old.get("light2d_receiver").is_none());
-    assert_eq!(std::mem::size_of::<lighting2d::Uniforms>(), 4640);
+    assert_eq!(std::mem::size_of::<lighting2d::Uniforms>(), 6688);
+    assert!(std::mem::size_of::<lighting2d::Uniforms>() <= 16_384);
 }
 
 #[test]
@@ -1790,12 +1791,13 @@ fn lighting2d_raw_admission_rejects_budget_geometry_and_tilt() {
     let mut lamp = sprite_entity("lamp", 0, 0.);
     lamp.sprite = None;
     lamp.light2d = Some(Box::new(engine_model::Light2dDefinition::default()));
-    assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_err());
+    assert!(lighting2d::extract(&vec![lamp.clone(); 32]).is_ok());
+    assert!(lighting2d::extract(&vec![lamp.clone(); 33]).is_err());
     lamp.rotation = glam::Quat::from_rotation_x(0.2).to_array();
     assert!(lighting2d::extract(std::slice::from_ref(&lamp)).is_err());
     lamp.rotation = [0., 0., 0., 1.];
     lamp.light2d.as_mut().unwrap().enabled = false;
-    assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_ok());
+    assert!(lighting2d::extract(&vec![lamp.clone(); 33]).is_ok());
     lamp.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver::default()));
     assert!(lighting2d::extract(&[lamp]).is_err());
 }
@@ -1913,8 +1915,55 @@ fn lighting_normal_identity_splits_batches_and_soft_parameters_upload() {
     }));
     assert_eq!(
         lighting2d::extract(&[lamp]).unwrap().lights[0].shape,
-        [3., 0.5, 0., 0.]
+        [3., 0.5, 1., 0.]
     );
+}
+
+#[test]
+fn lighting2d_spot_cone_falloff_32_lights_and_receiver_emissive_extraction() {
+    let mut spot = sprite_entity("spot", 0, 0.);
+    spot.sprite = None;
+    spot.rotation = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2).to_array();
+    spot.light2d = Some(Box::new(engine_model::Light2dDefinition {
+        direction: Some([1., 0.]),
+        cone_angle_deg: 60.,
+        inner_cone_angle_deg: 30.,
+        falloff: 2.5,
+        ..Default::default()
+    }));
+    let mut point = sprite_entity("point", 0, 0.);
+    point.sprite = None;
+    point.light2d = Some(Box::new(engine_model::Light2dDefinition::default()));
+
+    let mut entities = vec![spot, point.clone()];
+    for i in 2..engine_model::MAX_LIGHTS2D {
+        let mut extra = point.clone();
+        extra.id = format!("light-{i}");
+        entities.push(extra);
+    }
+    let frame = lighting2d::extract(&entities).unwrap();
+    assert_eq!(frame.ambient_count[3], 32.);
+    // Spot light rotated +90 deg around Z aims along +Y.
+    assert_eq!(frame.lights[0].shape, [1., 0., 2.5, 1.]);
+    assert!(frame.lights[0].spot[0].abs() < 1e-5);
+    assert!((frame.lights[0].spot[1] - 1.).abs() < 1e-5);
+    assert!((frame.lights[0].spot[2] - 30f32.to_radians().cos()).abs() < 1e-6);
+    assert!((frame.lights[0].spot[3] - 15f32.to_radians().cos()).abs() < 1e-6);
+    // Default point light keeps exact omnidirectional defaults.
+    assert_eq!(frame.lights[1].shape, [1., 0., 1., 0.]);
+    assert_eq!(frame.lights[1].spot, [0., 0., -1., -1.]);
+
+    // Emissive receiver packs pre-multiplied linear emissive into sprite instances.
+    let mut glowing = sprite_entity("glow", 0, 0.);
+    glowing.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver {
+        emissive_color: [0.5, 0.25, 1.0],
+        emissive_intensity: 4.0,
+        ..Default::default()
+    }));
+    let glowing_entities = [glowing];
+    let quads = sprites::quads(&glowing_entities).unwrap();
+    assert_eq!(quads[0].emissive.map(f32::from_bits), [2.0, 1.0, 4.0]);
+    assert_eq!(std::mem::size_of::<sprites::Instance>(), 160);
 }
 
 #[test]

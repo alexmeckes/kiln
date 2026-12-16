@@ -82,6 +82,7 @@ pub(super) fn project_into<'a>(
                     texture: Some(&source.texture),
                     surface: None,
                     normal_texture: None,
+                    emissive: [0; 3],
                     additive: false,
                     linear: true,
                     layer: 0,

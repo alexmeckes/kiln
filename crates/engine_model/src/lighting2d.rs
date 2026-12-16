@@ -10,7 +10,7 @@ pub const LIGHT2D: &str = "engine.light2d@1";
 pub const LIGHT2D_ENVIRONMENT: &str = "engine.light2d_environment@1";
 pub const LIGHT2D_RECEIVER: &str = "engine.light2d_receiver@1";
 pub const LIGHT2D_OCCLUDER: &str = "engine.light2d_occluder@1";
-pub const MAX_LIGHTS2D: usize = 8;
+pub const MAX_LIGHTS2D: usize = 32;
 pub const MAX_OCCLUDERS2D: usize = 32;
 pub const MAX_OCCLUDER_EDGES2D: usize = 128;
 
@@ -38,6 +38,24 @@ fn max_layer() -> i16 {
 fn ambient() -> [f32; 3] {
     [0.1; 3]
 }
+fn full_cone_deg() -> f32 {
+    360.
+}
+fn default_falloff() -> f32 {
+    1.
+}
+fn is_full_cone(value: &f32) -> bool {
+    *value == 360.
+}
+fn is_default_falloff(value: &f32) -> bool {
+    *value == 1.
+}
+fn is_black(color: &[f32; 3]) -> bool {
+    *color == [0.; 3]
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +80,17 @@ pub struct Light2dDefinition {
     pub max_layer: i16,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f32; 2]>,
+    #[serde(default = "full_cone_deg", skip_serializing_if = "is_full_cone")]
+    pub cone_angle_deg: f32,
+    #[serde(default = "full_cone_deg", skip_serializing_if = "is_full_cone")]
+    pub inner_cone_angle_deg: f32,
+    #[serde(
+        default = "default_falloff",
+        skip_serializing_if = "is_default_falloff"
+    )]
+    pub falloff: f32,
 }
 impl Default for Light2dDefinition {
     fn default() -> Self {
@@ -76,6 +105,10 @@ impl Default for Light2dDefinition {
             min_layer: min_layer(),
             max_layer: max_layer(),
             enabled: true,
+            direction: None,
+            cone_angle_deg: full_cone_deg(),
+            inner_cone_angle_deg: full_cone_deg(),
+            falloff: default_falloff(),
         }
     }
 }
@@ -98,6 +131,35 @@ impl Light2dDefinition {
         }
         if self.min_layer > self.max_layer {
             return Err("2D light minimum layer exceeds maximum layer".into());
+        }
+        if let Some(dir) = self.direction {
+            let len_sq = dir[0] * dir[0] + dir[1] * dir[1];
+            if !dir[0].is_finite()
+                || !dir[1].is_finite()
+                || !(-1.0..=1.0).contains(&dir[0])
+                || !(-1.0..=1.0).contains(&dir[1])
+                || !len_sq.is_finite()
+                || len_sq < 1e-6
+            {
+                return Err(
+                    "2D light direction requires a finite nonzero XY vector with components in [-1,1]"
+                        .into(),
+                );
+            }
+        }
+        if !self.cone_angle_deg.is_finite() || !(1.0..=360.0).contains(&self.cone_angle_deg) {
+            return Err("2D light cone_angle_deg must be finite within [1,360]".into());
+        }
+        if !self.inner_cone_angle_deg.is_finite()
+            || self.inner_cone_angle_deg < 0.0
+            || self.inner_cone_angle_deg > self.cone_angle_deg
+        {
+            return Err(
+                "2D light inner_cone_angle_deg must be finite within [0, cone_angle_deg]".into(),
+            );
+        }
+        if !self.falloff.is_finite() || !(0.25..=8.0).contains(&self.falloff) {
+            return Err("2D light falloff must be finite within [0.25,8]".into());
         }
         Ok(())
     }
@@ -139,12 +201,18 @@ pub struct Light2dReceiver {
     pub normal_texture: Option<String>,
     #[serde(default = "mask")]
     pub mask: u16,
+    #[serde(default, skip_serializing_if = "is_black")]
+    pub emissive_color: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub emissive_intensity: f32,
 }
 impl Default for Light2dReceiver {
     fn default() -> Self {
         Self {
             mask: mask(),
             normal_texture: None,
+            emissive_color: [0.; 3],
+            emissive_intensity: 0.,
         }
     }
 }
@@ -157,6 +225,11 @@ impl Light2dReceiver {
             .is_some_and(|id| !crate::is_lowercase_sha256(id))
         {
             return Err("2D normal texture requires a lowercase SHA256 asset ID".into());
+        }
+        validate_color(self.emissive_color, "2D receiver emissive color")?;
+        if !self.emissive_intensity.is_finite() || !(0.0..=20.0).contains(&self.emissive_intensity)
+        {
+            return Err("2D receiver emissive_intensity must be finite within [0,20]".into());
         }
         Ok(())
     }
@@ -371,7 +444,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         .register::<Light2dDefinition>(
             LIGHT2D,
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Flat XY point light. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},"soft_radius":{"type":"number","minimum":0,"maximum":10000,"default":0},"height":{"type":"number","minimum":0.001,"maximum":10000,"default":1},"receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Flat XY point or cone spotlight. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows. Absent direction emits omnidirectional 360-degree light.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},"soft_radius":{"type":"number","minimum":0,"maximum":10000,"default":0},"height":{"type":"number","minimum":0.001,"maximum":10000,"default":1},"receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true},"direction":{"type":"number_array","length":2,"minimum":-1,"maximum":1,"optional":true},"cone_angle_deg":{"type":"number","minimum":1,"maximum":360,"default":360},"inner_cone_angle_deg":{"type":"number","minimum":0,"maximum":360,"default":360},"falloff":{"type":"number","minimum":0.25,"maximum":8,"default":1}}}"#,
             ),
             Light2dDefinition::validate,
         )
@@ -389,7 +462,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         .register::<Light2dReceiver>(
             LIGHT2D_RECEIVER,
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Receiver emissive and material program emission remain unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"emissive_color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"emissive_intensity":{"type":"number","minimum":0,"maximum":20,"default":0}}}"#,
             ),
             Light2dReceiver::validate,
         )
@@ -654,11 +727,22 @@ mod tests {
         );
         let mut source = scene();
         let lamp = source.entities["64000000-0000-4000-8000-000000000003"].clone();
-        for n in 10..18 {
+        // 1 existing + 31 more = MAX_LIGHTS2D (32) active lights is legal.
+        for n in 10..41 {
             source
                 .entities
                 .insert(format!("64000000-0000-4000-8000-{n:012}"), lamp.clone());
         }
+        assert!(
+            !source
+                .validate()
+                .iter()
+                .any(|d| d.code == "lighting2d_budget")
+        );
+        // 33rd active light exceeds MAX_LIGHTS2D (32).
+        source
+            .entities
+            .insert("64000000-0000-4000-8000-000000000041".into(), lamp);
         assert!(
             source
                 .validate()
@@ -715,5 +799,138 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn spot_cone_falloff_and_emissive_validation_and_defaults() {
+        // Legacy empty JSON deserializes with exact point-light & zero-emissive defaults.
+        let legacy_light: Light2dDefinition = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy_light, Light2dDefinition::default());
+        assert_eq!(legacy_light.direction, None);
+        assert_eq!(legacy_light.cone_angle_deg, 360.0);
+        assert_eq!(legacy_light.inner_cone_angle_deg, 360.0);
+        assert_eq!(legacy_light.falloff, 1.0);
+        assert!(legacy_light.validate().is_ok());
+        let serialized_light = serde_json::to_value(&legacy_light).unwrap();
+        assert!(serialized_light.get("direction").is_none());
+        assert!(serialized_light.get("cone_angle_deg").is_none());
+        assert!(serialized_light.get("inner_cone_angle_deg").is_none());
+        assert!(serialized_light.get("falloff").is_none());
+
+        let legacy_receiver: Light2dReceiver = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy_receiver, Light2dReceiver::default());
+        assert_eq!(legacy_receiver.emissive_color, [0.0; 3]);
+        assert_eq!(legacy_receiver.emissive_intensity, 0.0);
+        assert!(legacy_receiver.validate().is_ok());
+        let serialized_receiver = serde_json::to_value(&legacy_receiver).unwrap();
+        assert!(serialized_receiver.get("emissive_color").is_none());
+        assert!(serialized_receiver.get("emissive_intensity").is_none());
+
+        // Valid spot cone with penumbra and custom falloff.
+        let spot = Light2dDefinition {
+            direction: Some([1.0, 0.0]),
+            cone_angle_deg: 75.0,
+            inner_cone_angle_deg: 35.0,
+            falloff: 2.5,
+            ..Default::default()
+        };
+        assert!(spot.validate().is_ok());
+        let roundtrip: Light2dDefinition =
+            serde_json::from_value(serde_json::to_value(&spot).unwrap()).unwrap();
+        assert_eq!(roundtrip, spot);
+
+        // Invalid direction, cone angles, and falloff are rejected.
+        for bad in [
+            Light2dDefinition {
+                direction: Some([0.0, 0.0]),
+                ..Default::default()
+            },
+            Light2dDefinition {
+                direction: Some([f32::NAN, 0.0]),
+                ..Default::default()
+            },
+            Light2dDefinition {
+                direction: Some([1.5, 0.0]),
+                ..Default::default()
+            },
+            Light2dDefinition {
+                cone_angle_deg: 0.5,
+                inner_cone_angle_deg: 0.25,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                cone_angle_deg: 361.0,
+                inner_cone_angle_deg: 360.0,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                cone_angle_deg: 60.0,
+                inner_cone_angle_deg: 70.0,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                cone_angle_deg: 60.0,
+                inner_cone_angle_deg: -1.0,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                falloff: 0.1,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                falloff: 8.5,
+                ..Default::default()
+            },
+            Light2dDefinition {
+                falloff: f32::INFINITY,
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "expected invalid light: {bad:?}");
+        }
+
+        // Valid and invalid receiver emissive fields.
+        let glow = Light2dReceiver {
+            emissive_color: [0.2, 0.8, 1.0],
+            emissive_intensity: 4.5,
+            ..Default::default()
+        };
+        assert!(glow.validate().is_ok());
+        let glow_rt: Light2dReceiver =
+            serde_json::from_value(serde_json::to_value(&glow).unwrap()).unwrap();
+        assert_eq!(glow_rt, glow);
+
+        for bad in [
+            Light2dReceiver {
+                emissive_color: [-0.1, 0.0, 0.0],
+                emissive_intensity: 1.0,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                emissive_color: [1.1, 0.0, 0.0],
+                emissive_intensity: 1.0,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                emissive_color: [1.0, 1.0, 1.0],
+                emissive_intensity: -0.1,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                emissive_color: [1.0, 1.0, 1.0],
+                emissive_intensity: 20.5,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                emissive_color: [1.0, 1.0, 1.0],
+                emissive_intensity: f32::NAN,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                bad.validate().is_err(),
+                "expected invalid receiver: {bad:?}"
+            );
+        }
     }
 }

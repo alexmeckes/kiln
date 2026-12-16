@@ -617,14 +617,16 @@ impl SceneRenderer {
                             ),
                             None => None,
                         };
+                        let emissive = sprites::receiver_emissive_bits(entity);
                         let cache_key = (
                             surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
                             normal_id,
+                            emissive,
                         );
                         if let std::collections::hash_map::Entry::Vacant(slot) =
                             sprite_material_cache.entry(cache_key)
                         {
-                            let key = self.sprite_material(surface, normal, true)?;
+                            let key = self.sprite_material(surface, normal, emissive, true)?;
                             let idx = sprite_materials.len();
                             sprite_materials.push(key);
                             sprite_material_used.push(false);
@@ -1425,6 +1427,7 @@ impl SceneRenderer {
                         transparent_draws.push(TransparentDraw::Particles(sprites::QuadBatch {
                             surface: quad.surface,
                             normal_texture: None,
+                            emissive: [0; 3],
                             texture: quad.texture,
                             linear: true,
                             additive: quad.additive,
@@ -1502,6 +1505,7 @@ impl SceneRenderer {
         work.stage(5);
         let mut resolve_sprite_material = |surface: Option<&engine_model::SurfaceDefinition>,
                                            normal: Option<&str>,
+                                           emissive: [u32; 3],
                                            allow_sprite_domain: bool|
          -> Result<usize, RenderError> {
             let normal_id = match normal {
@@ -1515,6 +1519,7 @@ impl SceneRenderer {
             let cache_key = (
                 surface.map(|s| s as *const engine_model::SurfaceDefinition as usize),
                 normal_id,
+                emissive,
             );
             if let Some(&idx) = sprite_material_cache.get(&cache_key) {
                 if !allow_sprite_domain
@@ -1533,7 +1538,7 @@ impl SceneRenderer {
                 sprite_material_used[idx] = true;
                 return Ok(idx);
             }
-            let key = self.sprite_material(surface, normal, allow_sprite_domain)?;
+            let key = self.sprite_material(surface, normal, emissive, allow_sprite_domain)?;
             let idx = sprite_materials.len();
             sprite_materials.push(key);
             sprite_material_used.push(true);
@@ -1543,11 +1548,14 @@ impl SceneRenderer {
         let xy_materials = &mut staging.containers.xy_materials;
         for draw in xy_draws.iter() {
             let idx = match draw {
-                trails::XyDraw::Quads(batch) => {
-                    resolve_sprite_material(batch.surface, batch.normal_texture, true)?
-                }
+                trails::XyDraw::Quads(batch) => resolve_sprite_material(
+                    batch.surface,
+                    batch.normal_texture,
+                    batch.emissive,
+                    true,
+                )?,
                 trails::XyDraw::Trail(batch) => {
-                    resolve_sprite_material(batch.surface, None, false)?
+                    resolve_sprite_material(batch.surface, None, [0; 3], false)?
                 }
             };
             xy_materials.push(idx);
@@ -1557,6 +1565,7 @@ impl SceneRenderer {
             cutout_materials.push(resolve_sprite_material(
                 batch.surface,
                 batch.normal_texture,
+                batch.emissive,
                 true,
             )?);
         }
@@ -1565,10 +1574,10 @@ impl SceneRenderer {
             let idx = match draw {
                 TransparentDraw::Mesh(_) => None,
                 TransparentDraw::Particles(batch) => {
-                    Some(resolve_sprite_material(batch.surface, None, false)?)
+                    Some(resolve_sprite_material(batch.surface, None, [0; 3], false)?)
                 }
                 TransparentDraw::Trail(batch) => {
-                    Some(resolve_sprite_material(batch.surface, None, false)?)
+                    Some(resolve_sprite_material(batch.surface, None, [0; 3], false)?)
                 }
             };
             transparent_materials.push(idx);

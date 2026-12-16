@@ -249,6 +249,7 @@ pub(super) fn fill_frame<'a>(
             normal_texture: None,
             entity: &particle.emitter,
             texture: particle.texture.as_deref(),
+            emissive: [0; 3],
             additive: particle.blend == ParticleBlend::Additive,
             linear: true,
             layer: particle.layer,
