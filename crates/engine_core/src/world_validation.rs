@@ -1,6 +1,17 @@
 //! Scene projection, direct-live validation, and whole-world validation passes.
 use crate::*;
 
+pub(crate) const SURFACE_SUPPORTED_GEOMETRY: [&str; 8] = [
+    "engine.mesh@1",
+    "engine.procedural_mesh@1",
+    "engine.shape@1",
+    "engine.sprite@1",
+    "engine.tilemap@1",
+    "engine.instance_set@1",
+    "engine.instance_burst@1",
+    "engine.trail_emitter@1",
+];
+
 pub(crate) enum ValidationOutput<'a> {
     Discard,
     Complete,
@@ -398,6 +409,7 @@ impl EngineWorld {
                         let mut chunk_any_parent = false;
                         let mut path = String::new();
                         let mut last_valid_texture: Option<&str> = None;
+                        let mut last_valid_program: Option<&str> = None;
                         for &(id, meta) in &entries[range] {
                             path.clear();
                             if !meta.canonical_uuid {
@@ -492,6 +504,31 @@ impl EngineWorld {
                                             continue;
                                         }
                                     }
+                                    FastLiveKind::BuiltinShape => {
+                                        if let Some(s) = entity.get::<Shape>()
+                                            && is_valid_builtin_shape(s)
+                                        {
+                                            if !missing.is_empty() {
+                                                ensure_entity_path(
+                                                    &mut path,
+                                                    id,
+                                                    meta.canonical_uuid,
+                                                );
+                                                for req_name in
+                                                    &missing_requirements_ref[missing.clone()]
+                                                {
+                                                    chunk_diags.push(engine_model::Diagnostic::new(
+                                                        "missing_component",
+                                                        format!("{path}/components"),
+                                                        format!(
+                                                            "This entity requires component {req_name}."
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                    }
                                     FastLiveKind::BuiltinSprite => {
                                         let asset_budget_ok = !has_live_assets
                                             || asset_error.is_some()
@@ -502,6 +539,42 @@ impl EngineWorld {
                                         if asset_budget_ok
                                             && let Some(s) = entity.get::<Sprite>()
                                             && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                                        {
+                                            if !missing.is_empty() {
+                                                ensure_entity_path(
+                                                    &mut path,
+                                                    id,
+                                                    meta.canonical_uuid,
+                                                );
+                                                for req_name in
+                                                    &missing_requirements_ref[missing.clone()]
+                                                {
+                                                    chunk_diags.push(engine_model::Diagnostic::new(
+                                                        "missing_component",
+                                                        format!("{path}/components"),
+                                                        format!(
+                                                            "This entity requires component {req_name}."
+                                                        ),
+                                                    ));
+                                                }
+                                            }
+                                            if has_live_assets && asset_error.is_none() {
+                                                visits += 2;
+                                                references += 1;
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    FastLiveKind::BuiltinSurface => {
+                                        let asset_budget_ok = !has_live_assets
+                                            || asset_error.is_some()
+                                            || (visits + 2
+                                                <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                                && references
+                                                    < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                                        if asset_budget_ok
+                                            && let Some(s) = entity.get::<Surface>()
+                                            && is_valid_builtin_surface(s, &mut last_valid_program)
                                         {
                                             if !missing.is_empty() {
                                                 ensure_entity_path(
@@ -631,6 +704,7 @@ impl EngineWorld {
         // per-entity and per-component string formatting on valid frames.
         let mut path = String::new();
         let mut last_valid_texture: Option<&str> = None;
+        let mut last_valid_program: Option<&str> = None;
         for (id, meta) in &self.entities {
             if skip(id) {
                 continue;
@@ -739,6 +813,23 @@ impl EngineWorld {
                             continue;
                         }
                     }
+                    FastLiveKind::BuiltinShape => {
+                        if let Some(s) = entity.get::<Shape>()
+                            && is_valid_builtin_shape(s)
+                        {
+                            if !missing.is_empty() {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                for req_name in &missing_requirements[missing.clone()] {
+                                    diagnostics.push(engine_model::Diagnostic::new(
+                                        "missing_component",
+                                        format!("{path}/components"),
+                                        format!("This entity requires component {req_name}."),
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     FastLiveKind::BuiltinSprite => {
                         let asset_budget_ok = !has_live_assets
                             || asset_error.is_some()
@@ -747,6 +838,32 @@ impl EngineWorld {
                         if asset_budget_ok
                             && let Some(s) = entity.get::<Sprite>()
                             && is_valid_builtin_sprite(s, &mut last_valid_texture)
+                        {
+                            if !missing.is_empty() {
+                                ensure_entity_path(&mut path, id, meta.canonical_uuid);
+                                for req_name in &missing_requirements[missing.clone()] {
+                                    diagnostics.push(engine_model::Diagnostic::new(
+                                        "missing_component",
+                                        format!("{path}/components"),
+                                        format!("This entity requires component {req_name}."),
+                                    ));
+                                }
+                            }
+                            if has_live_assets && asset_error.is_none() {
+                                visits += 2;
+                                references += 1;
+                            }
+                            continue;
+                        }
+                    }
+                    FastLiveKind::BuiltinSurface => {
+                        let asset_budget_ok = !has_live_assets
+                            || asset_error.is_some()
+                            || (visits + 2 <= engine_model::MAX_ASSET_REFERENCE_VISITS
+                                && references < engine_model::MAX_RESOLVED_ASSET_REFERENCES);
+                        if asset_budget_ok
+                            && let Some(s) = entity.get::<Surface>()
+                            && is_valid_builtin_surface(s, &mut last_valid_program)
                         {
                             if !missing.is_empty() {
                                 ensure_entity_path(&mut path, id, meta.canonical_uuid);
@@ -874,6 +991,45 @@ impl EngineWorld {
         }
         (present_codecs, present)
     }
+    /// Verify in O(archetypes) that every non-empty ECS archetype carrying `engine.surface@1`
+    /// also carries one of the supported geometry or trail-emitter components required by the
+    /// built-in `engine.render_extensions.owners@1` scene validator.
+    fn all_surface_archetypes_have_supported_geometry(
+        &self,
+        present_codecs: &[(bevy_ecs::component::ComponentId, &String, &ComponentBinding)],
+    ) -> bool {
+        let Some(&(surface_id, _, _)) = present_codecs
+            .iter()
+            .find(|(_, name, _)| name.as_str() == "engine.surface@1")
+        else {
+            return true;
+        };
+        let mut geometry_ids = [None; SURFACE_SUPPORTED_GEOMETRY.len()];
+        let mut geometry_len = 0usize;
+        for &(id, name, _) in present_codecs {
+            if SURFACE_SUPPORTED_GEOMETRY.contains(&name.as_str()) {
+                geometry_ids[geometry_len] = Some(id);
+                geometry_len += 1;
+            }
+        }
+        if geometry_len == 0 {
+            return false;
+        }
+        let geometry_ids = &geometry_ids[..geometry_len];
+        for archetype in self.ecs.archetypes().iter() {
+            if archetype.is_empty() || !archetype.contains(surface_id) {
+                continue;
+            }
+            if !geometry_ids
+                .iter()
+                .flatten()
+                .any(|&geom_id| archetype.contains(geom_id))
+            {
+                return false;
+            }
+        }
+        true
+    }
     pub(crate) fn direct_live_codecs<'a>(
         &'a self,
         present_codecs: &[(
@@ -892,8 +1048,15 @@ impl EngineWorld {
         )>,
     > {
         if self.registry.model.has_active_scene_validators(present)
-            || live_names.len() < present_codecs.len()
+            && (!self
+                .registry
+                .model
+                .active_scene_validators_only_builtin_surface_owners(present)
+                || !self.all_surface_archetypes_have_supported_geometry(present_codecs))
         {
+            return None;
+        }
+        if live_names.len() < present_codecs.len() {
             return None;
         }
         let mut direct_codecs = Vec::with_capacity(present_codecs.len());
@@ -1047,5 +1210,120 @@ impl EngineWorld {
             }
             None => Ok(Some(self.scene()?)),
         }
+    }
+}
+
+#[cfg(test)]
+mod surface_live_validation_tests {
+    use super::*;
+
+    fn surface_scene(with_geometry: bool, program: &str, boost: Value) -> Scene {
+        let mut components = BTreeMap::from([
+            ("engine.transform3d@1".into(), json!(Transform::default())),
+            (
+                "engine.surface@1".into(),
+                json!({
+                    "program": program,
+                    "parameters": { "boost": boost, "tint": [0.25, 0.5, 0.75] }
+                }),
+            ),
+        ]);
+        if with_geometry {
+            components.insert(
+                "engine.shape@1".into(),
+                json!({"kind": "box", "color": [0.5, 0.5, 0.5]}),
+            );
+        }
+        Scene {
+            schema_version: 1,
+            id: "92000000-0000-4000-8000-000000000000".into(),
+            label: "Surface live validation test".into(),
+            entities: BTreeMap::from([(
+                "91000000-0000-4000-8000-000000000001".into(),
+                EntityDef {
+                    label: "Target".into(),
+                    parent: None,
+                    components,
+                },
+            )]),
+        }
+    }
+
+    #[test]
+    fn surface_with_geometry_uses_direct_live_and_matches_scene_hash() {
+        let program = "a".repeat(64);
+        let scene = surface_scene(true, &program, json!(2.0));
+        let mut engine = EngineBuilder::new().build(scene.clone(), 1).unwrap();
+        let (present_codecs, present) = engine.world.present_codecs_and_names();
+        let live_names = engine
+            .world
+            .registry
+            .model
+            .runtime_validation_components(&present);
+        assert!(
+            engine
+                .world
+                .direct_live_codecs(&present_codecs, &present, &live_names)
+                .is_some(),
+            "Valid surface + shape world must use direct-live validation"
+        );
+        let checkpoint_before = engine.checkpoint().unwrap().checksum;
+        engine.step(InputState::default()).unwrap();
+        let checkpoint_after = engine.checkpoint().unwrap().checksum;
+        assert_ne!(checkpoint_before, checkpoint_after);
+        // Streaming state hash must match materialized snapshot state_hash identically.
+        let state_hash = engine.state_hash().unwrap();
+        let snapshot_hash = engine.snapshot().unwrap().state_hash;
+        assert_eq!(state_hash, snapshot_hash);
+    }
+
+    #[test]
+    fn surface_errors_and_spawn_without_geometry_fall_back_identically() {
+        let program = "a".repeat(64);
+        // 1. Building without geometry rejects with surface_geometry.
+        let missing_geom = surface_scene(false, &program, json!(1.0));
+        let err = EngineBuilder::new()
+            .build(missing_geom, 1)
+            .err()
+            .expect("surface without geometry must fail");
+        assert!(err.contains("surface_geometry"), "unexpected error: {err}");
+
+        // 2. Spawning a surface entity without geometry into a valid surface world rejects.
+        let valid = surface_scene(true, &program, json!(1.0));
+        let mut engine = EngineBuilder::new().build(valid, 1).unwrap();
+        let bad_spawn = EntityDef {
+            label: "OrphanSurface".into(),
+            parent: None,
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), json!(Transform::default())),
+                (
+                    "engine.surface@1".into(),
+                    json!({"program": program, "parameters": {}}),
+                ),
+            ]),
+        };
+        let err = engine
+            .world
+            .spawn("91000000-0000-4000-8000-000000000002", bad_spawn)
+            .unwrap_err();
+        assert!(err.contains("surface_geometry"), "unexpected error: {err}");
+
+        // 3. Mutating surface program to an invalid ID fails validation with exact diagnostics.
+        engine
+            .world
+            .get_mut::<Surface>("91000000-0000-4000-8000-000000000001")
+            .unwrap()
+            .0
+            .program = "not-a-sha".into();
+        let live_err = engine.world.validate().unwrap_err();
+        let scene_err = serde_json::to_string(
+            &engine
+                .world
+                .scene()
+                .unwrap()
+                .validate_with_registry(engine.model_registry()),
+        )
+        .unwrap();
+        assert_eq!(live_err, scene_err);
     }
 }

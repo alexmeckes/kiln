@@ -154,6 +154,7 @@ impl EngineBuilder {
             .and_then(|b| b.runtime_eligible.as_mut())
         {
             adapter.hash = canonical_hash::state::ComponentWriter::for_shape();
+            adapter.fast_kind = FastLiveKind::BuiltinShape;
         }
         out.enable_runtime_component_hash::<Body>(engine_model::BODY)
             .expect("builtin body digest");
@@ -192,6 +193,29 @@ impl EngineBuilder {
         out.bind_component::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
             .unwrap();
         out.bind_component::<Surface>("engine.surface@1").unwrap();
+        out.registry
+            .model
+            .attach_live_component_validator_with_assets::<Surface>(
+                "engine.surface@1",
+                validate_live_surface,
+                validate_live_surface_assets,
+            )
+            .expect("builtin live surface validator");
+        out.enable_runtime_component_validation::<Surface>(
+            "engine.surface@1",
+            surface_runtime_eligible,
+        )
+        .expect("builtin runtime surface");
+        out.enable_runtime_component_hash::<Surface>("engine.surface@1")
+            .expect("builtin surface digest");
+        if let Some(adapter) = out
+            .registry
+            .components
+            .get_mut("engine.surface@1")
+            .and_then(|b| b.runtime_eligible.as_mut())
+        {
+            adapter.fast_kind = FastLiveKind::BuiltinSurface;
+        }
         out.bind_component::<ViewTexture>(engine_model::VIEW_TEXTURE)
             .unwrap();
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")

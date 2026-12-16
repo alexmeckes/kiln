@@ -41,6 +41,40 @@ struct EntrySpan {
     wire_error: bool,
 }
 
+const MAX_RETAINED_SCRATCH_BYTES: usize = 1024 * 1024;
+const MAX_RETAINED_ENTRY_SPANS: usize = 4096;
+
+#[derive(Default)]
+struct CanonicalScratch {
+    buf: Vec<u8>,
+    entry_spans: Vec<EntrySpan>,
+    reorder_scratch: Vec<u8>,
+}
+
+thread_local! {
+    static CANONICAL_SCRATCH: std::cell::RefCell<Option<CanonicalScratch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[inline]
+fn write_direct_raw(digest: &mut Sha256, out: &mut [u8; 4096], out_len: &mut usize, bytes: &[u8]) {
+    if bytes.len() <= out.len() - *out_len {
+        out[*out_len..*out_len + bytes.len()].copy_from_slice(bytes);
+        *out_len += bytes.len();
+    } else {
+        if *out_len > 0 {
+            digest.update(&out[..*out_len]);
+            *out_len = 0;
+        }
+        if bytes.len() >= out.len() {
+            digest.update(bytes);
+        } else {
+            out[..bytes.len()].copy_from_slice(bytes);
+            *out_len = bytes.len();
+        }
+    }
+}
+
 struct CanonicalEncoder {
     digest: Sha256,
     out: [u8; 4096],
@@ -52,19 +86,55 @@ struct CanonicalEncoder {
     wire_error: bool,
 }
 
+impl Drop for CanonicalEncoder {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.buf);
+        let mut entry_spans = std::mem::take(&mut self.entry_spans);
+        let mut reorder_scratch = std::mem::take(&mut self.reorder_scratch);
+        buf.clear();
+        entry_spans.clear();
+        reorder_scratch.clear();
+        if buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+            buf = Vec::new();
+        }
+        if reorder_scratch.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+            reorder_scratch = Vec::new();
+        }
+        if entry_spans.capacity() > MAX_RETAINED_ENTRY_SPANS {
+            entry_spans = Vec::new();
+        }
+        let _ = CANONICAL_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && slot.is_none()
+            {
+                *slot = Some(CanonicalScratch {
+                    buf,
+                    entry_spans,
+                    reorder_scratch,
+                });
+            }
+        });
+    }
+}
+
 impl CanonicalEncoder {
     fn new() -> Self {
         let mut out = [0u8; 4096];
         const PREFIX: &[u8] = b"engine-semantic-json-v1\0";
         out[..PREFIX.len()].copy_from_slice(PREFIX);
+        let scratch = CANONICAL_SCRATCH
+            .try_with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         Self {
             digest: Sha256::new(),
             out,
             out_len: PREFIX.len(),
-            buf: Vec::new(),
+            buf: scratch.buf,
             buf_depth: 0,
-            entry_spans: Vec::new(),
-            reorder_scratch: Vec::new(),
+            entry_spans: scratch.entry_spans,
+            reorder_scratch: scratch.reorder_scratch,
             wire_error: false,
         }
     }
@@ -79,18 +149,7 @@ impl CanonicalEncoder {
 
     #[inline]
     fn write_direct(&mut self, bytes: &[u8]) {
-        if bytes.len() <= self.out.len() - self.out_len {
-            self.out[self.out_len..self.out_len + bytes.len()].copy_from_slice(bytes);
-            self.out_len += bytes.len();
-        } else {
-            self.flush_out();
-            if bytes.len() >= self.out.len() {
-                self.digest.update(bytes);
-            } else {
-                self.out[..bytes.len()].copy_from_slice(bytes);
-                self.out_len = bytes.len();
-            }
-        }
+        write_direct_raw(&mut self.digest, &mut self.out, &mut self.out_len, bytes);
     }
 
     #[inline]
@@ -206,7 +265,7 @@ impl CanonicalEncoder {
             return Err(WIRE_ERROR.into());
         }
         self.flush_out();
-        let bytes = self.digest.finalize();
+        let bytes = self.digest.finalize_reset();
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
         for byte in bytes {
@@ -672,6 +731,16 @@ impl<'a> MapEncoder<'a> {
                     .copy_from_slice(&(self.count as u64).to_be_bytes());
                 self.encoder.wire_error |= self.map_wire_error;
                 self.encoder.entry_spans.truncate(self.spans_base);
+                self.encoder.buf_depth -= 1;
+                if self.encoder.buf_depth == 0 {
+                    write_direct_raw(
+                        &mut self.encoder.digest,
+                        &mut self.encoder.out,
+                        &mut self.encoder.out_len,
+                        &self.encoder.buf,
+                    );
+                    self.encoder.buf.clear();
+                }
             } else {
                 let buf = &self.encoder.buf;
                 let spans = &mut self.encoder.entry_spans[self.spans_base..];
@@ -687,42 +756,54 @@ impl<'a> MapEncoder<'a> {
                         unique_count += 1;
                     }
                 }
-                self.encoder.reorder_scratch.clear();
-                let mut any_wire_error = false;
-                for span in
-                    &self.encoder.entry_spans[self.spans_base..self.spans_base + unique_count]
-                {
-                    any_wire_error |= span.wire_error;
-                    self.encoder
-                        .reorder_scratch
-                        .extend_from_slice(&self.encoder.buf[span.entry_start..span.entry_end]);
-                }
-                self.encoder.buf.truncate(self.entries_start);
-                self.encoder
-                    .buf
-                    .extend_from_slice(&self.encoder.reorder_scratch);
-                self.encoder.buf[header_pos + 1..header_pos + 9]
-                    .copy_from_slice(&(unique_count as u64).to_be_bytes());
-                self.encoder.wire_error |= any_wire_error;
-                self.encoder.entry_spans.truncate(self.spans_base);
-            }
-            self.encoder.buf_depth -= 1;
-            if self.encoder.buf_depth == 0 {
-                let len = self.encoder.buf.len();
-                if len <= self.encoder.out.len() - self.encoder.out_len {
-                    self.encoder.out[self.encoder.out_len..self.encoder.out_len + len]
-                        .copy_from_slice(&self.encoder.buf);
-                    self.encoder.out_len += len;
-                } else {
-                    self.encoder.flush_out();
-                    if len >= self.encoder.out.len() {
-                        self.encoder.digest.update(&self.encoder.buf);
-                    } else {
-                        self.encoder.out[..len].copy_from_slice(&self.encoder.buf);
-                        self.encoder.out_len = len;
+                self.encoder.buf_depth -= 1;
+                if self.encoder.buf_depth == 0 {
+                    // Top-level map: stream sorted spans straight into SHA-256 without
+                    // copying through `reorder_scratch` or back into `buf`.
+                    let mut header = [0u8; 9];
+                    header[0] = b'o';
+                    header[1..].copy_from_slice(&(unique_count as u64).to_be_bytes());
+                    write_direct_raw(
+                        &mut self.encoder.digest,
+                        &mut self.encoder.out,
+                        &mut self.encoder.out_len,
+                        &header,
+                    );
+                    let mut any_wire_error = false;
+                    for span in
+                        &self.encoder.entry_spans[self.spans_base..self.spans_base + unique_count]
+                    {
+                        any_wire_error |= span.wire_error;
+                        write_direct_raw(
+                            &mut self.encoder.digest,
+                            &mut self.encoder.out,
+                            &mut self.encoder.out_len,
+                            &self.encoder.buf[span.entry_start..span.entry_end],
+                        );
                     }
+                    self.encoder.wire_error |= any_wire_error;
+                    self.encoder.entry_spans.truncate(self.spans_base);
+                    self.encoder.buf.clear();
+                } else {
+                    self.encoder.reorder_scratch.clear();
+                    let mut any_wire_error = false;
+                    for span in
+                        &self.encoder.entry_spans[self.spans_base..self.spans_base + unique_count]
+                    {
+                        any_wire_error |= span.wire_error;
+                        self.encoder
+                            .reorder_scratch
+                            .extend_from_slice(&self.encoder.buf[span.entry_start..span.entry_end]);
+                    }
+                    self.encoder.buf.truncate(self.entries_start);
+                    self.encoder
+                        .buf
+                        .extend_from_slice(&self.encoder.reorder_scratch);
+                    self.encoder.buf[header_pos + 1..header_pos + 9]
+                        .copy_from_slice(&(unique_count as u64).to_be_bytes());
+                    self.encoder.wire_error |= any_wire_error;
+                    self.encoder.entry_spans.truncate(self.spans_base);
                 }
-                self.encoder.buf.clear();
             }
         } else {
             self.encoder.buf_depth -= 1;
@@ -1542,5 +1623,29 @@ mod tests {
             }
         }
         assert_eq!(hash_streaming(&DupNested), oracle_hash(&DupNested));
+    }
+
+    #[test]
+    fn thread_local_scratch_reuse_survives_errors_and_top_level_unsorted_maps() {
+        struct UnsortedTopLevel(usize);
+        impl Serialize for UnsortedTopLevel {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(self.0))?;
+                for i in (0..self.0).rev() {
+                    let key = format!("k_{i:04}");
+                    map.serialize_entry(&key, &(i as u64, (i % 7) as f64 - 3.0))?;
+                }
+                map.end()
+            }
+        }
+        let first = hash_streaming(&UnsortedTopLevel(64)).unwrap();
+        assert_eq!(first, oracle_hash(&UnsortedTopLevel(64)).unwrap());
+        // Trigger a mid-map wire error and confirm the next call stays bit-identical.
+        let bad = json!({"z": u64::MAX, "a": 1});
+        assert!(hash_streaming(&bad).is_err());
+        let second = hash_streaming(&UnsortedTopLevel(64)).unwrap();
+        assert_eq!(first, second);
+        let third = hash_streaming(&UnsortedTopLevel(16)).unwrap();
+        assert_eq!(third, oracle_hash(&UnsortedTopLevel(16)).unwrap());
     }
 }

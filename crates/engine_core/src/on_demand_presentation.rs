@@ -321,6 +321,35 @@ struct Rows {
     world_modifiers: Vec<String>,
 }
 
+/// Reusable scratch buffers for steady-state dirty-row presentation steps.
+/// Kept out of clones so snapshotting or cloning `OnDemandPresentation` never duplicates scratch.
+#[derive(Default)]
+struct PresentationScratch {
+    transforms: Vec<TransformPatch>,
+    full_patches: Vec<(usize, RenderEntity, RenderEntity)>,
+    gated_positions: Vec<usize>,
+    gated_fresh: Vec<RenderEntity>,
+    collapsed: Vec<(Entity, usize, bool)>,
+    active_gate_ids: Vec<bevy_ecs::component::ComponentId>,
+}
+
+impl Clone for PresentationScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PresentationScratch {
+    fn clear(&mut self) {
+        self.transforms.clear();
+        self.full_patches.clear();
+        self.gated_positions.clear();
+        self.gated_fresh.clear();
+        self.collapsed.clear();
+        self.active_gate_ids.clear();
+    }
+}
+
 /// The engine's published presentation and the dirty-row cache behind it.
 #[derive(Clone, Default)]
 pub(crate) struct OnDemandPresentation {
@@ -329,6 +358,7 @@ pub(crate) struct OnDemandPresentation {
     /// `None` under `PerTick` or before the first full build: the next dirty-row step
     /// rebuilds every row.
     rows: Option<Rows>,
+    scratch: PresentationScratch,
     dirty_rows_last_step: usize,
     pub(crate) transform_patched_last_step: usize,
     full_rebuilt_last_step: usize,
@@ -351,6 +381,14 @@ struct TransformPatch {
 }
 
 impl TransformPatch {
+    const ZERO: Self = Self {
+        position: 0,
+        translation: [0.0; 3],
+        rotation: [0.0; 4],
+        scale: [0.0; 3],
+        world_matrix: [[0.0; 4]; 4],
+    };
+
     fn apply(&self, row: &mut RenderEntity) {
         row.translation = self.translation;
         row.rotation = self.rotation;
@@ -386,13 +424,9 @@ enum Commit {
         base: Vec<RenderEntity>,
         published: Vec<RenderEntity>,
     },
-    /// Incremental row patches, each sorted in ascending row index order.
-    Patch {
-        /// Copy-only transform patches (no `RenderEntity` allocation or clone).
-        transforms: Vec<TransformPatch>,
-        /// Full `(index, base, published)` row replacements.
-        full: Vec<(usize, RenderEntity, RenderEntity)>,
-    },
+    /// Incremental row patches staged in `OnDemandPresentation::scratch` (`transforms` and
+    /// `full_patches`), each sorted in ascending row index order.
+    PatchScratch,
 }
 
 impl OnDemandPresentation {
@@ -511,27 +545,45 @@ impl OnDemandPresentation {
         }
         let rows = self.rows.as_ref().expect("Dirty-row cache present");
         let changes = StepChanges::read(world, rows);
-        let (dirty_count, (commit, full, stats)) =
-            match self.try_compute_direct_flat(world, rows, &changes) {
-                Some(Ok((dirty_count, computed))) => (dirty_count, computed),
-                Some(Err(error)) => {
-                    #[cfg(debug_assertions)]
-                    check_failure(world, &error)?;
-                    return Err(error);
-                }
-                None => {
-                    let dirty = self.dirty_rows(world, rows, &changes);
-                    let computed = match self.compute(world, rows, &changes, &dirty) {
+        #[cfg(test)]
+        let suppress_dirty = self.suppress_dirty.as_deref();
+        let scratch = &mut self.scratch;
+        let (dirty_count, (commit, full, stats)) = match Self::try_compute_direct_flat(
+            world,
+            rows,
+            &changes,
+            scratch,
+            #[cfg(test)]
+            suppress_dirty.is_some(),
+        ) {
+            Some(Ok((dirty_count, computed))) => (dirty_count, computed),
+            Some(Err(error)) => {
+                scratch.clear();
+                #[cfg(debug_assertions)]
+                check_failure(world, &error)?;
+                return Err(error);
+            }
+            None => {
+                let dirty = Self::dirty_rows(
+                    world,
+                    rows,
+                    &changes,
+                    #[cfg(test)]
+                    suppress_dirty,
+                );
+                let computed =
+                    match Self::compute(world, rows, &self.published, &changes, &dirty, scratch) {
                         Ok(computed) => computed,
                         Err(error) => {
+                            scratch.clear();
                             #[cfg(debug_assertions)]
                             check_failure(world, &error)?;
                             return Err(error);
                         }
                     };
-                    (dirty.all.len(), computed)
-                }
-            };
+                (dirty.all.len(), computed)
+            }
+        };
         #[cfg(debug_assertions)]
         {
             let would_be = |position: usize| -> Option<std::borrow::Cow<'_, RenderEntity>> {
@@ -539,17 +591,23 @@ impl OnDemandPresentation {
                     Commit::Replace { published, .. } => {
                         published.get(position).map(std::borrow::Cow::Borrowed)
                     }
-                    Commit::Patch { transforms, full } => {
-                        if let Ok(found) =
-                            transforms.binary_search_by_key(&position, |patch| patch.position)
+                    Commit::PatchScratch => {
+                        if let Ok(found) = self
+                            .scratch
+                            .transforms
+                            .binary_search_by_key(&position, |patch| patch.position)
                         {
                             let mut row = self.published.get(position)?.clone();
-                            transforms[found].apply(&mut row);
+                            self.scratch.transforms[found].apply(&mut row);
                             Some(std::borrow::Cow::Owned(row))
-                        } else if let Ok(found) =
-                            full.binary_search_by_key(&position, |(index, _, _)| *index)
+                        } else if let Ok(found) = self
+                            .scratch
+                            .full_patches
+                            .binary_search_by_key(&position, |(index, _, _)| *index)
                         {
-                            Some(std::borrow::Cow::Borrowed(&full[found].2))
+                            Some(std::borrow::Cow::Borrowed(
+                                &self.scratch.full_patches[found].2,
+                            ))
                         } else {
                             self.published.get(position).map(std::borrow::Cow::Borrowed)
                         }
@@ -558,7 +616,7 @@ impl OnDemandPresentation {
             };
             let len = match &commit {
                 Commit::Replace { published, .. } => published.len(),
-                Commit::Patch { .. } => self.published.len(),
+                Commit::PatchScratch => self.published.len(),
             };
             check_divergence(world, would_be, len)?;
         }
@@ -567,16 +625,18 @@ impl OnDemandPresentation {
             Commit::Replace { base, published } => {
                 rows.base = base;
                 self.published = published;
+                self.scratch.clear();
             }
-            Commit::Patch { transforms, full } => {
-                for patch in transforms {
+            Commit::PatchScratch => {
+                for patch in self.scratch.transforms.drain(..) {
                     patch.apply(&mut rows.base[patch.position]);
                     patch.apply(&mut self.published[patch.position]);
                 }
-                for (position, base, published) in full {
+                for (position, base, published) in self.scratch.full_patches.drain(..) {
                     rows.base[position] = base;
                     self.published[position] = published;
                 }
+                self.scratch.clear();
             }
         }
         if let Some(index) = changes.index {
@@ -600,6 +660,7 @@ impl OnDemandPresentation {
             mode: self.mode,
             published: Vec::new(),
             rows: None,
+            scratch: PresentationScratch::default(),
             dirty_rows_last_step: 0,
             transform_patched_last_step: 0,
             full_rebuilt_last_step: 0,
@@ -613,10 +674,10 @@ impl OnDemandPresentation {
 
     /// Live ids whose base row must be recomputed or transform-patched this step, in id order.
     fn dirty_rows<'w>(
-        &self,
         world: &'w EngineWorld,
         rows: &Rows,
         changes: &StepChanges<'w>,
+        #[cfg(test)] suppress_dirty: Option<&str>,
     ) -> DirtySet<'w> {
         let mut all: Vec<&'w str> = Vec::new();
         let mut full_row: Vec<&'w str> = Vec::new();
@@ -703,11 +764,11 @@ impl OnDemandPresentation {
             full_row.dedup();
         }
         #[cfg(test)]
-        if let Some(suppressed) = &self.suppress_dirty {
-            if let Ok(idx) = all.binary_search(&suppressed.as_str()) {
+        if let Some(suppressed) = suppress_dirty {
+            if let Ok(idx) = all.binary_search(&suppressed) {
                 all.remove(idx);
             }
-            if let Ok(idx) = full_row.binary_search(&suppressed.as_str()) {
+            if let Ok(idx) = full_row.binary_search(&suppressed) {
                 full_row.remove(idx);
             }
         }
@@ -719,10 +780,11 @@ impl OnDemandPresentation {
     /// resolve `(entity, position)` directly from `tick_dirty.dirty_scratch` without
     /// `RuntimeEntityId`, `BTreeMap<String>` lookups, or building `DirtySet`.
     fn try_compute_direct_flat(
-        &self,
         world: &EngineWorld,
         rows: &Rows,
         changes: &StepChanges<'_>,
+        scratch: &mut PresentationScratch,
+        #[cfg(test)] has_suppress_dirty: bool,
     ) -> Option<Result<DirectFlatOutcome, String>> {
         if !changes.structural.is_empty() {
             return None;
@@ -737,7 +799,7 @@ impl OnDemandPresentation {
             return None;
         }
         #[cfg(test)]
-        if self.suppress_dirty.is_some() {
+        if has_suppress_dirty {
             return None;
         }
         if !changes.world_modifiers.is_empty()
@@ -746,15 +808,13 @@ impl OnDemandPresentation {
         {
             return None;
         }
+        scratch.clear();
         let mut entries = world.computed_dirty_entries().peekable();
         if entries.peek().is_none() {
             return Some(Ok((
                 0,
                 (
-                    Commit::Patch {
-                        transforms: Vec::new(),
-                        full: Vec::new(),
-                    },
+                    Commit::PatchScratch,
                     None,
                     ComputeStats {
                         transform_patched: 0,
@@ -773,7 +833,6 @@ impl OnDemandPresentation {
             }
         };
         let mut has_active_modifiers = false;
-        let mut active_gate_ids: Vec<bevy_ecs::component::ComponentId> = Vec::new();
         for (name, modifier) in &world.registry.presentation_modifiers {
             if select(name, modifier) {
                 has_active_modifiers = true;
@@ -781,8 +840,8 @@ impl OnDemandPresentation {
                     && let Some(ty) = modifier.gate
                     && let Some(comp_id) = world.ecs.components().get_id(ty)
                 {
-                    if !active_gate_ids.contains(&comp_id) {
-                        active_gate_ids.push(comp_id);
+                    if !scratch.active_gate_ids.contains(&comp_id) {
+                        scratch.active_gate_ids.push(comp_id);
                     }
                 } else {
                     return None;
@@ -794,15 +853,12 @@ impl OnDemandPresentation {
             const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
             const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
 
-            let mut transforms: Vec<TransformPatch> = Vec::new();
-            let mut full_patches: Vec<(usize, RenderEntity, RenderEntity)> = Vec::new();
-            let mut gated_positions: Vec<usize> = Vec::new();
-            let mut gated_fresh: Vec<RenderEntity> = Vec::new();
             let mut dirty_count = 0usize;
             let mut full_rebuilt = 0usize;
             let transform_ty = TypeId::of::<Transform>();
             if entries.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
-                let mut collapsed: Vec<(Entity, usize, bool)> = Vec::with_capacity(entries.len());
+                scratch.collapsed.reserve(entries.len());
+                let mut all_pure_transform = !has_active_modifiers;
                 while let Some((entity, position, ty, _)) = entries.next() {
                     let mut transform_only = ty == transform_ty;
                     while let Some(&(_, next_pos, next_ty, _)) = entries.peek() {
@@ -814,12 +870,47 @@ impl OnDemandPresentation {
                         }
                         entries.next();
                     }
-                    collapsed.push((entity, position, transform_only));
+                    if all_pure_transform {
+                        let cached = &rows.base[position];
+                        if !transform_only || cached.skin.is_some() || cached.sprite_skin.is_some()
+                        {
+                            all_pure_transform = false;
+                        }
+                    }
+                    scratch.collapsed.push((entity, position, transform_only));
                 }
-                dirty_count = collapsed.len();
-                if collapsed.len() >= PARALLEL_PRESENTATION_THRESHOLD {
+                dirty_count = scratch.collapsed.len();
+                if dirty_count >= PARALLEL_PRESENTATION_THRESHOLD && all_pure_transform {
+                    scratch.transforms.resize(dirty_count, TransformPatch::ZERO);
+                    let collapsed = &scratch.collapsed;
                     let base_rows = &rows.base;
-                    let gate_ids = &active_gate_ids;
+                    parallel::try_for_each_chunk_mut(
+                        &mut scratch.transforms,
+                        PARALLEL_PRESENTATION_MIN_CHUNK,
+                        |offset, out| {
+                            let len = out.len();
+                            for (slot, &(entity, position, _)) in
+                                out.iter_mut().zip(&collapsed[offset..offset + len])
+                            {
+                                let cached = &base_rows[position];
+                                debug_assert!(world.entities[cached.id.as_str()].parent.is_none());
+                                let (transform, world_matrix) =
+                                    world.root_presentation_transform(&cached.id, entity)?;
+                                *slot = TransformPatch {
+                                    position,
+                                    translation: transform.translation,
+                                    rotation: transform.rotation,
+                                    scale: transform.scale,
+                                    world_matrix,
+                                };
+                            }
+                            Ok::<(), String>(())
+                        },
+                    )?;
+                } else if dirty_count >= PARALLEL_PRESENTATION_THRESHOLD {
+                    let base_rows = &rows.base;
+                    let gate_ids = &scratch.active_gate_ids;
+                    let collapsed = &scratch.collapsed;
                     let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
                         collapsed.len(),
                         PARALLEL_PRESENTATION_MIN_CHUNK,
@@ -876,19 +967,20 @@ impl OnDemandPresentation {
                     );
                     for chunk in chunks {
                         let chunk = chunk?;
-                        transforms.extend(chunk.transforms);
-                        full_patches.extend(chunk.full_patches);
-                        gated_positions.extend(chunk.gated_positions);
-                        gated_fresh.extend(chunk.gated_fresh);
+                        scratch.transforms.extend(chunk.transforms);
+                        scratch.full_patches.extend(chunk.full_patches);
+                        scratch.gated_positions.extend(chunk.gated_positions);
+                        scratch.gated_fresh.extend(chunk.gated_fresh);
                         full_rebuilt += chunk.full_rebuilt;
                     }
                 } else {
-                    for (entity, position, transform_only) in collapsed {
+                    for &(entity, position, transform_only) in &scratch.collapsed {
                         let cached = &rows.base[position];
                         let row_needs_modifier = has_active_modifiers && {
                             let entity_ref = world.ecs.entity(entity);
                             let archetype = entity_ref.archetype();
-                            active_gate_ids
+                            scratch
+                                .active_gate_ids
                                 .iter()
                                 .any(|&comp_id| archetype.contains(comp_id))
                         };
@@ -897,7 +989,7 @@ impl OnDemandPresentation {
                             let (transform, world_matrix) =
                                 world.root_presentation_transform(&cached.id, entity)?;
                             if !row_needs_modifier {
-                                transforms.push(TransformPatch {
+                                scratch.transforms.push(TransformPatch {
                                     position,
                                     translation: transform.translation,
                                     rotation: transform.rotation,
@@ -910,8 +1002,8 @@ impl OnDemandPresentation {
                                 row.rotation = transform.rotation;
                                 row.scale = transform.scale;
                                 row.world_matrix = Some(world_matrix);
-                                gated_positions.push(position);
-                                gated_fresh.push(row);
+                                scratch.gated_positions.push(position);
+                                scratch.gated_fresh.push(row);
                             }
                         } else {
                             full_rebuilt += 1;
@@ -919,10 +1011,10 @@ impl OnDemandPresentation {
                             let meta = &world.entities[id];
                             let row = world.presentation_row(id, meta)?;
                             if row_needs_modifier {
-                                gated_positions.push(position);
-                                gated_fresh.push(row);
+                                scratch.gated_positions.push(position);
+                                scratch.gated_fresh.push(row);
                             } else {
-                                full_patches.push((position, row.clone(), row));
+                                scratch.full_patches.push((position, row.clone(), row));
                             }
                         }
                     }
@@ -944,7 +1036,8 @@ impl OnDemandPresentation {
                     let row_needs_modifier = has_active_modifiers && {
                         let entity_ref = world.ecs.entity(entity);
                         let archetype = entity_ref.archetype();
-                        active_gate_ids
+                        scratch
+                            .active_gate_ids
                             .iter()
                             .any(|&comp_id| archetype.contains(comp_id))
                     };
@@ -953,10 +1046,10 @@ impl OnDemandPresentation {
                         let (transform, world_matrix) =
                             world.root_presentation_transform(&cached.id, entity)?;
                         if !row_needs_modifier {
-                            if transforms.is_empty() {
-                                transforms.reserve(entries.len() + 1);
+                            if scratch.transforms.is_empty() {
+                                scratch.transforms.reserve(entries.len() + 1);
                             }
-                            transforms.push(TransformPatch {
+                            scratch.transforms.push(TransformPatch {
                                 position,
                                 translation: transform.translation,
                                 rotation: transform.rotation,
@@ -969,8 +1062,8 @@ impl OnDemandPresentation {
                             row.rotation = transform.rotation;
                             row.scale = transform.scale;
                             row.world_matrix = Some(world_matrix);
-                            gated_positions.push(position);
-                            gated_fresh.push(row);
+                            scratch.gated_positions.push(position);
+                            scratch.gated_fresh.push(row);
                         }
                     } else {
                         full_rebuilt += 1;
@@ -978,39 +1071,41 @@ impl OnDemandPresentation {
                         let meta = &world.entities[id];
                         let row = world.presentation_row(id, meta)?;
                         if row_needs_modifier {
-                            gated_positions.push(position);
-                            gated_fresh.push(row);
+                            scratch.gated_positions.push(position);
+                            scratch.gated_fresh.push(row);
                         } else {
-                            full_patches.push((position, row.clone(), row));
+                            scratch.full_patches.push((position, row.clone(), row));
                         }
                     }
                 }
             }
-            let modifiers_run = if !gated_fresh.is_empty() {
-                let mut derived = gated_fresh.clone();
+            let modifiers_run = if !scratch.gated_fresh.is_empty() {
+                let mut derived = scratch.gated_fresh.clone();
                 let ran = world.run_presentation_modifiers(&mut derived, select)?;
-                let had_unmatched_full = !full_patches.is_empty();
-                full_patches.reserve(gated_fresh.len());
-                for ((position, base), published) in
-                    gated_positions.into_iter().zip(gated_fresh).zip(derived)
+                let had_unmatched_full = !scratch.full_patches.is_empty();
+                scratch.full_patches.reserve(scratch.gated_fresh.len());
+                for ((position, base), published) in scratch
+                    .gated_positions
+                    .drain(..)
+                    .zip(scratch.gated_fresh.drain(..))
+                    .zip(derived)
                 {
-                    full_patches.push((position, base, published));
+                    scratch.full_patches.push((position, base, published));
                 }
                 if had_unmatched_full {
-                    full_patches.sort_unstable_by_key(|(pos, _, _)| *pos);
+                    scratch
+                        .full_patches
+                        .sort_unstable_by_key(|(pos, _, _)| *pos);
                 }
                 ran
             } else {
                 0
             };
-            let transform_patched = transforms.len();
+            let transform_patched = scratch.transforms.len();
             Ok((
                 dirty_count,
                 (
-                    Commit::Patch {
-                        transforms,
-                        full: full_patches,
-                    },
+                    Commit::PatchScratch,
                     None,
                     ComputeStats {
                         transform_patched,
@@ -1025,12 +1120,14 @@ impl OnDemandPresentation {
 
     /// All fallible work of a dirty-row step, into scratch.
     fn compute(
-        &self,
         world: &EngineWorld,
         rows: &Rows,
+        published_rows: &[RenderEntity],
         changes: &StepChanges<'_>,
         dirty: &DirtySet<'_>,
+        scratch: &mut PresentationScratch,
     ) -> Result<(Commit, Option<FullPresentationReason>, ComputeStats), String> {
+        scratch.clear();
         // Any non-`RowLocal` pass re-derives every row: a `World` modifier active now or at
         // the previous commit (whose output must disappear when its gate closes), or a
         // `Rows` modifier whose declared names changed.
@@ -1051,7 +1148,6 @@ impl OnDemandPresentation {
         };
         let mut has_active_modifiers = false;
         let mut all_active_per_row_gated = true;
-        let mut active_gate_ids: Vec<bevy_ecs::component::ComponentId> = Vec::new();
         for (name, modifier) in &world.registry.presentation_modifiers {
             if select(name, modifier) {
                 has_active_modifiers = true;
@@ -1059,8 +1155,8 @@ impl OnDemandPresentation {
                     && let Some(ty) = modifier.gate
                     && let Some(comp_id) = world.ecs.components().get_id(ty)
                 {
-                    if !active_gate_ids.contains(&comp_id) {
-                        active_gate_ids.push(comp_id);
+                    if !scratch.active_gate_ids.contains(&comp_id) {
+                        scratch.active_gate_ids.push(comp_id);
                     }
                 } else {
                     all_active_per_row_gated = false;
@@ -1078,80 +1174,113 @@ impl OnDemandPresentation {
             && full.is_none()
             && (!has_active_modifiers || all_active_per_row_gated)
         {
-            let mut transforms =
-                Vec::with_capacity(dirty.all.len().saturating_sub(dirty.full_row.len()));
-            let mut full_patches: Vec<(usize, RenderEntity, RenderEntity)> =
-                Vec::with_capacity(dirty.full_row.len());
-            let mut gated_positions: Vec<usize> = Vec::new();
-            let mut gated_fresh: Vec<RenderEntity> = Vec::new();
+            scratch
+                .transforms
+                .reserve(dirty.all.len().saturating_sub(dirty.full_row.len()));
+            scratch.full_patches.reserve(dirty.full_row.len());
             let mut base_cursor = 0usize;
             let mut full_rebuilt = 0usize;
             if dirty.all.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
                 let mut resolved: Vec<(&str, usize)> = Vec::with_capacity(dirty.all.len());
+                let mut all_pure_transform = !has_active_modifiers && dirty.full_row.is_empty();
                 for &id in &dirty.all {
                     let position = advance_cursor(&rows.base, &mut base_cursor, id)
                         .expect("No structural change");
+                    if all_pure_transform {
+                        let cached = &rows.base[position];
+                        if cached.skin.is_some() || cached.sprite_skin.is_some() {
+                            all_pure_transform = false;
+                        }
+                    }
                     resolved.push((id, position));
                 }
-                let base_rows = &rows.base;
-                let gate_ids = &active_gate_ids;
-                let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
-                    resolved.len(),
-                    PARALLEL_PRESENTATION_MIN_CHUNK,
-                    |range| {
-                        let mut chunk = PatchChunk::default();
-                        for &(id, position) in &resolved[range] {
-                            let meta = &world.entities[id];
-                            let cached = &base_rows[position];
-                            let row_needs_modifier = has_active_modifiers && {
-                                let entity_ref = world.ecs.entity(meta.entity);
-                                let archetype = entity_ref.archetype();
-                                gate_ids.iter().any(|&comp_id| archetype.contains(comp_id))
-                            };
-                            if !dirty.contains_full(id)
-                                && cached.skin.is_none()
-                                && cached.sprite_skin.is_none()
+                if all_pure_transform {
+                    scratch
+                        .transforms
+                        .resize(resolved.len(), TransformPatch::ZERO);
+                    parallel::try_for_each_chunk_mut(
+                        &mut scratch.transforms,
+                        PARALLEL_PRESENTATION_MIN_CHUNK,
+                        |offset, out| {
+                            let len = out.len();
+                            for (slot, &(id, position)) in
+                                out.iter_mut().zip(&resolved[offset..offset + len])
                             {
+                                let meta = &world.entities[id];
                                 let (transform, world_matrix) =
                                     world.presentation_transform(id, meta)?;
-                                if !row_needs_modifier {
-                                    chunk.transforms.push(TransformPatch {
-                                        position,
-                                        translation: transform.translation,
-                                        rotation: transform.rotation,
-                                        scale: transform.scale,
-                                        world_matrix,
-                                    });
+                                *slot = TransformPatch {
+                                    position,
+                                    translation: transform.translation,
+                                    rotation: transform.rotation,
+                                    scale: transform.scale,
+                                    world_matrix,
+                                };
+                            }
+                            Ok::<(), String>(())
+                        },
+                    )?;
+                } else {
+                    let base_rows = &rows.base;
+                    let gate_ids = &scratch.active_gate_ids;
+                    let chunks: Vec<Result<PatchChunk, String>> = parallel::map_chunks(
+                        resolved.len(),
+                        PARALLEL_PRESENTATION_MIN_CHUNK,
+                        |range| {
+                            let mut chunk = PatchChunk::default();
+                            for &(id, position) in &resolved[range] {
+                                let meta = &world.entities[id];
+                                let cached = &base_rows[position];
+                                let row_needs_modifier = has_active_modifiers && {
+                                    let entity_ref = world.ecs.entity(meta.entity);
+                                    let archetype = entity_ref.archetype();
+                                    gate_ids.iter().any(|&comp_id| archetype.contains(comp_id))
+                                };
+                                if !dirty.contains_full(id)
+                                    && cached.skin.is_none()
+                                    && cached.sprite_skin.is_none()
+                                {
+                                    let (transform, world_matrix) =
+                                        world.presentation_transform(id, meta)?;
+                                    if !row_needs_modifier {
+                                        chunk.transforms.push(TransformPatch {
+                                            position,
+                                            translation: transform.translation,
+                                            rotation: transform.rotation,
+                                            scale: transform.scale,
+                                            world_matrix,
+                                        });
+                                    } else {
+                                        let mut row = cached.clone();
+                                        row.translation = transform.translation;
+                                        row.rotation = transform.rotation;
+                                        row.scale = transform.scale;
+                                        row.world_matrix = Some(world_matrix);
+                                        chunk.gated_positions.push(position);
+                                        chunk.gated_fresh.push(row);
+                                    }
                                 } else {
-                                    let mut row = cached.clone();
-                                    row.translation = transform.translation;
-                                    row.rotation = transform.rotation;
-                                    row.scale = transform.scale;
-                                    row.world_matrix = Some(world_matrix);
-                                    chunk.gated_positions.push(position);
-                                    chunk.gated_fresh.push(row);
-                                }
-                            } else {
-                                chunk.full_rebuilt += 1;
-                                let row = world.presentation_row(id, meta)?;
-                                if row_needs_modifier {
-                                    chunk.gated_positions.push(position);
-                                    chunk.gated_fresh.push(row);
-                                } else {
-                                    chunk.full_patches.push((position, row.clone(), row));
+                                    chunk.full_rebuilt += 1;
+                                    let row = world.presentation_row(id, meta)?;
+                                    if row_needs_modifier {
+                                        chunk.gated_positions.push(position);
+                                        chunk.gated_fresh.push(row);
+                                    } else {
+                                        chunk.full_patches.push((position, row.clone(), row));
+                                    }
                                 }
                             }
-                        }
-                        Ok(chunk)
-                    },
-                );
-                for chunk in chunks {
-                    let chunk = chunk?;
-                    transforms.extend(chunk.transforms);
-                    full_patches.extend(chunk.full_patches);
-                    gated_positions.extend(chunk.gated_positions);
-                    gated_fresh.extend(chunk.gated_fresh);
-                    full_rebuilt += chunk.full_rebuilt;
+                            Ok(chunk)
+                        },
+                    );
+                    for chunk in chunks {
+                        let chunk = chunk?;
+                        scratch.transforms.extend(chunk.transforms);
+                        scratch.full_patches.extend(chunk.full_patches);
+                        scratch.gated_positions.extend(chunk.gated_positions);
+                        scratch.gated_fresh.extend(chunk.gated_fresh);
+                        full_rebuilt += chunk.full_rebuilt;
+                    }
                 }
             } else {
                 for &id in &dirty.all {
@@ -1162,7 +1291,8 @@ impl OnDemandPresentation {
                     let row_needs_modifier = has_active_modifiers && {
                         let entity_ref = world.ecs.entity(meta.entity);
                         let archetype = entity_ref.archetype();
-                        active_gate_ids
+                        scratch
+                            .active_gate_ids
                             .iter()
                             .any(|&comp_id| archetype.contains(comp_id))
                     };
@@ -1172,7 +1302,7 @@ impl OnDemandPresentation {
                     {
                         let (transform, world_matrix) = world.presentation_transform(id, meta)?;
                         if !row_needs_modifier {
-                            transforms.push(TransformPatch {
+                            scratch.transforms.push(TransformPatch {
                                 position,
                                 translation: transform.translation,
                                 rotation: transform.rotation,
@@ -1185,44 +1315,46 @@ impl OnDemandPresentation {
                             row.rotation = transform.rotation;
                             row.scale = transform.scale;
                             row.world_matrix = Some(world_matrix);
-                            gated_positions.push(position);
-                            gated_fresh.push(row);
+                            scratch.gated_positions.push(position);
+                            scratch.gated_fresh.push(row);
                         }
                     } else {
                         full_rebuilt += 1;
                         let row = world.presentation_row(id, meta)?;
                         if row_needs_modifier {
-                            gated_positions.push(position);
-                            gated_fresh.push(row);
+                            scratch.gated_positions.push(position);
+                            scratch.gated_fresh.push(row);
                         } else {
-                            full_patches.push((position, row.clone(), row));
+                            scratch.full_patches.push((position, row.clone(), row));
                         }
                     }
                 }
             }
-            let modifiers_run = if !gated_fresh.is_empty() {
-                let mut derived = gated_fresh.clone();
+            let modifiers_run = if !scratch.gated_fresh.is_empty() {
+                let mut derived = scratch.gated_fresh.clone();
                 let ran = world.run_presentation_modifiers(&mut derived, select)?;
-                let had_unmatched_full = !full_patches.is_empty();
-                full_patches.reserve(gated_fresh.len());
-                for ((position, base), published) in
-                    gated_positions.into_iter().zip(gated_fresh).zip(derived)
+                let had_unmatched_full = !scratch.full_patches.is_empty();
+                scratch.full_patches.reserve(scratch.gated_fresh.len());
+                for ((position, base), published) in scratch
+                    .gated_positions
+                    .drain(..)
+                    .zip(scratch.gated_fresh.drain(..))
+                    .zip(derived)
                 {
-                    full_patches.push((position, base, published));
+                    scratch.full_patches.push((position, base, published));
                 }
                 if had_unmatched_full {
-                    full_patches.sort_unstable_by_key(|(pos, _, _)| *pos);
+                    scratch
+                        .full_patches
+                        .sort_unstable_by_key(|(pos, _, _)| *pos);
                 }
                 ran
             } else {
                 0
             };
-            let transform_patched = transforms.len();
+            let transform_patched = scratch.transforms.len();
             return Ok((
-                Commit::Patch {
-                    transforms,
-                    full: full_patches,
-                },
+                Commit::PatchScratch,
                 None,
                 ComputeStats {
                     transform_patched,
@@ -1366,9 +1498,9 @@ impl OnDemandPresentation {
                             .next_if(|next| next.id == row.id)
                             .unwrap_or_else(|| {
                                 let position =
-                                    advance_cursor(&self.published, &mut pub_cursor, &row.id)
+                                    advance_cursor(published_rows, &mut pub_cursor, &row.id)
                                         .expect("Clean rows are published");
-                                self.published[position].clone()
+                                published_rows[position].clone()
                             })
                     })
                     .collect();
@@ -1392,20 +1524,14 @@ impl OnDemandPresentation {
             0
         };
         let mut base_cursor = 0usize;
-        let full_patches = fresh
-            .into_iter()
-            .zip(derived)
-            .map(|(base, published)| {
-                let position = advance_cursor(&rows.base, &mut base_cursor, &base.id)
-                    .expect("No structural change");
-                (position, base, published)
-            })
-            .collect();
+        scratch.full_patches.reserve(fresh.len());
+        for (base, published) in fresh.into_iter().zip(derived) {
+            let position = advance_cursor(&rows.base, &mut base_cursor, &base.id)
+                .expect("No structural change");
+            scratch.full_patches.push((position, base, published));
+        }
         Ok((
-            Commit::Patch {
-                transforms: Vec::new(),
-                full: full_patches,
-            },
+            Commit::PatchScratch,
             None,
             ComputeStats {
                 transform_patched,

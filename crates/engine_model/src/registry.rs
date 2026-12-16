@@ -161,6 +161,7 @@ pub(crate) struct RegisteredSceneValidator {
     pub(crate) identity: std::sync::Arc<()>,
     pub(crate) callback: SceneValidatorCallback,
     pub(crate) runtime_reads: Option<RuntimeSceneReads>,
+    pub(crate) builtin_surface_owners: bool,
 }
 
 #[derive(Clone)]
@@ -699,6 +700,51 @@ impl ComponentRegistry {
         })
     }
 
+    /// Whether every currently-active scene validator for `present` is solely the
+    /// built-in `engine.render_extensions.owners@1` validator operating strictly on
+    /// `engine.surface@1` (with `engine.render_pipeline@1`, `engine.particle_emitter@1`,
+    /// and `engine.gpu_particle_emitter@1` all absent).
+    ///
+    /// When this returns `true`, `engine.render_extensions.owners@1` reduces to a pure
+    /// per-archetype membership check: every entity carrying `engine.surface@1` must
+    /// also carry one of the supported geometry or trail-emitter components.
+    #[doc(hidden)]
+    pub fn active_scene_validators_only_builtin_surface_owners(
+        &self,
+        present: &BTreeSet<&str>,
+    ) -> bool {
+        if !present.contains("engine.surface@1")
+            || present.contains("engine.render_pipeline@1")
+            || present.contains("engine.particle_emitter@1")
+            || present.contains("engine.gpu_particle_emitter@1")
+        {
+            return false;
+        }
+        let mut saw_surface_owners = false;
+        for validator in self.scene_validators.values() {
+            let active = match validator.runtime_reads.as_ref() {
+                None => true,
+                Some(reads) => match reads.active_when_present.as_ref() {
+                    None => true,
+                    Some(triggers) => {
+                        triggers.iter().any(|name| present.contains(name.as_str()))
+                            || reads.active_when_pairs.iter().any(|(a, b)| {
+                                present.contains(a.as_str()) && present.contains(b.as_str())
+                            })
+                    }
+                },
+            };
+            if active {
+                if validator.builtin_surface_owners {
+                    saw_surface_owners = true;
+                } else {
+                    return false;
+                }
+            }
+        }
+        saw_surface_owners
+    }
+
     #[doc(hidden)]
     pub fn runtime_validation_type(&self, name: &str) -> Option<std::any::TypeId> {
         let spec = self.components.get(name)?;
@@ -819,6 +865,7 @@ impl ComponentRegistry {
                 identity: std::sync::Arc::new(()),
                 callback: SceneValidatorCallback::Raw(std::sync::Arc::new(validate)),
                 runtime_reads: None,
+                builtin_surface_owners: false,
             },
         );
         Ok(())
@@ -840,6 +887,7 @@ impl ComponentRegistry {
                 identity: std::sync::Arc::new(()),
                 callback: SceneValidatorCallback::Context(std::sync::Arc::new(validate)),
                 runtime_reads: None,
+                builtin_surface_owners: false,
             },
         );
         Ok(())
@@ -1049,8 +1097,9 @@ pub fn validate_sprite_fields(
 }
 
 #[doc(hidden)]
-pub fn validate_sprite_texture_asset_ref(
-    texture: &str,
+pub fn validate_required_field_asset_ref(
+    field_path: &str,
+    asset_id: &str,
     visits: &mut usize,
     references: &mut usize,
 ) -> Result<(), Diagnostic> {
@@ -1066,14 +1115,14 @@ pub fn validate_sprite_texture_asset_ref(
     if *visits > MAX_ASSET_REFERENCE_VISITS {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            "/texture",
+            field_path,
             "Asset resolution exceeds 65536 visited values per entity.",
         ));
     }
-    if !is_lowercase_sha256(texture) {
+    if !is_lowercase_sha256(asset_id) {
         return Err(Diagnostic::new(
             "invalid_asset_id",
-            "/texture",
+            field_path,
             "Declared asset reference must be a 64-character lowercase SHA256 content ID.",
         ));
     }
@@ -1081,11 +1130,20 @@ pub fn validate_sprite_texture_asset_ref(
     if *references > MAX_RESOLVED_ASSET_REFERENCES {
         return Err(Diagnostic::new(
             "asset_reference_limit",
-            "/texture",
+            field_path,
             "Asset resolution exceeds 4096 references per entity.",
         ));
     }
     Ok(())
+}
+
+#[doc(hidden)]
+pub fn validate_sprite_texture_asset_ref(
+    texture: &str,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), Diagnostic> {
+    validate_required_field_asset_ref("/texture", texture, visits, references)
 }
 
 #[doc(hidden)]

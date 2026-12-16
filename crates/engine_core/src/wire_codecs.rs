@@ -187,6 +187,41 @@ pub(crate) fn validate_live_sprite_assets(
     engine_model::validate_sprite_texture_asset_ref(&s.texture, visits, references)
 }
 
+pub(crate) fn surface_runtime_eligible(s: &Surface) -> bool {
+    s.0.parameters
+        .values()
+        .all(|value| validate_wire_numbers(value).is_ok())
+}
+
+pub(crate) fn validate_live_surface(
+    s: &Surface,
+    path: &str,
+) -> Option<Vec<engine_model::Diagnostic>> {
+    if !surface_runtime_eligible(s) {
+        return None;
+    }
+    Some(
+        s.0.validate()
+            .err()
+            .map(|error| {
+                vec![engine_model::Diagnostic::new(
+                    "invalid_component",
+                    path,
+                    error,
+                )]
+            })
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn validate_live_surface_assets(
+    s: &Surface,
+    visits: &mut usize,
+    references: &mut usize,
+) -> Result<(), engine_model::Diagnostic> {
+    engine_model::validate_required_field_asset_ref("/program", &s.0.program, visits, references)
+}
+
 pub(crate) fn tilemap_runtime_eligible(t: &Tilemap) -> bool {
     const SAFE: f64 = 9_007_199_254_740_991.0;
     t.tint

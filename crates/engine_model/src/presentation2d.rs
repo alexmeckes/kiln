@@ -689,15 +689,16 @@ impl Default for SpriteInstance2d {
 }
 
 impl SpriteInstance2d {
+    #[inline]
     pub fn validate(&self) -> Result<(), String> {
-        if self
-            .position
-            .iter()
-            .any(|v| !v.is_finite() || !(-100_000.0..=100_000.0).contains(v))
+        let [x, y, z] = self.position;
+        if !(-100_000.0..=100_000.0).contains(&x)
+            || !(-100_000.0..=100_000.0).contains(&y)
+            || !(-100_000.0..=100_000.0).contains(&z)
         {
             return Err("Sprite instance position must be finite within [-100000,100000]".into());
         }
-        if !self.rotation.is_finite() || !(-100_000.0..=100_000.0).contains(&self.rotation) {
+        if !(-100_000.0..=100_000.0).contains(&self.rotation) {
             return Err("Sprite instance rotation must be finite within [-100000,100000]".into());
         }
         validate_sprite_tint(&self.tint)?;
@@ -739,6 +740,19 @@ impl SpriteBatch2d {
             return Err(format!(
                 "Sprite batch exceeds {MAX_2D_QUADS} instance limit"
             ));
+        }
+        if self.instances.len() >= PARALLEL_SPRITE_THRESHOLD && crate::parallel::worker_count() > 1
+        {
+            return crate::parallel::try_for_each_chunk(
+                self.instances.len(),
+                PARALLEL_SPRITE_MIN_CHUNK,
+                |range| {
+                    for instance in &self.instances[range] {
+                        instance.validate()?;
+                    }
+                    Ok(())
+                },
+            );
         }
         for instance in &self.instances {
             instance.validate()?;
@@ -876,15 +890,24 @@ fn interpolate_instance(
 }
 
 #[inline]
-fn is_strictly_ascending_nonzero_ids(slice: &[SpriteInstance2d]) -> bool {
+fn scan_instance_ids(slice: &[SpriteInstance2d]) -> (bool, bool) {
+    let mut strictly_ascending_nonzero = true;
+    let mut any_nonzero = false;
     let mut prev_id = 0u32;
     for inst in slice {
-        if inst.id <= prev_id {
-            return false;
+        let id = inst.id;
+        if id != 0 {
+            any_nonzero = true;
         }
-        prev_id = inst.id;
+        if id <= prev_id {
+            strictly_ascending_nonzero = false;
+            if any_nonzero {
+                break;
+            }
+        }
+        prev_id = id;
     }
-    true
+    (strictly_ascending_nonzero, any_nonzero)
 }
 
 fn copy_batch_into(src: &SpriteBatch2d, dst: &mut SpriteBatch2d) {
@@ -925,25 +948,44 @@ fn interpolate_batch_instances_into(
     let use_parallel =
         curr.len() >= PARALLEL_SPRITE_THRESHOLD && crate::parallel::worker_count() > 1;
 
-    // Fast path A (zero-alloc direct loop): same length, strictly ascending non-zero IDs
-    // matching 1:1 (strict ascent proves uniqueness with zero HashMap).
-    if prev.len() == curr.len() {
+    // Single-pass classification: checks Fast Path A (1:1 ascending or all-zero),
+    // Fast Path B (both strictly ascending non-zero), and General fallback flags without
+    // rescanning `prev` and `curr` multiple times.
+    let (both_ascending_nonzero, any_prev_id, any_curr_id) = if prev.len() == curr.len() {
         let mut all_same_ascending = true;
-        let mut all_zero = true;
-        let mut prev_id = 0u32;
+        let mut prev_ascending = true;
+        let mut curr_ascending = true;
+        let mut any_prev_id = false;
+        let mut any_curr_id = false;
+        let mut last_prev = 0u32;
+        let mut last_curr = 0u32;
         for (p, c) in prev.iter().zip(curr.iter()) {
-            if p.id != 0 || c.id != 0 {
-                all_zero = false;
+            let pid = p.id;
+            let cid = c.id;
+            if pid != 0 {
+                any_prev_id = true;
             }
-            if p.id <= prev_id || p.id != c.id {
+            if cid != 0 {
+                any_curr_id = true;
+            }
+            if pid <= last_prev {
+                prev_ascending = false;
                 all_same_ascending = false;
-                if !all_zero {
-                    break;
-                }
             }
-            prev_id = p.id;
+            if cid <= last_curr {
+                curr_ascending = false;
+                all_same_ascending = false;
+            }
+            if pid != cid {
+                all_same_ascending = false;
+            }
+            last_prev = pid;
+            last_curr = cid;
+            if !prev_ascending && !curr_ascending && any_prev_id && any_curr_id {
+                break;
+            }
         }
-        if all_same_ascending || all_zero {
+        if all_same_ascending || (!any_prev_id && !any_curr_id) {
             if use_parallel {
                 resize_instance_output(out, curr.len());
                 crate::parallel::for_each_chunk_mut(
@@ -968,11 +1010,16 @@ fn interpolate_batch_instances_into(
             }
             return;
         }
-    }
+        (prev_ascending && curr_ascending, any_prev_id, any_curr_id)
+    } else {
+        let (prev_asc, any_p) = scan_instance_ids(prev);
+        let (curr_asc, any_c) = scan_instance_ids(curr);
+        (prev_asc && curr_asc, any_p, any_c)
+    };
 
     // Fast path B (zero-alloc two-pointer merge): strictly ascending non-zero IDs with
     // spawns or despawns between ticks.
-    if is_strictly_ascending_nonzero_ids(prev) && is_strictly_ascending_nonzero_ids(curr) {
+    if both_ascending_nonzero {
         if use_parallel {
             resize_instance_output(out, curr.len());
             crate::parallel::for_each_chunk_mut(
@@ -1014,8 +1061,6 @@ fn interpolate_batch_instances_into(
     }
 
     // General fallback: arbitrary, unsorted, mixed zero/non-zero, or duplicate IDs.
-    let any_prev_id = prev.iter().any(|i| i.id != 0);
-    let any_curr_id = curr.iter().any(|i| i.id != 0);
     let prev_by_id = if any_prev_id && any_curr_id {
         let mut map = std::collections::HashMap::<u32, Option<usize>>::with_capacity(prev.len());
         for (idx, inst) in prev.iter().enumerate() {
