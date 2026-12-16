@@ -99,6 +99,31 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
         engine_assets::Wrap::Mirror => texture::Wrap::Mirror,
         engine_assets::Wrap::Clamp => texture::Wrap::Clamp,
     };
+    let images: BTreeMap<usize, texture::Image> = if asset.images.len() >= 2
+        && crate::parallel::worker_count() > 1
+    {
+        let mut work: Vec<(usize, Option<engine_assets::Image>, Option<texture::Image>)> = asset
+            .images
+            .into_iter()
+            .map(|(id, image)| (id, Some(image), None))
+            .collect();
+        crate::parallel::for_each_chunk_mut(&mut work, 1, |_, chunk| {
+            for (_, raw, built) in chunk.iter_mut() {
+                if let Some(image) = raw.take() {
+                    *built = Some(texture::from_rgba(image.width, image.height, image.rgba));
+                }
+            }
+        });
+        work.into_iter()
+            .map(|(id, _, built)| (id, built.expect("mip pyramid generated")))
+            .collect()
+    } else {
+        asset
+            .images
+            .into_iter()
+            .map(|(id, i)| (id, texture::from_rgba(i.width, i.height, i.rgba)))
+            .collect()
+    };
     Ok(ImportedAsset {
         min: asset.rest_bounds.min.into(),
         max: asset.rest_bounds.max.into(),
@@ -160,11 +185,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                 )
             })
             .collect(),
-        images: asset
-            .images
-            .into_iter()
-            .map(|(id, i)| (id, texture::from_rgba(i.width, i.height, i.rgba)))
-            .collect(),
+        images,
         warnings: asset
             .warnings
             .into_iter()

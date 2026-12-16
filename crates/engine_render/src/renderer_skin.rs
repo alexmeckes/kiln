@@ -119,11 +119,51 @@ fn deform_local(
     Ok(skin.transform_point3(vertex.position.into()))
 }
 
+const PARALLEL_SKIN_THRESHOLD: usize = 2_048;
+const PARALLEL_SKIN_MIN_CHUNK: usize = 512;
+
 pub(super) fn positions(
     vertices: &[Vertex],
     palette: Option<&Palette>,
     model: Mat4,
 ) -> Result<Vec<Vec3>, String> {
+    positions_impl(vertices, palette, model, true)
+}
+
+fn positions_impl(
+    vertices: &[Vertex],
+    palette: Option<&Palette>,
+    model: Mat4,
+    allow_parallel: bool,
+) -> Result<Vec<Vec3>, String> {
+    if allow_parallel
+        && vertices.len() >= PARALLEL_SKIN_THRESHOLD
+        && crate::parallel::worker_count() > 1
+    {
+        let mut result = vec![Vec3::ZERO; vertices.len()];
+        crate::parallel::try_for_each_chunk_mut(
+            &mut result,
+            PARALLEL_SKIN_MIN_CHUNK,
+            |start, out_chunk| -> Result<(), String> {
+                let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                for (offset, out) in out_chunk.iter_mut().enumerate() {
+                    let vertex = &vertices[start + offset];
+                    let local = if let Some(palette) = palette {
+                        deform_local(vertex, palette, &mut joint_valid)?
+                    } else {
+                        vertex.position.into()
+                    };
+                    let position = model.transform_point3(local);
+                    if !position.is_finite() {
+                        return Err("Deformed mesh position is nonfinite".into());
+                    }
+                    *out = position;
+                }
+                Ok(())
+            },
+        )?;
+        return Ok(result);
+    }
     let mut result = Vec::with_capacity(vertices.len());
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
     for vertex in vertices {
@@ -146,6 +186,50 @@ pub(super) fn positions_bounds(
     palette: Option<&Palette>,
     model: Mat4,
 ) -> Result<Option<(Vec3, Vec3)>, String> {
+    positions_bounds_impl(vertices, palette, model, true)
+}
+
+fn positions_bounds_impl(
+    vertices: &[Vertex],
+    palette: Option<&Palette>,
+    model: Mat4,
+    allow_parallel: bool,
+) -> Result<Option<(Vec3, Vec3)>, String> {
+    if allow_parallel
+        && vertices.len() >= PARALLEL_SKIN_THRESHOLD
+        && crate::parallel::worker_count() > 1
+    {
+        let partials = crate::parallel::try_map_chunks(
+            vertices.len(),
+            PARALLEL_SKIN_MIN_CHUNK,
+            |start, end| -> Result<(Vec3, Vec3), String> {
+                let mut min = Vec3::splat(f32::INFINITY);
+                let mut max = Vec3::splat(f32::NEG_INFINITY);
+                let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                for vertex in &vertices[start..end] {
+                    let local = if let Some(palette) = palette {
+                        deform_local(vertex, palette, &mut joint_valid)?
+                    } else {
+                        vertex.position.into()
+                    };
+                    let position = model.transform_point3(local);
+                    if !position.is_finite() {
+                        return Err("Deformed mesh position is nonfinite".into());
+                    }
+                    min = min.min(position);
+                    max = max.max(position);
+                }
+                Ok((min, max))
+            },
+        )?;
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for (chunk_min, chunk_max) in partials {
+            min = min.min(chunk_min);
+            max = max.max(chunk_max);
+        }
+        return Ok(min.is_finite().then_some((min, max)));
+    }
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
@@ -170,8 +254,36 @@ pub(super) fn validate_skin(
     palette: &Palette,
     model: Mat4,
 ) -> Result<(), String> {
+    validate_skin_impl(vertices, palette, model, true)
+}
+
+fn validate_skin_impl(
+    vertices: &[Vertex],
+    palette: &Palette,
+    model: Mat4,
+    allow_parallel: bool,
+) -> Result<(), String> {
     if !model.is_finite() {
         return Err("Deformed mesh position is nonfinite".into());
+    }
+    if allow_parallel
+        && vertices.len() >= PARALLEL_SKIN_THRESHOLD
+        && crate::parallel::worker_count() > 1
+    {
+        return crate::parallel::try_for_each_chunk(
+            vertices.len(),
+            PARALLEL_SKIN_MIN_CHUNK,
+            |start, end| -> Result<(), String> {
+                let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
+                for vertex in &vertices[start..end] {
+                    let local = deform_local(vertex, palette, &mut joint_valid)?;
+                    if !model.transform_point3(local).is_finite() {
+                        return Err("Deformed mesh position is nonfinite".into());
+                    }
+                }
+                Ok(())
+            },
+        );
     }
     let mut joint_valid = [0u8; engine_assets::MAX_JOINTS];
     for vertex in vertices {
@@ -214,4 +326,93 @@ pub(super) fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Optio
     }
     let t = inv * edge2.dot(q);
     if t >= 0. { Some(t) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_skinning_positions_bounds_and_validation_match_sequential_bit_for_bit() {
+        let count = 4_096usize;
+        let mut palette = [Mat4::IDENTITY; engine_assets::MAX_JOINTS];
+        for (j, slot) in palette.iter_mut().enumerate().take(8) {
+            let angle = (j as f32 + 1.0) * 0.23;
+            *slot = Mat4::from_translation(Vec3::new(j as f32 * 0.4, -0.2, 0.1 * j as f32))
+                * Mat4::from_rotation_y(angle)
+                * Mat4::from_scale(Vec3::splat(1.0 + j as f32 * 0.02));
+        }
+        let vertices: Vec<Vertex> = (0..count)
+            .map(|i| {
+                let single = i % 3 == 0;
+                let j0 = (i % 8) as u16;
+                let j1 = ((i + 1) % 8) as u16;
+                let j2 = ((i + 3) % 8) as u16;
+                let j3 = ((i + 5) % 8) as u16;
+                Vertex {
+                    position: [
+                        (i % 41) as f32 * 0.1 - 2.0,
+                        (i / 41) as f32 * 0.05,
+                        ((i * 7) % 29) as f32 * 0.1 - 1.4,
+                    ],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 0.0],
+                    uv1: [0.0, 0.0],
+                    joints: if single {
+                        [j0, 0, 0, 0]
+                    } else {
+                        [j0, j1, j2, j3]
+                    },
+                    weights: if single {
+                        [1.0, 0.0, 0.0, 0.0]
+                    } else {
+                        [0.45, 0.30, 0.15, 0.10]
+                    },
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                }
+            })
+            .collect();
+        let model = Mat4::from_translation(Vec3::new(1.5, -0.5, 3.25)) * Mat4::from_rotation_x(0.3);
+
+        let seq_pos = positions_impl(&vertices, Some(&palette), model, false).unwrap();
+        let par_pos = positions_impl(&vertices, Some(&palette), model, true).unwrap();
+        assert_eq!(par_pos.len(), seq_pos.len());
+        for (a, b) in par_pos.iter().zip(&seq_pos) {
+            assert_eq!(
+                a.to_array().map(f32::to_bits),
+                b.to_array().map(f32::to_bits)
+            );
+        }
+
+        let seq_bounds = positions_bounds_impl(&vertices, Some(&palette), model, false).unwrap();
+        let par_bounds = positions_bounds_impl(&vertices, Some(&palette), model, true).unwrap();
+        let (smin, smax) = seq_bounds.unwrap();
+        let (pmin, pmax) = par_bounds.unwrap();
+        assert_eq!(
+            pmin.to_array().map(f32::to_bits),
+            smin.to_array().map(f32::to_bits)
+        );
+        assert_eq!(
+            pmax.to_array().map(f32::to_bits),
+            smax.to_array().map(f32::to_bits)
+        );
+
+        validate_skin_impl(&vertices, &palette, model, false).unwrap();
+        validate_skin_impl(&vertices, &palette, model, true).unwrap();
+
+        // Singular joint matrix fails identically in both sequential and parallel paths
+        palette[3] = Mat4::ZERO;
+        assert_eq!(
+            positions_impl(&vertices, Some(&palette), model, true).unwrap_err(),
+            positions_impl(&vertices, Some(&palette), model, false).unwrap_err()
+        );
+        assert_eq!(
+            positions_bounds_impl(&vertices, Some(&palette), model, true).unwrap_err(),
+            positions_bounds_impl(&vertices, Some(&palette), model, false).unwrap_err()
+        );
+        assert_eq!(
+            validate_skin_impl(&vertices, &palette, model, true).unwrap_err(),
+            validate_skin_impl(&vertices, &palette, model, false).unwrap_err()
+        );
+    }
 }

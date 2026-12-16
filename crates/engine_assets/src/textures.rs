@@ -43,15 +43,26 @@ pub(crate) fn read(
             "At most 128 sampled textures are supported",
         ));
     }
+    struct PendingDecode<'a> {
+        index: usize,
+        mime: &'a str,
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+        bytes: &'a [u8],
+    }
+
     let mut reserved = 0usize;
+    let mut queued_images = BTreeSet::new();
+    let mut pending = Vec::new();
     for texture in document
         .textures()
         .filter(|t| required.contains(&t.index()))
     {
         let image = texture.source();
         let index = image.index();
-        if !asset.images.contains_key(&index) {
-            if asset.images.len() >= 64 {
+        if queued_images.insert(index) {
+            if queued_images.len() > 64 {
                 return Err(Diagnostic::new(
                     "image_budget",
                     "/images",
@@ -139,19 +150,14 @@ pub(crate) fn read(
                     "Only 8-bit PNG/JPEG channels are supported",
                 ));
             }
-            let rgba = image::DynamicImage::from_decoder(decoder)
-                .map_err(|e| image_decode_err(index, e))?
-                .into_rgba8()
-                .into_raw();
-            asset.images.insert(
+            pending.push(PendingDecode {
                 index,
-                Image {
-                    mime_type: mime.into(),
-                    width,
-                    height,
-                    rgba,
-                },
-            );
+                mime,
+                format: expected,
+                width,
+                height,
+                bytes,
+            });
         }
         asset.textures.insert(
             texture.index(),
@@ -160,6 +166,55 @@ pub(crate) fn read(
                 sampler: sampler(texture.sampler()),
             },
         );
+    }
+
+    let decode_one = |item: &PendingDecode<'_>| -> ParseResult<(usize, Image)> {
+        let mut reader = ImageReader::with_format(Cursor::new(item.bytes), item.format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_DIMENSION);
+        limits.max_image_height = Some(MAX_DIMENSION);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let decoder = reader
+            .into_decoder()
+            .map_err(|e| image_decode_err(item.index, e))?;
+        let rgba = image::DynamicImage::from_decoder(decoder)
+            .map_err(|e| image_decode_err(item.index, e))?
+            .into_rgba8()
+            .into_raw();
+        Ok((
+            item.index,
+            Image {
+                mime_type: item.mime.into(),
+                width: item.width,
+                height: item.height,
+                rgba,
+            },
+        ))
+    };
+
+    if pending.len() >= 2 && crate::parallel::worker_count() > 1 {
+        let chunks = crate::parallel::try_map_chunks(
+            pending.len(),
+            1,
+            |start, end| -> ParseResult<Vec<(usize, Image)>> {
+                let mut decoded = Vec::with_capacity(end - start);
+                for item in &pending[start..end] {
+                    decoded.push(decode_one(item)?);
+                }
+                Ok(decoded)
+            },
+        )?;
+        for chunk in chunks {
+            for (index, img) in chunk {
+                asset.images.insert(index, img);
+            }
+        }
+    } else {
+        for item in &pending {
+            let (index, img) = decode_one(item)?;
+            asset.images.insert(index, img);
+        }
     }
     Ok(())
 }
