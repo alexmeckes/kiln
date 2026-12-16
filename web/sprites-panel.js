@@ -252,6 +252,209 @@ export function validateSpriteShaderProgram(doc) {
   return { valid: errors.length === 0, errors };
 }
 
+export const TIMELINE_DEFAULT_FPS = 60;
+
+/**
+ * Extract normalized timeline segments and visual markers for either a sprite clip
+ * (`engine.sprite_animation@1` `clips[name]`) or a keyframe clip (`engine.animation@1`).
+ */
+export function extractClipTimeline(candidate, clipName = '') {
+  if (!candidate || typeof candidate !== 'object') {
+    return { clip: '', durationTicks: 0, looped: false, segments: [], markers: [] };
+  }
+
+  // Case 1: Sprite animation component (`{ clips: { [name]: { frames, looped, markers? } } }`).
+  if (candidate.clips && typeof candidate.clips === 'object') {
+    const names = Object.keys(candidate.clips);
+    const chosen =
+      clipName && Object.hasOwn(candidate.clips, clipName)
+        ? clipName
+        : candidate.initial_clip && Object.hasOwn(candidate.clips, candidate.initial_clip)
+          ? candidate.initial_clip
+          : names[0] || '';
+    const clip = chosen ? candidate.clips[chosen] : null;
+    if (!clip || typeof clip !== 'object') {
+      return { clip: chosen, durationTicks: 0, looped: false, segments: [], markers: [] };
+    }
+    const rawFrames = Array.isArray(clip.frames) ? clip.frames : [];
+    const segments = [];
+    let cursor = 0;
+    for (let index = 0; index < rawFrames.length; index++) {
+      const entry = rawFrames[index];
+      const dur = Math.max(1, Math.floor(Number(entry?.duration_ticks) || 1));
+      segments.push({
+        index,
+        frame: String(entry?.frame ?? `frame_${index}`),
+        startTick: cursor,
+        endTick: cursor + dur,
+        durationTicks: dur,
+      });
+      cursor += dur;
+    }
+    const durationTicks = cursor;
+    const markers = [];
+    for (const seg of segments) {
+      markers.push({
+        tick: seg.startTick,
+        label: seg.frame,
+        kind: 'frame',
+        position: durationTicks > 0 ? seg.startTick / durationTicks : 0,
+      });
+    }
+    if (Array.isArray(clip.markers)) {
+      for (const marker of clip.markers) {
+        const tick = Math.max(0, Math.min(durationTicks, Math.floor(Number(marker?.tick) || 0)));
+        markers.push({
+          tick,
+          label: String(marker?.name || marker?.label || `m@${tick}`),
+          kind: 'marker',
+          position: durationTicks > 0 ? tick / durationTicks : 0,
+        });
+      }
+    }
+    markers.sort((a, b) => a.tick - b.tick || (a.kind === 'marker' ? 1 : -1));
+    return {
+      clip: chosen,
+      durationTicks,
+      looped: Boolean(clip.looped),
+      segments,
+      markers,
+    };
+  }
+
+  // Case 2: Keyframe AnimationClip (`{ duration_ticks, looped, tracks, markers }`).
+  const durationTicks = Math.max(0, Math.floor(Number(candidate.duration_ticks) || 0));
+  const keyTicks = new Set();
+  const markers = [];
+  if (Array.isArray(candidate.tracks)) {
+    for (const track of candidate.tracks) {
+      for (const key of Array.isArray(track?.keys) ? track.keys : []) {
+        const tick = Math.max(0, Math.min(durationTicks, Math.floor(Number(key?.tick) || 0)));
+        keyTicks.add(tick);
+      }
+    }
+  }
+  const sortedTicks = [...keyTicks].sort((a, b) => a - b);
+  const segments = sortedTicks.map((startTick, index) => {
+    const endTick =
+      index + 1 < sortedTicks.length
+        ? sortedTicks[index + 1]
+        : Math.max(startTick + 1, durationTicks);
+    return {
+      index,
+      frame: `key_${index}`,
+      startTick,
+      endTick,
+      durationTicks: Math.max(1, endTick - startTick),
+    };
+  });
+  for (const tick of sortedTicks) {
+    markers.push({
+      tick,
+      label: `key@${tick}`,
+      kind: 'keyframe',
+      position: durationTicks > 0 ? tick / durationTicks : 0,
+    });
+  }
+  if (Array.isArray(candidate.markers)) {
+    for (const marker of candidate.markers) {
+      const tick = Math.max(0, Math.min(durationTicks, Math.floor(Number(marker?.tick) || 0)));
+      markers.push({
+        tick,
+        label: String(marker?.name || marker?.label || `m@${tick}`),
+        kind: 'marker',
+        position: durationTicks > 0 ? tick / durationTicks : 0,
+      });
+    }
+  }
+  markers.sort((a, b) => a.tick - b.tick || (a.kind === 'marker' ? 1 : -1));
+  return {
+    clip: clipName || 'clip',
+    durationTicks,
+    looped: Boolean(candidate.looped),
+    segments,
+    markers,
+  };
+}
+
+/** Sample a normalized clip timeline at an integer tick (matching Rust's loop/clamp clock). */
+export function sampleTimelineAtTick(timeline, tick, fps = TIMELINE_DEFAULT_FPS) {
+  const durationTicks = Math.max(0, Math.floor(Number(timeline?.durationTicks) || 0));
+  const rawTick = Math.max(0, Math.floor(Number(tick) || 0));
+  const resolvedTick =
+    durationTicks === 0
+      ? 0
+      : timeline.looped
+        ? ((rawTick % durationTicks) + durationTicks) % durationTicks
+        : Math.min(rawTick, durationTicks);
+  const segments = Array.isArray(timeline?.segments) ? timeline.segments : [];
+  let segment = null;
+  for (const entry of segments) {
+    if (resolvedTick >= entry.startTick && resolvedTick < entry.endTick) {
+      segment = entry;
+      break;
+    }
+  }
+  if (!segment && segments.length > 0) {
+    segment = segments[segments.length - 1];
+  }
+  const activeMarkers = (Array.isArray(timeline?.markers) ? timeline.markers : []).filter(
+    (entry) => entry.kind === 'marker' && entry.tick === resolvedTick,
+  );
+  const safeFps = Number(fps) > 0 ? Number(fps) : TIMELINE_DEFAULT_FPS;
+  return {
+    tick: resolvedTick,
+    rawTick,
+    durationTicks,
+    progress: durationTicks > 0 ? Math.min(1, resolvedTick / durationTicks) : 0,
+    seconds: resolvedTick / safeFps,
+    frameIndex: segment ? segment.index : -1,
+    frameCount: segments.length,
+    frameName: segment ? segment.frame : '',
+    segment,
+    activeMarkers,
+  };
+}
+
+/** Step one authored frame/keyframe backward (`direction < 0`) or forward (`direction > 0`). */
+export function stepTimelineFrame(timeline, currentTick, direction) {
+  const durationTicks = Math.max(0, Math.floor(Number(timeline?.durationTicks) || 0));
+  const segments = Array.isArray(timeline?.segments) ? timeline.segments : [];
+  if (durationTicks === 0 || segments.length === 0) return 0;
+  const sample = sampleTimelineAtTick(timeline, currentTick);
+  const delta = direction < 0 ? -1 : 1;
+  if (segments.length === 1) {
+    const next = sample.tick + delta;
+    if (timeline.looped) return ((next % durationTicks) + durationTicks) % durationTicks;
+    return Math.max(0, Math.min(durationTicks, next));
+  }
+  const nextIndex = sample.frameIndex + delta;
+  if (timeline.looped) {
+    const wrapped = ((nextIndex % segments.length) + segments.length) % segments.length;
+    return segments[wrapped].startTick;
+  }
+  const clamped = Math.max(0, Math.min(segments.length - 1, nextIndex));
+  return segments[clamped].startTick;
+}
+
+/** Format a compact single-line Studio readout for a sampled timeline position. */
+export function formatTimelineReadout(sample, fps = TIMELINE_DEFAULT_FPS) {
+  if (!sample || sample.durationTicks <= 0) {
+    return 't=0 / 0 (0.00s) · no clip';
+  }
+  const safeFps = Number(fps) > 0 ? Number(fps) : TIMELINE_DEFAULT_FPS;
+  const seconds = (sample.tick / safeFps).toFixed(2);
+  const framePart =
+    sample.frameCount > 0
+      ? `frame ${sample.frameIndex + 1}/${sample.frameCount} [${sample.frameName}]`
+      : 'no frames';
+  const markerPart =
+    sample.activeMarkers?.length > 0
+      ? ` · ★ ${sample.activeMarkers.map((m) => m.label).join(', ')}`
+      : '';
+  return `t=${sample.tick} / ${sample.durationTicks} (${seconds}s) · ${framePart}${markerPart}`;
+}
+
 export class SpritesPanel {
   constructor({
     root,
@@ -288,6 +491,9 @@ export class SpritesPanel {
     this.publishing = false;
     this.shaderPresetId = SPRITE_SHADER_PRESETS[0].id;
     this.shaderParams = {};
+    this.timeline = extractClipTimeline(null);
+    this.timelinePlaying = false;
+    this.timelineTimer = null;
     this.controls.refresh.addEventListener('click', () => this.run(() => this.refresh()));
     this.controls.entity.addEventListener('change', () => this.select());
     this.controls.candidate.addEventListener('input', () => {
@@ -297,20 +503,151 @@ export class SpritesPanel {
     for (const name of ['clip', 'ticks'])
       this.controls[name].addEventListener('input', () => {
         this.invalidate();
+        this.syncTimeline();
         this.controls.status.textContent = 'Preview again to see the changed clip or tick.';
       });
     this.controls.frame.addEventListener('change', () => this.drawAtlas());
     this.controls.preview.addEventListener('click', () => this.run(() => this.preview()));
     this.controls.step.addEventListener('click', () => {
       this.controls.ticks.value = Math.min(600, Number(this.controls.ticks.value) + 1);
+      this.syncTimeline();
       this.run(() => this.preview());
     });
     this.controls.restart.addEventListener('click', () => {
+      this.stopTimelinePlayback();
       this.controls.ticks.value = 0;
+      this.syncTimeline();
       this.run(() => this.preview());
     });
     this.controls.apply.addEventListener('click', () => this.run(() => this.apply()));
+    this.initTimelineControls();
     this.initShaderPresets();
+  }
+
+  initTimelineControls() {
+    this.controls.timelineScrubber?.addEventListener('input', () => {
+      this.stopTimelinePlayback();
+      this.seekTimelineTick(Number(this.controls.timelineScrubber.value));
+    });
+    this.controls.timelinePrev?.addEventListener('click', () => {
+      this.stopTimelinePlayback();
+      const target = stepTimelineFrame(this.timeline, Number(this.controls.ticks.value), -1);
+      this.seekTimelineTick(target);
+    });
+    this.controls.timelineNext?.addEventListener('click', () => {
+      this.stopTimelinePlayback();
+      const target = stepTimelineFrame(this.timeline, Number(this.controls.ticks.value), 1);
+      this.seekTimelineTick(target);
+    });
+    this.controls.timelinePlay?.addEventListener('click', () => {
+      if (this.timelinePlaying) this.stopTimelinePlayback();
+      else this.startTimelinePlayback();
+    });
+    this.syncTimeline();
+  }
+
+  stopTimelinePlayback() {
+    this.timelinePlaying = false;
+    if (this.timelineTimer !== null) {
+      clearInterval(this.timelineTimer);
+      this.timelineTimer = null;
+    }
+    if (this.controls.timelinePlay) {
+      this.controls.timelinePlay.textContent = '▶ Play';
+      this.controls.timelinePlay.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  startTimelinePlayback() {
+    if (this.timeline.durationTicks <= 0) return;
+    this.stopTimelinePlayback();
+    this.timelinePlaying = true;
+    if (this.controls.timelinePlay) {
+      this.controls.timelinePlay.textContent = 'Ⅱ Pause';
+      this.controls.timelinePlay.setAttribute('aria-pressed', 'true');
+    }
+    this.timelineTimer = setInterval(
+      () => {
+        const current = Math.floor(Number(this.controls.ticks.value) || 0);
+        const next = current + 1;
+        if (!this.timeline.looped && next >= this.timeline.durationTicks) {
+          this.seekTimelineTick(this.timeline.durationTicks, { preview: false });
+          this.stopTimelinePlayback();
+          return;
+        }
+        const wrapped = this.timeline.durationTicks > 0 ? next % this.timeline.durationTicks : 0;
+        this.seekTimelineTick(wrapped, { preview: false });
+      },
+      Math.round(1000 / TIMELINE_DEFAULT_FPS),
+    );
+  }
+
+  seekTimelineTick(tick, { preview = true } = {}) {
+    const maxTick = Math.max(0, this.timeline.durationTicks);
+    const clamped = Math.max(0, Math.min(maxTick || 600, Math.floor(Number(tick) || 0)));
+    this.controls.ticks.value = clamped;
+    this.invalidate();
+    const sample = this.syncTimeline();
+    if (preview && this.sourceObservation && this.controls.entity.value) {
+      this.run(() => this.preview());
+    }
+    return sample;
+  }
+
+  syncTimeline() {
+    let candidate = null;
+    try {
+      candidate = this.controls.candidate.value ? JSON.parse(this.controls.candidate.value) : null;
+    } catch {
+      candidate = null;
+    }
+    this.timeline = extractClipTimeline(candidate, this.controls.clip.value);
+    const sample = sampleTimelineAtTick(this.timeline, Number(this.controls.ticks.value) || 0);
+    const hasClip = this.timeline.durationTicks > 0;
+    if (this.controls.timelineScrubber) {
+      this.controls.timelineScrubber.min = '0';
+      this.controls.timelineScrubber.max = String(Math.max(1, this.timeline.durationTicks));
+      this.controls.timelineScrubber.value = String(sample.tick);
+      this.controls.timelineScrubber.disabled = !hasClip;
+    }
+    for (const name of ['timelinePlay', 'timelinePrev', 'timelineNext']) {
+      if (this.controls[name]) this.controls[name].disabled = !hasClip;
+    }
+    if (this.controls.timelineReadout) {
+      this.controls.timelineReadout.textContent = formatTimelineReadout(sample);
+    }
+    if (sample.frameName && this.controls.frame && this.controls.frame.value !== sample.frameName) {
+      this.controls.frame.value = sample.frameName;
+      this.drawAtlas();
+    }
+    this.renderTimelineMarkers(sample.tick);
+    return sample;
+  }
+
+  renderTimelineMarkers(currentTick) {
+    const track = this.controls.timelineMarkers;
+    if (!track || !this.root.ownerDocument?.createElement) return;
+    const doc = this.root.ownerDocument;
+    if (this.timeline.durationTicks <= 0) {
+      track.replaceChildren();
+      return;
+    }
+    const nodes = this.timeline.markers.map((marker) => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = `timeline-marker timeline-marker-${marker.kind}${
+        marker.tick === currentTick ? ' active' : ''
+      }`;
+      button.style.left = `${(marker.position * 100).toFixed(2)}%`;
+      button.title = `${marker.label} @ tick ${marker.tick}`;
+      button.setAttribute('aria-label', `Jump to ${marker.label} at tick ${marker.tick}`);
+      button.addEventListener('click', () => {
+        this.stopTimelinePlayback();
+        this.seekTimelineTick(marker.tick);
+      });
+      return button;
+    });
+    track.replaceChildren(...nodes);
   }
 
   initShaderPresets() {
@@ -430,6 +767,7 @@ export class SpritesPanel {
   }
 
   async refresh() {
+    this.stopTimelinePlayback();
     this.invalidate();
     const epoch = this.epoch;
     const context = this.context();
@@ -453,6 +791,7 @@ export class SpritesPanel {
   }
 
   select() {
+    this.stopTimelinePlayback();
     this.invalidate();
     const source = this.authored.get(this.controls.entity.value);
     const candidate =
@@ -500,6 +839,7 @@ export class SpritesPanel {
         this.controls.frame.value,
       );
       this.drawAtlas();
+      this.syncTimeline();
     } catch {
       // Text may be incomplete while typing. Rust validates the next preview request.
     }
@@ -627,6 +967,14 @@ export class SpritesPanel {
     return {
       report: this.report,
       shader_preset: this.shaderPresetId,
+      timeline: {
+        clip: this.timeline.clip,
+        duration_ticks: this.timeline.durationTicks,
+        looped: this.timeline.looped,
+        playing: this.timelinePlaying,
+        tick: Number(this.controls.ticks.value) || 0,
+        markers: this.timeline.markers.length,
+      },
       can_apply: Boolean(
         !this.publishing && matchesContentObservation(this.report, this.context()),
       ),

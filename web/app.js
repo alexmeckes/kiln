@@ -28,6 +28,7 @@ import {
 } from './tiles-panel.js';
 import { matchesContentObservation } from './content2d-preview.js';
 import { NavigationOverlay } from './navigation-overlay.js';
+import { UiBoundsOverlay, buildUiNudgeOperation, getUiComponentEntry } from './ui-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
   RuntimeGeneration,
@@ -74,7 +75,29 @@ const rendererRecovery = new RendererRecovery(canvas, {
 let recoveringRenderer = false;
 let rendererRecoveryFailed = false;
 const navigationOverlay = new NavigationOverlay($('navigation-overlay'), $('navigation-status'));
-if (playMode) $('navigation-button').hidden = true;
+const uiBoundsOverlay = new UiBoundsOverlay($('ui-bounds-overlay'), $('ui-overlay-status'));
+if (playMode) {
+  $('navigation-button').hidden = true;
+  if ($('ui-overlay-tool')) $('ui-overlay-tool').hidden = true;
+}
+function toggleUiOverlay(force = null) {
+  const next = force === null ? !uiBoundsOverlay.enabled : Boolean(force);
+  const enabled = uiBoundsOverlay.setEnabled(next);
+  $('ui-overlay-tool')?.setAttribute('aria-pressed', String(enabled));
+  $('ui-overlay-tool')?.classList.toggle('active', enabled);
+  if (enabled && state.scene) uiBoundsOverlay.render(state.scene, state.selected);
+  return enabled;
+}
+async function commitUiNudge(entityId, dx, dy, space = 'screen') {
+  if (!state.scene || !entityId) return null;
+  const built = buildUiNudgeOperation(state.scene, entityId, dx, dy, { space });
+  if (!built) return null;
+  await commit([built.operation], 'Nudge UI bounds');
+  if (uiBoundsOverlay.enabled && state.scene) {
+    uiBoundsOverlay.render(state.scene, state.selected);
+  }
+  return built;
+}
 $('navigation-button').addEventListener('click', () => {
   const enabled = navigationOverlay.setEnabled(!navigationOverlay.enabled);
   $('navigation-button').setAttribute('aria-pressed', String(enabled));
@@ -930,6 +953,7 @@ function select(id) {
   state.renderer?.select(state.selected);
   renderTree();
   renderInspector();
+  if (uiBoundsOverlay.enabled && state.scene) uiBoundsOverlay.render(state.scene, state.selected);
 }
 function renderTree() {
   if (!state.scene) return;
@@ -2239,6 +2263,34 @@ canvas.addEventListener('pointerdown', (event) => {
   if (!state.renderer || !live()) return;
   canvas.focus();
   const [nx, ny] = coords(event);
+  if (
+    event.button === 0 &&
+    uiBoundsOverlay.enabled &&
+    !state.playing &&
+    state.tool !== 'tile-brush' &&
+    state.scene
+  ) {
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    uiBoundsOverlay.render(state.scene, state.selected);
+    const hit = uiBoundsOverlay.hitTest(px, py);
+    if (hit) {
+      select(hit.entityId);
+      dragging = {
+        pointerId: event.pointerId,
+        button: event.button,
+        start: [nx, ny],
+        last: [nx, ny],
+        startPx: [px, py],
+        axis: '',
+        changed: false,
+        uiDrag: { entityId: hit.entityId, dx: 0, dy: 0 },
+      };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+  }
   if (event.button === 0 && state.tool === 'tile-brush' && !state.playing) {
     const target = selectedTileMapTarget();
     if (!target) {
@@ -2302,6 +2354,24 @@ canvas.addEventListener('pointermove', (event) => {
   const [nx, ny] = coords(event),
     dx = nx - dragging.last[0],
     dy = ny - dragging.last[1];
+  if (dragging.uiDrag) {
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    let dxPx = px - dragging.startPx[0];
+    let dyPx = py - dragging.startPx[1];
+    if (event.shiftKey) {
+      dxPx = Math.round(dxPx / 4) * 4;
+      dyPx = Math.round(dyPx / 4) * 4;
+    }
+    if (Math.hypot(dxPx, dyPx) >= 2) dragging.changed = true;
+    dragging.uiDrag.dx = dxPx;
+    dragging.uiDrag.dy = dyPx;
+    uiBoundsOverlay.setDragPreview(dragging.uiDrag);
+    if (state.scene) uiBoundsOverlay.render(state.scene, state.selected);
+    dragging.last = [nx, ny];
+    return;
+  }
   if (dragging.tileStroke) {
     const target = selectedTileMapTarget();
     if (target && target.id === dragging.tileStroke.targetId) {
@@ -2344,6 +2414,15 @@ canvas.addEventListener('pointerup', (event) => {
   const finished = dragging;
   dragging = null;
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  if (finished.uiDrag) {
+    uiBoundsOverlay.setDragPreview(null);
+    if (finished.changed) {
+      commitUiNudge(finished.uiDrag.entityId, finished.uiDrag.dx, finished.uiDrag.dy).catch(fail);
+    } else if (uiBoundsOverlay.enabled && state.scene) {
+      uiBoundsOverlay.render(state.scene, state.selected);
+    }
+    return;
+  }
   if (finished.tileStroke) {
     commitViewportTileStroke(finished.tileStroke).catch(fail);
     return;
@@ -2358,7 +2437,9 @@ canvas.addEventListener('pointerup', (event) => {
 });
 canvas.addEventListener('pointercancel', () => {
   dragging = null;
+  uiBoundsOverlay.setDragPreview(null);
   state.editor?.load_scene(JSON.stringify(state.scene));
+  if (uiBoundsOverlay.enabled && state.scene) uiBoundsOverlay.render(state.scene, state.selected);
 });
 canvas.addEventListener(
   'wheel',
@@ -2405,6 +2486,23 @@ window.addEventListener('keydown', (event) => {
     if (event.code === 'KeyW') setTool('move');
     if (event.code === 'KeyQ') setTool('select');
     if (event.code === 'KeyB') setTool('tile-brush');
+    if (event.code === 'KeyU') toggleUiOverlay();
+    if (
+      uiBoundsOverlay.enabled &&
+      state.selected &&
+      getUiComponentEntry(state.scene?.entities?.[state.selected]) &&
+      (event.code === 'ArrowLeft' ||
+        event.code === 'ArrowRight' ||
+        event.code === 'ArrowUp' ||
+        event.code === 'ArrowDown')
+    ) {
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      const dx = event.code === 'ArrowLeft' ? -step : event.code === 'ArrowRight' ? step : 0;
+      const dy = event.code === 'ArrowUp' ? -step : event.code === 'ArrowDown' ? step : 0;
+      commitUiNudge(state.selected, dx, dy).catch(fail);
+      return;
+    }
     if (event.code === 'Delete' || event.code === 'Backspace') {
       event.preventDefault();
       deleteEntity().catch(fail);
@@ -2492,6 +2590,7 @@ $('move-tool').addEventListener('click', () => setTool('move'));
 $('tile-brush-tool')?.addEventListener('click', () =>
   setTool(state.tool === 'tile-brush' ? 'select' : 'tile-brush'),
 );
+$('ui-overlay-tool')?.addEventListener('click', () => toggleUiOverlay());
 $('frame-button').addEventListener('click', frameSelection);
 $('projection').addEventListener('change', () =>
   state.renderer.set_projection($('projection').value),
@@ -2864,6 +2963,11 @@ function drawSubmitted(simulation, alpha = 1) {
   state.firstSubmittedAt ??= at;
   state.lastSubmittedAt = at;
   navigationOverlay.update(simulation, state.renderer);
+  if (uiBoundsOverlay.enabled && !state.playing && state.scene) {
+    uiBoundsOverlay.render(state.scene, state.selected);
+  } else if (uiBoundsOverlay.enabled && state.playing) {
+    uiBoundsOverlay.canvas.hidden = true;
+  }
 }
 const visualPreview = new VisualPreview({
   context: () => ({
@@ -3258,6 +3362,7 @@ if (!playMode)
     progress: studioProgress,
     uiState: () => gameHost.uiState(),
     navigationOverlay: () => navigationOverlay.observation(),
+    uiOverlay: () => uiBoundsOverlay.observation(),
     effects: () => effectsPanel.observation(),
     sprites: () => spritesPanel.observation(),
     tiles: () => tilesPanel.observation(),
