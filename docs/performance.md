@@ -3908,3 +3908,62 @@ Key phase observations from this split:
   under both `Full` and `Periodic { every: 300 }`. See also
   [Runtime composition and scaling](composition-scaling.md) for the multi-system
   8/32/64-actor benchmark.
+
+## Deterministic multithreading & shared persistent worker pool (2026-12-15)
+
+All runtime crates (`engine_model`, `engine_core`, `engine_render`,
+`engine_physics`, `engine_physics2d`, `engine_features`, and `engine_desktop`)
+share a single zero-dependency persistent scoped worker pool in
+`engine_model::parallel` (`available_parallelism().clamp(1, 8) - 1` background
+workers plus the calling thread as worker `0`, atomic epoch + bounded spin +
+`Condvar` park, zero per-dispatch heap allocations, thread-local `IN_POOL`
+reentrancy guard, and direct inline fallback on `wasm32` or below adaptive work
+thresholds). `engine_assets` maintains an isolated leaf pool for offline glTF,
+mesh simplification, and embedded texture decode without pulling `engine_model`
+into the asset layer.
+
+Every parallel pass guarantees bit-exact deterministic parity with sequential
+and `wasm32` execution (identical `final_state_hash`, exact ascending
+diagnostic/error priority, and identical pixels/vertices):
+
+- **Core & model (`engine_model`, `engine_core`)**: parallel 65k sprite batch
+  interpolation (`N >= 4,096`), parallel `Scene::validate_registry_values` and
+  `EngineWorld::validate_direct_live` / `scene_projection_inner` (`>= 512`
+  entities), persistent-pool `jobs::execute_steps`, and deterministic
+  conflict-free `StagePlan::parallel_waves()` DAG planning in `system_access`.
+- **Rendering & assets (`engine_render`, `engine_assets`)**: parallel 65k
+  sprite quad generation (`>= 2,048` instances), CPU mesh morphing & skinning
+  (`>= 2,048` vertices), sRGB/linear/NPOT mipmap row bands (`>= 65,536` px) and
+  multi-image GLB mip pyramids, parallel glTF vertex validation, embedded image
+  decode, and mesh simplification pre-filtering.
+- **3D & 2D physics & navigation (`engine_physics`, `engine_physics2d`)**:
+  `QueryScene` / `QueryScene2d` flat UUID-ordered views with parallel batch
+  raycast / shape-cast / overlap (`>= 16` requests), parallel perception
+  visibility batches (`>= 16`), parallel 3D & 2D crowd avoidance (`>= 32`
+  followers), and parallel multi-agent budgeted A*/funnel route rebuilds
+  (`>= 4` dirty agents).
+- **Features & native desktop UI (`engine_features`, `engine_desktop`)**:
+  parallel particle kinematic integration (`>= 1,024` particles or `>= 4`
+  non-colliding emitters, keeping RNG spawns sequential), parallel
+  `SpatialHash2d` batch queries (`query_radius_batch`, `query_segment_batch`,
+  `raycast_nearest_batch`, `>= 16` queries), parallel multi-rig and blend-graph
+  pose evaluation (`>= 8` rigs), and parallel scanline-band `NativeUi` software
+  canvas rasterization (`>= 65,536` px).
+
+### Measured `[profile.release]` results on the unified pool (Windows x86_64, 8 cores)
+
+| Benchmark / Case | Pre-Wave 14 median | Wave 14 unified pool median | Speedup | Parity |
+| --- | ---: | ---: | ---: | --- |
+| `horde_bench` 4,000 entities (`full` tick) | `7.718 ms` | `1.541 ms` | **5.01×** | `all_hashes_matched=true` |
+| `horde_bench` 4,000 entities (`full` validation) | `2.900 ms` | `0.370 ms` | **7.84×** | `all_hashes_matched=true` |
+| `horde_bench` 65,000 batch sprites (`tick` / `Interp(0.5)`) | `1.605 / 1.288 ms` | `1.017 / 0.619 ms` | **1.58× / 2.08×** | `all_hashes_matched=true` |
+| `SpatialHash2d` 16,000 entries × 64 `query_radius` | `0.287 ms` | `0.082 ms` | **3.50×** | bit-exact |
+| `SpatialHash2d` 16,000 entries × 64 `query_segment` | `0.439 ms` | `0.105 ms` | **4.18×** | bit-exact |
+| `SpatialHash2d` 16,000 entries × 64 `raycast_nearest` | `0.261 ms` | `0.059 ms` | **4.42×** | bit-exact |
+| `surface_validation_bench` 1,000 entities (`surfaces=false` val) | `1.464 ms` | `0.176 ms` | **8.31×** | 4/4 exact checkpoints |
+| `query_scaling_bench` `2048-overlap-128` | `10.316 ms` | `0.232 ms` | **44.4×** | 27/27 exact |
+| `query_scaling_bench` `2048-sphere_cast-128` | `6.780 ms` | `0.365 ms` | **18.6×** | 27/27 exact |
+| `query_scaling_bench` `2048-ray-128` | `7.213 ms` | `0.532 ms` | **13.6×** | 27/27 exact |
+
+`python scripts/check-perf-smoke.py` passes all **13/13** release timing
+budgets (`1.80×`–`9.43×` headroom) and all **5/5** structural/hash invariants.
