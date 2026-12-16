@@ -684,6 +684,7 @@ mod tests {
             ExportTarget::Web,
             ExportTarget::Macos,
             ExportTarget::Windows,
+            ExportTarget::Linux,
             ExportTarget::Android,
             ExportTarget::Ios,
         ] {
@@ -694,7 +695,10 @@ mod tests {
             );
             if matches!(
                 target,
-                ExportTarget::Web | ExportTarget::Macos | ExportTarget::Windows
+                ExportTarget::Web
+                    | ExportTarget::Macos
+                    | ExportTarget::Windows
+                    | ExportTarget::Linux
             ) {
                 assert_eq!(checked, 0);
             } else {

@@ -261,3 +261,35 @@ fn doctor_remediation_surfaces_disk_headroom_guidance() {
         .unwrap();
     assert!(summary.contains("12 GiB"), "got: {summary}");
 }
+
+#[test]
+fn doctor_linux_target_reports_vulkan_observations_and_rejects_non_native_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = crate::project::Project::open(dir.path()).unwrap();
+    project.create_scene("main.scene.json", "empty").unwrap();
+
+    // Non-native backend is rejected for Linux.
+    let bad = DoctorRequest {
+        target: crate::export::ExportTarget::Linux,
+        backend: Some(crate::export::DesktopBackend::Webgl),
+        ..Default::default()
+    };
+    assert_eq!(
+        project.doctor(bad).unwrap_err().code,
+        "invalid_doctor_options"
+    );
+
+    // Default backend for --target linux resolves to native and reports linux_vulkan observations.
+    let ok_req = DoctorRequest {
+        target: crate::export::ExportTarget::Linux,
+        ..Default::default()
+    };
+    assert_eq!(ok_req.backend(), crate::export::DesktopBackend::Native);
+    let report = project.doctor(ok_req).unwrap();
+    let vk = &report["observations"]["linux_vulkan"];
+    assert_eq!(vk["backend"], "Vulkan");
+    assert_eq!(vk["window_system"], "XDG");
+    assert_eq!(vk["host_matches_linux"], cfg!(target_os = "linux"));
+    assert!(vk["vulkaninfo_on_path"].is_boolean());
+    assert!(vk["icd_manifest_count"].is_u64());
+}

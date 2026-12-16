@@ -16,6 +16,12 @@ Optional --check-wasm-size inspects the [profile.wasm-release] engine_web.wasm
 artifact (when present under CARGO_TARGET_DIR or <repo>/target) and checks its
 raw and gzip -9 sizes.
 
+Optional Wave 16-18 regression gates:
+  - --check-neon-swarm runs the Neon Swarm vertical-slice test suite
+    (`examples/neon-swarm/game`: 2,048-unit swarm, parallel ECS waves, WGSL shaders).
+  - --check-image-diff exercises `engine image-diff` on synthetic PNGs (identical,
+    1-pixel delta, tight `changed_bounds`, and heatmap PNG output).
+
 Zero external dependencies (Python 3 stdlib only). Works on Windows, macOS, and
 Linux, inheriting CARGO_TARGET_DIR and RUSTFLAGS from the caller's environment.
 """
@@ -23,10 +29,12 @@ import argparse
 import gzip
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -234,7 +242,162 @@ def inspect_wasm_size(wasm_path, max_raw_bytes, max_gzip_bytes, require_wasm=Fal
     }
 
 
-def format_table(rows, invariants, wasm_report, timings_s, passed):
+def make_rgba_png(width, height, rgba_bytes):
+    """Encode an 8-bit RGBA image as a standard PNG using Python stdlib only."""
+    expected = width * height * 4
+    if len(rgba_bytes) != expected:
+        raise ValueError(f"Expected {expected} RGBA bytes, got {len(rgba_bytes)}")
+    stride = width * 4
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        raw.extend(rgba_bytes[y * stride : (y + 1) * stride])
+
+    def chunk(kind, payload):
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), level=6)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def run_neon_swarm_check(jobs):
+    """Run the Neon Swarm vertical-slice Cargo test suite offline."""
+    manifest = ROOT / "examples" / "neon-swarm" / "game" / "Cargo.toml"
+    if not manifest.is_file():
+        return {
+            "status": "failed",
+            "passed": False,
+            "elapsed_s": 0.0,
+            "reason": f"Neon Swarm manifest not found at {manifest}",
+        }
+    cmd = [
+        "cargo",
+        "test",
+        "--manifest-path",
+        str(manifest),
+        "--offline",
+        "--locked",
+        f"-j{jobs}",
+    ]
+    started = time.monotonic()
+    completed = subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        env=os.environ.copy(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    elapsed_s = round(time.monotonic() - started, 3)
+    passed = completed.returncode == 0
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "elapsed_s": elapsed_s,
+        "manifest": str(manifest),
+        "detail": (
+            "Neon Swarm tests passed"
+            if passed
+            else (completed.stderr.strip() or completed.stdout.strip())[-500:]
+        ),
+    }
+
+
+def run_image_diff_check(jobs, engine_bin=None):
+    """Verify `engine image-diff` on identical, 1-pixel delta, and heatmap PNG cases."""
+    started = time.monotonic()
+    base_cmd = (
+        [str(engine_bin)]
+        if engine_bin
+        else [
+            "cargo",
+            "run",
+            "--release",
+            "-p",
+            "engine_cli",
+            "--bin",
+            "engine",
+            "--locked",
+            f"-j{jobs}",
+            "--",
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="perf-smoke-imagediff-") as td:
+        tmp = Path(td)
+        w, h = 4, 4
+        base_rgba = bytearray([40, 80, 120, 255] * (w * h))
+        mut_rgba = bytearray(base_rgba)
+        idx = (1 * w + 2) * 4
+        mut_rgba[idx : idx + 4] = bytes([240, 80, 120, 255])
+
+        from_png = tmp / "from.png"
+        to_same = tmp / "same.png"
+        to_diff = tmp / "diff.png"
+        heatmap = tmp / "heatmap.png"
+        from_png.write_bytes(make_rgba_png(w, h, base_rgba))
+        to_same.write_bytes(make_rgba_png(w, h, base_rgba))
+        to_diff.write_bytes(make_rgba_png(w, h, mut_rgba))
+
+        same_res, _ = cargo_run_json(
+            base_cmd
+            + [
+                "image-diff",
+                "--from",
+                str(from_png),
+                "--to",
+                str(to_same),
+                "--compact",
+            ],
+            ROOT,
+        )
+        diff_res, _ = cargo_run_json(
+            base_cmd
+            + [
+                "image-diff",
+                "--from",
+                str(from_png),
+                "--to",
+                str(to_diff),
+                "--heatmap",
+                str(heatmap),
+                "--compact",
+            ],
+            ROOT,
+        )
+        hm_ok = heatmap.is_file() and heatmap.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        same_ok = bool(same_res and same_res.get("ok") and same_res["result"]["matched"] is True)
+        diff_body = diff_res["result"] if (diff_res and diff_res.get("ok")) else {}
+        diff_ok = (
+            diff_body.get("matched") is False
+            and diff_body.get("changed_pixels") == 1
+            and diff_body.get("changed_bounds") == {"x": 2, "y": 1, "width": 1, "height": 1}
+            and hm_ok
+        )
+        passed = same_ok and diff_ok
+        elapsed_s = round(time.monotonic() - started, 3)
+        return {
+            "status": "passed" if passed else "failed",
+            "passed": passed,
+            "elapsed_s": elapsed_s,
+            "same_ok": same_ok,
+            "diff_ok": diff_ok,
+            "heatmap_ok": hm_ok,
+        }
+
+
+def format_table(
+    rows,
+    invariants,
+    wasm_report,
+    timings_s,
+    passed,
+    neon_swarm_report=None,
+    image_diff_report=None,
+):
     """Render a concise ASCII summary table for terminal output."""
     lines = []
     lines.append("Release Performance Smoke Gate")
@@ -272,6 +435,19 @@ def format_table(rows, invariants, wasm_report, timings_s, passed):
             )
         else:
             lines.append(f"[wasm-size] FAIL ({wasm_report.get('reason', 'missing')})")
+    if neon_swarm_report is not None:
+        status = "PASS" if neon_swarm_report["passed"] else "FAIL"
+        lines.append(
+            f"[neon-swarm] {neon_swarm_report['status'].upper()} "
+            f"({neon_swarm_report['elapsed_s']:.1f}s)  {status}"
+        )
+    if image_diff_report is not None:
+        status = "PASS" if image_diff_report["passed"] else "FAIL"
+        lines.append(
+            f"[image-diff] {image_diff_report['status'].upper()} "
+            f"(same={image_diff_report['same_ok']}, diff={image_diff_report['diff_ok']}, "
+            f"heatmap={image_diff_report['heatmap_ok']})  {status}"
+        )
     lines.append("=" * 84)
     timing_parts = ", ".join(f"{k}={v:.1f}s" for k, v in timings_s.items())
     overall = "PASS" if passed else "FAIL"
@@ -402,6 +578,27 @@ def self_test():
         over = inspect_wasm_size(fake, 100, 512, require_wasm=True)
         assert not over["passed"]
 
+    png_bytes = make_rgba_png(2, 2, bytes([10, 20, 30, 255] * 4))
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png_bytes.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    table = format_table(
+        rows,
+        invariants,
+        None,
+        {"horde_bench": 1.0},
+        True,
+        neon_swarm_report={"status": "passed", "passed": True, "elapsed_s": 0.5},
+        image_diff_report={
+            "status": "passed",
+            "passed": True,
+            "elapsed_s": 0.2,
+            "same_ok": True,
+            "diff_ok": True,
+            "heatmap_ok": True,
+        },
+    )
+    assert "[neon-swarm]" in table and "[image-diff]" in table
+
     print("check-perf-smoke self-test: PASS")
     return 0
 
@@ -456,6 +653,22 @@ def parse_args(argv=None):
         help="Multiplier applied to all timing budgets (default: 1.0).",
     )
     parser.add_argument(
+        "--check-neon-swarm",
+        action="store_true",
+        help="Run examples/neon-swarm/game deterministic swarm, parallel ECS, and WGSL shader tests.",
+    )
+    parser.add_argument(
+        "--check-image-diff",
+        action="store_true",
+        help="Run engine image-diff regression self-check on synthetic PNG captures.",
+    )
+    parser.add_argument(
+        "--engine-bin",
+        type=str,
+        default=None,
+        help="Optional prebuilt engine CLI binary path for --check-image-diff.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in parser/budget unit checks without running Cargo.",
@@ -493,6 +706,31 @@ def main(argv=None):
         if not wasm_report["passed"]:
             passed = False
 
+    neon_swarm_report = None
+    if args.check_neon_swarm:
+        neon_swarm_report = run_neon_swarm_check(args.jobs)
+        timings_s["neon_swarm"] = neon_swarm_report["elapsed_s"]
+        if not neon_swarm_report["passed"]:
+            passed = False
+
+    image_diff_report = None
+    if args.check_image_diff:
+        try:
+            image_diff_report = run_image_diff_check(args.jobs, engine_bin=args.engine_bin)
+        except Exception as exc:
+            image_diff_report = {
+                "status": "failed",
+                "passed": False,
+                "elapsed_s": 0.0,
+                "same_ok": False,
+                "diff_ok": False,
+                "heatmap_ok": False,
+                "error": str(exc),
+            }
+        timings_s["image_diff"] = image_diff_report["elapsed_s"]
+        if not image_diff_report["passed"]:
+            passed = False
+
     if args.json:
         payload = {
             "passed": passed,
@@ -504,9 +742,23 @@ def main(argv=None):
         }
         if wasm_report is not None:
             payload["wasm_size"] = wasm_report
+        if neon_swarm_report is not None:
+            payload["neon_swarm"] = neon_swarm_report
+        if image_diff_report is not None:
+            payload["image_diff"] = image_diff_report
         print(json.dumps(payload, indent=2))
     else:
-        print(format_table(rows, invariants, wasm_report, timings_s, passed))
+        print(
+            format_table(
+                rows,
+                invariants,
+                wasm_report,
+                timings_s,
+                passed,
+                neon_swarm_report=neon_swarm_report,
+                image_diff_report=image_diff_report,
+            )
+        )
 
     return 0 if passed else 1
 

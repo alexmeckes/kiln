@@ -42,6 +42,11 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
     if matches!(request.target, ExportTarget::Macos | ExportTarget::Ios) {
         require_tool("xcrun", report);
     }
+    if request.target == ExportTarget::Linux {
+        report
+            .observations
+            .insert("linux_vulkan".into(), linux_vulkan_info());
+    }
     if request.target == ExportTarget::Ios {
         require_tool("codesign", report);
     }
@@ -296,6 +301,35 @@ fn host_native_info() -> serde_json::Value {
         info["display_env"] = json!(display_env);
     }
     info
+}
+
+fn linux_vulkan_info() -> serde_json::Value {
+    let icd_dirs = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"];
+    let icd_files: Vec<String> = icd_dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.filter_map(Result::ok))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.ends_with(".json").then_some(name)
+        })
+        .collect();
+    let display_env = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        "wayland"
+    } else if std::env::var_os("DISPLAY").is_some() {
+        "x11"
+    } else {
+        "unset"
+    };
+    json!({
+        "backend": "Vulkan",
+        "window_system": "XDG",
+        "host_matches_linux": cfg!(target_os = "linux"),
+        "vulkaninfo_on_path": on_path("vulkaninfo"),
+        "vk_icd_filenames_set": std::env::var_os("VK_ICD_FILENAMES").is_some_and(|v| !v.is_empty()),
+        "icd_manifest_count": icd_files.len(),
+        "display_env": display_env,
+    })
 }
 
 fn require_tool(name: &str, report: &mut Report) -> bool {

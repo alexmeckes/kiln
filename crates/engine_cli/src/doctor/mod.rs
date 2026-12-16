@@ -45,11 +45,12 @@ pub struct DoctorRequest {
 }
 impl DoctorRequest {
     fn backend(&self) -> DesktopBackend {
-        self.backend.unwrap_or(if self.mobile() {
-            DesktopBackend::Native
-        } else {
-            DesktopBackend::Webgl
-        })
+        self.backend
+            .unwrap_or(if self.mobile() || self.target == ExportTarget::Linux {
+                DesktopBackend::Native
+            } else {
+                DesktopBackend::Webgl
+            })
     }
     fn mobile(&self) -> bool {
         matches!(self.target, ExportTarget::Android | ExportTarget::Ios)
@@ -59,12 +60,12 @@ impl DoctorRequest {
     }
     fn validate(&self) -> Result<(), CliError> {
         if (self.target != ExportTarget::Ios && self.ios_platform.is_some())
-            || (self.mobile() && !self.native())
+            || ((self.mobile() || self.target == ExportTarget::Linux) && !self.native())
             || (self.target == ExportTarget::Web && self.backend() != DesktopBackend::Webgl)
         {
             return Err(CliError::new(
                 "invalid_doctor_options",
-                "Mobile targets require native; web uses the default webgl export option; ios_platform requires ios",
+                "Linux and mobile targets require native; web uses the default webgl export option; ios_platform requires ios",
                 json!({}),
             ));
         }
@@ -82,7 +83,7 @@ pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
     "description":"Read-only target-aware authored scene checks; never builds, runs startup, exports or repairs. Inspect passed and coverage, not transport ok.",
     "properties":{
-        "target":{"enum":["web","macos","windows","android","ios"],"default":"web"},
+        "target":{"enum":["web","macos","windows","linux","android","ios"],"default":"web"},
         "backend":{"enum":["auto","webgl","webgpu","native"]},
         "ios_platform":{"enum":["simulator","device"],"default":"simulator"},
         "scenes":{"type":"array","maxItems":MAX_SCENES,"items":{"type":"string"},"description":"Optional project-relative scene paths to check instead of scanning all authored scenes"},

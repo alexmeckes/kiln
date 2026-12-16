@@ -25,7 +25,7 @@ const MANUAL_RELEASE_CHECKS: [&str; 5] = [
 fn target_of(target: ExportTarget) -> Target {
     match target {
         ExportTarget::Web => Target::Web,
-        ExportTarget::Macos | ExportTarget::Windows => Target::Desktop,
+        ExportTarget::Macos | ExportTarget::Windows | ExportTarget::Linux => Target::Desktop,
         ExportTarget::Android => Target::Android,
         ExportTarget::Ios => Target::Ios,
     }

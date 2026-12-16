@@ -15,6 +15,7 @@ use std::{
 
 const MAX_WALK_ENTRIES: usize = 65_536;
 const PLAY_CACHE_OWNER_MARKER: &[u8] = b"engine-native-play-cache-v1";
+const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
 
 #[derive(Default)]
 struct HygieneScan {
@@ -202,6 +203,27 @@ fn check_executable(package: &Path, manifest: &Value) -> Result<String, String> 
     if meta.len() == 0 {
         return Err(format!("executable {rel} is empty (0 bytes)"));
     }
+    if manifest["target"].as_str() == Some("linux") {
+        let lower_rel = rel.to_ascii_lowercase();
+        if lower_rel.ends_with(".exe") || lower_rel.ends_with(".app") {
+            return Err(format!(
+                "Linux executable {rel} has a non-Linux executable extension"
+            ));
+        }
+        let mut header = [0u8; 4];
+        use std::io::Read;
+        let mut file =
+            fs::File::open(&path).map_err(|e| format!("failed to read executable {rel}: {e}"))?;
+        file.read_exact(&mut header).map_err(|_| {
+            format!("Linux executable {rel} is too small to contain an ELF magic header")
+        })?;
+        if header != ELF_MAGIC {
+            return Err(format!(
+                "Linux executable {rel} is missing required ELF magic header (\\x7fELF)"
+            ));
+        }
+        return Ok(format!("{rel} (ELF, {} bytes)", meta.len()));
+    }
     Ok(format!("{rel} ({} bytes)", meta.len()))
 }
 
@@ -361,6 +383,7 @@ fn is_dev_marker_file(path: &Path, rel: &str, lower_name: &str) -> bool {
             | "dev_only"
             | "dev_only.txt"
     ) || lower_name.ends_with(".pdb")
+        || lower_name.ends_with(".dwp")
     {
         return true;
     }
@@ -583,5 +606,122 @@ mod tests {
         assert_eq!(report["passed"], false);
         assert!(!check_passed(&report, "desktop.executable"));
         assert!(!check_passed(&report, "desktop.config"));
+    }
+
+    fn write_clean_linux_package(root: &Path, exe_bytes: &[u8]) {
+        let player = root.join("player");
+        fs::create_dir_all(&player).unwrap();
+        fs::write(root.join("engine-game"), exe_bytes).unwrap();
+
+        let scene_bytes = b"{\"schema_version\":1,\"entities\":{}}";
+        fs::write(player.join("scene.json"), scene_bytes).unwrap();
+        let assets_index_bytes = b"{\"assets\":[]}";
+        fs::write(player.join("assets.index.json"), assets_index_bytes).unwrap();
+
+        let nested_manifest = serde_json::to_vec_pretty(&json!({
+            "format_version": 1,
+            "package_kind": "native_content",
+            "studio_included": false,
+            "development_service_required": false,
+        }))
+        .unwrap();
+        fs::write(player.join("export-manifest.json"), &nested_manifest).unwrap();
+
+        let desktop_config = engine_desktop::DesktopConfig {
+            format: "engine-desktop".into(),
+            version: 1,
+            app_id: "com.example.linux-game".into(),
+            app_name: "Example Linux Game".into(),
+            app_version: "1.0.0".into(),
+            backend: engine_desktop::RendererBackend::Native,
+            width: 1280,
+            height: 720,
+            ui_raster: Default::default(),
+            restore: Default::default(),
+            payloads: vec![
+                engine_desktop::DesktopPayload {
+                    path: "assets.index.json".into(),
+                    sha256: digest(assets_index_bytes),
+                    bytes: assets_index_bytes.len() as u64,
+                },
+                engine_desktop::DesktopPayload {
+                    path: "export-manifest.json".into(),
+                    sha256: digest(&nested_manifest),
+                    bytes: nested_manifest.len() as u64,
+                },
+                engine_desktop::DesktopPayload {
+                    path: "scene.json".into(),
+                    sha256: digest(scene_bytes),
+                    bytes: scene_bytes.len() as u64,
+                },
+            ],
+        };
+        desktop_config.validate().unwrap();
+        fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec_pretty(&desktop_config).unwrap(),
+        )
+        .unwrap();
+
+        let manifest = json!({
+            "format_version": 1,
+            "engine_version": env!("CARGO_PKG_VERSION"),
+            "package_kind": "desktop_player",
+            "target": "linux",
+            "app_name": "Example Linux Game",
+            "app_id": "com.example.linux-game",
+            "app_version": "1.0.0",
+            "backend": "native",
+            "launch_path": "engine-game",
+            "executable": "engine-game",
+            "desktop_config": "desktop.json",
+            "content_manifest": "player/export-manifest.json",
+            "application_build": { "profile": "release" },
+            "shell_build": { "profile": "release", "sha256": digest(exe_bytes) },
+            "development_service_required": false,
+            "studio_included": false,
+            "service_routes": [],
+        });
+        fs::write(
+            root.join("export-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn clean_linux_elf_package_passes_and_non_elf_or_dev_markers_fail() {
+        // 1. Clean Linux native package with ELF magic header passes all checks.
+        let dir = tempfile::tempdir().unwrap();
+        let elf_stub = b"\x7fELF\x02\x01\x01\x00linux-native-executable-fixture";
+        write_clean_linux_package(dir.path(), elf_stub);
+        let report = verify_package::verify(dir.path(), None).unwrap();
+        assert_eq!(report["passed"], true, "{report}");
+        assert!(check_passed(&report, "desktop.executable"));
+        assert!(check_passed(&report, "desktop.config"));
+
+        // 2. Non-ELF binary (e.g. MZ header or script) fails desktop.executable cleanly.
+        let bad_dir = tempfile::tempdir().unwrap();
+        write_clean_linux_package(bad_dir.path(), b"MZ-not-a-linux-elf-binary");
+        let bad_report = verify_package::verify(bad_dir.path(), None).unwrap();
+        assert_eq!(bad_report["passed"], false);
+        assert!(!check_passed(&bad_report, "desktop.executable"));
+
+        // 3. Steam dev marker + .dwp debug symbols + leaked ticket fail hygiene without echoing secrets.
+        let dirty_dir = tempfile::tempdir().unwrap();
+        write_clean_linux_package(dirty_dir.path(), elf_stub);
+        let sentinel = "LINUX_SECRET_TICKET_NEVER_ECHO_99887766554433";
+        fs::write(dirty_dir.path().join("steam_appid.txt"), b"480\n").unwrap();
+        fs::write(dirty_dir.path().join("engine-game.dwp"), b"dwarf").unwrap();
+        fs::write(
+            dirty_dir.path().join("coop.ticket"),
+            format!("{sentinel}\n"),
+        )
+        .unwrap();
+        let dirty_report = verify_package::verify(dirty_dir.path(), None).unwrap();
+        assert_eq!(dirty_report["passed"], false);
+        assert!(!check_passed(&dirty_report, "desktop.no_dev_markers"));
+        assert!(!check_passed(&dirty_report, "desktop.no_private_tickets"));
+        assert!(!dirty_report.to_string().contains(sentinel));
     }
 }
