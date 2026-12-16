@@ -38,3 +38,7 @@ path = "tests/it.rs"
 [[test]]
 name = "native_transport"
 path = "tests/native_transport.rs"
+
+[[test]]
+name = "coop_relay"
+path = "tests/coop_relay.rs"

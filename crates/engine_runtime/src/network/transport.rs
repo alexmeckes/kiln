@@ -291,7 +291,7 @@ pub enum WireResponse {
     Error { message: String },
 }
 
-fn encode_frame(payload: &[u8], max_frame_bytes: usize) -> Result<Vec<u8>, String> {
+pub(super) fn encode_frame(payload: &[u8], max_frame_bytes: usize) -> Result<Vec<u8>, String> {
     if payload.is_empty() {
         return Err("Wire frame payload must be nonempty".into());
     }
@@ -309,7 +309,7 @@ fn encode_frame(payload: &[u8], max_frame_bytes: usize) -> Result<Vec<u8>, Strin
     Ok(framed)
 }
 
-fn write_all_with_timeout(
+pub(super) fn write_all_with_timeout(
     stream: &mut TcpStream,
     data: &[u8],
     timeout: Duration,
@@ -333,7 +333,7 @@ fn write_all_with_timeout(
     Ok(())
 }
 
-fn write_response_nonblocking(
+pub(super) fn write_response_nonblocking(
     stream: &mut TcpStream,
     response: &WireResponse,
     max_frame_bytes: usize,
@@ -344,7 +344,10 @@ fn write_response_nonblocking(
     write_all_with_timeout(stream, &framed, timeout)
 }
 
-fn read_frame_blocking(stream: &mut TcpStream, max_frame_bytes: usize) -> Result<Vec<u8>, String> {
+pub(super) fn read_frame_blocking(
+    stream: &mut TcpStream,
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let mut header = [0u8; 4];
     stream
         .read_exact(&mut header)
@@ -365,8 +368,8 @@ fn read_frame_blocking(stream: &mut TcpStream, max_frame_bytes: usize) -> Result
     Ok(body)
 }
 
-struct PeerConnection {
-    stream: TcpStream,
+pub(super) struct PeerConnection {
+    pub(super) stream: TcpStream,
     header: [u8; 4],
     header_read: usize,
     body: Vec<u8>,
@@ -375,7 +378,7 @@ struct PeerConnection {
     in_flight_since: Option<Instant>,
 }
 
-enum ReadFrameOutcome {
+pub(super) enum ReadFrameOutcome {
     Pending,
     Frame(Vec<u8>),
     Closed,
@@ -383,7 +386,7 @@ enum ReadFrameOutcome {
 }
 
 impl PeerConnection {
-    fn new(stream: TcpStream) -> Self {
+    pub(super) fn new(stream: TcpStream) -> Self {
         Self {
             stream,
             header: [0u8; 4],
@@ -403,7 +406,11 @@ impl PeerConnection {
         self.in_flight_since = None;
     }
 
-    fn poll_frame(&mut self, max_frame_bytes: usize, read_timeout: Duration) -> ReadFrameOutcome {
+    pub(super) fn poll_frame(
+        &mut self,
+        max_frame_bytes: usize,
+        read_timeout: Duration,
+    ) -> ReadFrameOutcome {
         loop {
             if let Some(len) = self.expected_len {
                 while self.body_read < len {
@@ -474,27 +481,22 @@ impl PeerConnection {
     }
 }
 
-/// Authoritative native TCP host wrapping [`NetworkServer`] and [`NetworkBootstrap`].
-pub struct NativeNetworkHost {
-    listener: TcpListener,
-    local_addr: SocketAddr,
-    network: NetworkServer,
-    bootstrap: NetworkBootstrap,
+/// Shared authoritative session + wire-request dispatch used by both [`NativeNetworkHost`]
+/// and [`super::relay::RelayNetworkHost`].
+pub(super) struct NetworkSessionCore {
+    pub(super) network: NetworkServer,
+    pub(super) bootstrap: NetworkBootstrap,
+    bootstrap_payload: Vec<u8>,
     bootstrap_framed: Vec<u8>,
-    config: NativeTransportConfig,
-    connections: Vec<PeerConnection>,
-    poll_cursor: usize,
 }
 
-impl NativeNetworkHost {
-    /// Bind a persistent `TCP_NODELAY` listener on `config.bind_addr` (loopback or LAN).
-    pub fn bind(
+impl NetworkSessionCore {
+    pub(super) fn new(
         network: NetworkServer,
         source: engine_model::Scene,
         seed: u64,
-        config: NativeTransportConfig,
+        max_frame_bytes: usize,
     ) -> Result<Self, String> {
-        config.validate()?;
         let view_mode = network.view_policy().is_some();
         if network.world_observation().is_some() && !view_mode {
             return Err("Network worlds require an explicit private-view policy".into());
@@ -518,80 +520,16 @@ impl NativeNetworkHost {
         let bootstrap_payload =
             serde_json::to_vec(&WireResponse::Bootstrap(Box::new(bootstrap.clone())))
                 .map_err(|e| format!("Failed to encode bootstrap response: {e}"))?;
-        let bootstrap_framed = encode_frame(&bootstrap_payload, config.max_frame_bytes)?;
-
-        let listener = TcpListener::bind(config.bind_addr)
-            .map_err(|e| format!("Failed to bind {}: {e}", config.bind_addr))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("Failed to configure nonblocking listener: {e}"))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read bound socket address: {e}"))?;
-
+        let bootstrap_framed = encode_frame(&bootstrap_payload, max_frame_bytes)?;
         Ok(Self {
-            listener,
-            local_addr,
             network,
             bootstrap,
+            bootstrap_payload,
             bootstrap_framed,
-            config,
-            connections: Vec::new(),
-            poll_cursor: 0,
         })
     }
 
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
-    }
-
-    pub fn bootstrap(&self) -> &NetworkBootstrap {
-        &self.bootstrap
-    }
-
-    pub fn network(&self) -> &NetworkServer {
-        &self.network
-    }
-
-    pub fn network_mut(&mut self) -> &mut NetworkServer {
-        &mut self.network
-    }
-
-    pub fn connection_count(&self) -> usize {
-        self.connections.len()
-    }
-
-    fn accept_pending(&mut self) -> Result<(), String> {
-        loop {
-            match self.listener.accept() {
-                Ok((mut stream, _peer_addr)) => {
-                    let _ = stream.set_nodelay(true);
-                    if self.connections.len() >= self.config.max_connections {
-                        let _ = stream.set_nonblocking(true);
-                        let _ = write_response_nonblocking(
-                            &mut stream,
-                            &WireResponse::Error {
-                                message: "Maximum concurrent peer connections reached".into(),
-                            },
-                            self.config.max_frame_bytes,
-                            Duration::from_millis(100),
-                        );
-                        let _ = stream.shutdown(Shutdown::Write);
-                        continue;
-                    }
-                    if stream.set_nonblocking(true).is_ok() {
-                        self.connections.push(PeerConnection::new(stream));
-                    }
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(format!("Accept failed: {err}")),
-            }
-        }
-        Ok(())
-    }
-
-    fn dispatch(&mut self, request: WireRequest) -> WireResponse {
+    pub(super) fn dispatch(&mut self, request: WireRequest) -> WireResponse {
         match request {
             WireRequest::Bootstrap => WireResponse::Bootstrap(Box::new(self.bootstrap.clone())),
             WireRequest::Join {
@@ -678,6 +616,127 @@ impl NativeNetworkHost {
         }
     }
 
+    pub(super) fn handle_request_payload(
+        &mut self,
+        bytes: &[u8],
+        max_frame_bytes: usize,
+    ) -> Vec<u8> {
+        let encoded = match serde_json::from_slice::<WireRequest>(bytes) {
+            Ok(WireRequest::Bootstrap) => return self.bootstrap_payload.clone(),
+            Ok(request) => {
+                let response = self.dispatch(request);
+                serde_json::to_vec(&response)
+            }
+            Err(_) => serde_json::to_vec(&WireResponse::Error {
+                message: "Malformed wire request JSON".into(),
+            }),
+        };
+        match encoded {
+            Ok(payload) if !payload.is_empty() && payload.len() <= max_frame_bytes => payload,
+            _ => serde_json::to_vec(&WireResponse::Error {
+                message: "Response exceeded wire frame limit".into(),
+            })
+            .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn step_tick(&mut self) -> Result<u64, String> {
+        self.network.tick()?;
+        let _ = self.network.activate_ready_world();
+        Ok(self.network.simulation().engine().tick())
+    }
+}
+
+/// Authoritative native TCP host wrapping [`NetworkServer`] and [`NetworkBootstrap`].
+pub struct NativeNetworkHost {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    core: NetworkSessionCore,
+    config: NativeTransportConfig,
+    connections: Vec<PeerConnection>,
+    poll_cursor: usize,
+}
+
+impl NativeNetworkHost {
+    /// Bind a persistent `TCP_NODELAY` listener on `config.bind_addr` (loopback or LAN).
+    pub fn bind(
+        network: NetworkServer,
+        source: engine_model::Scene,
+        seed: u64,
+        config: NativeTransportConfig,
+    ) -> Result<Self, String> {
+        config.validate()?;
+        let core = NetworkSessionCore::new(network, source, seed, config.max_frame_bytes)?;
+
+        let listener = TcpListener::bind(config.bind_addr)
+            .map_err(|e| format!("Failed to bind {}: {e}", config.bind_addr))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Failed to configure nonblocking listener: {e}"))?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read bound socket address: {e}"))?;
+
+        Ok(Self {
+            listener,
+            local_addr,
+            core,
+            config,
+            connections: Vec::new(),
+            poll_cursor: 0,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn bootstrap(&self) -> &NetworkBootstrap {
+        &self.core.bootstrap
+    }
+
+    pub fn network(&self) -> &NetworkServer {
+        &self.core.network
+    }
+
+    pub fn network_mut(&mut self) -> &mut NetworkServer {
+        &mut self.core.network
+    }
+
+    pub fn connection_count(&self) -> usize {
+        self.connections.len()
+    }
+
+    fn accept_pending(&mut self) -> Result<(), String> {
+        loop {
+            match self.listener.accept() {
+                Ok((mut stream, _peer_addr)) => {
+                    let _ = stream.set_nodelay(true);
+                    if self.connections.len() >= self.config.max_connections {
+                        let _ = stream.set_nonblocking(true);
+                        let _ = write_response_nonblocking(
+                            &mut stream,
+                            &WireResponse::Error {
+                                message: "Maximum concurrent peer connections reached".into(),
+                            },
+                            self.config.max_frame_bytes,
+                            Duration::from_millis(100),
+                        );
+                        let _ = stream.shutdown(Shutdown::Write);
+                        continue;
+                    }
+                    if stream.set_nonblocking(true).is_ok() {
+                        self.connections.push(PeerConnection::new(stream));
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => return Err(format!("Accept failed: {err}")),
+            }
+        }
+        Ok(())
+    }
+
     /// Non-blocking accept + bounded request service across all connected peers.
     pub fn pump_once(&mut self) -> Result<usize, String> {
         self.accept_pending()?;
@@ -721,11 +780,11 @@ impl NativeNetworkHost {
                     let write_res = match serde_json::from_slice::<WireRequest>(&bytes) {
                         Ok(WireRequest::Bootstrap) => write_all_with_timeout(
                             &mut self.connections[idx].stream,
-                            &self.bootstrap_framed,
+                            &self.core.bootstrap_framed,
                             self.config.write_timeout,
                         ),
                         Ok(request) => {
-                            let response = self.dispatch(request);
+                            let response = self.core.dispatch(request);
                             let res = write_response_nonblocking(
                                 &mut self.connections[idx].stream,
                                 &response,
@@ -769,10 +828,9 @@ impl NativeNetworkHost {
     /// Pump pending requests, advance the authoritative simulation 1 fixed tick, and pump again.
     pub fn step_and_pump(&mut self) -> Result<u64, String> {
         self.pump_once()?;
-        self.network.tick()?;
-        let _ = self.network.activate_ready_world();
+        let tick = self.core.step_tick()?;
         self.pump_once()?;
-        Ok(self.network.simulation().engine().tick())
+        Ok(tick)
     }
 
     /// Run a 60 Hz authoritative loop serving persistent `TCP_NODELAY` peers until `stop` is set.
@@ -790,8 +848,7 @@ impl NativeNetworkHost {
             let mut ticks = 0u32;
             while Instant::now() >= next_tick && ticks < 8 && !stop.load(Ordering::Relaxed) {
                 self.pump_once()?;
-                self.network.tick()?;
-                let _ = self.network.activate_ready_world();
+                self.core.step_tick()?;
                 next_tick += dt;
                 ticks += 1;
             }
@@ -830,6 +887,40 @@ impl NativeNetworkClient {
             .set_write_timeout(Some(config.write_timeout))
             .map_err(|e| format!("Failed to set write timeout: {e}"))?;
         Ok(Self { stream, config })
+    }
+
+    /// Connect to a [`super::relay::CoopRelayServer`] and join `room_code`, returning a
+    /// standard [`NativeNetworkClient`] whose framed RPCs transparently traverse the relay.
+    pub fn connect_via_relay(
+        relay_addr: SocketAddr,
+        room_code: &str,
+        config: NativeClientConfig,
+    ) -> Result<Self, String> {
+        if !super::relay::valid_room_code(room_code) {
+            return Err(
+                "Room code must be 4..=16 uppercase ASCII [A-Z0-9-] starting and ending with A-Z/0-9"
+                    .into(),
+            );
+        }
+        let mut client = Self::connect(relay_addr, config)?;
+        let handshake = super::relay::RelayHandshake::JoinRoom {
+            room_code: room_code.to_owned(),
+        };
+        let payload = serde_json::to_vec(&handshake)
+            .map_err(|e| format!("Relay handshake encode failed: {e}"))?;
+        let framed = encode_frame(&payload, client.config.max_frame_bytes)?;
+        client
+            .stream
+            .write_all(&framed)
+            .map_err(|e| format!("Relay handshake send failed: {e}"))?;
+        let ack_bytes = read_frame_blocking(&mut client.stream, client.config.max_frame_bytes)?;
+        let ack: super::relay::RelayHandshakeAck = serde_json::from_slice(&ack_bytes)
+            .map_err(|e| format!("Relay handshake decode failed: {e}"))?;
+        match ack {
+            super::relay::RelayHandshakeAck::Joined { .. } => Ok(client),
+            super::relay::RelayHandshakeAck::Error { message } => Err(message),
+            other => Err(format!("Unexpected relay join response: {other:?}")),
+        }
     }
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
