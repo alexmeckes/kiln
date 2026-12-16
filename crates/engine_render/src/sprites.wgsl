@@ -84,10 +84,72 @@ fn _engine_shadow2d(origin: vec2<f32>, point: vec2<f32>, mask: u32) -> bool {
 fn _engine_visibility2d(origin: vec2<f32>, point: vec2<f32>, mask: u32, radius: f32) -> f32 {
     if mask == 0u || _engine_lighting2d.counts.x == 0u { return 1.; }
     if radius == 0. { return select(1.,0.,_engine_shadow2d(origin,point,mask)); }
-    let taps = array<vec2<f32>,8>(vec2(1.,0.),vec2(-1.,0.),vec2(0.,1.),vec2(0.,-1.),vec2(0.70710678,0.70710678),vec2(-0.70710678,0.70710678),vec2(0.70710678,-0.70710678),vec2(-0.70710678,-0.70710678));
-    var visible = 0.;
-    for(var i=0u;i<8u;i+=1u) { visible += select(1.,0.,_engine_shadow2d(origin+taps[i]*radius,point,mask)); }
-    return visible*0.125;
+    let ray = point - origin;
+    let dist_sq = dot(ray, ray);
+    if dist_sq <= 1e-8 { return 1.; }
+    let dist = sqrt(dist_sq);
+    let ray_dir = ray / dist;
+    let perp = vec2(-ray_dir.y, ray_dir.x);
+    let eps = min(0.001 * dist, 0.0001);
+    let max_x = dist - eps;
+    let inv_diameter = 0.5 / radius;
+    let edge_count = _engine_lighting2d.counts.x;
+    let b0 = vec4(0., 1., 2., 3.);
+    let b1 = vec4(4., 5., 6., 7.);
+    var cov0 = vec4(0.);
+    var cov1 = vec4(0.);
+    for (var index=0u; index<128u; index+=1u) {
+        if index >= edge_count { break; }
+        let edge = _engine_lighting2d.edges[index];
+        if (edge.mask.x & mask) == 0u { continue; }
+        let ra = edge.endpoints.xy - origin;
+        let rb = edge.endpoints.zw - origin;
+        var ax = dot(ra, ray_dir);
+        var ay = dot(ra, perp);
+        var bx = dot(rb, ray_dir);
+        var by = dot(rb, perp);
+        if (ax <= eps && bx <= eps) || (ax >= max_x && bx >= max_x) { continue; }
+        let dx = bx - ax;
+        if abs(dx) > 1e-7 {
+            if ax < eps {
+                let t = (eps - ax) / dx;
+                ay = ay + (by - ay) * t;
+                ax = eps;
+            } else if bx < eps {
+                let t = (eps - bx) / (-dx);
+                by = by + (ay - by) * t;
+                bx = eps;
+            }
+            let dx2 = bx - ax;
+            if abs(dx2) > 1e-7 {
+                if ax > max_x {
+                    let t = (max_x - ax) / dx2;
+                    ay = ay + (by - ay) * t;
+                    ax = max_x;
+                } else if bx > max_x {
+                    let t = (max_x - bx) / (-dx2);
+                    by = by + (ay - by) * t;
+                    bx = max_x;
+                }
+            }
+        }
+        let sa = ay * dist / max(dist - ax, eps);
+        let sb = by * dist / max(dist - bx, eps);
+        let lo = min(sa, sb);
+        let hi = max(sa, sb);
+        if hi <= -radius || lo >= radius { continue; }
+        let u0 = clamp((lo + radius) * inv_diameter, 0., 1.);
+        let u1 = clamp((hi + radius) * inv_diameter, 0., 1.);
+        let c0 = clamp(vec4(u1 * 8.) - b0, vec4(0.), vec4(1.)) - clamp(vec4(u0 * 8.) - b0, vec4(0.), vec4(1.));
+        let c1 = clamp(vec4(u1 * 8.) - b1, vec4(0.), vec4(1.)) - clamp(vec4(u0 * 8.) - b1, vec4(0.), vec4(1.));
+        cov0 = max(cov0, c0);
+        cov1 = max(cov1, c1);
+    }
+    // Circular disc chord weights across the 8 equal-width strata (sum = 1.0).
+    let w0 = vec4(0.068, 0.128, 0.150, 0.154);
+    let w1 = vec4(0.154, 0.150, 0.128, 0.068);
+    let blocked = dot(cov0, w0) + dot(cov1, w1);
+    return clamp(1. - blocked, 0., 1.);
 }
 struct _engine_Lit2d {
     diffuse: vec3<f32>,

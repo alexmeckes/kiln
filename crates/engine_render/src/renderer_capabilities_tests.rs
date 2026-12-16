@@ -1245,3 +1245,371 @@ fn lighting2d_normal_strength_specular_emissive_mask_and_hdr_bloom_render_on_gpu
         "expected HDR bloom halo outside ProgramDomain::Sprite emissive sprite: green={halo_shader_green}"
     );
 }
+
+#[test]
+fn postfx_gamefeel_and_2d_soft_shadow_penumbra_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.8,
+                "near": 0.05,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let encode_png = |img: &image::RgbaImage| -> (String, Vec<u8>) {
+        let mut bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let id = format!("{:x}", Sha256::digest(&bytes));
+        (id, bytes)
+    };
+    let (gray_id, gray_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([200, 200, 200, 255]),
+    ));
+    let (white_id, white_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([255, 255, 255, 255]),
+    ));
+    let (black_id, black_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([0, 0, 0, 255]),
+    ));
+    renderer.import_texture(&gray_id, &gray_png).unwrap();
+    renderer.import_texture(&white_id, &white_png).unwrap();
+    renderer.import_texture(&black_id, &black_png).unwrap();
+
+    let pixel_at = |px: usize, py: usize| -> usize { (py * 128 + px) * 4 };
+    let world_to_pixel = |x: f32, y: f32| -> usize {
+        let px = (((x + 4.0) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        let py = (((4.0 - y) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        pixel_at(px, py)
+    };
+    let make_sprite = |id: &str,
+                       tex: &str,
+                       x: f32,
+                       y: f32,
+                       w: f32,
+                       h: f32,
+                       recv: Option<serde_json::Value>|
+     -> RenderEntity {
+        let mut obj = serde_json::json!({
+            "id": id,
+            "label": "Sprite",
+            "kind": "sprite",
+            "translation": [x, y, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "prop",
+            "active": true,
+            "sprite": {
+                "texture": tex,
+                "size": [w, h],
+                "anchor": [0.5, 0.5],
+                "uv_rect": [0.0, 0.0, 1.0, 1.0],
+                "tint": [1.0, 1.0, 1.0, 1.0],
+                "layer": 0,
+                "flip_x": false,
+                "flip_y": false
+            }
+        });
+        if let Some(recv) = recv {
+            obj["light2d_receiver"] = recv;
+        }
+        serde_json::from_value(obj).unwrap()
+    };
+
+    let backdrop = make_sprite(
+        "e7990000-0000-4000-8000-000000000001",
+        &gray_id,
+        0.0,
+        0.0,
+        9.0,
+        9.0,
+        None,
+    );
+
+    // 1) All-zero game-feel defaults match baseline render bit-for-bit.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"post":{"tone_mapping":"none"}}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let baseline = renderer.capture_rgba().unwrap();
+
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(
+                r#"{"post":{"tone_mapping":"none","vignette":0.0,"chromatic_aberration":0.0,"film_grain":0.0,"crt_scanlines":0.0}}"#,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let explicit_zero = renderer.capture_rgba().unwrap();
+    assert_eq!(baseline.pixel_sha256(), explicit_zero.pixel_sha256());
+
+    // 2) Vignette darkens corners sharply while keeping center bright.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"post":{"tone_mapping":"none","vignette":0.9}}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let vig_frame = renderer.capture_rgba().unwrap();
+    let center_r = vig_frame.rgba[pixel_at(64, 64)];
+    let corner_r = vig_frame.rgba[pixel_at(4, 4)];
+    assert!(
+        center_r > 150 && corner_r + 50 < center_r,
+        "expected vignette to darken corner vs center: center={center_r} corner={corner_r}"
+    );
+
+    // 3) Chromatic aberration splits R and B channels across an off-center high-contrast edge.
+    let black_bg = make_sprite(
+        "e7990000-0000-4000-8000-000000000002",
+        &black_id,
+        0.0,
+        0.0,
+        9.0,
+        9.0,
+        None,
+    );
+    let right_bar = make_sprite(
+        "e7990000-0000-4000-8000-000000000003",
+        &white_id,
+        2.5,
+        0.0,
+        1.5,
+        8.0,
+        None,
+    );
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(
+                r#"{"post":{"tone_mapping":"none","chromatic_aberration":0.0}}"#,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(&[black_bg.clone(), right_bar.clone()], &[])
+        .unwrap();
+    let ca_off = renderer.capture_rgba().unwrap();
+    let max_rb_off = (0..128)
+        .map(|px| {
+            let i = pixel_at(px, 64);
+            ca_off.rgba[i].abs_diff(ca_off.rgba[i + 2])
+        })
+        .max()
+        .unwrap();
+    assert_eq!(max_rb_off, 0);
+
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(
+                r#"{"post":{"tone_mapping":"none","chromatic_aberration":1.0}}"#,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&[black_bg, right_bar], &[]).unwrap();
+    let ca_on = renderer.capture_rgba().unwrap();
+    let max_rb_on = (0..128)
+        .map(|px| {
+            let i = pixel_at(px, 64);
+            ca_on.rgba[i].abs_diff(ca_on.rgba[i + 2])
+        })
+        .max()
+        .unwrap();
+    assert!(
+        max_rb_on >= 25,
+        "expected chromatic aberration R/B edge split >= 25, got {max_rb_on}"
+    );
+
+    // 4) CRT scanlines modulate alternating horizontal rows cleanly.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"post":{"tone_mapping":"none","crt_scanlines":0.9}}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let crt_frame = renderer.capture_rgba().unwrap();
+    let even_r = crt_frame.rgba[pixel_at(64, 60)];
+    let odd_r = crt_frame.rgba[pixel_at(64, 61)];
+    assert!(
+        even_r > odd_r + 40 && crt_frame.rgba[pixel_at(64, 62)] == even_r,
+        "expected alternating CRT scanline modulation: even={even_r} odd={odd_r}"
+    );
+
+    // 5) Film grain is 100% deterministic and produces bounded non-zero luma variance.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"post":{"tone_mapping":"none","film_grain":0.9}}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let grain_a = renderer.capture_rgba().unwrap();
+    renderer
+        .draw_entities(std::slice::from_ref(&backdrop), &[])
+        .unwrap();
+    let grain_b = renderer.capture_rgba().unwrap();
+    assert_eq!(grain_a.pixel_sha256(), grain_b.pixel_sha256());
+    let mut distinct = std::collections::BTreeSet::new();
+    for px in 48..80 {
+        let v = grain_a.rgba[pixel_at(px, 64)];
+        assert!(
+            v.abs_diff(baseline.rgba[pixel_at(px, 64)]) <= 48,
+            "grain amplitude exceeded bound: got {v}"
+        );
+        distinct.insert(v);
+    }
+    assert!(
+        distinct.len() >= 10,
+        "expected varied deterministic film grain across 32 pixels, got {} distinct values",
+        distinct.len()
+    );
+
+    // 6) 2D soft-shadow penumbra (soft_radius > 0) produces smooth intermediate shadow gradient.
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(r#"{"post":{"tone_mapping":"none"}}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    let env: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e7990000-0000-4000-8000-000000000010",
+        "label": "DarkEnv",
+        "kind": "empty",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "env",
+        "active": true,
+        "light2d_environment": {"ambient": [0.0, 0.0, 0.0]}
+    }))
+    .unwrap();
+    let floor = make_sprite(
+        "e7990000-0000-4000-8000-000000000011",
+        &white_id,
+        0.0,
+        0.0,
+        9.0,
+        9.0,
+        Some(serde_json::json!({"mask": 1})),
+    );
+    let occluder: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e7990000-0000-4000-8000-000000000012",
+        "label": "Pillar",
+        "kind": "empty",
+        "translation": [-1.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "prop",
+        "active": true,
+        "light2d_occluder": {
+            "vertices": [[-0.2, -0.8], [0.2, -0.8], [0.2, 0.8], [-0.2, 0.8]],
+            "mask": 1,
+            "enabled": true
+        }
+    }))
+    .unwrap();
+    let make_shadow_light = |soft_radius: f32| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e7990000-0000-4000-8000-000000000013",
+            "label": "SoftLamp",
+            "kind": "empty",
+            "translation": [-3.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "light",
+            "active": true,
+            "light2d": {
+                "color": [1.0, 1.0, 1.0],
+                "intensity": 2.0,
+                "radius": 10.0,
+                "soft_radius": soft_radius
+            }
+        }))
+        .unwrap()
+    };
+
+    renderer
+        .draw_entities(
+            &[
+                env.clone(),
+                floor.clone(),
+                occluder.clone(),
+                make_shadow_light(0.0),
+            ],
+            &[],
+        )
+        .unwrap();
+    let hard_frame = renderer.capture_rgba().unwrap();
+
+    renderer
+        .draw_entities(&[env, floor, occluder, make_shadow_light(0.9)], &[])
+        .unwrap();
+    let soft_frame = renderer.capture_rgba().unwrap();
+
+    // Sample vertically across the upper shadow boundary at x = +1.5 (y from 0.0 in umbra to +3.5 lit).
+    let count_intermediate = |frame: &CapturedFrame| -> usize {
+        let mut values = std::collections::BTreeSet::new();
+        for step in 0..48 {
+            let y = (step as f32 / 47.0) * 3.5;
+            let r = frame.rgba[world_to_pixel(1.5, y)];
+            if r > 15 && r < 140 {
+                values.insert(r);
+            }
+        }
+        values.len()
+    };
+    let hard_mid = count_intermediate(&hard_frame);
+    let soft_mid = count_intermediate(&soft_frame);
+    assert!(
+        soft_mid >= 6 && soft_mid > hard_mid,
+        "expected smooth multi-level penumbra with soft_radius=0.9: soft_mid={soft_mid} hard_mid={hard_mid}"
+    );
+    // Deep umbra directly behind pillar stays dark; far outside stays brightly lit.
+    assert!(soft_frame.rgba[world_to_pixel(0.5, 0.0)] < 15);
+    assert!(soft_frame.rgba[world_to_pixel(1.5, 3.5)] > 140);
+}

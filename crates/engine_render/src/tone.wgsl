@@ -6,7 +6,8 @@ struct ToneSettings {
     tint: vec4<f32>,
     bloom: vec4<f32>, // threshold, strength, radius, enabled
     lut: vec4<f32>, // size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend
-    view: vec4<f32>, // overscan in internal pixels, unused
+    view: vec4<f32>, // overscan in internal pixels, presentation time seconds (when grain active), unused
+    feel: vec4<f32>, // vignette, chromatic_aberration, film_grain, crt_scanlines
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
 // LUT strips (N*N by N, texel x = b*N + r, y = g, row 0 at the top), read as raw bytes.
@@ -38,6 +39,14 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 }
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     var color = source(input.uv);
+    if settings.feel.y > 0.0 {
+        let centered = input.uv - vec2(0.5);
+        let radial = length(centered);
+        let shift = centered * (settings.feel.y * 0.024 * radial);
+        let r = sample_image(source_image, clamp(input.uv + shift, vec2(0.0), vec2(1.0))).r;
+        let b = sample_image(source_image, clamp(input.uv - shift, vec2(0.0), vec2(1.0))).b;
+        color = vec3(r, color.g, b);
+    }
     if settings.bloom.w > 0.5 {
         color += sample_image(bloom_image,input.uv).rgb * settings.bloom.y;
     }
@@ -53,7 +62,29 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     if settings.tone.y != 1.0 {
         color = (color-vec3(0.5))*settings.tone.y+vec3(0.5);
     }
-    return vec4(clamp(color*settings.tint.rgb,vec3(0.),vec3(1.)),1.);
+    color = clamp(color*settings.tint.rgb,vec3(0.),vec3(1.));
+    if settings.feel.x > 0.0 {
+        let d = length((input.uv - vec2(0.5)) * vec2(2.0));
+        let vig = 1.0 - settings.feel.x * smoothstep(0.35, 1.4142135, d);
+        color *= clamp(vig, 0.0, 1.0);
+    }
+    if settings.feel.w > 0.0 {
+        let row = floor(input.position.y);
+        let band = row - floor(row * 0.5) * 2.0;
+        color *= 1.0 - settings.feel.w * 0.55 * band;
+    }
+    if settings.feel.z > 0.0 {
+        let phase = vec2(
+            fract(settings.view.y * 0.61803399) * 1024.0,
+            fract(settings.view.y * 0.38196601) * 1024.0,
+        );
+        let seed = floor(input.position.xy) + phase;
+        var q = fract(seed * vec2(123.34, 456.21));
+        q += vec2(dot(q, q + vec2(45.32)));
+        let n = fract(q.x * q.y) * 2.0 - 1.0;
+        color = clamp(color + vec3(n * settings.feel.z * 0.14), vec3(0.0), vec3(1.0));
+    }
+    return vec4(color,1.);
 }
 fn srgb_encode(color: vec3<f32>) -> vec3<f32> {
     let value = clamp(color,vec3(0.),vec3(1.));
