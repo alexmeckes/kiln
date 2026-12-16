@@ -15,6 +15,7 @@ const hostChecks = [
   'check-controller-device.mjs',
   'check-network-host.mjs',
   'check-network-view-runtime.mjs',
+  'check-browser-net-transport.mjs',
   'check-game-host-ui.mjs',
   'check-ui-text-host.mjs',
   'check-ui-stylized-host.mjs',
