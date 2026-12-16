@@ -41,7 +41,9 @@ pub(super) fn run(
             validation,
             || match PlayerRuntime::from_package_seeded(package, parsed.seed)? {
                 PlayerRuntime::Scene(simulation) => Ok(*simulation),
-                PlayerRuntime::World(_) => Err("headless_profile supports single scenes".into()),
+                PlayerRuntime::World(_) | PlayerRuntime::Coop(_) => {
+                    Err("headless_profile supports single scenes".into())
+                }
             },
             on_tick,
         )

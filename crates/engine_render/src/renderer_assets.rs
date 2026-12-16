@@ -1,0 +1,1450 @@
+//! Asset/resource import, staged GPU upload, retention, terrain, and authored material resolution.
+use super::*;
+
+impl SceneRenderer {
+    pub fn set_environment(&mut self, json: &str) -> Result<(), RenderError> {
+        let value: serde_json::Value = serde_json::from_str(json).map_err(error)?;
+        let direction = if value.get("light_direction").is_some() {
+            camera::vector(&value["light_direction"]).map_err(error)?
+        } else {
+            self.light_direction
+        };
+        let light = if value.get("light_color").is_some() {
+            camera::vector(&value["light_color"]).map_err(error)?
+        } else {
+            self.light_color
+        };
+        let ambient = if value.get("ambient").is_some() {
+            camera::vector(&value["ambient"]).map_err(error)?
+        } else {
+            self.ambient
+        };
+        let fog = if value.get("fog_color").is_some() {
+            camera::vector(&value["fog_color"]).map_err(error)?
+        } else {
+            self.fog_color
+        };
+        let exposure = value
+            .get("exposure")
+            .map(|v| v.as_f64().unwrap_or(f64::NAN) as f32)
+            .unwrap_or(self.exposure);
+        let density = value
+            .get("fog_density")
+            .map(|v| v.as_f64().unwrap_or(f64::NAN) as f32)
+            .unwrap_or(self.fog_density);
+        if direction.length() < 0.001
+            || light.min_element() < 0.
+            || ambient.min_element() < 0.
+            || fog.min_element() < 0.
+            || !(0.01..=20.).contains(&exposure)
+            || !(0.0..=1.0).contains(&density)
+        {
+            return Err(error("Invalid lighting, exposure, or fog values"));
+        }
+        let shadows = value
+            .get("shadows")
+            .map(|v| v.as_bool().ok_or_else(|| error("shadows must be boolean")))
+            .transpose()?
+            .unwrap_or(self.shadows);
+        self.light_direction = direction.normalize();
+        self.light_color = light;
+        self.ambient = ambient;
+        self.fog_color = fog;
+        self.exposure = exposure;
+        self.fog_density = density;
+        self.shadows = shadows;
+        Ok(())
+    }
+    pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        self.import_prepared_mesh(asset_id, PreparedMesh::decode(bytes).map_err(error)?)
+    }
+    pub fn import_prepared_mesh(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedMesh,
+    ) -> Result<String, RenderError> {
+        self.begin_mesh_upload(asset_id, prepared)?;
+        self.finish_upload_synchronously()
+    }
+    /// Begin an isolated import. Nothing is visible until advance_upload completes.
+    pub fn begin_mesh_upload(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedMesh,
+    ) -> Result<(), RenderError> {
+        self.require_upload_idle()?;
+        if asset_id.len() != 64
+            || !asset_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(error(
+                "Asset ID must be a 64-character lowercase SHA-256 identifier",
+            ));
+        }
+        let total: usize = self
+            .assets
+            .iter()
+            .filter(|(id, _)| id.as_str() != asset_id)
+            .map(|(_, a)| a.bytes)
+            .sum();
+        if total + prepared.source_bytes > 128 * 1024 * 1024 {
+            return Err(error(
+                "Renderer asset cache exceeds 128 MiB of source GLB data; remove unused meshes first",
+            ));
+        }
+        let PreparedMesh {
+            source_bytes,
+            parsed,
+            linear_images,
+            bounds,
+        } = prepared;
+        let texture_bytes: usize = parsed.images.values().map(|image| image.bytes() * 2).sum();
+        self.check_texture_budget(texture_bytes, parsed.textures.len())?;
+        if parsed.images.values().any(|image| {
+            image.levels[0].width > self.max_dimension
+                || image.levels[0].height > self.max_dimension
+        }) {
+            return Err(error(
+                "GLB texture exceeds this adapter's maximum dimension",
+            ));
+        }
+        let vertices: usize = parsed.primitives.iter().map(|p| p.vertices.len()).sum();
+        let indices: usize = parsed.primitives.iter().map(|p| p.indices.len()).sum();
+        let current_parts: usize = self.assets.values().map(|a| a.parts.len()).sum();
+        if current_parts.saturating_add(parsed.primitives.len()) > 8192 {
+            return Err(error(
+                "Mesh cache including staged import exceeds 8,192 primitive parts",
+            ));
+        }
+        // Account for GPU vertex/index data plus retained CPU picking geometry. Source size alone
+        // is insufficient: many scene nodes can instance a compact accessor into expanded geometry.
+        let metadata_bytes = parsed.nodes.capacity()
+            * std::mem::size_of::<engine_assets::AssetNode>()
+            + parsed.skins.capacity() * std::mem::size_of::<engine_assets::AssetSkin>()
+            + parsed
+                .nodes
+                .iter()
+                .map(|node| {
+                    node.name.capacity() + node.children.capacity() * std::mem::size_of::<usize>()
+                })
+                .sum::<usize>()
+            + parsed
+                .skins
+                .iter()
+                .map(|skin| {
+                    skin.name.capacity()
+                        + skin.joints.capacity() * std::mem::size_of::<usize>()
+                        + skin.inverse_bind_matrices.capacity()
+                            * std::mem::size_of::<[[f32; 4]; 4]>()
+                })
+                .sum::<usize>();
+        let morph_bytes: usize = parsed
+            .primitives
+            .iter()
+            .map(|part| {
+                part.morph_weights.capacity() * std::mem::size_of::<f32>()
+                    + part.morph_targets.capacity()
+                        * std::mem::size_of::<engine_assets::MorphTarget>()
+                    + part
+                        .morph_targets
+                        .iter()
+                        .map(|target| {
+                            (target.positions.capacity()
+                                + target.normals.capacity()
+                                + target.tangents.capacity())
+                                * std::mem::size_of::<[f32; 3]>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        let resident_bytes = vertices * std::mem::size_of::<Vertex>() * 2
+            + indices * 8
+            + metadata_bytes
+            + morph_bytes;
+        let prior_resident: usize = self.assets.values().map(|a| a.resident_bytes).sum();
+        if resident_bytes + prior_resident > 128 * 1024 * 1024 {
+            return Err(error(
+                "Renderer mesh cache exceeds 128 MiB of resident CPU/GPU geometry; remove unused meshes first",
+            ));
+        }
+        let metadata = serde_json::json!({
+            "asset_id":asset_id, "node_selection":!parsed.nodes.is_empty(),
+            "skins":parsed.skins.len(), "animated":parsed.animated, "character":!parsed.skins.is_empty(),
+            "bounds_min":parsed.min.to_array(), "bounds_max":parsed.max.to_array(),
+            "primitives":parsed.primitives.len(), "vertices":vertices, "triangles":indices/3,
+            "textures":parsed.textures.len(), "images":parsed.images.len(),
+            "texture_gpu_bytes":texture_bytes, "warnings":parsed.warnings
+        }).to_string();
+        self.pending_upload = Some(upload::PendingUpload::mesh(
+            asset_id,
+            metadata,
+            parsed,
+            linear_images,
+            bounds,
+            source_bytes,
+            resident_bytes,
+            texture_bytes,
+        ));
+        Ok(())
+    }
+    /// Device-cache observation only. No simulation, decoding or allocation.
+    pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, RenderError> {
+        match kind {
+            "mesh" => Ok(self.assets.contains_key(id)),
+            "texture" => Ok(self.textures.contains_key(id)),
+            "material_program" => Ok(self.programs.borrow().programs.contains_key(id)),
+            "instance_table" => Ok(self.instance_tables.contains_key(id)),
+            _ => Err(error("Unknown render asset kind")),
+        }
+    }
+    /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
+    pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        self.import_prepared_texture(asset_id, PreparedTexture::decode(bytes).map_err(error)?)
+    }
+    pub fn import_prepared_texture(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedTexture,
+    ) -> Result<String, RenderError> {
+        self.begin_texture_upload(asset_id, prepared)?;
+        self.finish_upload_synchronously()
+    }
+    pub fn begin_texture_upload(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedTexture,
+    ) -> Result<(), RenderError> {
+        self.require_upload_idle()?;
+        if asset_id.len() != 64
+            || !asset_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(error(
+                "Texture asset ID must be a 64-character lowercase SHA-256 identifier",
+            ));
+        }
+        let image = &prepared.image;
+        self.check_texture_budget(image.bytes() * 2, 3)?;
+        let first = &image.levels[0];
+        if first.width > self.max_dimension || first.height > self.max_dimension {
+            return Err(error("Texture exceeds this adapter's maximum dimension"));
+        }
+        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":image.bytes() * 2,"color_space":"sRGB color + linear data copies","has_alpha":image.has_alpha,"warnings":[]}).to_string();
+        self.pending_upload = Some(upload::PendingUpload::texture(asset_id, metadata, prepared));
+        Ok(())
+    }
+    /// Typed reference sets for native hosts to avoid JSON serialize/parse
+    /// round-trips on every simulation tick.
+    pub fn render_asset_refs(
+        &self,
+        entities: &[RenderEntity],
+        particle_textures: Vec<String>,
+    ) -> RenderAssetRefs {
+        let mut meshes = self.mesh_lod_references(entities);
+        meshes.extend(entities.iter().flat_map(|e| {
+            e.instance_set
+                .iter()
+                .map(|s| s.mesh.clone())
+                .chain(e.instance_burst.iter().map(|s| s.mesh.clone()))
+        }));
+        let instance_tables: BTreeSet<String> = entities
+            .iter()
+            .filter_map(|e| e.instance_set.as_ref().map(|s| s.table.clone()))
+            .collect();
+        let mut textures: BTreeSet<String> = entities
+            .iter()
+            .flat_map(|e| {
+                [
+                    e.color_texture.as_ref(),
+                    e.environment_lighting.as_ref().map(|v| &v.texture),
+                    e.reflection_probe.as_ref().map(|v| &v.texture),
+                    e.lightmap.as_ref().map(|v| &v.texture),
+                    e.decal.as_ref().map(|v| &v.texture),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.normal_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.metallic_roughness_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.emissive_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.occlusion_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.toon.as_ref())
+                        .and_then(|t| t.palette.as_ref()),
+                    e.light2d_receiver
+                        .as_ref()
+                        .and_then(|r| r.normal_texture.as_ref()),
+                    e.sprite.as_ref().map(|s| &s.texture),
+                    e.tilemap.as_ref().map(|m| &m.texture),
+                    e.gpu_particle_emitter
+                        .as_ref()
+                        .and_then(|s| s.texture.as_ref())
+                        .map(|t| &t.asset),
+                ]
+            })
+            .flatten()
+            .cloned()
+            .collect();
+        textures.extend(particle_textures);
+        textures.extend(
+            self.sprite_batches
+                .batches
+                .iter()
+                .map(|batch| batch.texture.clone()),
+        );
+        textures.extend(self.lut_textures(entities));
+        let programs = self.program_ids(entities);
+        let cache = self.programs.borrow();
+        for id in &programs {
+            if let Some(program) = cache.programs.get(id) {
+                textures.extend(
+                    program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .map(|texture| texture.asset.clone()),
+                );
+            }
+        }
+        textures.extend(
+            entities
+                .iter()
+                .filter_map(|e| e.terrain.as_ref())
+                .flat_map(|t| t.layers.iter())
+                .filter_map(|l| l.texture.as_ref())
+                .map(|t| t.asset.clone()),
+        );
+        RenderAssetRefs {
+            instance_tables,
+            meshes,
+            programs,
+            textures,
+        }
+    }
+    /// Reference sets let the host retain old + candidate assets during admission,
+    /// then release unreachable GPU/CPU caches after commit or cancellation.
+    pub fn render_asset_ids(
+        &self,
+        entities: &[RenderEntity],
+        particle_textures: Vec<String>,
+    ) -> String {
+        let refs = self.render_asset_refs(entities, particle_textures);
+        serde_json::to_string(&refs).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Retained CPU/GPU payload charge, excluding allocator/driver overhead.
+    pub fn resource_bytes(&self, kind: &str, id: &str) -> usize {
+        match kind {
+            "mesh" => self
+                .assets
+                .get(id)
+                .map_or(0, |a| a.resident_bytes + a.texture_bytes),
+            "texture" => self.textures.get(id).map_or(0, |a| a.bytes),
+            "instance_table" => {
+                self.instance_tables
+                    .get(id)
+                    .map_or(0, |t| t.records.len() * 40 + 40)
+                    + self
+                        .instance_sets
+                        .values()
+                        .filter(|c| c.table == id)
+                        .map(|c| c.bytes)
+                        .sum::<usize>()
+            }
+            "material_program" => self
+                .programs
+                .borrow()
+                .programs
+                .get(id)
+                .map_or(0, |p| p.bytes),
+            _ => 0,
+        }
+    }
+
+    pub fn retain_render_asset_refs(
+        &mut self,
+        references: &RenderAssetRefs,
+    ) -> Result<(), RenderError> {
+        if references
+            .meshes
+            .iter()
+            .chain(&references.textures)
+            .chain(&references.programs)
+            .chain(&references.instance_tables)
+            .any(|id| {
+                id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
+            return Err(error("Invalid content-addressed asset reference"));
+        }
+        self.materials.clear();
+        self.skin_pool.clear();
+        self.morph_pool.clear();
+        let mut programs = self.programs.borrow_mut();
+        programs.epoch = programs.epoch.wrapping_add(1);
+        // Pending reservations remain until their owned futures settle, even after cancellation.
+        programs
+            .programs
+            .retain(|id, _| references.programs.contains(id));
+        drop(programs);
+        self.instance_tables
+            .retain(|id, _| references.instance_tables.contains(id));
+        self.instance_sets.retain(|_, c| {
+            references.instance_tables.contains(&c.table) && references.meshes.contains(&c.mesh)
+        });
+        self.assets.retain(|id, _| references.meshes.contains(id));
+        self.textures
+            .retain(|id, _| references.textures.contains(id));
+        Ok(())
+    }
+    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {
+        if references_json.len() > 1024 * 1024 {
+            return Err(error("Asset references exceed 1 MiB"));
+        }
+        let references: RenderAssetRefs = serde_json::from_str(references_json).map_err(error)?;
+        self.retain_render_asset_refs(&references)
+    }
+    pub fn remove_texture(&mut self, asset_id: &str) {
+        self.materials.clear();
+        self.textures.remove(asset_id);
+    }
+    pub fn missing_textures(
+        &self,
+        entities: &[RenderEntity],
+        particle_textures: Vec<String>,
+    ) -> String {
+        let mut missing: BTreeSet<String> = entities
+            .iter()
+            .flat_map(|e| {
+                [
+                    e.color_texture.as_ref(),
+                    e.environment_lighting.as_ref().map(|v| &v.texture),
+                    e.reflection_probe.as_ref().map(|v| &v.texture),
+                    e.lightmap.as_ref().map(|v| &v.texture),
+                    e.decal.as_ref().map(|v| &v.texture),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.normal_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.metallic_roughness_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.emissive_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.occlusion_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.toon.as_ref())
+                        .and_then(|t| t.palette.as_ref()),
+                    e.light2d_receiver
+                        .as_ref()
+                        .and_then(|r| r.normal_texture.as_ref()),
+                    e.sprite.as_ref().map(|s| &s.texture),
+                    e.tilemap.as_ref().map(|m| &m.texture),
+                    e.gpu_particle_emitter
+                        .as_ref()
+                        .and_then(|s| s.texture.as_ref())
+                        .map(|t| &t.asset),
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .filter(|id| !self.textures.contains_key(id))
+            .cloned()
+            .collect();
+        missing.extend(
+            entities
+                .iter()
+                .filter_map(|e| e.terrain.as_ref())
+                .flat_map(|t| t.layers.iter())
+                .filter_map(|l| l.texture.as_ref())
+                .map(|t| t.asset.clone())
+                .filter(|id| !self.textures.contains_key(id)),
+        );
+        missing.extend(
+            particle_textures
+                .into_iter()
+                .filter(|id| !self.textures.contains_key(id)),
+        );
+        missing.extend(
+            self.sprite_batches
+                .batches
+                .iter()
+                .map(|batch| &batch.texture)
+                .filter(|id| !self.textures.contains_key(id.as_str()))
+                .cloned(),
+        );
+        missing.extend(
+            self.lut_textures(entities)
+                .into_iter()
+                .filter(|id| !self.textures.contains_key(id)),
+        );
+        let programs = self.programs.borrow();
+        for id in self.program_ids(entities) {
+            if let Some(program) = programs.programs.get(&id) {
+                missing.extend(
+                    program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .filter(|texture| !self.textures.contains_key(&texture.asset))
+                        .map(|texture| texture.asset.clone()),
+                );
+            }
+        }
+        serde_json::json!(missing).to_string()
+    }
+    pub fn remove_mesh(&mut self, asset_id: &str) {
+        self.instance_sets.retain(|_, c| c.mesh != asset_id);
+        self.materials.clear();
+        self.assets.remove(asset_id);
+    }
+    /// Validate dormant authored mesh effects too, before a future burst can reveal an unsupported asset.
+    pub fn validate_particle_mesh_assets(&self, ids: &[String]) -> Result<(), RenderError> {
+        for id in ids {
+            let asset = self
+                .assets
+                .get(id)
+                .ok_or_else(|| error("Mesh particle asset is not loaded"))?;
+            if !asset.skins.is_empty()
+                || asset
+                    .parts
+                    .iter()
+                    .any(|part| !part.morph_targets.is_empty())
+            {
+                return Err(error(
+                    "Mesh particles require static unskinned geometry without morph targets",
+                ));
+            }
+            if asset
+                .parts
+                .iter()
+                .map(|part| part.count as usize / 3)
+                .sum::<usize>()
+                > 131072
+            {
+                return Err(error("Mesh particle asset exceeds 131072 triangles"));
+            }
+        }
+        Ok(())
+    }
+    pub fn missing_assets(&self, entities: &[RenderEntity]) -> String {
+        let missing: BTreeSet<String> = entities
+            .iter()
+            .flat_map(|e| {
+                e.mesh_id
+                    .iter()
+                    .chain(e.instance_set.iter().map(|s| &s.mesh))
+                    .chain(e.instance_burst.iter().map(|s| &s.mesh))
+            })
+            .filter(|id| !self.assets.contains_key(id))
+            .cloned()
+            .collect();
+        serde_json::json!(missing).to_string()
+    }
+    /// Short-circuiting zero-JSON check equivalent to `missing_assets`, `missing_textures`
+    /// (entity/terrain/LUT/program textures), `missing_material_programs`,
+    /// `missing_instance_tables`, and `!render_pipeline_ready`.
+    pub fn has_missing_resources(&self, entities: &[RenderEntity]) -> bool {
+        for e in entities {
+            if e.mesh_id
+                .as_deref()
+                .is_some_and(|id| !self.assets.contains_key(id))
+                || e.instance_set
+                    .as_ref()
+                    .is_some_and(|s| !self.assets.contains_key(&s.mesh))
+                || e.instance_burst
+                    .as_ref()
+                    .is_some_and(|s| !self.assets.contains_key(&s.mesh))
+            {
+                return true;
+            }
+            if e.instance_set
+                .as_ref()
+                .is_some_and(|s| !self.instance_tables.contains_key(&s.table))
+            {
+                return true;
+            }
+            let entity_textures = [
+                e.color_texture.as_deref(),
+                e.environment_lighting.as_ref().map(|v| v.texture.as_str()),
+                e.reflection_probe.as_ref().map(|v| v.texture.as_str()),
+                e.lightmap.as_ref().map(|v| v.texture.as_str()),
+                e.decal.as_ref().map(|v| v.texture.as_str()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.normal_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.metallic_roughness_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.emissive_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.occlusion_texture.as_deref()),
+                e.material_features
+                    .as_ref()
+                    .and_then(|m| m.toon.as_ref())
+                    .and_then(|t| t.palette.as_deref()),
+                e.light2d_receiver
+                    .as_ref()
+                    .and_then(|r| r.normal_texture.as_deref()),
+                e.sprite.as_ref().map(|s| s.texture.as_str()),
+                e.tilemap.as_ref().map(|m| m.texture.as_str()),
+                e.gpu_particle_emitter
+                    .as_ref()
+                    .and_then(|s| s.texture.as_ref())
+                    .map(|t| t.asset.as_str()),
+            ];
+            if entity_textures
+                .into_iter()
+                .flatten()
+                .any(|id| !self.textures.contains_key(id))
+            {
+                return true;
+            }
+            if let Some(terrain) = &e.terrain
+                && terrain
+                    .layers
+                    .iter()
+                    .filter_map(|l| l.texture.as_ref())
+                    .any(|t| !self.textures.contains_key(&t.asset))
+            {
+                return true;
+            }
+        }
+        if self
+            .sprite_batches
+            .batches
+            .iter()
+            .any(|batch| !self.textures.contains_key(&batch.texture))
+        {
+            return true;
+        }
+        {
+            let cache = self.render_cache.borrow();
+            let programs = self.programs.borrow();
+            let check_program = |id: &str| -> bool {
+                match programs.programs.get(id) {
+                    None => true,
+                    Some(program) => program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .any(|texture| !self.textures.contains_key(&texture.asset)),
+                }
+            };
+            for e in entities {
+                if let Some(surface) = &e.surface
+                    && check_program(&surface.program)
+                {
+                    return true;
+                }
+                if let Some(pipeline) = &e.render_pipeline {
+                    if let Some(lut) = &pipeline.post.lut
+                        && lut.texture_ids().any(|id| !self.textures.contains_key(id))
+                    {
+                        return true;
+                    }
+                    if pipeline
+                        .post
+                        .effects
+                        .iter()
+                        .any(|s| check_program(&s.program))
+                    {
+                        return true;
+                    }
+                }
+            }
+            if let Some(lut) = &cache.manual.post.lut
+                && lut.texture_ids().any(|id| !self.textures.contains_key(id))
+            {
+                return true;
+            }
+            if cache
+                .manual
+                .post
+                .effects
+                .iter()
+                .any(|s| check_program(&s.program))
+            {
+                return true;
+            }
+        }
+        !self.render_pipeline_ready(entities)
+    }
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.offscreen_output.is_some() {
+            capture::dimensions([width, height])?;
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        if width > self.max_dimension || height > self.max_dimension {
+            return Err(error(format!(
+                "Canvas exceeds adapter limit {}",
+                self.max_dimension
+            )));
+        }
+        if self.config.width != width || self.config.height != height {
+            // Rebuild only previously admitted descriptors. Stage every target
+            // before replacing the current dimensions or invalidating preparation.
+            let surface = [width, height];
+            let mut cache = self.render_cache.borrow_mut();
+            let retained: u64 = cache.prepared.iter().map(|entry| entry.bytes).sum();
+            let requested = cache
+                .prepared
+                .iter()
+                .try_fold(0u64, |sum, previous| {
+                    post::validate_allocation(&previous.key.resized(surface), self.max_dimension)
+                        .map(|bytes| sum + bytes)
+                })
+                .map_err(error)?;
+            if retained + cache.pending_bytes + requested > post::MAX_TARGET_BYTES * 2 {
+                return Err(error(
+                    "Resizing staged and retained targets would exceed 512 MiB",
+                ));
+            }
+            let mut prepared = Vec::new();
+            for previous in &cache.prepared {
+                prepared.push(Rc::new(
+                    post::prepare(
+                        &self.device,
+                        &self.post_passes,
+                        previous.key.resized(surface),
+                        self.max_dimension,
+                    )
+                    .map_err(error)?,
+                ));
+            }
+            for candidate in &prepared {
+                cache.note_allocation(candidate.bytes);
+            }
+            cache.prepared = prepared;
+            cache.active_key = cache.active_key.resized(surface);
+            cache.manual_key = cache.manual_key.resized(surface);
+            cache.generation = cache.generation.wrapping_add(1);
+            drop(cache);
+            self.config.width = width;
+            self.config.height = height;
+            self.active_view_size = self.primary_resolution().internal;
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.config);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.offscreen_output.is_some() {
+                self.offscreen_output = Some(capture::target(&self.device, [width, height]));
+                self.offscreen_ready = false;
+            }
+            self.update_camera();
+        }
+        Ok(())
+    }
+    pub(super) fn check_texture_budget(
+        &self,
+        additional: usize,
+        bindings: usize,
+    ) -> Result<(), RenderError> {
+        // Include replaced entries: old resources stay alive until the new import is complete.
+        let current: usize = self.textures.values().map(|a| a.bytes).sum::<usize>()
+            + self.assets.values().map(|a| a.texture_bytes).sum::<usize>();
+        if additional.saturating_add(current) > texture::MAX_TEXTURE_CACHE_BYTES {
+            return Err(error(
+                "Texture GPU cache including staged replacement exceeds 128 MiB; remove unused assets first",
+            ));
+        }
+        let current_bindings = self.textures.len() * 3
+            + self
+                .assets
+                .values()
+                .map(|a| a.textures.len())
+                .sum::<usize>();
+        if bindings.saturating_add(current_bindings) > 2048 {
+            return Err(error(
+                "Texture cache including staged import exceeds 2,048 material bindings",
+            ));
+        }
+        Ok(())
+    }
+    fn external_texture(&self, id: Option<&str>) -> Result<TextureKey, RenderError> {
+        match id {
+            Some(id) => match self.textures.get_id(id) {
+                Some(handle) => Ok(TextureKey::External(handle)),
+                None => Err(texture_not_loaded_error(id)),
+            },
+            None => Ok(TextureKey::White),
+        }
+    }
+    fn texture_maps(&self, key: TextureKey) -> &GpuTexture {
+        match key {
+            TextureKey::White => &self.white_texture,
+            TextureKey::External(id) => &self.textures.by_id(id).maps,
+            TextureKey::Embedded(id, index) => &self.assets.by_id(id).textures[&index],
+            TextureKey::View(id) => &self.view_textures[id.0 as usize].1,
+        }
+    }
+    pub(super) fn admit_materials(
+        &mut self,
+        used: &FastSet<MaterialKey>,
+    ) -> Result<(), RenderError> {
+        if used.len() > 2048 {
+            return Err(error("Draw exceeds 2,048 distinct material bindings"));
+        }
+        // Warm static views (including repeated secondary views) need neither a
+        // retirement scan nor any pool work when every required key is already live.
+        if self.materials.len() == used.len()
+            && used.iter().all(|key| self.materials.contains_key(key))
+        {
+            return Ok(());
+        }
+        // All views submit before the next view updates buffers. Only absent keys
+        // can donate a slot: live materials must never alias mutable uniforms.
+        // Leftovers are dropped before returning so historical keys are never retained.
+        let mut retired = std::mem::take(&mut self.retired_materials);
+        retired.retire_unused(&mut self.materials, used);
+        for &key in used {
+            if self.materials.contains_key(&key) {
+                continue;
+            }
+            if let Some((old, binding)) = retired.pop(material_cache::Resources::from(&key)) {
+                let uploaded = binding.update(&self.queue, &old, &key);
+                self.material_binding_reuses = self.material_binding_reuses.saturating_add(1);
+                self.material_uniform_upload_bytes =
+                    self.material_uniform_upload_bytes.saturating_add(uploaded);
+                self.materials.insert(key, binding);
+                continue;
+            }
+            let maps = std::array::from_fn(|index| {
+                let map = self.texture_maps(key.textures[index]);
+                // Toon row_index reads the colour map's red byte as an integer, so it
+                // needs the undecoded view.
+                let row_index =
+                    index == 0 && toon::row_index_view(&key.parameters, &key.toon_parameters);
+                (
+                    if index == 1 || index == 2 || index == 4 || row_index {
+                        &map.linear
+                    } else {
+                        &map.srgb
+                    },
+                    &map.sampler,
+                )
+            });
+            let values = key.parameters.map(f32::from_bits);
+            let program_maps = std::array::from_fn(|index| {
+                let map = self.texture_maps(key.program_textures[index]);
+                (
+                    if key.program_data[index] {
+                        &map.linear
+                    } else {
+                        &map.srgb
+                    },
+                    &map.sampler,
+                )
+            });
+            let environment_map = self.texture_maps(key.environment_texture);
+            let lightmap = self.texture_maps(key.lightmap_texture);
+            let binding = material_gpu::bind(
+                &self.device,
+                &self.material_layout,
+                maps,
+                material_gpu::Parameters {
+                    emissive_normal: values[..4].try_into().unwrap(),
+                    alpha: values[4..8].try_into().unwrap(),
+                    occlusion: values[8..12].try_into().unwrap(),
+                    transforms: std::array::from_fn(|i| {
+                        values[12 + i * 8..20 + i * 8].try_into().unwrap()
+                    }),
+                },
+                program_maps,
+                std::array::from_fn(|slot| {
+                    std::array::from_fn(|channel| {
+                        f32::from_bits(key.program_parameters[slot * 4 + channel])
+                    })
+                }),
+                material_gpu::ToonBinding {
+                    palette: &self.texture_maps(key.toon_palette).srgb,
+                    parameters: key.toon_parameters.map(f32::from_bits),
+                },
+                material_gpu::EnvironmentBinding {
+                    maps: [
+                        (&environment_map.srgb, &self.environment_sampler),
+                        (&lightmap.srgb, &lightmap.sampler),
+                    ],
+                    parameters: key.environment_parameters.map(f32::from_bits),
+                },
+            );
+            self.material_binding_creations = self.material_binding_creations.saturating_add(1);
+            self.material_uniform_upload_bytes = self
+                .material_uniform_upload_bytes
+                .saturating_add(672 + (toon::PARAMETER_COUNT * 4) as u64);
+            self.materials.insert(key, binding);
+        }
+        retired.clear();
+        self.retired_materials = retired;
+        Ok(())
+    }
+    pub(super) fn validate_environment(
+        &self,
+        entities: &[RenderEntity],
+    ) -> Result<(), RenderError> {
+        let presence = EntityPresence::scan(entities);
+        self.validate_environment_cached(entities, presence, None)
+    }
+    pub(super) fn validate_environment_cached(
+        &self,
+        entities: &[RenderEntity],
+        presence: EntityPresence,
+        mut surface_cache: Option<&mut FastMap<usize, ResolvedProgram>>,
+    ) -> Result<(), RenderError> {
+        if presence.environment {
+            environment::frame(entities).map_err(error)?;
+        }
+        if presence.outline {
+            outline::requirements(entities, false).map_err(error)?;
+        }
+        if !presence.surface && !presence.toon && !presence.environment {
+            return Ok(());
+        }
+        for e in entities {
+            if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
+                return Err(error("Compute particle surface programs are unsupported"));
+            }
+            if let Some(surface) = e.surface.as_deref() {
+                let resolved =
+                    self.resolve_program(surface, engine_assets::ProgramDomain::Surface)?;
+                if let Some(cache) = surface_cache.as_deref_mut() {
+                    cache.insert(
+                        surface as *const engine_model::SurfaceDefinition as usize,
+                        resolved,
+                    );
+                }
+            }
+            if e.material_features.as_ref().is_some_and(|f| {
+                f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
+            }) {
+                return Err(error("Toon shading requires toon settings"));
+            }
+            if let Some(features) = e.material_features.as_ref()
+                && let Some(toon) = &features.toon
+            {
+                toon.validate().map_err(error)?;
+                if let Some(id) = &toon.palette {
+                    let texture = self.textures.get(id).ok_or_else(|| {
+                        missing_asset_error("Toon palette", id, "is not admitted")
+                    })?;
+                    toon::validate_palette(texture.size, toon.thresholds.len()).map_err(error)?;
+                }
+                // A dormant row_index on a PBR or unlit material reads no texture.
+                if features.shading == engine_model::MaterialShading::Toon
+                    && toon.texture_mode == engine_model::ToonTextureMode::RowIndex
+                    && e.color_texture.is_none()
+                {
+                    return Err(error(
+                        "Toon row_index needs a base-color texture whose red byte selects the row",
+                    ));
+                }
+            }
+            let vertex_program = e.surface.as_ref().is_some_and(|surface| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .get(&surface.program)
+                    .is_some_and(|p| p.source.vertex.is_some())
+            });
+            if vertex_program
+                && (e.terrain.is_some()
+                    || e.sprite.is_some()
+                    || e.tilemap.is_some()
+                    || e.sprite_skin.is_some()
+                    || e.skin.is_some()
+                    || e.morph_weights.is_some()
+                    || (e.mesh_id.is_none()
+                        && e.instance_set.is_none()
+                        && e.instance_burst.is_none()
+                        && e.procedural_mesh.is_none()
+                        && !["box", "sphere", "capsule", "cylinder", "ring"]
+                            .contains(&e.kind.as_str()))
+                    || e.mesh_id
+                        .as_ref()
+                        .and_then(|id| self.assets.get(id))
+                        .is_some_and(|asset| {
+                            asset.parts.iter().any(|p| !p.morph_targets.is_empty())
+                        }))
+            {
+                return Err(error(
+                    "Vertex programs support static meshes and primitives; skinning, morphs, sprites, tiles and terrain require an explicit supported deformation adapter",
+                ));
+            }
+
+            for texture in [
+                e.environment_lighting.as_ref().map(|v| &v.texture),
+                e.reflection_probe.as_ref().map(|v| &v.texture),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let image = self.textures.get(texture).ok_or_else(|| {
+                    missing_asset_error("Environment texture", texture, "is not loaded")
+                })?;
+                if !image.environment.equirectangular {
+                    return Err(error(
+                        "Environment images require2:1 dimensions and height at least2",
+                    ));
+                }
+            }
+            if let Some(v) = &e.lightmap {
+                self.external_texture(Some(&v.texture))?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn attach_environment(
+        &self,
+        mut key: MaterialKey,
+        entity: &RenderEntity,
+        selected: Option<environment::Selection<'_>>,
+    ) -> Result<MaterialKey, RenderError> {
+        if let Some(binding) = &entity.view_texture {
+            let slot = self
+                .view_textures
+                .iter()
+                .position(|(id, _)| id == &binding.view)
+                .ok_or_else(|| error("View texture source is not prepared"))?;
+            key.textures[0] = TextureKey::View(ViewTextureId(slot as u32));
+        }
+        let mut values = [0.; 52];
+        if let Some(selected) = selected {
+            key.environment_texture = self.external_texture(Some(selected.texture))?;
+            let image = &self.textures.get(selected.texture).unwrap().environment;
+            for i in 0..9 {
+                values[i * 4..i * 4 + 4].copy_from_slice(&image.coefficients[i]);
+            }
+            values[3] = 1.; // Presence is distinct from intensity zero.
+            values[36..40].copy_from_slice(&[
+                selected.intensity,
+                selected.rotation.cos(),
+                selected.rotation.sin(),
+                image.max_mip,
+            ]);
+        }
+        if let Some(map) = &entity.lightmap {
+            key.lightmap_texture = self.external_texture(Some(&map.texture))?;
+            values[40] = 1.;
+            values[41] = map.intensity;
+            let t = &map.transform;
+            values[44..52].copy_from_slice(&[
+                t.offset[0],
+                t.offset[1],
+                t.scale[0],
+                t.scale[1],
+                t.rotation.cos(),
+                t.rotation.sin(),
+                t.tex_coord as f32,
+                0.,
+            ]);
+        }
+        key.environment_parameters = values.map(f32::to_bits);
+        Ok(key)
+    }
+    pub(super) fn attach_surface(
+        &self,
+        key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+    ) -> Result<MaterialKey, RenderError> {
+        self.attach_program(key, surface, engine_assets::ProgramDomain::Surface)
+    }
+    fn resolve_program(
+        &self,
+        surface: &engine_model::SurfaceDefinition,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<ResolvedProgram, RenderError> {
+        surface.validate().map_err(error)?;
+        let programs = self.programs.borrow();
+        let (program_id, program) =
+            programs
+                .programs
+                .get_with_id(&surface.program)
+                .ok_or_else(|| {
+                    missing_asset_error("Material program", &surface.program, "is not loaded")
+                })?;
+        if program.source.domain != domain {
+            return Err(error("Shader program domain does not match its binding"));
+        }
+        let values = program
+            .source
+            .resolve_parameters_validated(&surface.parameters)
+            .map_err(diagnostics_error)?;
+        let parameters = std::array::from_fn(|index| values[index / 4][index % 4].to_bits());
+        let mut textures = [TextureKey::White; 4];
+        let mut data = [false; 4];
+        for texture in &program.compiled.texture_bindings {
+            let slot = texture.slot as usize;
+            textures[slot] = self.external_texture(Some(&texture.asset))?;
+            data[slot] = texture.role == engine_assets::ProgramTextureRole::Data;
+        }
+        Ok(ResolvedProgram {
+            id: program_id,
+            parameters,
+            textures,
+            data,
+        })
+    }
+    pub(super) fn validate_program(
+        &self,
+        surface: &engine_model::SurfaceDefinition,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<(), RenderError> {
+        self.resolve_program(surface, domain).map(drop)
+    }
+    pub(super) fn attach_program(
+        &self,
+        mut key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+        domain: engine_assets::ProgramDomain,
+    ) -> Result<MaterialKey, RenderError> {
+        let Some(surface) = surface else {
+            return Ok(key);
+        };
+        let resolved = if domain == engine_assets::ProgramDomain::Surface {
+            if let Some(&cached) = self
+                .surface_cache
+                .get(&(surface as *const engine_model::SurfaceDefinition as usize))
+            {
+                cached
+            } else {
+                self.resolve_program(surface, domain)?
+            }
+        } else {
+            self.resolve_program(surface, domain)?
+        };
+        key.program = Some(resolved.id);
+        // A programmable UV mapping requires derivative-based normal-map tangents.
+        key.parameters[7] = 0f32.to_bits();
+        key.program_parameters = resolved.parameters;
+        key.program_textures = resolved.textures;
+        key.program_data = resolved.data;
+        Ok(key)
+    }
+    pub(super) fn sprite_material(
+        &self,
+        surface: Option<&engine_model::SurfaceDefinition>,
+        normal_texture: Option<&str>,
+    ) -> Result<MaterialKey, RenderError> {
+        let mut textures = [TextureKey::White; 5];
+        textures[1] = self.external_texture(normal_texture)?;
+        self.attach_surface(
+            MaterialKey::new(textures, material::Values::default().parameters(false)),
+            surface,
+        )
+    }
+    pub fn import_material_program(
+        &mut self,
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<Admission, RenderError> {
+        if !sha256_matches_hex(bytes, id) {
+            return Err(error(
+                "Material program ID must match the immutable source SHA256",
+            ));
+        }
+        let source = engine_assets::MaterialProgram::parse(bytes).map_err(diagnostics_error)?;
+        let compiled = source.compile().map_err(diagnostics_error)?;
+        let mut cache = self.programs.borrow_mut();
+        if let Some(program) = cache.programs.get(id) {
+            return Ok(platform::ready(Some(program.metadata.clone())));
+        }
+        if let Some(pending) = cache
+            .tickets
+            .values()
+            .find(|pending| pending.id == id && pending.epoch == cache.epoch)
+        {
+            #[cfg(target_arch = "wasm32")]
+            return Ok(pending
+                .promise
+                .as_ref()
+                .expect("staged promise is installed synchronously")
+                .clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            return Err(error(format!(
+                "Material program {} already has pending admission; await its future",
+                pending.id
+            )));
+        }
+        if cache.programs.len() + cache.tickets.len() >= program_gpu::MAX_PROGRAMS
+            || cache
+                .programs
+                .values()
+                .map(|program| program.bytes)
+                .sum::<usize>()
+                + cache
+                    .tickets
+                    .values()
+                    .map(|pending| pending.bytes)
+                    .sum::<usize>()
+                + bytes.len()
+                > program_gpu::MAX_PROGRAM_BYTES
+        {
+            return Err(error(
+                "Material program cache exceeds 32 programs or 512 KiB source bytes",
+            ));
+        }
+        cache.generation = cache.generation.wrapping_add(1);
+        let generation = cache.generation;
+        let epoch = cache.epoch;
+        cache.tickets.insert(
+            generation,
+            program_gpu::Pending {
+                id: id.into(),
+                epoch,
+                bytes: bytes.len(),
+                #[cfg(target_arch = "wasm32")]
+                promise: None,
+            },
+        );
+        drop(cache);
+        let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate = program_gpu::prepare(
+            &self.device,
+            source,
+            compiled,
+            program_gpu::Layouts {
+                post: &self.post_passes.effects,
+                camera: &self.camera_layout,
+                shadows: &self.shadow_layout,
+                material: &self.material_layout,
+                skin: &self.skin_layout,
+                texture: &self.texture_layout,
+                soft: &self.soft_layout,
+            },
+            self.hdr_supported,
+            bytes.len(),
+            id,
+        );
+        let checked = scope.pop();
+        let allocated = allocation.pop();
+        let state = self.programs.clone();
+        let id = id.to_owned();
+        let cancelled = state.clone();
+        let mut reservation = platform::Reservation::new(move || {
+            cancelled.borrow_mut().tickets.remove(&generation);
+        });
+        let promise = platform::admission(async move {
+            let failure = checked.await;
+            let allocation_failure = allocated.await;
+            let mut cache = state.borrow_mut();
+            let owns_ticket = cache.tickets.remove(&generation).is_some();
+            reservation.disarm();
+            if let Some(failure) = failure.or(allocation_failure) {
+                return Err(error(format!(
+                    "Material program failed real mesh/shadow/sprite GPU validation: {failure}"
+                )));
+            }
+            if cache.epoch != epoch || !owns_ticket {
+                return Err(error("Material program admission was superseded"));
+            }
+            let result = Some(candidate.metadata.clone());
+            cache.programs.insert(id, candidate);
+            Ok(result)
+        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.programs
+                .borrow_mut()
+                .tickets
+                .get_mut(&generation)
+                .expect("reserved admission exists")
+                .promise = Some(promise.clone());
+        }
+        Ok(promise)
+    }
+    fn program_ids(&self, entities: &[RenderEntity]) -> BTreeSet<String> {
+        let mut ids: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|e| e.surface.as_ref())
+            .map(|s| s.program.clone())
+            .collect();
+        for config in entities.iter().filter_map(|e| e.render_pipeline.as_ref()) {
+            ids.extend(config.post.effects.iter().map(|s| s.program.clone()));
+        }
+        // Manual preview configuration also owns its immutable effect dependencies.
+        ids.extend(
+            self.render_cache
+                .borrow()
+                .manual
+                .post
+                .effects
+                .iter()
+                .map(|s| s.program.clone()),
+        );
+        ids
+    }
+    pub fn missing_material_programs(&self, entities: &[RenderEntity]) -> String {
+        let cache = self.programs.borrow();
+        let missing: BTreeSet<_> = self
+            .program_ids(entities)
+            .into_iter()
+            .filter(|id| !cache.programs.contains_key(id))
+            .collect();
+        serde_json::json!(missing).to_string()
+    }
+    pub(super) fn authored_material(
+        &self,
+        e: &RenderEntity,
+    ) -> Result<(material::Values, MaterialKey), RenderError> {
+        self.authored_part_material(e, None)
+    }
+    /// Count one emitted toon-shaded draw (entity, GLB part, instance-set or burst part)
+    /// whose authored row plus `row_offset` lies past its atlas. Dormant toon settings on
+    /// PBR or unlit materials draw no ramp and are not counted.
+    pub(super) fn count_toon_row_clamp(&self, e: &RenderEntity, material_name: Option<&str>) {
+        let Some(features) = e.material_features.as_ref() else {
+            return;
+        };
+        if features.shading != engine_model::MaterialShading::Toon {
+            return;
+        }
+        if let Some(toon) = &features.toon
+            && let Some(texture) = toon.palette.as_ref().and_then(|id| self.textures.get(id))
+            && toon::row_clamped(toon, material_name, texture.size[1])
+        {
+            self.toon_row_clamped.set(self.toon_row_clamped.get() + 1);
+        }
+    }
+    /// `authored_material` for a GLB primitive whose material is named `material_name`:
+    /// a toon material's `parts` row replaces its `row` for that primitive.
+    pub(super) fn authored_part_material(
+        &self,
+        e: &RenderEntity,
+        material_name: Option<&str>,
+    ) -> Result<(material::Values, MaterialKey), RenderError> {
+        let features = e.material_features.as_deref();
+        let values = features.map(material::Values::authored).unwrap_or_default();
+        let textures = [
+            self.external_texture(e.color_texture.as_deref())?,
+            self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.metallic_roughness_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.emissive_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.occlusion_texture.as_deref()))?,
+        ];
+        let parameters = values.parameters(textures[1] != TextureKey::White);
+        let mut key =
+            self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_deref())?;
+        self.outline_frame.apply(e, &mut key.parameters);
+        if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
+            key.toon_parameters = toon::part_parameters(Some(toon), material_name);
+            key.toon_palette = self.external_texture(toon.palette.as_deref())?;
+        }
+        if let Some(t) = &e.terrain
+            && t.layers.iter().any(|l| l.texture.is_some())
+        {
+            if e.surface.is_some() {
+                return Err(error(
+                    "Textured terrain owns its fragment texture slots; attach custom surface programs to separate geometry",
+                ));
+            }
+            for (i, layer) in t.layers.iter().enumerate() {
+                let texture = layer.texture.as_ref();
+                key.program_textures[i] =
+                    self.external_texture(texture.map(|t| t.asset.as_str()))?;
+                let scale = texture.map_or(1., |t| t.meters_per_repeat.recip());
+                let triplanar = texture
+                    .is_some_and(|t| t.projection == engine_model::TerrainProjection::Triplanar);
+                for (j, v) in [scale, if triplanar { 1. } else { 0. }, 0., 0.]
+                    .into_iter()
+                    .enumerate()
+                {
+                    key.program_parameters[i * 4 + j] = v.to_bits();
+                }
+                for (j, v) in layer.color.into_iter().enumerate() {
+                    key.program_parameters[(i + 4) * 4 + j] = v.to_bits();
+                }
+            }
+            key.program_parameters[32] = 1f32.to_bits();
+        }
+        Ok((values, key))
+    }
+    pub(super) fn prepare_terrain(
+        &mut self,
+        entities: &[RenderEntity],
+    ) -> Result<BTreeSet<String>, RenderError> {
+        let sources = terrain::sources(entities).map_err(error)?;
+        // Prepare every CPU candidate before touching GPU/cache state. Preserve the
+        // last admitted scene plus at most one bounded speculative candidate.
+        let mut pending = Vec::new();
+        for (key, source) in &sources {
+            if !self.terrain_meshes.contains_key(key) {
+                let meshes = (0..=source.lod_distances.len())
+                    .map(|tier| source.transition_mesh(tier))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(error)?;
+                pending.push((
+                    key.clone(),
+                    meshes,
+                    source.layers.iter().any(|layer| layer.texture.is_some()),
+                ));
+            }
+        }
+        self.terrain_meshes
+            .retain(|key, _| self.terrain_active.contains(key) || sources.contains_key(key));
+        for (key, meshes, textured) in pending {
+            let meshes = meshes
+                .into_iter()
+                .map(|source| {
+                    let vertices = source
+                        .vertices
+                        .into_iter()
+                        .map(|v| Vertex {
+                            position: v.position,
+                            normal: v.normal,
+                            uv: v.uv,
+                            joints: v.weights.map(|w| (w * 65535.).round() as u16),
+                            weights: if textured {
+                                [1.; 4]
+                            } else {
+                                [v.color[0], v.color[1], v.color[2], 1.]
+                            },
+                            tangent: [
+                                v.target_normal[0],
+                                v.target_normal[1],
+                                v.target_normal[2],
+                                v.target_height - v.position[1],
+                            ],
+                            uv1: [v.roughness, v.metallic],
+                        })
+                        .collect();
+                    mesh(&self.device, vertices, source.indices, [1.; 3], 1., 1.)
+                })
+                .collect();
+            self.terrain_meshes.insert(key, meshes);
+        }
+        Ok(sources.into_keys().collect())
+    }
+    pub(super) fn terrain_geometry(&self, entity: &RenderEntity) -> Result<Geometry, String> {
+        let source = entity.terrain.as_ref().ok_or("Missing terrain source")?;
+        let distance = self
+            .raster_observer_camera()
+            .eye()
+            .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
+        let hash = source.source_hash()?;
+        let id = self
+            .terrain_meshes
+            .get_id(&hash)
+            .ok_or("Terrain mesh is not prepared")?;
+        Ok(Geometry::Terrain(id, source.tier(distance)))
+    }
+}

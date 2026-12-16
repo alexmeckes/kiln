@@ -10,14 +10,18 @@ static ALLOCATOR: allocations::Allocator = allocations::Allocator;
 fn unchanged_sources_borrow_with_zero_allocation() {
     let source: Vec<_> = (0..1024).map(|i| format!("entity-{i}")).collect();
     let (_, calls, bytes) = allocations::measure(|| {
-        let selected = selection::Selection::new(&source, |_| None);
-        let mut count = 0;
-        for (index, (entity, fade)) in selected.iter().enumerate() {
-            assert!(std::ptr::eq(entity, &source[index]));
-            assert_eq!(fade.to_bits(), 0f32.to_bits());
-            count += 1;
+        for selected in [
+            selection::Selection::new(&source, |_| None),
+            selection::Selection::borrowed(&source),
+        ] {
+            let mut count = 0;
+            for (index, (entity, fade)) in selected.iter().enumerate() {
+                assert!(std::ptr::eq(entity, &source[index]));
+                assert_eq!(fade.to_bits(), 0f32.to_bits());
+                count += 1;
+            }
+            assert_eq!(count, source.len());
         }
-        assert_eq!(count, source.len());
     });
     assert_eq!((calls, bytes), (0, 0));
 }

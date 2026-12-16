@@ -1,0 +1,575 @@
+use super::*;
+
+#[test]
+fn capabilities_json_reports_static_and_active_pipeline_fields() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([160, 120]))
+        .expect("native offscreen renderer");
+    let initial: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid initial JSON");
+    assert_eq!(initial["debug_draw"]["component"], engine_model::DEBUG_DRAW);
+    assert_eq!(initial["offscreen_capture"]["headless"], true);
+    assert_eq!(
+        initial["camera_modes"],
+        serde_json::json!(["perspective", "orthographic", "2d"])
+    );
+    pollster::block_on(
+        renderer
+            .configure_render_pipeline(
+                r#"{"post":{"exposure":1.25},"views":[{"id":"inset","size":[64,64],"rect":[0.5,0.5,0.4,0.4],"opacity":1.0,"camera":{"projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":3}}]}"#,
+            )
+            .expect("admission"),
+    )
+    .expect("configure");
+    let active: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("valid active JSON");
+    assert_eq!(
+        active["render_pipeline"]["max_active_target_bytes"],
+        post::MAX_TARGET_BYTES
+    );
+    assert_eq!(active["render_pipeline"]["max_secondary_views"], 4);
+    assert!(active["tone"].is_object());
+    assert!(active["pixel"].is_object());
+}
+
+#[test]
+fn select_present_mode_honors_supported_modes_and_falls_back_to_fifo() {
+    let fifo_only = [wgpu::PresentMode::Fifo];
+    assert_eq!(
+        SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Immediate), &fifo_only),
+        wgpu::PresentMode::Fifo
+    );
+    assert_eq!(
+        SceneRenderer::select_present_mode(None, &fifo_only),
+        wgpu::PresentMode::Fifo
+    );
+
+    let all_modes = [
+        wgpu::PresentMode::Fifo,
+        wgpu::PresentMode::Mailbox,
+        wgpu::PresentMode::Immediate,
+    ];
+    assert_eq!(
+        SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Immediate), &all_modes),
+        wgpu::PresentMode::Immediate
+    );
+    assert_eq!(
+        SceneRenderer::select_present_mode(Some(wgpu::PresentMode::Mailbox), &all_modes),
+        wgpu::PresentMode::Mailbox
+    );
+    assert_eq!(
+        SceneRenderer::select_present_mode(None, &all_modes),
+        wgpu::PresentMode::Mailbox
+    );
+}
+
+#[test]
+fn ui_overlay_skips_redundant_uploads_when_pixels_are_unchanged() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([32, 32]))
+        .expect("native offscreen renderer");
+    let frame_a = vec![128u8; 4 * 4 * 4];
+    let mut frame_b = frame_a.clone();
+    frame_b[0] = 255;
+
+    assert_eq!(renderer.ui_overlay_uploads(), 0);
+    renderer
+        .set_ui_overlay(4, 4, &frame_a)
+        .expect("first upload");
+    assert_eq!(renderer.ui_overlay_uploads(), 1);
+
+    // Identical pixels and dimensions skip GPU upload.
+    renderer
+        .set_ui_overlay(4, 4, &frame_a)
+        .expect("unchanged upload skipped");
+    assert_eq!(renderer.ui_overlay_uploads(), 1);
+
+    // Any changed byte triggers a fresh upload.
+    renderer
+        .set_ui_overlay(4, 4, &frame_b)
+        .expect("changed upload");
+    assert_eq!(renderer.ui_overlay_uploads(), 2);
+
+    // Repeating the changed frame skips again.
+    renderer
+        .set_ui_overlay(4, 4, &frame_b)
+        .expect("unchanged changed-frame skipped");
+    assert_eq!(renderer.ui_overlay_uploads(), 2);
+
+    // Clearing invalidates the cached signature so re-uploading uploads again.
+    renderer.clear_ui_overlay();
+    renderer
+        .set_ui_overlay(4, 4, &frame_b)
+        .expect("upload after clear");
+    assert_eq!(renderer.ui_overlay_uploads(), 3);
+
+    // Partial region upload also invalidates the cached full-frame signature.
+    renderer
+        .set_ui_overlay_region([0, 0], [1, 1], &[1, 2, 3, 255])
+        .expect("region upload");
+    assert_eq!(renderer.ui_overlay_uploads(), 4);
+    renderer
+        .set_ui_overlay(4, 4, &frame_b)
+        .expect("upload after region");
+    assert_eq!(renderer.ui_overlay_uploads(), 5);
+}
+
+#[test]
+fn frame_stats_camera_revision_and_sprite_batch_admission() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+
+    // Camera revision starts at 0, stays unchanged on identical set_camera, bumps on change.
+    let rev0 = renderer.camera_revision();
+    let initial_camera = renderer.camera_json();
+    renderer.set_camera(&initial_camera).expect("same camera");
+    assert_eq!(renderer.camera_revision(), rev0);
+    renderer.set_camera_2d(5.0, -3.0, 12.0).expect("move 2d");
+    let rev1 = renderer.camera_revision();
+    assert!(rev1 > rev0);
+    renderer.set_camera_2d(5.0, -3.0, 12.0).expect("same 2d");
+    assert_eq!(renderer.camera_revision(), rev1);
+
+    // Frame stats track UI upload mode & bytes without JSON serialization.
+    let stats0 = renderer.frame_stats();
+    assert_eq!(stats0.ui_upload_mode, UiUploadMode::None);
+    assert_eq!(stats0.ui_upload_bytes, 0);
+    assert!(!stats0.backend.is_empty());
+
+    let pixels = vec![255u8; 8 * 8 * 4];
+    renderer.set_ui_overlay(8, 8, &pixels).expect("full upload");
+    let stats1 = renderer.frame_stats();
+    assert_eq!(stats1.ui_upload_mode, UiUploadMode::Full);
+    assert_eq!(stats1.ui_upload_bytes, 8 * 8 * 4);
+
+    renderer
+        .set_ui_overlay(8, 8, &pixels)
+        .expect("unchanged skipped");
+    let stats2 = renderer.frame_stats();
+    assert_eq!(stats2.ui_upload_mode, UiUploadMode::Skipped);
+    assert_eq!(stats2.ui_upload_bytes, 0);
+
+    renderer
+        .set_ui_overlay_region([0, 0], [2, 2], &[1u8; 2 * 2 * 4])
+        .expect("partial region");
+    let stats3 = renderer.frame_stats();
+    assert_eq!(stats3.ui_upload_mode, UiUploadMode::Partial);
+    assert_eq!(stats3.ui_upload_bytes, 2 * 2 * 4);
+
+    // Staged sprite batch textures appear in render_asset_ids, missing_textures, and has_missing_resources.
+    let tex_id = "e".repeat(64);
+    let shared = std::sync::Arc::new(engine_model::SpriteBatches2d {
+        batches: vec![engine_model::SpriteBatch2d {
+            texture: tex_id.clone(),
+            filter: "linear".into(),
+            layer: 0,
+            blend: engine_model::SpriteBlend::Alpha,
+            instances: vec![engine_model::SpriteInstance2d::default()],
+        }],
+    });
+    renderer
+        .set_sprite_batches_shared(std::sync::Arc::clone(&shared))
+        .expect("stage batches");
+    // Re-staging the same Arc hits the ptr_eq fast path.
+    renderer
+        .set_sprite_batches_shared(shared)
+        .expect("stage same arc");
+    let missing: Vec<String> =
+        serde_json::from_str(&renderer.missing_textures(&[], Vec::new())).unwrap();
+    assert!(missing.contains(&tex_id));
+    assert!(renderer.has_missing_resources(&[]));
+    let refs: serde_json::Value =
+        serde_json::from_str(&renderer.render_asset_ids(&[], Vec::new())).unwrap();
+    assert!(
+        refs["textures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(tex_id.as_str()))
+    );
+}
+
+#[test]
+fn sprite_batches_end_to_end_rendering_blend_hdr_flip_rotation_and_buffer_reuse() {
+    use sha2::{Digest, Sha256};
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer.set_camera_2d(0.0, 0.0, 4.0).expect("2d camera");
+
+    // 2x2 asymmetric RGBA texture: TL=Red, TR=Green, BL=Blue, BR=White.
+    let quad_png = CapturedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // top row: Red, Green
+            0, 0, 255, 255, 255, 255, 255, 255, // bottom row: Blue, White
+        ],
+    }
+    .png_bytes()
+    .expect("quad png");
+    let quad_tex = format!("{:x}", Sha256::digest(&quad_png));
+    renderer
+        .import_texture(&quad_tex, &quad_png)
+        .expect("import quad texture");
+
+    let white_png = CapturedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 2 * 2 * 4],
+    }
+    .png_bytes()
+    .expect("white png");
+    let white_tex = format!("{:x}", Sha256::digest(&white_png));
+    renderer
+        .import_texture(&white_tex, &white_png)
+        .expect("import white texture");
+
+    let pixel = |frame: &CapturedFrame, x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * frame.width + x) * 4) as usize;
+        [
+            frame.rgba[idx],
+            frame.rgba[idx + 1],
+            frame.rgba[idx + 2],
+            frame.rgba[idx + 3],
+        ]
+    };
+    let draw_single =
+        |renderer: &mut SceneRenderer, inst: engine_model::SpriteInstance2d| -> CapturedFrame {
+            renderer
+                .set_sprite_batches_shared(std::sync::Arc::new(engine_model::SpriteBatches2d {
+                    batches: vec![engine_model::SpriteBatch2d {
+                        texture: quad_tex.clone(),
+                        filter: "nearest".into(),
+                        layer: 0,
+                        blend: engine_model::SpriteBlend::Alpha,
+                        instances: vec![inst],
+                    }],
+                }))
+                .expect("stage single batch");
+            renderer
+                .draw_entities_with_trails(&[], &[], &[])
+                .expect("draw single batch");
+            renderer.capture_rgba().expect("capture")
+        };
+
+    // 1) Unflipped 2x2 world-unit quad centered at (0, 0) covers pixels [32..96, 32..96].
+    let base_inst = engine_model::SpriteInstance2d {
+        id: 1,
+        position: [0.0, 0.0, 0.0],
+        size: [2.0, 2.0],
+        anchor: [0.5, 0.5],
+        ..Default::default()
+    };
+    let normal = draw_single(&mut renderer, base_inst);
+    let tl = pixel(&normal, 48, 48);
+    let tr = pixel(&normal, 80, 48);
+    let bl = pixel(&normal, 48, 80);
+    let br = pixel(&normal, 80, 80);
+    assert!(tl[0] > 180 && tl[1] < 60 && tl[2] < 60, "TL red: {tl:?}");
+    assert!(tr[1] > 180 && tr[0] < 60 && tr[2] < 60, "TR green: {tr:?}");
+    assert!(bl[2] > 180 && bl[0] < 60 && bl[1] < 60, "BL blue: {bl:?}");
+    assert!(
+        br[0] > 180 && br[1] > 180 && br[2] > 180,
+        "BR white: {br:?}"
+    );
+
+    // 2) flip_x swaps left and right quadrants.
+    let flipped_x = draw_single(
+        &mut renderer,
+        engine_model::SpriteInstance2d {
+            flip_x: true,
+            ..base_inst
+        },
+    );
+    let fx_tl = pixel(&flipped_x, 48, 48);
+    let fx_tr = pixel(&flipped_x, 80, 48);
+    assert!(
+        fx_tl[1] > 180 && fx_tl[0] < 60,
+        "flip_x TL green: {fx_tl:?}"
+    );
+    assert!(fx_tr[0] > 180 && fx_tr[1] < 60, "flip_x TR red: {fx_tr:?}");
+
+    // 3) flip_y swaps top and bottom quadrants.
+    let flipped_y = draw_single(
+        &mut renderer,
+        engine_model::SpriteInstance2d {
+            flip_y: true,
+            ..base_inst
+        },
+    );
+    let fy_tl = pixel(&flipped_y, 48, 48);
+    let fy_bl = pixel(&flipped_y, 48, 80);
+    assert!(fy_tl[2] > 180 && fy_tl[0] < 60, "flip_y TL blue: {fy_tl:?}");
+    assert!(fy_bl[0] > 180 && fy_bl[2] < 60, "flip_y BL red: {fy_bl:?}");
+
+    // 4) 90-degree CCW rotation moves TR (Green) -> TL and TL (Red) -> BL.
+    let rotated = draw_single(
+        &mut renderer,
+        engine_model::SpriteInstance2d {
+            rotation: std::f32::consts::FRAC_PI_2,
+            ..base_inst
+        },
+    );
+    let rot_tl = pixel(&rotated, 48, 48);
+    let rot_bl = pixel(&rotated, 48, 80);
+    assert!(
+        rot_tl[1] > 180 && rot_tl[0] < 60,
+        "rot90 TL green: {rot_tl:?}"
+    );
+    assert!(
+        rot_bl[0] > 180 && rot_bl[1] < 60,
+        "rot90 BL red: {rot_bl:?}"
+    );
+
+    // 5) Additive blend + HDR tint (> 1.0) accumulates brighter than a single low-intensity sprite.
+    let additive_one = engine_model::SpriteBatches2d {
+        batches: vec![engine_model::SpriteBatch2d {
+            texture: white_tex.clone(),
+            filter: "nearest".into(),
+            layer: 0,
+            blend: engine_model::SpriteBlend::Additive,
+            instances: vec![engine_model::SpriteInstance2d {
+                id: 1,
+                position: [0.0, 0.0, 0.0],
+                size: [2.0, 2.0],
+                anchor: [0.5, 0.5],
+                tint: [0.25, 0.25, 0.05, 1.0],
+                ..Default::default()
+            }],
+        }],
+    };
+    renderer
+        .set_sprite_batches_shared(std::sync::Arc::new(additive_one))
+        .expect("stage single additive");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw single additive");
+    let single_center = pixel(&renderer.capture_rgba().expect("capture"), 64, 64);
+
+    let additive_hdr = engine_model::SpriteBatches2d {
+        batches: vec![engine_model::SpriteBatch2d {
+            texture: white_tex.clone(),
+            filter: "nearest".into(),
+            layer: 0,
+            blend: engine_model::SpriteBlend::Additive,
+            instances: vec![
+                engine_model::SpriteInstance2d {
+                    id: 1,
+                    position: [0.0, 0.0, 0.0],
+                    size: [2.0, 2.0],
+                    anchor: [0.5, 0.5],
+                    tint: [1.8, 0.1, 0.05, 1.0],
+                    ..Default::default()
+                },
+                engine_model::SpriteInstance2d {
+                    id: 2,
+                    position: [0.0, 0.0, 0.0],
+                    size: [2.0, 2.0],
+                    anchor: [0.5, 0.5],
+                    tint: [0.1, 1.8, 0.05, 1.0],
+                    ..Default::default()
+                },
+            ],
+        }],
+    };
+    renderer
+        .set_sprite_batches_shared(std::sync::Arc::new(additive_hdr))
+        .expect("stage additive hdr");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw additive hdr");
+    let hdr_center = pixel(&renderer.capture_rgba().expect("capture"), 64, 64);
+    assert!(
+        hdr_center[0] > single_center[0].saturating_add(40)
+            && hdr_center[1] > single_center[1].saturating_add(40),
+        "expected additive HDR brighter than single: single={single_center:?} hdr={hdr_center:?}"
+    );
+
+    // 6) Large >2MiB sprite upload (14,000 sprites) grows GPU buffer geometrically, reuses it
+    // across count fluctuations, and avoids cpu_staging trims via chunked uploads.
+    let make_many = |count: u32| {
+        std::sync::Arc::new(engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: white_tex.clone(),
+                filter: "nearest".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Alpha,
+                instances: (0..count)
+                    .map(|i| engine_model::SpriteInstance2d {
+                        id: i + 1,
+                        position: [
+                            ((i % 100) as f32) * 0.02 - 1.0,
+                            ((i / 100) as f32) * 0.01 - 0.7,
+                            0.0,
+                        ],
+                        size: [0.02, 0.02],
+                        ..Default::default()
+                    })
+                    .collect(),
+            }],
+        })
+    };
+    let batch_14k = make_many(14_000);
+    renderer
+        .set_sprite_batches_shared(std::sync::Arc::clone(&batch_14k))
+        .expect("stage 14k");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw 14k #1");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw 14k #2");
+    let stats_14k = renderer.frame_stats();
+    assert_eq!(stats_14k.sprite_quads, 14_000);
+    assert_eq!(stats_14k.sprite_batches, 1);
+    let caps_14k: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("caps 14k");
+    let expected_min_bytes = 16_384 * std::mem::size_of::<sprites::Instance>();
+    let buf_bytes_14k = caps_14k["sprites"]["instance_buffer_bytes"]
+        .as_u64()
+        .unwrap() as usize;
+    assert!(
+        buf_bytes_14k >= expected_min_bytes,
+        "expected power-of-two GPU buffer >= {expected_min_bytes}, got {buf_bytes_14k}"
+    );
+    assert_eq!(
+        caps_14k["cpu_staging"]["trims"],
+        serde_json::json!([0, 0, 0])
+    );
+
+    // Fluctuating down to 10,000 sprites retains the same GPU buffer without shrinking.
+    renderer
+        .set_sprite_batches_shared(make_many(10_000))
+        .expect("stage 10k");
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("draw 10k");
+    let caps_10k: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).expect("caps 10k");
+    assert_eq!(
+        caps_10k["sprites"]["instance_buffer_bytes"],
+        caps_14k["sprites"]["instance_buffer_bytes"]
+    );
+    assert_eq!(
+        caps_10k["cpu_staging"]["trims"],
+        serde_json::json!([0, 0, 0])
+    );
+    // Non-2D-lit draws never re-upload the 20.5 KiB default lighting2d uniform buffer.
+    assert_eq!(renderer.lighting2d_uploads, 0);
+
+    // 7) Pooled Arc<SpriteBatches2d> interpolation reuses instance storage across alpha draws.
+    let prev_arc = make_many(256);
+    let curr_arc = make_many(256);
+    renderer
+        .set_interpolated_sprite_batches_shared(
+            std::sync::Arc::clone(&prev_arc),
+            std::sync::Arc::clone(&curr_arc),
+            0.25,
+        )
+        .expect("interp 0.25");
+    let pooled_ptr = renderer.sprite_batches().batches[0].instances.as_ptr();
+    renderer
+        .set_interpolated_sprite_batches_shared(prev_arc, curr_arc, 0.75)
+        .expect("interp 0.75");
+    assert_eq!(
+        renderer.sprite_batches().batches[0].instances.as_ptr(),
+        pooled_ptr
+    );
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn active_lighting2d_uniform_cache_skips_unchanged_uploads() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([64, 64]))
+        .expect("native offscreen renderer");
+    assert_eq!(renderer.lighting2d_uploads, 0);
+
+    let mut lamp: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "lamp-1",
+        "label": "Lamp",
+        "kind": "none",
+        "translation": [0, 0, 0],
+        "rotation": [0, 0, 0, 1],
+        "scale": [1, 1, 1],
+        "color": [1, 1, 1],
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    lamp.light2d = Some(Box::new(engine_model::Light2dDefinition {
+        color: [1.0, 0.8, 0.6],
+        intensity: 2.0,
+        radius: 4.0,
+        ..Default::default()
+    }));
+    let entities = [lamp];
+
+    // First active 2D-lit frame uploads once.
+    renderer
+        .draw_entities_with_trails(&entities, &[], &[])
+        .expect("first lit frame");
+    assert_eq!(renderer.lighting2d_uploads, 1);
+
+    // Identical second active 2D-lit frame skips upload.
+    renderer
+        .draw_entities_with_trails(&entities, &[], &[])
+        .expect("second identical lit frame");
+    assert_eq!(renderer.lighting2d_uploads, 1);
+
+    // Mutating light state triggers a fresh upload.
+    let mut moved = entities.clone();
+    moved[0].translation = [1.5, 0.0, 0.0];
+    renderer
+        .draw_entities_with_trails(&moved, &[], &[])
+        .expect("moved lit frame");
+    assert_eq!(renderer.lighting2d_uploads, 2);
+
+    // Returning to inactive resets buffer to default once, then stays cached.
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("reset to unlit");
+    assert_eq!(renderer.lighting2d_uploads, 3);
+    renderer
+        .draw_entities_with_trails(&[], &[], &[])
+        .expect("second unlit");
+    assert_eq!(renderer.lighting2d_uploads, 3);
+}
+
+#[test]
+fn instance_with_model_affine_cofactor_matches_full_inverse_transpose() {
+    let shear = Mat4::from_cols_array(&[
+        1.5, 0.3, -0.2, 0.0, //
+        -0.4, 2.0, 0.5, 0.0, //
+        0.1, -0.6, 0.75, 0.0, //
+        4.0, -7.0, 2.5, 1.0,
+    ]);
+    let cases = [
+        Mat4::IDENTITY,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 0.5, 3.0),
+            glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, -0.4, 1.1),
+            Vec3::new(-5.0, 3.0, 12.0),
+        ),
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(-1.5, 2.5, 0.8),
+            glam::Quat::from_rotation_x(0.9),
+            Vec3::new(1.0, -2.0, 4.0),
+        ),
+        shear,
+    ];
+    for model in cases {
+        let instance = Instance::with_model(model, [0.4, 0.5, 0.6], 0.3, 0.8);
+        let expected_n = model.inverse().transpose().to_cols_array_2d();
+        for (col, (got_col, exp_col)) in instance.normal.iter().zip(&expected_n[..3]).enumerate() {
+            for (row, (&got, &exp)) in got_col[..3].iter().zip(&exp_col[..3]).enumerate() {
+                assert!(
+                    (got - exp).abs() < 1e-5,
+                    "mismatch at [{col}][{row}]: got {got} expected {exp}",
+                );
+            }
+            assert_eq!(got_col[3], 0.0);
+        }
+        let expected_neg = if model.determinant() < 0. { 2. } else { 0. };
+        assert_eq!(instance.material[3], expected_neg);
+    }
+}

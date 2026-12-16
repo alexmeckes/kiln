@@ -286,8 +286,7 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
         window::run(package, runtime, options)
     }
 }
-#[cfg(feature = "native")]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(all(feature = "native", any(target_os = "linux", test)))]
 fn linux_data_root(
     xdg_data_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,

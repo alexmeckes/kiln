@@ -135,16 +135,6 @@ impl DesktopUiUpload {
         self.decide(size, rgba)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn upload(
-        &mut self,
-        renderer: &mut SceneRenderer,
-        size: [u32; 2],
-        rgba: &[u8],
-    ) -> Result<()> {
-        self.upload_keyed(renderer, size, rgba, None)
-    }
-
     pub(crate) fn upload_keyed(
         &mut self,
         renderer: &mut SceneRenderer,

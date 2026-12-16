@@ -1,0 +1,480 @@
+#[test]
+fn a_skipped_draw_keeps_the_pixel_receipt_stale_until_a_frame_is_drawn() {
+    use super::pixel_fit_refresh_due;
+
+    // An occluded, outdated or timed-out surface returns Ok without a frame:
+    // the receipt still lacks the new pipeline and surface, so it is not read.
+    assert!(!pixel_fit_refresh_due(true, true, 0, 0));
+    assert!(!pixel_fit_refresh_due(true, true, 7, 7));
+    // The first drawn frame after the event refreshes it, across a wrap too.
+    assert!(pixel_fit_refresh_due(true, true, 0, 1));
+    assert!(pixel_fit_refresh_due(true, true, u32::MAX, 0));
+    // A failed draw or a fresh receipt never re-reads.
+    assert!(!pixel_fit_refresh_due(true, false, 0, 1));
+    assert!(!pixel_fit_refresh_due(false, true, 0, 1));
+}
+
+#[test]
+fn a_scripted_resize_may_pin_the_surface_and_keeps_its_trace_shape_without_one() {
+    use super::Operation;
+
+    let plain = r#"{"op":"resize","width":540,"height":960}"#;
+    let operation: Operation = serde_json::from_str(plain).unwrap();
+    assert!(matches!(operation, Operation::Resize { surface: None, .. }));
+    assert_eq!(serde_json::to_string(&operation).unwrap(), plain);
+    let pinned: Operation =
+        serde_json::from_str(r#"{"op":"resize","width":540,"height":960,"surface":[1080,1920]}"#)
+            .unwrap();
+    assert!(matches!(
+        pinned,
+        Operation::Resize {
+            surface: Some([1080, 1920]),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn escape_resumes_a_paused_modal_but_keeps_running_modal_routing() {
+    use super::{EscapePriority, escape_priority};
+
+    // Modal UI gets Escape only while running. Resuming must not submit a
+    // close action to a saved dialog whose animation is still suspended.
+    assert_eq!(
+        escape_priority(true, false, false, true),
+        EscapePriority::Resume
+    );
+    assert_eq!(
+        escape_priority(true, false, false, false),
+        EscapePriority::Ui
+    );
+    assert_eq!(
+        escape_priority(false, false, false, true),
+        EscapePriority::Ui
+    );
+    assert_eq!(escape_priority(true, true, false, true), EscapePriority::Ui);
+
+    // Cancelling an in-flight load/travel keeps its existing precedence.
+    for paused in [false, true] {
+        assert_eq!(
+            escape_priority(true, false, true, paused),
+            EscapePriority::CancelAdmission
+        );
+    }
+}
+
+#[test]
+fn wheel_units_and_direction_match_logical_downward_pixels() {
+    use super::*;
+    assert_eq!(
+        logical_wheel(MouseScrollDelta::LineDelta(0.5, -1.), 2.),
+        [12., 24.]
+    );
+    assert_eq!(
+        logical_wheel(
+            MouseScrollDelta::PixelDelta(tao::dpi::PhysicalPosition::new(24., -48.)),
+            2.
+        ),
+        [12., 24.]
+    );
+    assert_eq!(
+        logical_wheel(MouseScrollDelta::LineDelta(0., f32::NAN), 1.),
+        [0., 0.]
+    );
+}
+use super::*;
+#[test]
+#[allow(deprecated)]
+fn scripted_input_ignores_ambient_devices_but_keeps_window_lifecycle() {
+    // Tao explicitly provides this dummy identifier for unit tests. It is
+    // used only for event classification, never passed to a device API.
+    let device_id = unsafe { tao::event::DeviceId::dummy() };
+    let events = [
+        WindowEvent::CursorMoved {
+            device_id,
+            position: tao::dpi::PhysicalPosition::new(100., 90.),
+            modifiers: Default::default(),
+        },
+        WindowEvent::CursorLeft { device_id },
+        WindowEvent::MouseInput {
+            device_id,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+        },
+        WindowEvent::MouseWheel {
+            device_id,
+            delta: MouseScrollDelta::LineDelta(0., 1.),
+            phase: tao::event::TouchPhase::Moved,
+            modifiers: Default::default(),
+        },
+    ];
+    for event in events {
+        assert!(!accepts_window_event(true, &event));
+        assert!(accepts_window_event(false, &event));
+    }
+    for event in [
+        WindowEvent::Focused(false),
+        WindowEvent::Focused(true),
+        WindowEvent::Resized(tao::dpi::PhysicalSize::new(800, 450)),
+        WindowEvent::CloseRequested,
+    ] {
+        assert!(accepts_window_event(true, &event));
+        assert!(accepts_window_event(false, &event));
+    }
+}
+
+#[test]
+fn title_keeps_pause_state_and_save_rejection_visible_together() {
+    assert_eq!(
+        window_title("Fixture", false, None),
+        "Fixture — F5 Save · F9 Load · Esc Pause"
+    );
+    assert_eq!(
+        window_title("Fixture", true, Some("Save is incompatible")),
+        "Fixture — Paused · F5 Save · F9 Load · Esc Resume — Save is incompatible"
+    );
+    assert_eq!(
+        window_title("Fixture", false, Some("Save is incompatible")),
+        "Fixture — F5 Save · F9 Load · Esc Pause — Save is incompatible"
+    );
+}
+
+#[test]
+fn logical_viewport_accepts_hidpi_and_never_rounds_to_zero() {
+    assert_eq!(logical_size(5120, 2880, 2.).unwrap(), [2560, 1440]);
+    assert_eq!(logical_size(1, 1, 3.).unwrap(), [1, 1]);
+    assert!(logical_size(800, 600, f64::NAN).is_err());
+    assert!(logical_size(800, 600, 0.).is_err());
+    assert!((MAX_LOGICAL_WINDOW_SIDE as usize).pow(2) * 4 <= 32 * 1024 * 1024);
+}
+
+#[test]
+fn diagnostic_json_measurement_obeys_exact_byte_budget() {
+    let value = json!({"text":"Native ✓"});
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(
+        measured_json_size(&value, bytes.len()).unwrap(),
+        bytes.len()
+    );
+    assert!(measured_json_size(&value, bytes.len() - 1).is_err());
+}
+
+#[test]
+fn scene_binds_escape_detects_escape_keyboard_binding() {
+    let plain = json!({
+        "schema_version": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "label": "No Escape",
+        "entities": {}
+    });
+    let sim_plain = engine_runtime::Simulation::from_json(&plain.to_string(), 1, false).unwrap();
+    assert!(!scene_binds_escape(sim_plain.engine().world()));
+
+    let with_escape = json!({
+        "schema_version": 1,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "label": "With Escape",
+        "entities": {
+            "00000000-0000-4000-8000-000000000010": {
+                "label": "Input",
+                "components": {
+                    "engine.input_map@1": {
+                        "bindings": [{
+                            "kind": "keyboard",
+                            "code": "Escape",
+                            "action": "move_x",
+                            "value": 1.0
+                        }]
+                    }
+                }
+            }
+        }
+    });
+    let sim_escape =
+        engine_runtime::Simulation::from_json(&with_escape.to_string(), 1, false).unwrap();
+    assert!(scene_binds_escape(sim_escape.engine().world()));
+}
+
+#[test]
+fn window_title_omits_escape_pause_hint_when_game_owns_escape() {
+    assert_eq!(
+        window_title_for_controls("Fixture", false, true, None),
+        "Fixture — F5 Save · F9 Load"
+    );
+    assert_eq!(
+        window_title_for_controls("Fixture", true, true, None),
+        "Fixture — Paused · F5 Save · F9 Load · Esc Resume"
+    );
+}
+
+#[test]
+fn parse_script_bytes_supports_legacy_array_and_trace_envelope() {
+    let legacy = br#"[{"op":"step"},{"op":"pause","paused":true}]"#;
+    let parsed_legacy = parse_script_bytes(legacy).unwrap();
+    assert_eq!(parsed_legacy.trace, TraceMode::Full);
+    assert!(parsed_legacy.paths.is_empty());
+    assert_eq!(parsed_legacy.operations.len(), 2);
+    assert_eq!(
+        serde_json::to_string(&parsed_legacy.operations[0]).unwrap(),
+        r#"{"op":"step"}"#
+    );
+
+    let envelope = br#"{
+        "trace": "digest",
+        "paths": ["/checkpoint/tick"],
+        "operations": [
+            {"op": "step"},
+            {"op": "step", "trace": "none"},
+            {"op": "step", "trace": "digest", "paths": ["/snapshot/entities"]}
+        ]
+    }"#;
+    let parsed_env = parse_script_bytes(envelope).unwrap();
+    assert_eq!(parsed_env.trace, TraceMode::Digest);
+    assert_eq!(parsed_env.paths, vec!["/checkpoint/tick".to_owned()]);
+    assert_eq!(parsed_env.operations.len(), 3);
+
+    // Reject malformed trace pointers.
+    let bad_pointer =
+        br#"{"trace":"digest","paths":["no_leading_slash"],"operations":[{"op":"step"}]}"#;
+    assert!(parse_script_bytes(bad_pointer).is_err());
+}
+
+#[test]
+fn build_trace_entry_digest_and_paths_avoid_full_state_bloat() {
+    let large_blob = "x".repeat(64 * 1024);
+    let observation = json!({
+        "checkpoint": {"tick": 42, "payload": large_blob},
+        "snapshot": {"entities": []},
+        "session": null
+    });
+    let paths = vec!["/checkpoint/tick".to_owned()];
+    let digest_entry = build_trace_entry(
+        json!({"op": "step"}),
+        None,
+        None,
+        json!({}),
+        json!({}),
+        json!({}),
+        42,
+        observation.clone(),
+        TraceMode::Digest,
+        &paths,
+    )
+    .unwrap();
+    assert!(digest_entry.get("state").is_none());
+    assert_eq!(digest_entry["tick"], 42);
+    assert!(digest_entry["state_sha256"].as_str().unwrap().len() == 64);
+    assert_eq!(digest_entry["paths"]["/checkpoint/tick"], 42);
+    let digest_bytes = serde_json::to_vec(&digest_entry).unwrap().len();
+    assert!(
+        digest_bytes < 1024,
+        "digest entry should stay tiny: {digest_bytes}"
+    );
+
+    let full_entry = build_trace_entry(
+        json!({"op": "step"}),
+        None,
+        None,
+        json!({}),
+        json!({}),
+        json!({}),
+        42,
+        observation,
+        TraceMode::Full,
+        &[],
+    )
+    .unwrap();
+    assert!(full_entry.get("state").is_some());
+}
+
+#[test]
+fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
+    // Disabled overlay ignores tick/frame telemetry (zero cost when disabled).
+    let mut disabled = PerfOverlay::default();
+    disabled.observe_tick(5.0);
+    disabled.observe_frame(Instant::now());
+    assert_eq!(disabled.tick_ms, 0.0);
+    assert_eq!(disabled.history_len, 0);
+
+    let mut perf = PerfOverlay {
+        enabled: true,
+        frame_ms: 16.67,
+        tick_ms: 0.42,
+        ..Default::default()
+    };
+    assert!((perf.fps() - 60.0).abs() < 0.2);
+    perf.observe_tick(1.0);
+    assert!(perf.tick_ms > 0.42);
+    // Populate green (<=16.7ms), yellow (<=33.3ms), and red (>33.3ms) samples.
+    for _ in 0..10 {
+        perf.record_frame_ms(10.0);
+    }
+    for _ in 0..5 {
+        perf.record_frame_ms(24.0);
+    }
+    for _ in 0..5 {
+        perf.record_frame_ms(44.0);
+    }
+    assert_eq!(perf.history_len, 20);
+
+    // Tiny surfaces must not panic.
+    let mut tiny = vec![0u8; 4];
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None, None);
+    let mut empty = Vec::new();
+    stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None, None);
+
+    // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
+    // and green/yellow/red sparkline bars.
+    let size = [320, 140];
+    let mut rgba = vec![0u8; (size[0] * size[1] * 4) as usize];
+    stamp_perf_overlay(
+        &mut rgba,
+        size,
+        &perf,
+        1497,
+        Some(engine_render::RenderFrameStats {
+            sprite_quads: 4000,
+            culled_sprites: 120,
+            sprite_batches: 3,
+            ui_upload_mode: engine_render::UiUploadMode::Partial,
+            ui_upload_bytes: 16384,
+            ui_overlay_uploads: 5,
+            present_mode: "fifo",
+            backend: "Dx12",
+        }),
+        None,
+        None,
+    );
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let non_zero_pixels = pixels.iter().filter(|px| px[3] > 0).count();
+    let glyph_pixels = pixels
+        .iter()
+        .filter(|px| **px == [235, 248, 255, 255])
+        .count();
+    let ref_pixels = pixels
+        .iter()
+        .filter(|px| **px == PERF_SPARKLINE_REF_LINE)
+        .count();
+    let green_pixels = pixels
+        .iter()
+        .filter(|px| **px == PERF_SPARKLINE_GREEN)
+        .count();
+    let yellow_pixels = pixels
+        .iter()
+        .filter(|px| **px == PERF_SPARKLINE_YELLOW)
+        .count();
+    let red_pixels = pixels
+        .iter()
+        .filter(|px| **px == PERF_SPARKLINE_RED)
+        .count();
+    assert!(
+        non_zero_pixels > 500,
+        "expected HUD box pixels, got {non_zero_pixels}"
+    );
+    assert!(
+        glyph_pixels > 100,
+        "expected bitmap text pixels, got {glyph_pixels}"
+    );
+    assert!(ref_pixels > 0, "expected 16.7ms reference line pixels");
+    assert!(green_pixels > 0, "expected green sparkline bar pixels");
+    assert!(yellow_pixels > 0, "expected yellow sparkline bar pixels");
+    assert!(red_pixels > 0, "expected red sparkline bar pixels");
+
+    // Ring buffer wraps cleanly after >60 frames, keeping the newest 60 in order.
+    let mut ring = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    for i in 1..=65 {
+        ring.record_frame_ms(i as f64);
+    }
+    let samples: Vec<f32> = ring.history_samples().collect();
+    assert_eq!(samples.len(), PERF_HISTORY_LEN);
+    assert_eq!(samples[0], 6.0);
+    assert_eq!(samples[PERF_HISTORY_LEN - 1], 65.0);
+}
+
+#[test]
+fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay() {
+    use super::{PerfOverlay, format_coop_hud_line, stamp_perf_overlay};
+
+    let stats = super::super::CoopStats {
+        connected: true,
+        peer: "alice_01".into(),
+        generation: 2,
+        server_tick: 120,
+        predicted_tick: 122,
+        reconciliations: 3,
+        late_inputs: 1,
+        last_error: None,
+    };
+    let line = format_coop_hud_line(&stats);
+    assert_eq!(line, "COOP ALICE_01 S:120 P:122 R:3 L:1");
+
+    // Long peer names are bounded so the HUD box stays compact
+    let long_stats = super::super::CoopStats {
+        peer: "very_long_peer_name_exceeding_cap".into(),
+        ..stats.clone()
+    };
+    assert_eq!(
+        format_coop_hud_line(&long_stats),
+        "COOP VERY_LONG_PE S:120 P:122 R:3 L:1"
+    );
+
+    let perf = PerfOverlay {
+        enabled: true,
+        frame_ms: 16.6,
+        tick_ms: 0.5,
+        ..Default::default()
+    };
+    let size = [420, 160];
+    let mut without_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
+    let mut with_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
+    stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None, None);
+    stamp_perf_overlay(&mut with_coop, size, &perf, 12, None, Some(&stats), None);
+
+    let count_glyphs = |buf: &[u8]| {
+        let (pixels, _) = buf.as_chunks::<4>();
+        pixels
+            .iter()
+            .filter(|px| **px == [235, 248, 255, 255])
+            .count()
+    };
+    assert!(
+        count_glyphs(&with_coop) > count_glyphs(&without_coop),
+        "expected co-op HUD line to stamp additional glyph pixels"
+    );
+
+    // Tiny surface with co-op stats must not panic
+    let mut tiny = vec![0u8; 4];
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats), None);
+
+    // Hot-reload HUD line formats cleanly and stamps additional glyph pixels
+    let reload_stats = super::super::HotReloadStats {
+        watched_path: "scenes/main.scene.json".into(),
+        reloads_succeeded: 4,
+        reloads_failed: 1,
+        last_status: Some("tick 0".into()),
+        last_error: None,
+    };
+    assert_eq!(
+        super::format_hot_reload_hud_line(&reload_stats),
+        "HOTRELOAD OK:4 ERR:1"
+    );
+    let mut with_reload = vec![0u8; (size[0] * size[1] * 4) as usize];
+    stamp_perf_overlay(
+        &mut with_reload,
+        size,
+        &perf,
+        12,
+        None,
+        None,
+        Some(&reload_stats),
+    );
+    assert!(
+        count_glyphs(&with_reload) > count_glyphs(&without_coop),
+        "expected hot-reload HUD line to stamp additional glyph pixels"
+    );
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, None, Some(&reload_stats));
+}

@@ -1,0 +1,301 @@
+//! Host-only F3 diagnostics HUD (frame/tick telemetry, sparkline, co-op and hot-reload status).
+use super::*;
+
+pub(super) const PERF_HISTORY_LEN: usize = 60;
+pub(super) const PERF_SPARKLINE_MAX_MS: f32 = 50.0;
+pub(super) const PERF_SPARKLINE_GREEN: [u8; 4] = [72, 224, 120, 255];
+pub(super) const PERF_SPARKLINE_YELLOW: [u8; 4] = [245, 205, 65, 255];
+pub(super) const PERF_SPARKLINE_RED: [u8; 4] = [240, 82, 82, 255];
+pub(super) const PERF_SPARKLINE_REF_LINE: [u8; 4] = [70, 140, 175, 220];
+
+/// Host-only performance overlay telemetry. Never enters simulation state or checkpoints.
+pub(super) struct PerfOverlay {
+    pub(super) enabled: bool,
+    pub(super) last_draw: Option<Instant>,
+    pub(super) frame_ms: f64,
+    pub(super) tick_ms: f64,
+    pub(super) history_ms: [f32; PERF_HISTORY_LEN],
+    pub(super) history_head: usize,
+    pub(super) history_len: usize,
+}
+
+impl Default for PerfOverlay {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            last_draw: None,
+            frame_ms: 0.0,
+            tick_ms: 0.0,
+            history_ms: [0.0; PERF_HISTORY_LEN],
+            history_head: 0,
+            history_len: 0,
+        }
+    }
+}
+
+impl PerfOverlay {
+    pub(super) fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+        self.last_draw = None;
+    }
+
+    pub(super) fn record_frame_ms(&mut self, dt_ms: f64) {
+        if dt_ms.is_finite() && dt_ms > 0.0 && dt_ms < 5000.0 {
+            self.frame_ms = if self.frame_ms == 0.0 {
+                dt_ms
+            } else {
+                self.frame_ms * 0.8 + dt_ms * 0.2
+            };
+            self.history_ms[self.history_head] = dt_ms as f32;
+            self.history_head = (self.history_head + 1) % PERF_HISTORY_LEN;
+            self.history_len = (self.history_len + 1).min(PERF_HISTORY_LEN);
+        }
+    }
+
+    pub(super) fn observe_frame(&mut self, now: Instant) {
+        if !self.enabled {
+            self.last_draw = None;
+            return;
+        }
+        if let Some(previous) = self.last_draw {
+            let dt_ms = now.duration_since(previous).as_secs_f64() * 1000.0;
+            self.record_frame_ms(dt_ms);
+        }
+        self.last_draw = Some(now);
+    }
+
+    pub(super) fn observe_tick(&mut self, elapsed_ms: f64) {
+        if !self.enabled {
+            return;
+        }
+        if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+            self.tick_ms = if self.tick_ms == 0.0 {
+                elapsed_ms
+            } else {
+                self.tick_ms * 0.8 + elapsed_ms * 0.2
+            };
+        }
+    }
+
+    pub(super) fn history_samples(&self) -> impl Iterator<Item = f32> + '_ {
+        let start = (self.history_head + PERF_HISTORY_LEN - self.history_len) % PERF_HISTORY_LEN;
+        (0..self.history_len).map(move |i| self.history_ms[(start + i) % PERF_HISTORY_LEN])
+    }
+
+    pub(super) fn fps(&self) -> f64 {
+        if self.frame_ms > 0.0 {
+            1000.0 / self.frame_ms
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 5x7 monochrome ASCII bitmap glyph (MSB-first in bits 4..0) for the host-only debug HUD.
+fn glyph_5x7(ch: u8) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        b'3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        b'6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        b'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        b'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        b'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        b'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        b'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        b'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        b'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        b'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        b'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        b'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        b'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        b'_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        b':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => [0x00; 7],
+    }
+}
+
+/// Format compact live co-op telemetry for the host F3 diagnostics HUD.
+/// Uses `CoopStats` only, so private invitation tickets can never appear.
+pub(super) fn format_coop_hud_line(stats: &crate::native::CoopStats) -> String {
+    let peer: String = stats.peer.chars().take(12).collect();
+    format!(
+        "COOP {} S:{} P:{} R:{} L:{}",
+        peer.to_ascii_uppercase(),
+        stats.server_tick,
+        stats.predicted_tick,
+        stats.reconciliations,
+        stats.late_inputs
+    )
+}
+
+/// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
+/// Strictly presentation-only; safely clips to any surface size without panicking.
+pub(super) fn stamp_perf_overlay(
+    rgba: &mut [u8],
+    size: [u32; 2],
+    perf: &PerfOverlay,
+    entities: usize,
+    frame_stats: Option<engine_render::RenderFrameStats>,
+    coop_stats: Option<&crate::native::CoopStats>,
+    hot_reload_stats: Option<&HotReloadStats>,
+) {
+    let [width, height] = size;
+    if width == 0
+        || height == 0
+        || (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            != Some(rgba.len())
+    {
+        return;
+    }
+    let line1 = format!("FPS {:5.1}  FRAME {:5.2}MS", perf.fps(), perf.frame_ms);
+    let line2 = format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities);
+    let line3 = frame_stats.map(|stats| {
+        let mode = match stats.ui_upload_mode {
+            engine_render::UiUploadMode::None => "NONE",
+            engine_render::UiUploadMode::Skipped => "SKIP",
+            engine_render::UiUploadMode::Partial => "PART",
+            engine_render::UiUploadMode::Full => "FULL",
+        };
+        format!(
+            "Q {:5} B {:3} UI {} {:4}K",
+            stats.sprite_quads,
+            stats.sprite_batches,
+            mode,
+            stats.ui_upload_bytes / 1024
+        )
+    });
+    let line4 = coop_stats.map(format_coop_hud_line);
+    let line5 = hot_reload_stats.map(format_hot_reload_hud_line);
+    let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
+    if let Some(ref extra) = line3 {
+        lines.push(extra.as_bytes());
+    }
+    if let Some(ref coop_line) = line4 {
+        lines.push(coop_line.as_bytes());
+    }
+    if let Some(ref reload_line) = line5 {
+        lines.push(reload_line.as_bytes());
+    }
+    let scale: u32 = if width >= 1200 { 2 } else { 1 };
+    let pad = 6 * scale;
+    let char_w = 6 * scale;
+    let line_h = 9 * scale;
+    let bar_w = 2 * scale;
+    let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+    let graph_h = 24 * scale;
+    let graph_gap = 4 * scale;
+    let max_chars = lines.iter().map(|line| line.len()).max().unwrap_or(0) as u32;
+    let text_h = line_h * lines.len() as u32;
+    let box_x = 8 * scale;
+    let box_y = 8 * scale;
+    let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
+    let box_h = pad * 2 + text_h + graph_gap + graph_h;
+    let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
+        if x < width && y < height {
+            let offset = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            buf[offset..offset + 4].copy_from_slice(&color);
+        }
+    };
+    for y in box_y..box_y.saturating_add(box_h).min(height) {
+        for x in box_x..box_x.saturating_add(box_w).min(width) {
+            let border =
+                x == box_x || y == box_y || x + 1 == box_x + box_w || y + 1 == box_y + box_h;
+            let color = if border {
+                [90, 110, 130, 230]
+            } else {
+                [12, 16, 22, 210]
+            };
+            put(rgba, x, y, color);
+        }
+    }
+    for (row_index, text) in lines.into_iter().enumerate() {
+        let base_y = box_y + pad + (row_index as u32) * line_h;
+        for (col_index, &ch) in text.iter().enumerate() {
+            let glyph = glyph_5x7(ch);
+            let base_x = box_x + pad + (col_index as u32) * char_w;
+            for (gy, bits) in glyph.iter().enumerate() {
+                for gx in 0..5u32 {
+                    if (bits & (1 << (4 - gx))) != 0 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                put(
+                                    rgba,
+                                    base_x + gx * scale + sx,
+                                    base_y + (gy as u32) * scale + sy,
+                                    [235, 248, 255, 255],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 60-frame color-coded frame-time sparkline (green <= 16.7ms, yellow <= 33.3ms, red > 33.3ms)
+    // with a 16.7ms (60 Hz) horizontal reference line.
+    let graph_x = box_x + pad;
+    let graph_y = box_y + pad + text_h + graph_gap;
+    let graph_bottom = graph_y + graph_h;
+    for y in graph_y..graph_bottom.min(height) {
+        for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
+            put(rgba, x, y, [6, 9, 14, 220]);
+        }
+    }
+    let ref_offset =
+        ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32)).round() as u32;
+    let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
+    for sy in 0..scale {
+        let line_y = ref_y.saturating_sub(sy);
+        if line_y >= graph_y && line_y < graph_bottom {
+            for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
+                put(rgba, x, line_y, PERF_SPARKLINE_REF_LINE);
+            }
+        }
+    }
+    let slot_offset = PERF_HISTORY_LEN - perf.history_len;
+    for (index, ms) in perf.history_samples().enumerate() {
+        let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
+        let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
+            .round()
+            .max(1.0) as u32;
+        let color = if ms <= 16.7 {
+            PERF_SPARKLINE_GREEN
+        } else if ms <= 33.3 {
+            PERF_SPARKLINE_YELLOW
+        } else {
+            PERF_SPARKLINE_RED
+        };
+        let bar_top = graph_bottom.saturating_sub(bar_h.min(graph_h));
+        for y in bar_top..graph_bottom.min(height) {
+            for x in bar_x..bar_x.saturating_add(bar_w).min(width) {
+                put(rgba, x, y, color);
+            }
+        }
+    }
+}

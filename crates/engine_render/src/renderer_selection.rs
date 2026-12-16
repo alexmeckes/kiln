@@ -5,7 +5,6 @@ pub(super) struct Selection<'a, T> {
     replacements: Vec<(usize, Vec<(T, f32)>)>,
 }
 impl<'a, T> Selection<'a, T> {
-    #[allow(dead_code)]
     pub fn borrowed(source: &'a [T]) -> Self {
         Self {
             source,

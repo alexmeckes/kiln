@@ -26,6 +26,7 @@ mod world_ui;
 use android::Platform;
 #[cfg(target_os = "ios")]
 use ios::Platform;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 use std::time::{Duration, Instant};
 #[cfg(target_os = "android")]
 pub use winit::platform::android::activity::AndroidApp;
@@ -45,7 +46,7 @@ use {
 
 /// Android Back arrives as `BrowserBack`; only a fresh press counts (releases and key repeats do
 /// nothing).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn is_back_press(
     key: &winit::keyboard::Key,
     state: winit::event::ElementState,
@@ -60,6 +61,7 @@ fn is_back_press(
 
 /// About one display interval: how long the dev route waits after a callback that presented
 /// nothing (MH-08 R1).
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 const UNPRESENTED_WAIT: Duration = Duration::from_micros(16_667);
 
 /// When the dev route asks winit for its next callback. winit Android polls with a zero timeout
@@ -70,18 +72,18 @@ const UNPRESENTED_WAIT: Duration = Duration::from_micros(16_667);
 /// about 1/60 s a step. Any other callback (a pacing Skip, INACTIVE after its frame, a callback
 /// with nothing to do) holds the next request about 1/60 s, or the loop would re-run H1-H17
 /// back to back between rendered frames.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 #[derive(Default)]
-#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 struct RedrawCadence {
     not_before: Option<Instant>,
 }
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 enum Redraw {
     Now,
     At(Instant),
 }
-#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 impl RedrawCadence {
     /// After each `host.frame`, at the time it returned.
     fn after_frame(&mut self, now: Instant, presented: bool, loading: bool) {
