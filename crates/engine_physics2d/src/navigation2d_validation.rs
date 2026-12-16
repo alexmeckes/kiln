@@ -217,8 +217,8 @@ impl<'de> serde::Deserialize<'de> for ValidatedGridCosts {
 struct ValidatedGridMapBounds {
     width: u16,
     height: u16,
-    #[allow(dead_code)]
-    costs: ValidatedGridCosts,
+    #[serde(rename = "costs")]
+    _costs: ValidatedGridCosts,
 }
 
 fn resolve_grid_bounds(
