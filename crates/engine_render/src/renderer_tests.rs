@@ -1953,16 +1953,36 @@ fn lighting2d_spot_cone_falloff_32_lights_and_receiver_emissive_extraction() {
     assert_eq!(frame.lights[1].shape, [1., 0., 1., 0.]);
     assert_eq!(frame.lights[1].spot, [0., 0., -1., -1.]);
 
-    // Emissive receiver packs pre-multiplied linear emissive into sprite instances.
+    // Emissive/normal/specular receiver packs into Quad material while keeping 160B Instance stride.
     let mut glowing = sprite_entity("glow", 0, 0.);
     glowing.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver {
         emissive_color: [0.5, 0.25, 1.0],
         emissive_intensity: 4.0,
+        normal_strength: 2.0,
+        specular_intensity: 1.25,
+        shininess: 64.0,
+        emissive_texture: Some("c".repeat(64)),
         ..Default::default()
     }));
-    let glowing_entities = [glowing];
+    let mut plain = sprite_entity("plain", 0, 0.);
+    plain.light2d_receiver = Some(Box::new(engine_model::Light2dReceiver::default()));
+    let glowing_entities = [glowing, plain];
     let quads = sprites::quads(&glowing_entities).unwrap();
-    assert_eq!(quads[0].emissive.map(f32::from_bits), [2.0, 1.0, 4.0]);
+    assert_eq!(
+        quads[0].receiver_material.emissive.map(f32::from_bits),
+        [2.0, 1.0, 4.0]
+    );
+    assert_eq!(
+        f32::from_bits(quads[0].receiver_material.normal_strength),
+        2.0
+    );
+    assert_eq!(
+        f32::from_bits(quads[0].receiver_material.specular_intensity),
+        1.25
+    );
+    assert_eq!(f32::from_bits(quads[0].receiver_material.shininess), 64.0);
+    assert_eq!(quads[0].emissive_texture, Some("c".repeat(64).as_str()));
+    assert_eq!(sprites::batches(&quads).len(), 2);
     assert_eq!(std::mem::size_of::<sprites::Instance>(), 160);
 }
 

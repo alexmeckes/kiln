@@ -540,7 +540,8 @@ fn fill_quad_batches<'a>(
             && last.additive == quad.additive
             && last.surface == quad.surface
             && last.normal_texture == quad.normal_texture
-            && last.emissive == quad.emissive
+            && last.emissive_texture == quad.emissive_texture
+            && last.receiver_material == quad.receiver_material
         {
             last.end = pos + 1;
             continue;
@@ -549,7 +550,8 @@ fn fill_quad_batches<'a>(
             texture: quad.texture,
             surface: quad.surface,
             normal_texture: quad.normal_texture,
-            emissive: quad.emissive,
+            emissive_texture: quad.emissive_texture,
+            receiver_material: quad.receiver_material,
             linear: quad.linear,
             additive: quad.additive,
             start: pos,
@@ -663,7 +665,12 @@ struct BatchPassState {
     geometry: Option<Geometry>,
 }
 
-type SpriteMaterialCacheKey = (Option<usize>, Option<TextureId>, [u32; 3]);
+type SpriteMaterialCacheKey = (
+    Option<usize>,
+    Option<TextureId>,
+    Option<TextureId>,
+    sprites::SpriteReceiverMaterial,
+);
 
 #[derive(Default)]
 struct ViewContainers {

@@ -56,6 +56,15 @@ fn is_black(color: &[f32; 3]) -> bool {
 fn is_zero(value: &f32) -> bool {
     *value == 0.
 }
+fn default_shininess() -> f32 {
+    32.
+}
+fn is_one(value: &f32) -> bool {
+    *value == 1.
+}
+fn is_default_shininess(value: &f32) -> bool {
+    *value == 32.
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +214,17 @@ pub struct Light2dReceiver {
     pub emissive_color: [f32; 3],
     #[serde(default, skip_serializing_if = "is_zero")]
     pub emissive_intensity: f32,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub normal_strength: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub specular_intensity: f32,
+    #[serde(
+        default = "default_shininess",
+        skip_serializing_if = "is_default_shininess"
+    )]
+    pub shininess: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_texture: Option<String>,
 }
 impl Default for Light2dReceiver {
     fn default() -> Self {
@@ -213,6 +233,10 @@ impl Default for Light2dReceiver {
             normal_texture: None,
             emissive_color: [0.; 3],
             emissive_intensity: 0.,
+            normal_strength: 1.,
+            specular_intensity: 0.,
+            shininess: default_shininess(),
+            emissive_texture: None,
         }
     }
 }
@@ -226,10 +250,26 @@ impl Light2dReceiver {
         {
             return Err("2D normal texture requires a lowercase SHA256 asset ID".into());
         }
+        if self
+            .emissive_texture
+            .as_ref()
+            .is_some_and(|id| !crate::is_lowercase_sha256(id))
+        {
+            return Err("2D emissive texture requires a lowercase SHA256 asset ID".into());
+        }
         validate_color(self.emissive_color, "2D receiver emissive color")?;
         if !self.emissive_intensity.is_finite() || !(0.0..=20.0).contains(&self.emissive_intensity)
         {
             return Err("2D receiver emissive_intensity must be finite within [0,20]".into());
+        }
+        if !self.normal_strength.is_finite() || !(0.0..=4.0).contains(&self.normal_strength) {
+            return Err("2D receiver normal_strength must be finite within [0,4]".into());
+        }
+        if !self.specular_intensity.is_finite() || !(0.0..=4.0).contains(&self.specular_intensity) {
+            return Err("2D receiver specular_intensity must be finite within [0,4]".into());
+        }
+        if !self.shininess.is_finite() || !(1.0..=256.0).contains(&self.shininess) {
+            return Err("2D receiver shininess must be finite within [1,256]".into());
         }
         Ok(())
     }
@@ -462,7 +502,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         .register::<Light2dReceiver>(
             LIGHT2D_RECEIVER,
             crate::parse_static_json(
-                r#"{"requires":["engine.transform3d@1"],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Receiver emissive and material program emission remain unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"emissive_color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"emissive_intensity":{"type":"number","minimum":0,"maximum":20,"default":0}}}"#,
+                r#"{"requires":["engine.transform3d@1"],"description":"Opt a sprite or tilemap into flat 2D lighting with optional tangent-space normal strength, Blinn-Phong specular glint, and selective emissive masking. Mask zero receives ambient only. Receiver emissive and material program emission remain unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"emissive_color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"emissive_intensity":{"type":"number","minimum":0,"maximum":20,"default":0},"normal_strength":{"type":"number","minimum":0,"maximum":4,"default":1},"specular_intensity":{"type":"number","minimum":0,"maximum":4,"default":0},"shininess":{"type":"number","minimum":1,"maximum":256,"default":32},"emissive_texture":{"type":"asset","kind":"texture","optional":true}}}"#,
             ),
             Light2dReceiver::validate,
         )
@@ -924,6 +964,91 @@ mod tests {
             Light2dReceiver {
                 emissive_color: [1.0, 1.0, 1.0],
                 emissive_intensity: f32::NAN,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                bad.validate().is_err(),
+                "expected invalid receiver: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn receiver_normal_strength_specular_shininess_and_emissive_texture_contract() {
+        // Legacy `{}` preserves exact defaults and omits new optional fields on serialize.
+        let legacy: Light2dReceiver = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy.normal_strength, 1.0);
+        assert_eq!(legacy.specular_intensity, 0.0);
+        assert_eq!(legacy.shininess, 32.0);
+        assert_eq!(legacy.emissive_texture, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("normal_strength").is_none());
+        assert!(serialized.get("specular_intensity").is_none());
+        assert!(serialized.get("shininess").is_none());
+        assert!(serialized.get("emissive_texture").is_none());
+
+        // Non-default values round-trip and expose both normal_texture and emissive_texture refs.
+        let normal_id = "a".repeat(64);
+        let emissive_id = "c".repeat(64);
+        let full = Light2dReceiver {
+            normal_texture: Some(normal_id.clone()),
+            mask: 3,
+            emissive_color: [0.4, 0.9, 1.0],
+            emissive_intensity: 3.5,
+            normal_strength: 2.25,
+            specular_intensity: 1.5,
+            shininess: 64.0,
+            emissive_texture: Some(emissive_id.clone()),
+        };
+        assert!(full.validate().is_ok());
+        let roundtrip: Light2dReceiver =
+            serde_json::from_value(serde_json::to_value(&full).unwrap()).unwrap();
+        assert_eq!(roundtrip, full);
+
+        let refs = crate::default_registry()
+            .component_asset_references(LIGHT2D_RECEIVER, &serde_json::to_value(&full).unwrap())
+            .unwrap();
+        let ref_ids: Vec<&str> = refs.iter().map(|r| r.asset_id.as_str()).collect();
+        assert_eq!(ref_ids, vec![emissive_id.as_str(), normal_id.as_str()]);
+        assert!(refs.iter().all(|r| r.kind == crate::AssetKind::Texture));
+
+        // Out-of-bounds or malformed values fail validation cleanly.
+        for bad in [
+            Light2dReceiver {
+                normal_strength: -0.01,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                normal_strength: 4.5,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                normal_strength: f32::NAN,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                specular_intensity: -0.1,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                specular_intensity: 4.1,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                shininess: 0.5,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                shininess: 257.0,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                shininess: f32::INFINITY,
+                ..Default::default()
+            },
+            Light2dReceiver {
+                emissive_texture: Some("not-a-sha256".into()),
                 ..Default::default()
             },
         ] {

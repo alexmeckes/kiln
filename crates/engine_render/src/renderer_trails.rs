@@ -534,7 +534,8 @@ pub(super) fn fill_xy_draws_merged<'a>(
                 && last.additive == quad.additive
                 && last.surface == quad.surface
                 && last.normal_texture == quad.normal_texture
-                && last.emissive == quad.emissive
+                && last.emissive_texture == quad.emissive_texture
+                && last.receiver_material == quad.receiver_material
             {
                 last.end += 1;
                 continue;
@@ -543,7 +544,8 @@ pub(super) fn fill_xy_draws_merged<'a>(
                 texture: quad.texture,
                 surface: quad.surface,
                 normal_texture: quad.normal_texture,
-                emissive: quad.emissive,
+                emissive_texture: quad.emissive_texture,
+                receiver_material: quad.receiver_material,
                 linear: quad.linear,
                 additive: quad.additive,
                 start: index as u32,
@@ -601,7 +603,8 @@ pub(super) fn fill_xy_draws_merged<'a>(
             && last.additive == quad.additive
             && last.surface == quad.surface
             && last.normal_texture == quad.normal_texture
-            && last.emissive == quad.emissive
+            && last.emissive_texture == quad.emissive_texture
+            && last.receiver_material == quad.receiver_material
         {
             last.end += 1;
             continue;
@@ -610,7 +613,8 @@ pub(super) fn fill_xy_draws_merged<'a>(
             texture: quad.texture,
             surface: quad.surface,
             normal_texture: quad.normal_texture,
-            emissive: quad.emissive,
+            emissive_texture: quad.emissive_texture,
+            receiver_material: quad.receiver_material,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,

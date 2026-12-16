@@ -281,6 +281,9 @@ impl SceneRenderer {
                     e.light2d_receiver
                         .as_ref()
                         .and_then(|r| r.normal_texture.as_ref()),
+                    e.light2d_receiver
+                        .as_ref()
+                        .and_then(|r| r.emissive_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                     e.gpu_particle_emitter
@@ -451,6 +454,9 @@ impl SceneRenderer {
                     e.light2d_receiver
                         .as_ref()
                         .and_then(|r| r.normal_texture.as_ref()),
+                    e.light2d_receiver
+                        .as_ref()
+                        .and_then(|r| r.emissive_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                     e.gpu_particle_emitter
@@ -602,6 +608,9 @@ impl SceneRenderer {
                 e.light2d_receiver
                     .as_ref()
                     .and_then(|r| r.normal_texture.as_deref()),
+                e.light2d_receiver
+                    .as_ref()
+                    .and_then(|r| r.emissive_texture.as_deref()),
                 e.sprite.as_ref().map(|s| s.texture.as_str()),
                 e.tilemap.as_ref().map(|m| m.texture.as_str()),
                 e.gpu_particle_emitter
@@ -1164,16 +1173,22 @@ impl SceneRenderer {
         &self,
         surface: Option<&engine_model::SurfaceDefinition>,
         normal_texture: Option<&str>,
-        emissive_bits: [u32; 3],
+        emissive_texture: Option<&str>,
+        receiver_material: sprites::SpriteReceiverMaterial,
         allow_sprite_domain: bool,
     ) -> Result<MaterialKey, RenderError> {
         let mut textures = [TextureKey::White; 5];
         textures[1] = self.external_texture(normal_texture)?;
+        textures[3] = self.external_texture(emissive_texture)?;
         let values = material::Values {
-            emissive: emissive_bits.map(f32::from_bits),
+            emissive: receiver_material.emissive.map(f32::from_bits),
+            normal_scale: f32::from_bits(receiver_material.normal_strength),
             ..material::Values::default()
         };
-        let mut key = MaterialKey::new(textures, values.parameters(false));
+        let mut params = values.parameters(false);
+        params[10] = receiver_material.specular_intensity;
+        params[11] = receiver_material.shininess;
+        let mut key = MaterialKey::new(textures, params);
         let Some(surface) = surface else {
             return Ok(key);
         };

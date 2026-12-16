@@ -20,13 +20,59 @@ pub(super) struct Instance {
     pub pixel: [f32; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SpriteReceiverMaterial {
+    /// Pre-multiplied linear receiver emissive RGB bits (`emissive_color * emissive_intensity`).
+    pub emissive: [u32; 3],
+    /// Tangent-space normal relief strength bits (default `1.0`).
+    pub normal_strength: u32,
+    /// Blinn-Phong 2D specular intensity bits (default `0.0`).
+    pub specular_intensity: u32,
+    /// Blinn-Phong 2D specular shininess bits (default `32.0`).
+    pub shininess: u32,
+}
+
+impl Default for SpriteReceiverMaterial {
+    fn default() -> Self {
+        Self {
+            emissive: [0; 3],
+            normal_strength: 1.0f32.to_bits(),
+            specular_intensity: 0.0f32.to_bits(),
+            shininess: 32.0f32.to_bits(),
+        }
+    }
+}
+
+impl SpriteReceiverMaterial {
+    pub(super) fn from_entity(entity: &RenderEntity) -> Self {
+        let Some(receiver) = entity.light2d_receiver.as_ref() else {
+            return Self::default();
+        };
+        let emissive = if receiver.emissive_intensity == 0. {
+            [0; 3]
+        } else {
+            [
+                (receiver.emissive_color[0] * receiver.emissive_intensity).to_bits(),
+                (receiver.emissive_color[1] * receiver.emissive_intensity).to_bits(),
+                (receiver.emissive_color[2] * receiver.emissive_intensity).to_bits(),
+            ]
+        };
+        Self {
+            emissive,
+            normal_strength: receiver.normal_strength.to_bits(),
+            specular_intensity: receiver.specular_intensity.to_bits(),
+            shininess: receiver.shininess.to_bits(),
+        }
+    }
+}
+
 pub(super) struct Quad<'a> {
     pub entity: &'a str,
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub normal_texture: Option<&'a str>,
-    /// Pre-multiplied linear receiver emissive RGB bits (`[r, g, b].map(f32::to_bits)`).
-    pub emissive: [u32; 3],
+    pub emissive_texture: Option<&'a str>,
+    pub receiver_material: SpriteReceiverMaterial,
     pub additive: bool,
     pub linear: bool,
     pub layer: i32,
@@ -84,20 +130,6 @@ fn receiver(entity: &RenderEntity, layer: i32) -> [f32; 4] {
         })
 }
 
-pub(super) fn receiver_emissive_bits(entity: &RenderEntity) -> [u32; 3] {
-    entity.light2d_receiver.as_ref().map_or([0; 3], |receiver| {
-        let intensity = receiver.emissive_intensity;
-        if intensity == 0. {
-            return [0; 3];
-        }
-        [
-            (receiver.emissive_color[0] * intensity).to_bits(),
-            (receiver.emissive_color[1] * intensity).to_bits(),
-            (receiver.emissive_color[2] * intensity).to_bits(),
-        ]
-    })
-}
-
 /// The pixel-sprite lane: pivot flag, pivot clip z (filled once a view is known),
 /// cutout flag and outline owner (filled once the outline frame is known).
 fn pixel_lane(sprite: &Sprite) -> [f32; 4] {
@@ -140,7 +172,11 @@ fn sprite_quad_with_model<'a>(
             .light2d_receiver
             .as_ref()
             .and_then(|r| r.normal_texture.as_deref()),
-        emissive: receiver_emissive_bits(entity),
+        emissive_texture: entity
+            .light2d_receiver
+            .as_ref()
+            .and_then(|r| r.emissive_texture.as_deref()),
+        receiver_material: SpriteReceiverMaterial::from_entity(entity),
         additive: sprite.blend == engine_model::SpriteBlend::Additive,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
@@ -179,9 +215,10 @@ struct TilemapBasis<'a> {
     map: &'a Tilemap,
     surface: Option<&'a engine_model::SurfaceDefinition>,
     normal_texture: Option<&'a str>,
+    emissive_texture: Option<&'a str>,
     linear: bool,
     lighting: [f32; 4],
-    emissive: [u32; 3],
+    receiver_material: SpriteReceiverMaterial,
     scaled_x: glam::Vec4,
     scaled_y: glam::Vec4,
     z_axis: glam::Vec4,
@@ -198,9 +235,13 @@ impl<'a> TilemapBasis<'a> {
                 .light2d_receiver
                 .as_ref()
                 .and_then(|r| r.normal_texture.as_deref()),
+            emissive_texture: entity
+                .light2d_receiver
+                .as_ref()
+                .and_then(|r| r.emissive_texture.as_deref()),
             linear: map.filter == "linear",
             lighting: receiver(entity, map.layer),
-            emissive: receiver_emissive_bits(entity),
+            receiver_material: SpriteReceiverMaterial::from_entity(entity),
             scaled_x: world.x_axis * map.tile_size[0],
             scaled_y: world.y_axis * map.tile_size[1],
             z_axis: world.z_axis,
@@ -221,7 +262,8 @@ impl<'a> TilemapBasis<'a> {
             texture: Some(&self.map.texture),
             surface: self.surface,
             normal_texture: self.normal_texture,
-            emissive: self.emissive,
+            emissive_texture: self.emissive_texture,
+            receiver_material: self.receiver_material,
             additive: false,
             linear: self.linear,
             layer: self.map.layer,
@@ -513,7 +555,8 @@ fn push_batch_instance<'a>(
         texture,
         surface: None,
         normal_texture: None,
-        emissive: [0; 3],
+        emissive_texture: None,
+        receiver_material: SpriteReceiverMaterial::default(),
         additive,
         linear,
         layer,
@@ -953,7 +996,8 @@ pub(super) struct QuadBatch<'a> {
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub normal_texture: Option<&'a str>,
-    pub emissive: [u32; 3],
+    pub emissive_texture: Option<&'a str>,
+    pub receiver_material: SpriteReceiverMaterial,
     pub linear: bool,
     pub additive: bool,
     pub start: u32,
@@ -971,7 +1015,8 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             && last.additive == quad.additive
             && last.surface == quad.surface
             && last.normal_texture == quad.normal_texture
-            && last.emissive == quad.emissive
+            && last.emissive_texture == quad.emissive_texture
+            && last.receiver_material == quad.receiver_material
         {
             last.end = index as u32 + 1;
             continue;
@@ -980,7 +1025,8 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             texture: quad.texture,
             surface: quad.surface,
             normal_texture: quad.normal_texture,
-            emissive: quad.emissive,
+            emissive_texture: quad.emissive_texture,
+            receiver_material: quad.receiver_material,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,
@@ -1203,7 +1249,8 @@ mod tests {
                     texture: Some("tex"),
                     surface: None,
                     normal_texture: None,
-                    emissive: [0; 3],
+                    emissive_texture: None,
+                    receiver_material: SpriteReceiverMaterial::default(),
                     additive: false,
                     linear: false,
                     layer,
