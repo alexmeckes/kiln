@@ -355,6 +355,9 @@ pub enum Command {
         /// Optional native desktop co-op TCP bind address (loopback or LAN IP:PORT).
         #[arg(long)]
         native_bind: Option<String>,
+        /// Optional native fast-action UDP bind address (loopback or LAN IP:PORT).
+        #[arg(long)]
+        udp_bind: Option<String>,
     },
     /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
     CloudProgressServe {
@@ -1100,7 +1103,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             view,
             proxy,
             native_bind,
-        } => network::serve_project_with_native(
+            udp_bind,
+        } => network::serve_project_with_transports(
             &project,
             &scene,
             &web,
@@ -1109,6 +1113,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             view.as_deref(),
             proxy.as_deref(),
             native_bind.as_deref(),
+            udp_bind.as_deref(),
         ),
         Command::CloudProgressServe {
             store,

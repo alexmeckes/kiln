@@ -456,11 +456,44 @@ pub fn serve_project_with_native(
     proxy: Option<&Path>,
     native_bind: Option<&str>,
 ) -> Result<Value, CliError> {
+    serve_project_with_transports(
+        root,
+        scene,
+        web,
+        port,
+        tickets,
+        view,
+        proxy,
+        native_bind,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn serve_project_with_transports(
+    root: &Path,
+    scene: &str,
+    web: &Path,
+    port: u16,
+    tickets: &Path,
+    view: Option<&Path>,
+    proxy: Option<&Path>,
+    native_bind: Option<&str>,
+    udp_bind: Option<&str>,
+) -> Result<Value, CliError> {
+    if native_bind.is_some() && udp_bind.is_some() {
+        return Err(failure(
+            "--native-bind and --udp-bind cannot be combined in a single network-serve listener",
+        ));
+    }
     if let Some(bind) = native_bind {
         crate::network_native::NativeCoopHostSpec::parse(bind, tickets.to_path_buf(), None)?;
     }
+    if let Some(bind) = udp_bind {
+        crate::network_native::NativeUdpHostSpec::parse(bind, tickets.to_path_buf(), None)?;
+    }
     if crate::toolchain::has_manifest(root) && !engine_runtime::has_application() {
-        return crate::toolchain::serve_network_project_with_native(
+        return crate::toolchain::serve_network_project_with_transports(
             root,
             scene,
             port,
@@ -469,6 +502,7 @@ pub fn serve_project_with_native(
             proxy,
             web,
             native_bind,
+            udp_bind,
         );
     }
     let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
@@ -481,7 +515,12 @@ pub fn serve_project_with_native(
     let native_host = native_bind
         .map(|bind| crate::network_native::prepare_native_host(bind, &tickets_path, &web, None))
         .transpose()?;
+    let udp_host = udp_bind
+        .map(|bind| crate::network_native::prepare_udp_host(bind, &tickets_path, &web, None))
+        .transpose()?;
     let tickets: BTreeMap<String, String> = if let Some(host) = &native_host {
+        host.tickets().clone()
+    } else if let Some(host) = &udp_host {
         host.tickets().clone()
     } else {
         let bytes = crate::store::read_bounded(&tickets_path, 4096)?;
@@ -554,6 +593,45 @@ pub fn serve_project_with_native(
             "transport": "native_tcp",
             "addr": local_addr.to_string(),
             "max_connections": host.spec.max_connections,
+        }));
+    }
+    if let Some(host) = udp_host {
+        if proxy.is_some() {
+            return Err(failure(
+                "--proxy applies only to the HTTP transport and cannot be combined with --udp-bind",
+            ));
+        }
+        let mut udp_server = host.bind(server.session().to_owned())?;
+        let local_addr = udp_server.local_addr();
+        eprintln!(
+            "Multiplayer native UDP server: {} (max_peers={})",
+            local_addr, host.spec.max_peers
+        );
+        let dt = Duration::from_nanos(1_000_000_000 / 60);
+        let mut next = Instant::now() + dt;
+        let stop = Arc::new(AtomicBool::new(false));
+        while !stop.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            udp_server.pump_once(now).map_err(failure)?;
+            let _ = udp_server.poll_inputs();
+            let _ = udp_server.poll_controls();
+            if now >= next {
+                server.tick().map_err(failure)?;
+                let cp = server.simulation().try_checkpoint().map_err(failure)?;
+                let snapshot = engine_runtime::network::udp::UdpSnapshotDatagram {
+                    tick: cp.tick,
+                    state_hash: cp.checksum,
+                    payload: Vec::new(),
+                };
+                let _ = udp_server.broadcast_snapshot(&snapshot);
+                next += dt;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        return Ok(json!({
+            "transport": "native_udp",
+            "addr": local_addr.to_string(),
+            "max_peers": host.spec.max_peers,
         }));
     }
     let mut service = NetworkHttpService::bind(server, source, &web, Some(project), port)?;

@@ -306,6 +306,146 @@ pub fn prepare_native_host(
     Ok(PreparedNativeCoopHost { spec, tickets })
 }
 
+/// Validated configuration for hosting a native UDP fast-action session (`--udp-bind`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeUdpHostSpec {
+    pub bind: SocketAddr,
+    pub tickets_path: PathBuf,
+    pub max_peers: usize,
+}
+
+impl fmt::Debug for NativeUdpHostSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeUdpHostSpec")
+            .field("bind", &self.bind)
+            .field("tickets_path", &self.tickets_path)
+            .field("max_peers", &self.max_peers)
+            .finish()
+    }
+}
+
+impl NativeUdpHostSpec {
+    pub fn parse(
+        bind: &str,
+        tickets_path: PathBuf,
+        max_peers: Option<usize>,
+    ) -> Result<Self, CliError> {
+        let bind = bind.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_udp_host",
+                "Native UDP --udp-bind must be a valid IP:PORT socket address (e.g. 127.0.0.1:7779 or 0.0.0.0:7779)",
+                json!({ "bind": bind }),
+            )
+        })?;
+        let spec = Self {
+            bind,
+            tickets_path,
+            max_peers: max_peers.unwrap_or(MAX_PEERS),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        if !(1..=MAX_CONNECTIONS_LIMIT).contains(&self.max_peers) {
+            return Err(CliError::new(
+                "invalid_udp_host",
+                "Native UDP max_peers must be within 1..=64",
+                json!({
+                    "max_peers": self.max_peers,
+                    "minimum": 1,
+                    "maximum": MAX_CONNECTIONS_LIMIT,
+                }),
+            ));
+        }
+        if self.tickets_path.as_os_str().is_empty() {
+            return Err(CliError::new(
+                "invalid_udp_host",
+                "Native UDP hosting requires a non-empty invitation ticket file path",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Canonicalizes `tickets_path` and confirms it lives outside the static web root.
+    pub fn canonicalize_outside_web(&self, web_root: &Path) -> Result<PathBuf, CliError> {
+        let tickets_path = fs::canonicalize(&self.tickets_path)
+            .map_err(|e| CliError::io(&self.tickets_path, e))?;
+        if tickets_path.starts_with(web_root) {
+            return Err(CliError::new(
+                "network",
+                "Invitation file must be outside the static web root",
+                json!({ "tickets_path": self.tickets_path }),
+            ));
+        }
+        Ok(tickets_path)
+    }
+
+    pub fn load_tickets(&self) -> Result<BTreeMap<String, String>, CliError> {
+        load_tickets_map(&self.tickets_path)
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        json!({
+            "bind": self.bind.to_string(),
+            "tickets_path": self.tickets_path,
+            "max_peers": self.max_peers,
+        })
+    }
+}
+
+/// Validated UDP host state prepared for `engine network-serve --udp-bind`.
+pub struct PreparedUdpHost {
+    pub spec: NativeUdpHostSpec,
+    tickets: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for PreparedUdpHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let peers: Vec<&str> = self.tickets.keys().map(String::as_str).collect();
+        f.debug_struct("PreparedUdpHost")
+            .field("spec", &self.spec)
+            .field("peers", &peers)
+            .field("tickets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PreparedUdpHost {
+    pub fn tickets(&self) -> &BTreeMap<String, String> {
+        &self.tickets
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.tickets.len()
+    }
+
+    /// Binds a live non-blocking `UdpNetworkHost` using this validated host spec.
+    pub fn bind(
+        &self,
+        session_id: String,
+    ) -> Result<engine_runtime::network::udp::UdpNetworkHost, CliError> {
+        let mut config = engine_runtime::network::udp::UdpTransportConfig::new(self.spec.bind);
+        config.max_peers = self.spec.max_peers;
+        engine_runtime::network::udp::UdpNetworkHost::bind(session_id, self.tickets.clone(), config)
+            .map_err(|message| CliError::new("network_error", message, json!({})))
+    }
+}
+
+/// Validates and loads the host spec and ticket map for `engine network-serve --udp-bind`.
+pub fn prepare_udp_host(
+    bind: &str,
+    tickets_path: &Path,
+    web_root: &Path,
+    max_peers: Option<usize>,
+) -> Result<PreparedUdpHost, CliError> {
+    let mut spec = NativeUdpHostSpec::parse(bind, tickets_path.to_path_buf(), max_peers)?;
+    spec.tickets_path = spec.canonicalize_outside_web(web_root)?;
+    let tickets = spec.load_tickets()?;
+    Ok(PreparedUdpHost { spec, tickets })
+}
+
 /// Validated configuration for hosting or joining a room-code WAN co-op relay
 /// (`--relay <IP:PORT> --room <CODE>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1010,5 +1150,82 @@ mod tests {
                 .code,
             "invalid_coop_relay"
         );
+    }
+
+    #[test]
+    fn udp_host_spec_redacts_secrets_binds_live_socket_and_parses_cli_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web_canon = fs::canonicalize(&web).unwrap();
+        let secret = sample_ticket("udp_alice");
+        let ticket_path = dir.path().join("udp_tickets.json");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "alice": secret })).unwrap(),
+        )
+        .unwrap();
+
+        let prepared = prepare_udp_host("127.0.0.1:0", &ticket_path, &web_canon, None).unwrap();
+        assert_eq!(prepared.peer_count(), 1);
+        let debug_str = format!("{prepared:?}");
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains(&secret));
+        let host = prepared.bind("cli-udp-session".into()).unwrap();
+        assert_ne!(host.local_addr().port(), 0);
+
+        // CLI flag parsing for --udp-bind preserves --native-bind compatibility.
+        let cli = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--udp-bind",
+            "127.0.0.1:7779",
+        ])
+        .unwrap();
+        let Command::NetworkServe {
+            native_bind,
+            udp_bind,
+            ..
+        } = cli.command
+        else {
+            panic!("expected NetworkServe command");
+        };
+        assert!(native_bind.is_none());
+        assert_eq!(udp_bind.as_deref(), Some("127.0.0.1:7779"));
+
+        let bad_udp = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--udp-bind",
+            "not-a-udp-addr",
+        ])
+        .unwrap();
+        assert_eq!(
+            crate::execute(bad_udp).unwrap_err().code,
+            "invalid_udp_host"
+        );
+
+        let both = Cli::try_parse_from([
+            "engine",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--native-bind",
+            "127.0.0.1:7777",
+            "--udp-bind",
+            "127.0.0.1:7779",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(both).unwrap_err().code, "network");
     }
 }

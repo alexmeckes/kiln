@@ -204,6 +204,7 @@ impl ServiceChild {
         Self::spawn_command(command, mode, io::stderr())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_network(
         request: ServiceRequest<'_>,
         scene: &str,
@@ -211,6 +212,7 @@ impl ServiceChild {
         view: Option<&Path>,
         proxy: Option<&Path>,
         native_bind: Option<&str>,
+        udp_bind: Option<&str>,
     ) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
         command
@@ -234,6 +236,9 @@ impl ServiceChild {
         }
         if let Some(native_bind) = native_bind {
             command.arg("--native-bind").arg(native_bind);
+        }
+        if let Some(udp_bind) = udp_bind {
+            command.arg("--udp-bind").arg(udp_bind);
         }
         Self::spawn_command(command, ServiceMode::Serve, io::stderr())
     }
