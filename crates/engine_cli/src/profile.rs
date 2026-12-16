@@ -1089,6 +1089,10 @@ fn run_pinned(
             "provenance_unchanged": provenance_unchanged,
         },
         "schedule": reference["catalog"]["systems"],
+        "schedule_plan": engine_runtime::schedule_telemetry::summarize_catalog_systems(
+            &reference["catalog"]["systems"],
+        )
+        .ok(),
         "reference": reference_evidence,
         "warmups": warmups,
         "runs": runs,
@@ -1362,5 +1366,17 @@ mod tests {
                 .as_f64()
                 .is_some_and(|v| v >= 0.0)
         );
+        let plan = &report["schedule_plan"];
+        assert!(plan.is_object(), "expected schedule_plan in profile report");
+        let total = plan["total_systems"].as_u64().unwrap();
+        let waves_count = plan["waves_count"].as_u64().unwrap();
+        assert_eq!(total as usize, report["schedule"].as_array().unwrap().len());
+        assert_eq!(
+            waves_count as usize,
+            plan["waves"].as_array().unwrap().len()
+        );
+        assert!(plan["parallel_waves_count"].as_u64().is_some());
+        assert!(plan["max_wave_width"].as_u64().is_some());
+        assert!(plan["conflicts"].is_array());
     }
 }

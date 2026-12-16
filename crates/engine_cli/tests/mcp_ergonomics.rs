@@ -1176,3 +1176,144 @@ fn mcp_engine_scene_diff_returns_compact_diff_and_enforces_project_confinement()
         .unwrap();
     assert_eq!(escape["result"]["isError"], true);
 }
+
+#[test]
+fn mcp_engine_image_diff_computes_metrics_writes_heatmap_and_enforces_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("captures")).unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    let mut before_rgba = vec![0u8; 8 * 8 * 4];
+    for px in before_rgba.as_chunks_mut::<4>().0 {
+        *px = [30, 60, 90, 255];
+    }
+    let mut after_rgba = before_rgba.clone();
+    // Mutate pixel (3, 2) and (4, 5).
+    let idx1 = (2 * 8 + 3) * 4;
+    after_rgba[idx1..idx1 + 4].copy_from_slice(&[200, 60, 90, 255]);
+    let idx2 = (5 * 8 + 4) * 4;
+    after_rgba[idx2..idx2 + 4].copy_from_slice(&[30, 180, 90, 255]);
+
+    let from_png = engine_cli::image_diff::encode_png_rgba(8, 8, &before_rgba).unwrap();
+    let to_png = engine_cli::image_diff::encode_png_rgba(8, 8, &after_rgba).unwrap();
+    fs::write(dir.path().join("captures/before.png"), &from_png).unwrap();
+    fs::write(dir.path().join("captures/after.png"), &to_png).unwrap();
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    // Tool is listed in compact schema registry.
+    let listed = adapter
+        .handle(json!({"jsonrpc": "2.0", "id": 20, "method": "tools/list"}))
+        .unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "engine_image_diff"));
+
+    // MCP engine_image_diff returns exact metrics, tight bounds, and writes confined heatmap PNG.
+    let diff = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_image_diff",
+                "arguments": {
+                    "from": "captures/before.png",
+                    "to": "captures/after.png",
+                    "channel_tolerance": 0,
+                    "heatmap": "captures/heatmap.png"
+                }
+            }
+        }))
+        .unwrap();
+    let res = &diff["result"]["structuredContent"]["result"];
+    assert_eq!(res["matched"], false);
+    assert_eq!(res["dimensions_match"], true);
+    assert_eq!(res["from_dimensions"], json!([8, 8]));
+    assert_eq!(res["to_dimensions"], json!([8, 8]));
+    assert_eq!(res["total_pixels"], 64);
+    assert_eq!(res["changed_pixels"], 2);
+    assert_eq!(res["max_channel_delta"], 170);
+    assert!(res["psnr_db"].as_f64().is_some());
+    assert_eq!(
+        res["changed_bounds"],
+        json!({"x": 3, "y": 2, "width": 2, "height": 4})
+    );
+    assert_eq!(res["heatmap_path"], "captures/heatmap.png");
+    let hm_bytes = fs::read(dir.path().join("captures/heatmap.png")).unwrap();
+    let hm_info = engine_assets::inspect_texture(&hm_bytes).unwrap();
+    assert_eq!((hm_info.width, hm_info.height), (8, 8));
+
+    // Path traversal on `from` or `heatmap` is rejected.
+    let escape_from = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_image_diff",
+                "arguments": {
+                    "from": "../outside.png",
+                    "to": "captures/after.png"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(escape_from["result"]["isError"], true);
+
+    let escape_heatmap = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_image_diff",
+                "arguments": {
+                    "from": "captures/before.png",
+                    "to": "captures/after.png",
+                    "heatmap": "../escape.png"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(escape_heatmap["result"]["isError"], true);
+
+    // CLI binary `engine image-diff --compact` emits single-line compact JSON.
+    let out = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["image-diff", "--from"])
+        .arg(dir.path().join("captures/before.png"))
+        .arg("--to")
+        .arg(dir.path().join("captures/after.png"))
+        .arg("--compact")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["changed_pixels"], 2);
+
+    // `engine_inspect` surfaces additive `schedule_plan` alongside `runtime_catalog`.
+    let inspected = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_inspect",
+                "arguments": {
+                    "path": "scenes/main.scene.json"
+                }
+            }
+        }))
+        .unwrap();
+    let inspect_res = &inspected["result"]["structuredContent"]["result"];
+    assert!(inspect_res["schedule_plan"]["waves"].is_array());
+    assert!(inspect_res["schedule_plan"]["waves_count"].is_u64());
+    assert!(inspect_res["schedule_plan"]["conflicts"].is_array());
+}
