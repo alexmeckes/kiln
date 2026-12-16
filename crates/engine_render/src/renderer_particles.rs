@@ -294,22 +294,79 @@ pub(super) struct TransparentEntry<'a> {
     pub item: TransparentItem,
 }
 
+#[inline]
+fn transparent_cmp(a: &TransparentEntry<'_>, b: &TransparentEntry<'_>) -> std::cmp::Ordering {
+    b.depth
+        .total_cmp(&a.depth)
+        .then_with(|| a.entity.cmp(b.entity))
+        .then_with(|| transparent_kind(a.item).cmp(&transparent_kind(b.item)))
+        .then_with(|| a.index.cmp(&b.index))
+}
+
+#[cfg(test)]
 pub(super) fn sort_transparent(entries: &mut [TransparentEntry<'_>]) {
+    let mut order = Vec::new();
+    sort_transparent_with_scratch(entries, &mut order);
+}
+
+pub(super) fn sort_transparent_with_scratch(
+    entries: &mut [TransparentEntry<'_>],
+    order: &mut Vec<u32>,
+) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(3);
     #[cfg(feature = "allocation-tracing")]
     let mut comparisons = 0;
-    super::sort::stable_by(entries, |a, b| {
+    let already_sorted = entries.windows(2).all(|pair| {
         #[cfg(feature = "allocation-tracing")]
         {
             comparisons += 1;
         }
-        b.depth
-            .total_cmp(&a.depth)
-            .then_with(|| a.entity.cmp(b.entity))
-            .then_with(|| transparent_kind(a.item).cmp(&transparent_kind(b.item)))
-            .then_with(|| a.index.cmp(&b.index))
+        !transparent_cmp(&pair[0], &pair[1]).is_gt()
     });
+    if !already_sorted {
+        if entries.len() <= 64 {
+            for i in 1..entries.len() {
+                let mut j = i;
+                while j > 0 {
+                    #[cfg(feature = "allocation-tracing")]
+                    {
+                        comparisons += 1;
+                    }
+                    if transparent_cmp(&entries[j - 1], &entries[j]).is_gt() {
+                        entries.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // Sort compact 4-byte indices with `sort_unstable_by` + original-index
+            // tie-breaker (zero heap allocations, strictly stable), then permute in place.
+            order.clear();
+            order.reserve(entries.len());
+            order.extend(0..entries.len() as u32);
+            order.sort_unstable_by(|&ia, &ib| {
+                #[cfg(feature = "allocation-tracing")]
+                {
+                    comparisons += 1;
+                }
+                transparent_cmp(&entries[ia as usize], &entries[ib as usize])
+                    .then_with(|| ia.cmp(&ib))
+            });
+            for start in 0..order.len() {
+                let mut current = start;
+                while order[current] as usize != start {
+                    let next = order[current] as usize;
+                    entries.swap(current, next);
+                    order[current] = current as u32;
+                    current = next;
+                }
+                order[current] = current as u32;
+            }
+        }
+    }
     #[cfg(feature = "allocation-tracing")]
     crate::allocation_probe::record_sort(1, entries.len(), comparisons);
 }

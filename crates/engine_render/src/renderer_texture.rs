@@ -178,10 +178,19 @@ fn encode_srgb_reference(value: f32) -> u8 {
     (encoded * 255.).round().clamp(0., 255.) as u8
 }
 
+const SRGB_BASE_BITS: u32 = 0x3900_0000; // 2^-13 (0.0001220703125), strictly below thresholds[1]
+const SRGB_ONE_BITS: u32 = 0x3f80_0000; // 1.0f32
+const SRGB_SHIFT: u32 = 16; // 7 mantissa bits => 128 log-spaced buckets per octave
+const SRGB_BUCKETS: usize = ((SRGB_ONE_BITS - SRGB_BASE_BITS) >> SRGB_SHIFT) as usize + 1;
+
 struct SrgbTables {
     to_linear: [f32; 256],
     /// Exact IEEE-754 `f32` transition thresholds: `encode_srgb_reference(v) >= k` iff `v >= thresholds[k]`.
-    thresholds: [f32; 256],
+    /// Entry 256 is `+inf` so `thresholds[lo + 1]` is always in bounds without clamping.
+    thresholds: [f32; 257],
+    /// Log-spaced IEEE-754 float bucket floor: every bucket spans at most 2 adjacent u8 sRGB values,
+    /// so `encode_srgb_u8` resolves in 1 byte lookup + 1 float compare with 100% bit-exact parity.
+    fast_lo: [u8; SRGB_BUCKETS],
 }
 
 fn srgb_tables() -> &'static SrgbTables {
@@ -195,9 +204,10 @@ fn srgb_tables() -> &'static SrgbTables {
                 ((x + 0.055) / 1.055).powf(2.4)
             }
         });
-        let mut thresholds = [0f32; 256];
+        let mut thresholds = [0f32; 257];
         thresholds[0] = f32::NEG_INFINITY;
-        for (k, slot) in thresholds.iter_mut().enumerate().skip(1) {
+        thresholds[256] = f32::INFINITY;
+        for (k, slot) in thresholds.iter_mut().enumerate().skip(1).take(255) {
             let y = (k as f64 - 0.5) / 255.0;
             let mut t = if y <= 0.04045 {
                 (y / 12.92) as f32
@@ -212,43 +222,46 @@ fn srgb_tables() -> &'static SrgbTables {
             }
             *slot = t;
         }
+        debug_assert!(f32::from_bits(SRGB_BASE_BITS) < thresholds[1]);
+        let mut fast_lo = [0u8; SRGB_BUCKETS];
+        for (bucket, slot) in fast_lo.iter_mut().enumerate() {
+            let lo_bits = SRGB_BASE_BITS + ((bucket as u32) << SRGB_SHIFT);
+            let hi_bits = lo_bits | ((1u32 << SRGB_SHIFT) - 1);
+            let lo_srgb = encode_srgb_reference(f32::from_bits(lo_bits));
+            let hi_srgb = encode_srgb_reference(f32::from_bits(hi_bits.min(SRGB_ONE_BITS)));
+            debug_assert!(
+                hi_srgb - lo_srgb <= 1,
+                "sRGB bucket {bucket} spans > 1 step ({lo_srgb}..={hi_srgb})"
+            );
+            *slot = lo_srgb;
+        }
         SrgbTables {
             to_linear,
             thresholds,
+            fast_lo,
         }
     })
 }
 
-#[inline]
-fn encode_srgb_u8(value: f32, thresholds: &[f32; 256]) -> u8 {
-    // 8-step branchless binary search: 100% bit-exact to `encode_srgb_reference` for all
-    // finite `f32` in `[0, 1]` with zero `powf()` calls and a 1 KiB L1-resident LUT.
-    let mut lo = 0usize;
-    if value >= thresholds[lo + 128] {
-        lo += 128;
+/// Bit-exact 256-entry `sRGB u8 -> linear f32` lookup shared across texture and environment paths.
+#[inline(always)]
+pub(super) fn srgb_to_linear(channel: u8) -> f32 {
+    srgb_tables().to_linear[usize::from(channel)]
+}
+
+#[inline(always)]
+fn encode_srgb_u8(value: f32, tables: &SrgbTables) -> u8 {
+    // O(1) IEEE-754 log-bucket lookup + single exact threshold compare: 100% bit-exact to
+    // `encode_srgb_reference` for every `f32` (including NaN, -0.0, subnormals, >= 1.0).
+    if value.is_nan() || value <= f32::from_bits(SRGB_BASE_BITS) {
+        return 0;
     }
-    if value >= thresholds[lo + 64] {
-        lo += 64;
+    if value >= 1.0 {
+        return 255;
     }
-    if value >= thresholds[lo + 32] {
-        lo += 32;
-    }
-    if value >= thresholds[lo + 16] {
-        lo += 16;
-    }
-    if value >= thresholds[lo + 8] {
-        lo += 8;
-    }
-    if value >= thresholds[lo + 4] {
-        lo += 4;
-    }
-    if value >= thresholds[lo + 2] {
-        lo += 2;
-    }
-    if value >= thresholds[lo + 1] {
-        lo += 1;
-    }
-    lo as u8
+    let bucket = ((value.to_bits() - SRGB_BASE_BITS) >> SRGB_SHIFT) as usize;
+    let lo = tables.fast_lo[bucket];
+    lo + u8::from(value >= tables.thresholds[usize::from(lo) + 1])
 }
 
 const PARALLEL_MIP_PIXELS: usize = 65_536;
@@ -265,31 +278,40 @@ fn mip_2x2_srgb_rows(
     let dst_row_bytes = w * 4;
     let band_rows = dst_band.len() / dst_row_bytes;
     let to_linear = &tables.to_linear;
-    let thresholds = &tables.thresholds;
     for row_offset in 0..band_rows {
         let y = start_y + row_offset;
         let src0 = &parent_rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
         let src1 = &parent_rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
         let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
-        for x in 0..w {
-            let sx = x * 8;
-            let dx = x * 4;
-            let p00 = &src0[sx..sx + 4];
-            let p01 = &src0[sx + 4..sx + 8];
-            let p10 = &src1[sx..sx + 4];
-            let p11 = &src1[sx + 4..sx + 8];
-            for c in 0..3 {
-                let avg = (to_linear[p00[c] as usize]
-                    + to_linear[p01[c] as usize]
-                    + to_linear[p10[c] as usize]
-                    + to_linear[p11[c] as usize])
-                    * 0.25;
-                dst_row[dx + c] = encode_srgb_u8(avg, thresholds);
-            }
-            dst_row[dx + 3] = ((u32::from(p00[3])
-                + u32::from(p01[3])
-                + u32::from(p10[3])
-                + u32::from(p11[3])
+        for ((pair0, pair1), dst_px) in src0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(src1.as_chunks::<8>().0.iter())
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let r = (to_linear[usize::from(pair0[0])]
+                + to_linear[usize::from(pair0[4])]
+                + to_linear[usize::from(pair1[0])]
+                + to_linear[usize::from(pair1[4])])
+                * 0.25;
+            let g = (to_linear[usize::from(pair0[1])]
+                + to_linear[usize::from(pair0[5])]
+                + to_linear[usize::from(pair1[1])]
+                + to_linear[usize::from(pair1[5])])
+                * 0.25;
+            let b = (to_linear[usize::from(pair0[2])]
+                + to_linear[usize::from(pair0[6])]
+                + to_linear[usize::from(pair1[2])]
+                + to_linear[usize::from(pair1[6])])
+                * 0.25;
+            dst_px[0] = encode_srgb_u8(r, tables);
+            dst_px[1] = encode_srgb_u8(g, tables);
+            dst_px[2] = encode_srgb_u8(b, tables);
+            dst_px[3] = ((u32::from(pair0[3])
+                + u32::from(pair0[7])
+                + u32::from(pair1[3])
+                + u32::from(pair1[7])
                 + 2)
                 >> 2) as u8;
         }
@@ -311,16 +333,37 @@ fn mip_2x2_linear_rows(
         let src0 = &parent_rgba[(y * 2) * row_bytes..(y * 2 + 1) * row_bytes];
         let src1 = &parent_rgba[(y * 2 + 1) * row_bytes..(y * 2 + 2) * row_bytes];
         let dst_row = &mut dst_band[row_offset * dst_row_bytes..(row_offset + 1) * dst_row_bytes];
-        for x in 0..w {
-            let sx = x * 8;
-            let dx = x * 4;
-            for c in 0..4 {
-                let sum = u32::from(src0[sx + c])
-                    + u32::from(src0[sx + 4 + c])
-                    + u32::from(src1[sx + c])
-                    + u32::from(src1[sx + 4 + c]);
-                dst_row[dx + c] = ((sum + 2) >> 2) as u8;
-            }
+        for ((pair0, pair1), dst_px) in src0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(src1.as_chunks::<8>().0.iter())
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            dst_px[0] = ((u32::from(pair0[0])
+                + u32::from(pair0[4])
+                + u32::from(pair1[0])
+                + u32::from(pair1[4])
+                + 2)
+                >> 2) as u8;
+            dst_px[1] = ((u32::from(pair0[1])
+                + u32::from(pair0[5])
+                + u32::from(pair1[1])
+                + u32::from(pair1[5])
+                + 2)
+                >> 2) as u8;
+            dst_px[2] = ((u32::from(pair0[2])
+                + u32::from(pair0[6])
+                + u32::from(pair1[2])
+                + u32::from(pair1[6])
+                + 2)
+                >> 2) as u8;
+            dst_px[3] = ((u32::from(pair0[3])
+                + u32::from(pair0[7])
+                + u32::from(pair1[3])
+                + u32::from(pair1[7])
+                + 2)
+                >> 2) as u8;
         }
     }
 }
@@ -339,7 +382,6 @@ fn mip_general_srgb_rows(
     let dst_row_bytes = w * 4;
     let band_rows = dst_band.len() / dst_row_bytes;
     let to_linear = &tables.to_linear;
-    let thresholds = &tables.thresholds;
     for row_offset in 0..band_rows {
         let y = start_y + row_offset;
         let py0 = y * ph / h;
@@ -365,9 +407,9 @@ fn mip_general_srgb_rows(
             }
             let inv_count = 1. / count as f32;
             let offset = x * 4;
-            dst_row[offset] = encode_srgb_u8(sum[0] * inv_count, thresholds);
-            dst_row[offset + 1] = encode_srgb_u8(sum[1] * inv_count, thresholds);
-            dst_row[offset + 2] = encode_srgb_u8(sum[2] * inv_count, thresholds);
+            dst_row[offset] = encode_srgb_u8(sum[0] * inv_count, tables);
+            dst_row[offset + 1] = encode_srgb_u8(sum[1] * inv_count, tables);
+            dst_row[offset + 2] = encode_srgb_u8(sum[2] * inv_count, tables);
             dst_row[offset + 3] = ((alpha + count / 2) / count) as u8;
         }
     }
@@ -559,36 +601,34 @@ mod tests {
         // Verify every exact ULP transition boundary for all 255 steps.
         for k in 1..=255usize {
             let t = tables.thresholds[k];
-            assert_eq!(encode_srgb_u8(t, &tables.thresholds), k as u8);
+            assert_eq!(encode_srgb_u8(t, tables), k as u8);
             assert_eq!(encode_srgb_reference(t), k as u8);
-            assert_eq!(
-                encode_srgb_u8(t.next_down(), &tables.thresholds),
-                k as u8 - 1
-            );
+            assert_eq!(encode_srgb_u8(t.next_down(), tables), k as u8 - 1);
             assert_eq!(encode_srgb_reference(t.next_down()), k as u8 - 1);
         }
-        // Verify edge points and every 2-value and sampled 4-value sRGB box average.
+        // Verify edge points, non-unit values, and NaN.
         for v in [
-            0.0f32,
+            f32::NAN,
+            -1.0,
             -0.0,
+            0.0f32,
+            f32::from_bits(SRGB_BASE_BITS).next_down(),
+            f32::from_bits(SRGB_BASE_BITS),
+            f32::from_bits(SRGB_BASE_BITS).next_up(),
             0.0031308f32.next_down(),
             0.0031308,
             0.0031308f32.next_up(),
             0.5,
+            1.0f32.next_down(),
             1.0,
+            2.5,
         ] {
-            assert_eq!(
-                encode_srgb_u8(v, &tables.thresholds),
-                encode_srgb_reference(v)
-            );
+            assert_eq!(encode_srgb_u8(v, tables), encode_srgb_reference(v));
         }
         for a in 0..=255usize {
             for b in (0..=255usize).step_by(3) {
                 let avg2 = (tables.to_linear[a] + tables.to_linear[b]) * 0.5;
-                assert_eq!(
-                    encode_srgb_u8(avg2, &tables.thresholds),
-                    encode_srgb_reference(avg2)
-                );
+                assert_eq!(encode_srgb_u8(avg2, tables), encode_srgb_reference(avg2));
                 let c = (a * 3 + b * 7) & 255;
                 let d = (a * 11 + b * 5 + 13) & 255;
                 let avg4 = (tables.to_linear[a]
@@ -596,10 +636,7 @@ mod tests {
                     + tables.to_linear[c]
                     + tables.to_linear[d])
                     * 0.25;
-                assert_eq!(
-                    encode_srgb_u8(avg4, &tables.thresholds),
-                    encode_srgb_reference(avg4)
-                );
+                assert_eq!(encode_srgb_u8(avg4, tables), encode_srgb_reference(avg4));
             }
         }
     }

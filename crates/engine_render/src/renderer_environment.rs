@@ -53,12 +53,7 @@ pub(super) fn analyze(image: &Image) -> ImageLighting {
             );
             let pixel = (((y * mip.height / 32) * mip.width + x * mip.width / 64) * 4) as usize;
             let color = Vec3::from_array(std::array::from_fn(|c| {
-                let v = mip.rgba[pixel + c] as f32 / 255.;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
+                super::texture::srgb_to_linear(mip.rgba[pixel + c])
             }));
             for (i, weight) in basis(n).into_iter().enumerate() {
                 let convolution = if i == 0 {

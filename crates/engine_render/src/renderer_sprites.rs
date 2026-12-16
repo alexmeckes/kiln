@@ -66,6 +66,7 @@ impl SpriteReceiverMaterial {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Quad<'a> {
     pub entity: &'a str,
     pub texture: Option<&'a str>,
@@ -334,7 +335,6 @@ impl ViewClip {
             self.view.x_axis * x0 + self.view.y_axis * y0 + self.view.z_axis * z + self.view.w_axis;
         let cx = self.view.x_axis * sx;
         let cy = self.view.y_axis * sy;
-        let points = [c0, c0 + cx, c0 + cx + cy, c0 + cy];
         let a0 = self.abs_view.x_axis * x0.abs()
             + self.abs_view.y_axis * y0.abs()
             + self.abs_view.z_axis * z.abs()
@@ -342,31 +342,88 @@ impl ViewClip {
         let ax = self.abs_view.x_axis * sx.abs();
         let ay = self.abs_view.y_axis * sy.abs();
         let tolerance = (a0 + ax + ay).max_element().max(1_f32) * (32. * f32::EPSILON);
-        if !tolerance.is_finite() || points.iter().any(|point| !point.is_finite()) {
-            return true;
-        }
-        let distances =
-            points.map(|p| [p.x + p.w, p.w - p.x, p.y + p.w, p.w - p.y, p.z, p.w - p.z]);
-        !(0..6).any(|plane| distances.iter().all(|d| d[plane] < -tolerance))
+        Self::corners_visible(c0, cx, cy, tolerance)
+    }
+
+    /// Fast-path clip-space visibility for a rotated 2D quad whose local X/Y axes lie in XY
+    /// (`x_axis = (xx, xy, 0, 0)`, `y_axis = (yx, yy, 0, 0)`, `w_axis = (tx, ty, z, 1)`),
+    /// skipping zero Z/W column multiplies while remaining bit-exact to `quad_visible`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn quad_visible_2d_rotated(
+        &self,
+        tx: f32,
+        ty: f32,
+        z: f32,
+        xx: f32,
+        xy: f32,
+        yx: f32,
+        yy: f32,
+    ) -> bool {
+        let c0 =
+            self.view.x_axis * tx + self.view.y_axis * ty + self.view.z_axis * z + self.view.w_axis;
+        let cx = self.view.x_axis * xx + self.view.y_axis * xy;
+        let cy = self.view.x_axis * yx + self.view.y_axis * yy;
+        let a0 = self.abs_view.x_axis * tx.abs()
+            + self.abs_view.y_axis * ty.abs()
+            + self.abs_view.z_axis * z.abs()
+            + self.abs_view.w_axis;
+        let ax = self.abs_view.x_axis * xx.abs() + self.abs_view.y_axis * xy.abs();
+        let ay = self.abs_view.x_axis * yx.abs() + self.abs_view.y_axis * yy.abs();
+        let tolerance = (a0 + ax + ay).max_element().max(1_f32) * (32. * f32::EPSILON);
+        Self::corners_visible(c0, cx, cy, tolerance)
     }
 
     /// Exact clip-space visibility for a unit quad `[0, 1] x [0, 1]` transformed by `model`,
     /// avoiding two full 4x4 matrix multiplies per sprite by transforming only `col0`, `col1`, `col3`.
+    #[inline]
     fn quad_visible(&self, model: Mat4) -> bool {
         let c0 = self.view * model.w_axis;
         let cx = self.view * model.x_axis;
         let cy = self.view * model.y_axis;
-        let points = [c0, c0 + cx, c0 + cx + cy, c0 + cy];
         let a0 = self.abs_view * model.w_axis.abs();
         let ax = self.abs_view * model.x_axis.abs();
         let ay = self.abs_view * model.y_axis.abs();
         let tolerance = (a0 + ax + ay).max_element().max(1_f32) * (32. * f32::EPSILON);
-        if !tolerance.is_finite() || points.iter().any(|point| !point.is_finite()) {
+        Self::corners_visible(c0, cx, cy, tolerance)
+    }
+
+    #[inline(always)]
+    fn corners_visible(c0: glam::Vec4, cx: glam::Vec4, cy: glam::Vec4, tolerance: f32) -> bool {
+        let p0 = c0;
+        let p1 = c0 + cx;
+        let p2 = p1 + cy;
+        let p3 = c0 + cy;
+        if !tolerance.is_finite()
+            || !p0.is_finite()
+            || !p1.is_finite()
+            || !p2.is_finite()
+            || !p3.is_finite()
+        {
             return true;
         }
-        let distances =
-            points.map(|p| [p.x + p.w, p.w - p.x, p.y + p.w, p.w - p.y, p.z, p.w - p.z]);
-        !(0..6).any(|plane| distances.iter().all(|d| d[plane] < -tolerance))
+        let neg_tol = -tolerance;
+        !(p0.x + p0.w < neg_tol
+            && p1.x + p1.w < neg_tol
+            && p2.x + p2.w < neg_tol
+            && p3.x + p3.w < neg_tol)
+            && !(p0.w - p0.x < neg_tol
+                && p1.w - p1.x < neg_tol
+                && p2.w - p2.x < neg_tol
+                && p3.w - p3.x < neg_tol)
+            && !(p0.y + p0.w < neg_tol
+                && p1.y + p1.w < neg_tol
+                && p2.y + p2.w < neg_tol
+                && p3.y + p3.w < neg_tol)
+            && !(p0.w - p0.y < neg_tol
+                && p1.w - p1.y < neg_tol
+                && p2.w - p2.y < neg_tol
+                && p3.w - p3.y < neg_tol)
+            && !(p0.z < neg_tol && p1.z < neg_tol && p2.z < neg_tol && p3.z < neg_tol)
+            && !(p0.w - p0.z < neg_tol
+                && p1.w - p1.z < neg_tol
+                && p2.w - p2.z < neg_tol
+                && p3.w - p3.z < neg_tol)
     }
 }
 
@@ -526,22 +583,23 @@ fn push_batch_instance<'a>(
         let (sin, cos) = inst.rotation.sin_cos();
         let ox = -inst.anchor[0] * inst.size[0];
         let oy = -inst.anchor[1] * inst.size[1];
-        let model = Mat4::from_cols(
-            glam::Vec4::new(cos * inst.size[0], sin * inst.size[0], 0., 0.),
-            glam::Vec4::new(-sin * inst.size[1], cos * inst.size[1], 0., 0.),
-            glam::Vec4::Z,
-            glam::Vec4::new(
-                inst.position[0] + cos * ox - sin * oy,
-                inst.position[1] + sin * ox + cos * oy,
-                inst.position[2],
-                1.,
-            ),
-        );
-        if view_clip.is_some_and(|clip| !clip.quad_visible(model)) {
+        let xx = cos * inst.size[0];
+        let xy = sin * inst.size[0];
+        let yx = -sin * inst.size[1];
+        let yy = cos * inst.size[1];
+        let tx = inst.position[0] + cos * ox - sin * oy;
+        let ty = inst.position[1] + sin * ox + cos * oy;
+        let z = inst.position[2];
+        if view_clip.is_some_and(|clip| !clip.quad_visible_2d_rotated(tx, ty, z, xx, xy, yx, yy)) {
             *culled += 1;
             return;
         }
-        model.to_cols_array_2d()
+        [
+            [xx, xy, 0., 0.],
+            [yx, yy, 0., 0.],
+            [0., 0., 1., 0.],
+            [tx, ty, z, 1.],
+        ]
     };
     let mut uv_rect = inst.uv_rect;
     if inst.flip_x {
@@ -577,19 +635,48 @@ fn push_batch_instance<'a>(
 /// Fast path for batches already validated on admission (`set_sprite_batches` /
 /// `set_interpolated_sprite_batches`): skips redundant per-draw validation and uses
 /// precomputed `ViewClip` culling directly into caller-owned quad storage.
+#[cfg(test)]
 pub(super) fn append_validated_batch_quads<'a>(
     batches: &'a engine_model::SpriteBatches2d,
     view_projection: Option<Mat4>,
     quads: &mut Vec<Quad<'a>>,
     statistics: &mut VisibilityStatistics,
 ) -> Result<(), String> {
-    append_validated_batch_quads_impl(batches, view_projection, quads, statistics, true)
+    let mut chunk_scratch = Vec::new();
+    append_validated_batch_quads_impl(
+        batches,
+        view_projection,
+        quads,
+        &mut chunk_scratch,
+        statistics,
+        true,
+    )
+}
+
+/// Pooled zero-allocation parallel path: reuses caller-owned per-worker chunk buffers
+/// across frames so 65k sprite batches incur zero per-frame heap allocations/frees.
+pub(super) fn append_validated_batch_quads_with_scratch<'a>(
+    batches: &'a engine_model::SpriteBatches2d,
+    view_projection: Option<Mat4>,
+    quads: &mut Vec<Quad<'a>>,
+    chunk_scratch: &mut Vec<Vec<Quad<'a>>>,
+    statistics: &mut VisibilityStatistics,
+) -> Result<(), String> {
+    append_validated_batch_quads_impl(
+        batches,
+        view_projection,
+        quads,
+        chunk_scratch,
+        statistics,
+        true,
+    )
 }
 
 fn append_validated_batch_quads_impl<'a>(
     batches: &'a engine_model::SpriteBatches2d,
     view_projection: Option<Mat4>,
     quads: &mut Vec<Quad<'a>>,
+    chunk_scratch: &mut Vec<Vec<Quad<'a>>>,
     statistics: &mut VisibilityStatistics,
     allow_parallel: bool,
 ) -> Result<(), String> {
@@ -612,7 +699,8 @@ fn append_validated_batch_quads_impl<'a>(
         batch_instances
     });
     let mut quad_index = 0usize;
-    let use_pool = allow_parallel && crate::parallel::worker_count() > 1;
+    let worker_count = crate::parallel::worker_count();
+    let use_pool = allow_parallel && worker_count > 1;
     for batch in &batches.batches {
         let additive = batch.blend == engine_model::SpriteBlend::Additive;
         let linear = batch.filter == "linear";
@@ -622,40 +710,62 @@ fn append_validated_batch_quads_impl<'a>(
             let base_index = quad_index;
             let instances = batch.instances.as_slice();
             quad_index += instances.len();
-            let chunks = crate::parallel::map_chunks(
-                instances.len(),
-                PARALLEL_BATCH_MIN_CHUNK,
-                |start, end| {
-                    let mut local_quads = Vec::with_capacity(if view_clip.is_some() {
-                        (end - start).min(512)
-                    } else {
-                        end - start
-                    });
-                    let mut tested = 0usize;
-                    let mut culled = 0usize;
-                    for (offset, inst) in instances[start..end].iter().enumerate() {
-                        push_batch_instance(
-                            inst,
-                            base_index + start + offset,
-                            texture,
-                            additive,
-                            linear,
-                            layer,
-                            view_clip,
-                            &mut local_quads,
-                            &mut tested,
-                            &mut culled,
-                        );
+            let num_chunks = worker_count
+                .min(instances.len() / PARALLEL_BATCH_MIN_CHUNK)
+                .max(1);
+            if chunk_scratch.len() < num_chunks {
+                chunk_scratch.resize_with(num_chunks, Vec::new);
+            }
+            let total_tested = std::sync::atomic::AtomicUsize::new(0);
+            let total_culled = std::sync::atomic::AtomicUsize::new(0);
+            let base_chunk = instances.len() / num_chunks;
+            let remainder = instances.len() % num_chunks;
+            crate::parallel::for_each_chunk_mut(
+                &mut chunk_scratch[..num_chunks],
+                1,
+                |offset, slots| {
+                    for (local_i, local_quads) in slots.iter_mut().enumerate() {
+                        let chunk_idx = offset + local_i;
+                        let start = chunk_idx * base_chunk + chunk_idx.min(remainder);
+                        let len = base_chunk + usize::from(chunk_idx < remainder);
+                        let end = start + len;
+                        local_quads.clear();
+                        let min_reserve = if view_clip.is_some() {
+                            len.min(512)
+                        } else {
+                            len
+                        };
+                        if local_quads.capacity() < min_reserve {
+                            local_quads.reserve(min_reserve);
+                        }
+                        let mut tested = 0usize;
+                        let mut culled = 0usize;
+                        for (i, inst) in instances[start..end].iter().enumerate() {
+                            push_batch_instance(
+                                inst,
+                                base_index + start + i,
+                                texture,
+                                additive,
+                                linear,
+                                layer,
+                                view_clip,
+                                local_quads,
+                                &mut tested,
+                                &mut culled,
+                            );
+                        }
+                        total_tested.fetch_add(tested, std::sync::atomic::Ordering::Relaxed);
+                        total_culled.fetch_add(culled, std::sync::atomic::Ordering::Relaxed);
                     }
-                    (local_quads, tested, culled)
                 },
             );
-            let additional: usize = chunks.iter().map(|(q, _, _)| q.len()).sum();
+            statistics.tested_quads += total_tested.load(std::sync::atomic::Ordering::Relaxed);
+            statistics.culled_sprites += total_culled.load(std::sync::atomic::Ordering::Relaxed);
+            let additional: usize = chunk_scratch[..num_chunks].iter().map(Vec::len).sum();
             quads.reserve(additional);
-            for (local_quads, tested, culled) in chunks {
-                statistics.tested_quads += tested;
-                statistics.culled_sprites += culled;
-                quads.extend(local_quads);
+            for local_quads in &mut chunk_scratch[..num_chunks] {
+                quads.extend_from_slice(local_quads);
+                local_quads.clear();
             }
         } else {
             for inst in &batch.instances {
@@ -933,52 +1043,129 @@ fn quad_cmp(a: &Quad<'_>, b: &Quad<'_>) -> std::cmp::Ordering {
         .then_with(|| a.index.cmp(&b.index))
 }
 
+/// Compact 16-byte cache-resident sort key matching [`quad_cmp`] bit-for-bit.
+/// Keeps O(N log N) sorting inside L2/L3 cache without random dereferences into
+/// the ~280-byte `Quad` array and with zero heap allocations via `sort_unstable`.
+#[derive(Clone, Copy)]
+pub(super) struct QuadSortKey {
+    layer_depth: u64,
+    index: u32,
+    orig: u32,
+}
+
+#[inline(always)]
+fn f32_total_key(v: f32) -> u32 {
+    let bits = v.to_bits();
+    let mask = (((bits as i32) >> 31) as u32) | 0x8000_0000;
+    bits ^ mask
+}
+
+#[inline(always)]
+fn pack_layer_depth(layer: i32, depth: f32) -> u64 {
+    ((u64::from((layer as u32) ^ 0x8000_0000)) << 32) | u64::from(f32_total_key(depth))
+}
+
 /// Sprites and XY particles share one painter order; batching never changes it.
 /// Uses a zero-allocation monotonic check first, and for large unsorted frames (>64 quads)
-/// sorts compact 4-byte indices + in-place cycle permutation using caller-pooled scratch
-/// storage to avoid moving ~256-byte `Quad` structs O(N log N) times or allocating per frame.
-pub(super) fn sort_quads_with_scratch(result: &mut [Quad<'_>], order: &mut Vec<u32>) {
+/// sorts compact 16-byte keys + in-place cycle permutation using caller-pooled scratch
+/// storage to avoid moving ~280-byte `Quad` structs O(N log N) times or allocating per frame.
+pub(super) fn sort_quads_with_scratch(result: &mut [Quad<'_>], keys: &mut Vec<QuadSortKey>) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(2);
     #[cfg(feature = "allocation-tracing")]
     let mut comparisons = 0;
-    let already_sorted = result.windows(2).all(|pair| {
-        #[cfg(feature = "allocation-tracing")]
-        {
-            comparisons += 1;
+    let mut already_sorted = true;
+    let mut all_empty_entity = true;
+    let mut u32_indices = true;
+    if let Some(first) = result.first() {
+        all_empty_entity &= first.entity.is_empty();
+        u32_indices &= first.index <= u32::MAX as usize;
+    }
+    for i in 1..result.len() {
+        let a = &result[i - 1];
+        let b = &result[i];
+        all_empty_entity &= b.entity.is_empty();
+        u32_indices &= b.index <= u32::MAX as usize;
+        if already_sorted {
+            #[cfg(feature = "allocation-tracing")]
+            {
+                comparisons += 1;
+            }
+            if quad_cmp(a, b).is_gt() {
+                already_sorted = false;
+            }
         }
-        !quad_cmp(&pair[0], &pair[1]).is_gt()
-    });
+    }
     if !already_sorted {
         if result.len() <= 64 {
-            result.sort_by(|a, b| {
-                #[cfg(feature = "allocation-tracing")]
-                {
-                    comparisons += 1;
+            // In-place insertion sort: zero heap allocations and 100% stable.
+            for i in 1..result.len() {
+                let mut j = i;
+                while j > 0 {
+                    #[cfg(feature = "allocation-tracing")]
+                    {
+                        comparisons += 1;
+                    }
+                    if quad_cmp(&result[j - 1], &result[j]).is_gt() {
+                        result.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
                 }
-                quad_cmp(a, b)
-            });
+            }
         } else {
-            order.clear();
-            order.reserve(result.len());
-            order.extend(0..result.len() as u32);
-            order.sort_by(|&ia, &ib| {
-                #[cfg(feature = "allocation-tracing")]
-                {
-                    comparisons += 1;
-                }
-                quad_cmp(&result[ia as usize], &result[ib as usize])
-            });
-            // In-place cycle permutation moves each ~256B Quad at most once.
-            for start in 0..order.len() {
+            keys.clear();
+            keys.reserve(result.len());
+            for (orig, q) in result.iter().enumerate() {
+                keys.push(QuadSortKey {
+                    layer_depth: pack_layer_depth(q.layer, q.depth),
+                    index: q.index as u32,
+                    orig: orig as u32,
+                });
+            }
+            if all_empty_entity && u32_indices {
+                keys.sort_unstable_by(|a, b| {
+                    #[cfg(feature = "allocation-tracing")]
+                    {
+                        comparisons += 1;
+                    }
+                    a.layer_depth
+                        .cmp(&b.layer_depth)
+                        .then_with(|| a.index.cmp(&b.index))
+                        .then_with(|| a.orig.cmp(&b.orig))
+                });
+            } else {
+                keys.sort_unstable_by(|a, b| {
+                    #[cfg(feature = "allocation-tracing")]
+                    {
+                        comparisons += 1;
+                    }
+                    a.layer_depth
+                        .cmp(&b.layer_depth)
+                        .then_with(|| {
+                            result[a.orig as usize]
+                                .entity
+                                .cmp(result[b.orig as usize].entity)
+                        })
+                        .then_with(|| {
+                            result[a.orig as usize]
+                                .index
+                                .cmp(&result[b.orig as usize].index)
+                        })
+                        .then_with(|| a.orig.cmp(&b.orig))
+                });
+            }
+            // In-place cycle permutation moves each ~280B Quad at most once.
+            for start in 0..keys.len() {
                 let mut current = start;
-                while order[current] as usize != start {
-                    let next = order[current] as usize;
+                while keys[current].orig as usize != start {
+                    let next = keys[current].orig as usize;
                     result.swap(current, next);
-                    order[current] = current as u32;
+                    keys[current].orig = current as u32;
                     current = next;
                 }
-                order[current] = current as u32;
+                keys[current].orig = current as u32;
             }
         }
     }
@@ -987,8 +1174,8 @@ pub(super) fn sort_quads_with_scratch(result: &mut [Quad<'_>], order: &mut Vec<u
 }
 
 pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
-    let mut order = Vec::new();
-    sort_quads_with_scratch(result, &mut order);
+    let mut keys = Vec::new();
+    sort_quads_with_scratch(result, &mut keys);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1324,22 +1511,26 @@ mod tests {
         let view = Mat4::orthographic_rh(-12.0, 12.0, -12.0, 12.0, -10.0, 10.0);
 
         let mut seq_quads = Vec::new();
+        let mut seq_chunks = Vec::new();
         let mut seq_stats = VisibilityStatistics::default();
         append_validated_batch_quads_impl(
             &batches,
             Some(view),
             &mut seq_quads,
+            &mut seq_chunks,
             &mut seq_stats,
             false,
         )
         .unwrap();
 
         let mut par_quads = Vec::new();
+        let mut par_chunks = Vec::new();
         let mut par_stats = VisibilityStatistics::default();
         append_validated_batch_quads_impl(
             &batches,
             Some(view),
             &mut par_quads,
+            &mut par_chunks,
             &mut par_stats,
             true,
         )
@@ -1369,5 +1560,105 @@ mod tests {
                 b.instance.tint.map(f32::to_bits)
             );
         }
+    }
+
+    #[test]
+    fn rotated_2d_clip_and_compact_sort_key_match_reference_bit_for_bit() {
+        let camera = super::super::camera::Camera::authored_2d(
+            Vec3::new(1.5, -0.75, 0.0),
+            10.0,
+            10.0,
+            [0.0; 4],
+            [800.0, 600.0],
+            800.0 / 600.0,
+        );
+        let view_clip = ViewClip::new(camera.matrix(800.0 / 600.0));
+        for (i, &(tx, ty, z, sx, sy, angle)) in [
+            (1.5, -0.75, 0.0, 1.0, 2.0, 0.4f32),
+            (200.0, 0.0, 0.0, 1.5, 1.5, 1.1),
+            (-200.0, -50.0, 0.0, 2.0, 1.0, -2.3),
+            (8.1, -0.75, 0.0, 0.8, 0.4, 0.785),
+            (f32::NAN, 0.0, 0.0, 1.0, 1.0, 0.5),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (sin, cos) = angle.sin_cos();
+            let xx = cos * sx;
+            let xy = sin * sx;
+            let yx = -sin * sy;
+            let yy = cos * sy;
+            let model = Mat4::from_cols(
+                glam::Vec4::new(xx, xy, 0., 0.),
+                glam::Vec4::new(yx, yy, 0., 0.),
+                glam::Vec4::Z,
+                glam::Vec4::new(tx, ty, z, 1.),
+            );
+            assert_eq!(
+                view_clip.quad_visible_2d_rotated(tx, ty, z, xx, xy, yx, yy),
+                view_clip.quad_visible(model),
+                "case {i}"
+            );
+        }
+        // Verify f32_total_key agrees with f32::total_cmp across every IEEE-754 class.
+        let special = [
+            f32::from_bits(0xffff_ffff), // -NaN
+            f32::NEG_INFINITY,
+            -1e10,
+            -1.0,
+            -f32::MIN_POSITIVE,
+            -f32::from_bits(1),
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            f32::MIN_POSITIVE,
+            1.0,
+            1e10,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0000), // +qNaN
+        ];
+        for &a in &special {
+            for &b in &special {
+                assert_eq!(f32_total_key(a).cmp(&f32_total_key(b)), a.total_cmp(&b));
+            }
+        }
+        // Verify pooled chunk scratch reuses backing allocations across repeated 4k batch frames.
+        let batches = engine_model::SpriteBatches2d {
+            batches: vec![engine_model::SpriteBatch2d {
+                texture: "tex".into(),
+                layer: 0,
+                blend: engine_model::SpriteBlend::Alpha,
+                filter: "nearest".into(),
+                instances: vec![engine_model::SpriteInstance2d::default(); 4_096],
+            }],
+        };
+        let mut quads = Vec::new();
+        let mut chunk_scratch = Vec::new();
+        let mut stats = VisibilityStatistics::default();
+        append_validated_batch_quads_with_scratch(
+            &batches,
+            None,
+            &mut quads,
+            &mut chunk_scratch,
+            &mut stats,
+        )
+        .unwrap();
+        let ptrs_first: Vec<*const Quad<'_>> = chunk_scratch.iter().map(Vec::as_ptr).collect();
+        let caps_first: Vec<usize> = chunk_scratch.iter().map(Vec::capacity).collect();
+        quads.clear();
+        stats = VisibilityStatistics::default();
+        append_validated_batch_quads_with_scratch(
+            &batches,
+            None,
+            &mut quads,
+            &mut chunk_scratch,
+            &mut stats,
+        )
+        .unwrap();
+        let ptrs_second: Vec<*const Quad<'_>> = chunk_scratch.iter().map(Vec::as_ptr).collect();
+        let caps_second: Vec<usize> = chunk_scratch.iter().map(Vec::capacity).collect();
+        assert_eq!(ptrs_first, ptrs_second);
+        assert_eq!(caps_first, caps_second);
+        assert_eq!(quads.len(), 4_096);
     }
 }

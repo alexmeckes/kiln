@@ -86,9 +86,6 @@ mod program_shader;
 #[path = "renderer_skin.rs"]
 mod skin;
 #[cfg(not(feature = "native"))]
-#[path = "renderer_sort.rs"]
-mod sort;
-#[cfg(not(feature = "native"))]
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_tests.rs"]
@@ -1826,6 +1823,112 @@ fn lighting2d_rejects_duplicate_ambient_and_polygon_overflow_without_mutating_in
     entity.light2d_occluder.as_mut().unwrap().vertices[1] = [10000., 0.];
     entity.scale = [1000., 1000., 1.];
     assert!(lighting2d::extract(&[entity]).is_err());
+}
+
+#[test]
+fn lighting2d_skips_zero_output_and_offscreen_ortho_lights_while_preserving_budget() {
+    let make_lamp = |id: &str, x: f32, intensity: f32, color: [f32; 3]| {
+        let mut e = sprite_entity(id, 0, 0.0);
+        e.sprite = None;
+        e.translation = [x, 0.0, 0.0];
+        e.light2d = Some(Box::new(engine_model::Light2dDefinition {
+            color,
+            intensity,
+            radius: 3.0,
+            ..Default::default()
+        }));
+        e
+    };
+    let visible = make_lamp("vis", 1.0, 2.0, [1.0, 0.8, 0.5]);
+    let zero_intensity = make_lamp("zero-i", 0.0, 0.0, [1.0, 1.0, 1.0]);
+    let zero_color = make_lamp("zero-c", 0.0, 2.0, [0.0, 0.0, 0.0]);
+    let offscreen = make_lamp("off", 500.0, 2.0, [1.0, 1.0, 1.0]);
+    let edge_touching = make_lamp("edge", 12.5, 1.5, [0.5, 1.0, 0.5]); // radius 3 reaches 9.5 <= 10
+
+    let entities = vec![
+        visible.clone(),
+        zero_intensity.clone(),
+        zero_color.clone(),
+        offscreen.clone(),
+        edge_touching.clone(),
+    ];
+    let ortho = glam::Mat4::orthographic_rh(-10.0, 10.0, -10.0, 10.0, -10.0, 10.0);
+    let mut scratch = None;
+    assert!(
+        lighting2d::extract_if_active_for_view_into(&entities, Some(ortho), &mut scratch).unwrap()
+    );
+    let u = scratch.as_ref().unwrap();
+    // Only `visible` and `edge_touching` are packed for the orthographic view.
+    assert_eq!(u.ambient_count[3], 2.0);
+    assert_eq!(u.lights[0].position_radius[0], 1.0);
+    assert_eq!(u.lights[1].position_radius[0], 12.5);
+
+    // Perspective / tilted cameras fail open on frustum culling (keep `offscreen`) while still
+    // skipping zero-intensity and zero-color lights whose GPU output is strictly zero.
+    let persp = glam::Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0)
+        * glam::Mat4::look_at_rh(
+            glam::Vec3::new(0.0, 0.0, 10.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::Y,
+        );
+    assert!(
+        lighting2d::extract_if_active_for_view_into(&entities, Some(persp), &mut scratch).unwrap()
+    );
+    assert_eq!(scratch.as_ref().unwrap().ambient_count[3], 3.0);
+
+    // Admission budget MAX_LIGHTS2D still counts all enabled active lights even when zero-output or offscreen.
+    let over_budget = vec![zero_intensity; engine_model::MAX_LIGHTS2D + 1];
+    assert!(
+        lighting2d::extract_if_active_for_view_into(&over_budget, Some(ortho), &mut scratch)
+            .is_err()
+    );
+    assert!(scratch.is_none());
+}
+
+#[test]
+fn sort_transparent_with_scratch_matches_reference_stable_order() {
+    let mut entries: Vec<particles::TransparentEntry<'static>> = (0..160usize)
+        .map(|i| particles::TransparentEntry {
+            depth: ((i * 13) % 19) as f32 * 0.5 - 4.0,
+            entity: if i % 3 == 0 { "b" } else { "a" },
+            index: (i * 7) % 11,
+            item: match i % 3 {
+                0 => particles::TransparentItem::Mesh(i),
+                1 => particles::TransparentItem::Particle(i),
+                _ => particles::TransparentItem::Trail(i),
+            },
+        })
+        .collect();
+    let mut expected: Vec<(f32, &str, u8, usize, usize)> = entries
+        .iter()
+        .enumerate()
+        .map(|(orig, e)| {
+            let k = match e.item {
+                particles::TransparentItem::Mesh(_) => 0,
+                particles::TransparentItem::Particle(_) => 1,
+                particles::TransparentItem::Trail(_) => 2,
+            };
+            (e.depth, e.entity, k, e.index, orig)
+        })
+        .collect();
+    expected.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    let mut scratch = Vec::new();
+    particles::sort_transparent_with_scratch(&mut entries, &mut scratch);
+    let actual_ids: Vec<usize> = entries
+        .iter()
+        .map(|e| match e.item {
+            particles::TransparentItem::Mesh(id)
+            | particles::TransparentItem::Particle(id)
+            | particles::TransparentItem::Trail(id) => id,
+        })
+        .collect();
+    let expected_ids: Vec<usize> = expected.iter().map(|e| e.4).collect();
+    assert_eq!(actual_ids, expected_ids);
 }
 
 #[test]
