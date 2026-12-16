@@ -12,6 +12,8 @@ pub use pages::NetworkPagePlan;
 pub use world::NetworkWorldObservation;
 mod lag;
 pub use lag::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay;
 mod replication;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
