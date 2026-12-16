@@ -37,6 +37,8 @@ As of October 29, 2026, these recent additions are implemented:
 | Engine-only scene capture | A guarded scene-only preview produces a browser image with shared player UI and exact native/Wasm snapshot/checkpoint checks, without compiling or exporting. Manifest games retain native-feedback/publication capture routes. [Scope and command](scene-capture.md), [fresh-agent trial](styling-authoring-trial.md). |
 | Standalone playtesting | `engine play` opens a native window on macOS/Windows (`--hot-reload` enables opt-in dev live scene hot-reload with `F6`, atomic candidate admission/rollback, and F3 HUD reload status; rejected with `--target web`, `--coop-join`, and `--offscreen`); `--target web` serves the standalone browser player. Web play defaults to release and can reuse a verified manifest dev build with `--profile dev`. [Launch commands](../README.md#play-without-the-editor), [desktop hot-reload](desktop-exports.md#live-scene-hot-reload-development). |
 | Compact scene diff | `engine scene-diff --from A --to B` and MCP `engine_scene_diff` compute deterministic bounded structural diffs (`summary`, `entities_added`, `entities_removed`, `entities_modified` with capped JSON pointer diffs) for token-efficient agent verification. [Agent quickstart](agent-quickstart.md#choose-the-smallest-useful-check). |
+| Deterministic multithreading & perf smoke gate | Unified zero-dependency persistent scoped worker pool in `engine_model::parallel` (re-exported as `engine_core::parallel`, shared across `engine_model`, `engine_core`, `engine_render`, `engine_physics`, `engine_physics2d`, `engine_features`, and `engine_desktop`; isolated `engine_assets::parallel`), with `wasm32` inline fallback, 100% bit-exact sequential parity across sprite interpolation/quads, scene/direct-live validation, 2D/3D batch queries, perception, crowd avoidance, budgeted nav, particles, `SpatialHash2d`, rigs/blends, skinning/morphs/mips, and native UI raster, plus `StagePlan::parallel_waves()` DAG analysis and `scripts/check-perf-smoke.py` (`13/13` release budgets + `5/5` invariants). [Multithreading evidence](performance.md#deterministic-multithreading--shared-persistent-worker-pool-2026-12-15). |
+| Lean Wasm feature gates & package verification | Optional `physics3d` / `physics2d` (`engine.toml [build]`) and default-on Cargo feature gates (`compressed-audio`, `shader-compiler`, `gltf-3d`, `text-shaping`) power `scripts/build-web.sh --2d` (`-29.5%` raw) and `--2d-webgpu` (`-37.0%` raw `.wasm`); web exports record `manifest.size_summary`, and `engine verify-package` (`engine_cli::verify_package::desktop`) checks desktop/Steam hygiene alongside Android packages. [Wasm size evidence](performance.md#wave-10-deep-2d-wasm-feature-gates-compressed-audio-shader-compiler-gltf-3d-text-shaping-2026-12-15). |
 | Large numbers | Opt-in `engine_core::numeric::BigNum`, `EngineBuilder::enable_big_numbers()`, canonical saves, UI formatting tokens, numeric scenario assertions and discovery. [Numeric bounds](big-numbers.md). |
 | Interactive collection rows | Up to three per-row buttons, presentation-only live updates, current-tick activation events, lifetime/source guards, mouse/touch/keyboard input and save restoration. [Collection API](ui-collections.md#collection-buttons-and-live-prices). |
 
@@ -1005,8 +1007,11 @@ and later test/export processes stalled before `main`. Subsequent evidence cover
 [WKWebView stress playback and save/relaunch](desktop-exports.md#packaged-performance-on-macos),
 the [native macOS resource/UI/audio/save closeout](native-verification-closeout.json),
 and [native feedback capture with packaged-player regression](native-feedback-capture-acceptance.json).
-These records cover their specific fixtures and builds; they do not establish
-Windows execution or acceptance of every game's campaign.
+These records cover their specific fixtures and builds; later Windows DX12 native
+player, co-op, hot-reload, and Wave 14 release benchmark verification are recorded
+in [native player](native-player.md), [multiplayer](multiplayer.md), and
+[performance evidence](performance.md), and do not substitute for full-campaign
+acceptance of every game.
 
 | Area | Current contract and limit |
 | --- | --- |

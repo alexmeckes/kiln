@@ -23,10 +23,10 @@ only with `bundled-arena`; independent wrappers disable host defaults. See
 `--self-test` when changing crate boundaries or dependencies; review policy
 changes rather than widening the allowlist just to make the check pass.
 
-- `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection, deterministic animation resampling and portable material-program validation. No gameplay dependencies or source-asset-specific branches.
-- `engine_model`: engine-only authored scenes, UUIDs, schemas, validation and source revisions.
+- `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection, deterministic animation resampling, portable material-program validation, optional `compressed-audio`/`shader-compiler`/`gltf-3d` gates, and isolated offline `engine_assets::parallel`. No gameplay dependencies or source-asset-specific branches.
+- `engine_model`: engine-only authored scenes, UUIDs, schemas, validation, source revisions, and the unified zero-dependency persistent scoped worker pool (`engine_model::parallel`, with `wasm32` inline fallback) shared across all runtime crates.
 - `engine_legacy`: explicit legacy input/snapshot wire adapters; opt-in `arena-schema` owns old arena/physics authoring contracts. Never install these implicitly in a generic application.
-- `engine_core`: generic typed components/resources, plugins, logical input actions (scalar/axis input channels, not a gameplay command layer), serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
+- `engine_core`: generic typed components/resources, plugins, logical input actions (scalar/axis input channels, not a gameplay command layer), serial systems with `StagePlan::parallel_waves()` conflict analysis, hierarchy, snapshots, checkpoints, and `engine_core::parallel` re-export. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
 - `engine_physics2d`: dedicated XY Rapier plugin, planar hierarchy validation, filtered queries and complete solver checkpoints. Keep 2D and 3D transform authority separate.
 - `engine_features`: prefabs, animation, sprites/level maps, particles, audio mixing, UI/resource bindings, input maps and bounded navigation.
@@ -35,7 +35,8 @@ changes rather than widening the allowlist just to make the check pass.
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
 - `engine_render`: read-only GPU rendering, geometry, picking and shaders. Accept sampled presentation data; do not depend on runtime sessions or browser bindings.
 - `engine_web`: Wasm runtime bindings and the renderer adapter. Keep authoritative state reads, interpolation sampling and input here. `web/` is Studio, a client of project operations.
-- `engine_desktop`: optional WebView shell or native Tao/wgpu player using the same Rust application factory and renderer. Device adapters consume shared input/UI/audio contracts; bounded package verification and app-scoped saves stay independent of game rules. No authoring bridge.
+- `engine_desktop`: optional WebView shell or native Tao/wgpu player (Windows DX12 & macOS Metal) using the same Rust application factory and renderer, including opt-in live scene hot-reload (`--hot-reload`, `F6`), live TCP/relay co-op (`NativeCoopSession`, `F3` HUD), and parallel software UI rasterization. Device adapters consume shared input/UI/audio contracts; bounded package verification and app-scoped saves stay independent of game rules. No authoring bridge.
+- `engine_platform`, `engine_platform_host`: platform service channel contracts, EI-438 commit-barrier driver, mock host, and zero-SDK-dep Steamworks desktop adapter boundary (`engine_platform_host::steam`).
 
 ## Domain contracts
 
@@ -110,7 +111,7 @@ documents. Use `apply_content` for read sets containing prefabs or recipes; pref
 sources are read guards only. New authored documents invalidate the observation.
 Never refresh query-derived guards without reconsidering the edit.
 
-For persistent project edits, preflight with `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate guards, operations, schemas and assets with zero disk writes, then publish with `engine apply` (without `--dry-run`) or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices. For native feedback checks, read `result.failure_summary` on failures and pass `"compact_passing":true` on `feedback-batch`.
+For persistent project edits, preflight with `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate guards, operations, schemas and assets with zero disk writes, then publish with `engine apply` (without `--dry-run`) or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices. Use `engine scene-diff --from A --to B` (MCP `engine_scene_diff`) to inspect bounded structural scene changes. For native feedback checks, read `result.failure_summary` on failures and pass `"compact_passing":true` on `feedback-batch`.
 
 For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
 
@@ -176,6 +177,7 @@ auto-discovered integration targets run with `--test target_name`. For example,
 | Terrain, sprites or platforms          | Feature/physics tests, CLI preparation tests when affected, and the relevant Engine Lab proof                  |
 | Browser/renderer/device behavior       | Host tests; renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends |
 | Desktop runtime                        | Native shell Clippy and actual OS acceptance described above                                                   |
+| Parallel passes or hot-path performance | Affected sequential-vs-parallel bit-exact parity tests, `wasm32` `cargo check`, and `python scripts/check-perf-smoke.py` |
 
 The [scripts guide](scripts/README.md) states prerequisites and output effects.
 Bundled runtime conformance uses fresh `target/debug/engine` and `web/pkg`;
