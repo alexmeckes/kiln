@@ -21,11 +21,161 @@ pub const VALUES: &str = "$values";
 /// Scene-local capacity pools, requests and terminal receipts.
 pub const RESERVATIONS: &str = "$reservations";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
+/// Read-only parallel system callback receiving an access-checked immutable world view
+/// and a private per-system [`ParallelCommandBuffer`] merged in strict registration order.
+pub type ParallelSystemFn =
+    fn(&ReadWorld<'_>, &TickContext, &mut ParallelCommandBuffer) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SystemRunner {
     Trusted(SystemFn),
     Checked(CheckedSystemFn),
+    Parallel(ParallelSystemFn),
+}
+
+/// Host-only execution summary for the most recent step's system waves.
+/// Never participates in checkpoints, snapshots, catalogs, or state hashes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParallelWaveStats {
+    /// Total execution waves evaluated during the most recent step.
+    pub waves_executed: usize,
+    /// Number of waves that dispatched `>= 2` eligible systems concurrently on `engine_model::parallel`.
+    pub parallel_waves_run: usize,
+    /// Total individual systems executed concurrently inside parallel waves.
+    pub systems_run_in_parallel: usize,
+}
+
+enum BufferedCommand {
+    Entity {
+        owner: deferred_commands::EntityLifetime,
+        batch: EntityBatch,
+    },
+    ScopedEntity {
+        scope: scopes::ScopeId,
+        batch: EntityBatch,
+    },
+    Atomic {
+        owner: deferred_commands::EntityLifetime,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    },
+    ScopedAtomic {
+        scope: scopes::ScopeId,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    },
+}
+
+struct BufferedEvent {
+    kind: String,
+    entity_id: String,
+    other_id: Option<String>,
+    message: String,
+}
+
+/// Disjoint per-system output buffer populated by a [`ParallelSystemFn`].
+///
+/// Buffered commands and events are replayed onto `&mut EngineWorld` strictly in ascending
+/// system registration order after the parallel wave finishes, and are discarded if any
+/// earlier system in registration order returned an error.
+#[derive(Default)]
+pub struct ParallelCommandBuffer {
+    commands: Vec<BufferedCommand>,
+    events: Vec<BufferedEvent>,
+}
+
+impl ParallelCommandBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.events.is_empty()
+    }
+
+    pub fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Buffer a deferred structural entity batch to be admitted in deterministic wave order.
+    pub fn defer_entity_batch(
+        &mut self,
+        owner: deferred_commands::EntityLifetime,
+        batch: EntityBatch,
+    ) {
+        self.commands.push(BufferedCommand::Entity { owner, batch });
+    }
+
+    /// Buffer a scoped deferred structural entity batch to be admitted in deterministic wave order.
+    pub fn defer_scoped_entity_batch(&mut self, scope: scopes::ScopeId, batch: EntityBatch) {
+        self.commands
+            .push(BufferedCommand::ScopedEntity { scope, batch });
+    }
+
+    /// Buffer a deferred atomic batch to be admitted in deterministic wave order.
+    pub fn defer_atomic_batch(
+        &mut self,
+        owner: deferred_commands::EntityLifetime,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) {
+        self.commands.push(BufferedCommand::Atomic { owner, batch });
+    }
+
+    /// Buffer a scoped deferred atomic batch to be admitted in deterministic wave order.
+    pub fn defer_scoped_atomic_batch(
+        &mut self,
+        scope: scopes::ScopeId,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) {
+        self.commands
+            .push(BufferedCommand::ScopedAtomic { scope, batch });
+    }
+
+    /// Buffer a [`GameEvent`] to be emitted in deterministic wave order.
+    pub fn emit(
+        &mut self,
+        kind: impl Into<String>,
+        entity_id: impl Into<String>,
+        other_id: Option<String>,
+        message: impl Into<String>,
+    ) {
+        self.events.push(BufferedEvent {
+            kind: kind.into(),
+            entity_id: entity_id.into(),
+            other_id,
+            message: message.into(),
+        });
+    }
+
+    pub(crate) fn apply(self, world: &mut EngineWorld) -> Result<(), String> {
+        for command in self.commands {
+            match command {
+                BufferedCommand::Entity { owner, batch } => {
+                    world.defer_entity_batch(&owner, batch)?;
+                }
+                BufferedCommand::ScopedEntity { scope, batch } => {
+                    world.defer_scoped_entity_batch(&scope, batch)?;
+                }
+                BufferedCommand::Atomic { owner, batch } => {
+                    world.defer_atomic_batch(&owner, batch)?;
+                }
+                BufferedCommand::ScopedAtomic { scope, batch } => {
+                    world.defer_scoped_atomic_batch(&scope, batch)?;
+                }
+            }
+        }
+        for event in self.events {
+            world.emit(
+                &event.kind,
+                &event.entity_id,
+                event.other_id.as_deref(),
+                &event.message,
+            );
+        }
+        Ok(())
+    }
 }
 
 const CAP_ENTITIES: u8 = 1 << 0;
@@ -122,6 +272,7 @@ impl AccessIndex {
 pub enum SystemMode {
     Trusted,
     Checked,
+    Parallel,
 }
 
 /// One deterministic conflict-free wave of systems in a stage execution DAG.
@@ -191,6 +342,16 @@ impl StagePlan {
         self
     }
 
+    pub fn push_parallel(&mut self, descriptor: SystemDescriptor) -> &mut Self {
+        let access = AccessIndex::from_descriptor(&descriptor);
+        self.systems.push(PlannedSystem {
+            descriptor,
+            mode: SystemMode::Parallel,
+            access: Some(access),
+        });
+        self
+    }
+
     pub(crate) fn from_registered(systems: &[RegisteredSystem]) -> Self {
         Self {
             systems: systems
@@ -205,6 +366,15 @@ impl StagePlan {
                         PlannedSystem {
                             descriptor: system.descriptor.clone(),
                             mode: SystemMode::Checked,
+                            access: Some(system.access.as_deref().cloned().unwrap_or_else(|| {
+                                AccessIndex::from_descriptor(&system.descriptor)
+                            })),
+                        }
+                    }
+                    SystemRunner::Parallel(_) => {
+                        PlannedSystem {
+                            descriptor: system.descriptor.clone(),
+                            mode: SystemMode::Parallel,
                             access: Some(system.access.as_deref().cloned().unwrap_or_else(|| {
                                 AccessIndex::from_descriptor(&system.descriptor)
                             })),
@@ -242,6 +412,19 @@ impl StagePlan {
         }
         let a_access = a.access.as_ref().expect("Checked system AccessIndex");
         let b_access = b.access.as_ref().expect("Checked system AccessIndex");
+        // Parallel systems replay buffered deferred commands onto `$commands` in strict wave
+        // order, so they never conflict with each other, but conflict with Checked systems
+        // touching `$commands` or `$scopes` writes.
+        if (a.mode == SystemMode::Parallel
+            && b.mode == SystemMode::Checked
+            && (b_access.allows_cap(CAP_COMMANDS, false) || b_access.allows_cap(CAP_SCOPES, true)))
+            || (b.mode == SystemMode::Parallel
+                && a.mode == SystemMode::Checked
+                && (a_access.allows_cap(CAP_COMMANDS, false)
+                    || a_access.allows_cap(CAP_SCOPES, true)))
+        {
+            return true;
+        }
         a_access.conflicts_with(b_access)
     }
 
@@ -315,6 +498,37 @@ impl StagePlan {
 }
 
 impl RegisteredSystem {
+    #[inline]
+    pub(crate) fn is_parallel(&self) -> bool {
+        matches!(self.run, SystemRunner::Parallel(_))
+    }
+
+    pub(crate) fn invoke_parallel(
+        &self,
+        world: &EngineWorld,
+        tick: &TickContext,
+    ) -> (Result<(), String>, ParallelCommandBuffer) {
+        let SystemRunner::Parallel(run) = self.run else {
+            unreachable!("invoke_parallel called on non-parallel system");
+        };
+        let view = ReadWorld {
+            world,
+            descriptor: &self.descriptor,
+            access: self
+                .access
+                .as_deref()
+                .expect("Parallel system has precomputed AccessIndex"),
+            violation: RefCell::new(None),
+        };
+        let mut buffer = ParallelCommandBuffer::new();
+        let result = run(&view, tick, &mut buffer);
+        let outcome = match view.violation.into_inner() {
+            Some(error) => Err(error),
+            None => result,
+        };
+        (outcome, buffer)
+    }
+
     pub(crate) fn invoke(&self, world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
         match self.run {
             SystemRunner::Trusted(run) => run(world, tick),
@@ -336,7 +550,247 @@ impl RegisteredSystem {
                     None => result,
                 }
             }
+            SystemRunner::Parallel(_) => {
+                let (result, buffer) = self.invoke_parallel(world, tick);
+                result?;
+                buffer.apply(world)
+            }
         }
+    }
+}
+
+/// Access-checked immutable world view supplied to [`ParallelSystemFn`] callbacks.
+///
+/// Enforces declared `reads` via [`AccessIndex`] and latches access violations identically
+/// to [`SystemWorld`], while sharing `&EngineWorld` safely across threads on `engine_model::parallel`.
+pub struct ReadWorld<'a> {
+    world: &'a EngineWorld,
+    descriptor: &'a SystemDescriptor,
+    access: &'a AccessIndex,
+    violation: RefCell<Option<String>>,
+}
+
+impl ReadWorld<'_> {
+    fn denied<T>(&self, detail: String) -> Result<T, String> {
+        let error = format!("System {} access violation: {detail}", self.descriptor.name);
+        self.violation.borrow_mut().get_or_insert(error.clone());
+        Err(error)
+    }
+
+    #[inline]
+    fn permit_cap(&self, bit: u8, name: &str) -> Result<(), String> {
+        if self.access.allows_cap(bit, false) {
+            Ok(())
+        } else {
+            self.denied(format!("undeclared read of {name}"))
+        }
+    }
+
+    fn permit(&self, name: &str) -> Result<(), String> {
+        if self.access.allows(name, false) {
+            Ok(())
+        } else {
+            self.denied(format!("undeclared read of {name}"))
+        }
+    }
+
+    fn component<T: Component>(&self) -> Result<(), String> {
+        let Some(name) = self
+            .world
+            .registry
+            .component_names_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return self.denied("unregistered component Rust type".into());
+        };
+        self.permit(name)
+    }
+
+    fn resource_type<T: 'static>(&self) -> Result<(), String> {
+        let Some(name) = self
+            .world
+            .registry
+            .resource_names_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return self.denied("unregistered resource Rust type".into());
+        };
+        self.permit(name)
+    }
+
+    pub fn get<T: Component>(&self, id: &str) -> Result<Option<&T>, String> {
+        self.component::<T>()?;
+        Ok(self.world.get::<T>(id))
+    }
+
+    pub fn query<T: Component>(&self) -> Result<Vec<String>, String> {
+        self.component::<T>()?;
+        Ok(self.world.query::<T>())
+    }
+
+    pub fn iter<T: Component>(&self) -> Result<impl Iterator<Item = (&str, &T)>, String> {
+        self.component::<T>()?;
+        Ok(self.world.iter::<T>())
+    }
+
+    pub fn iter_pair<A: Component, B: Component>(
+        &self,
+    ) -> Result<impl Iterator<Item = (&str, &A, &B)>, String> {
+        self.component::<A>()?;
+        self.component::<B>()?;
+        Ok(self.world.iter_pair::<A, B>())
+    }
+
+    pub fn resource<T: 'static>(&self) -> Result<Option<&T>, String> {
+        self.resource_type::<T>()?;
+        Ok(self.world.resource::<T>())
+    }
+
+    pub fn ids(&self) -> Result<Vec<String>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.ids())
+    }
+
+    pub fn parent(&self, id: &str) -> Result<Option<&str>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.parent(id))
+    }
+
+    pub fn entity_generation(&self, id: &str) -> Result<Option<u64>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.entity_generation(id))
+    }
+
+    pub fn entity_lifetime(
+        &self,
+        id: &str,
+    ) -> Result<Option<deferred_commands::EntityLifetime>, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        Ok(self.world.entity_lifetime(id))
+    }
+
+    pub fn scope_observation(
+        &self,
+        scope: &scopes::ScopeId,
+    ) -> Result<Option<scopes::ScopeObservation>, String> {
+        self.permit_cap(CAP_SCOPES, SCOPES)?;
+        self.world.scope_observation(scope)
+    }
+
+    pub fn reservation_pool(
+        &self,
+        id: &reservations::ReservationPoolId,
+    ) -> Result<Option<reservations::ReservationPoolObservation>, String> {
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS)?;
+        self.world.reservation_pool(id)
+    }
+
+    pub fn reservation_observation(
+        &self,
+        id: &reservations::ReservationId,
+    ) -> Result<Option<reservations::ReservationObservation>, String> {
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS)?;
+        self.world.reservation_observation(id)
+    }
+
+    pub fn reservation_is_held(&self, id: &reservations::ReservationId) -> Result<bool, String> {
+        self.permit_cap(CAP_RESERVATIONS, RESERVATIONS)?;
+        self.permit_cap(CAP_SCOPES, SCOPES)?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.world.reservation_is_held(id)
+    }
+
+    pub fn scalar_value<K: Send + Sync + 'static>(
+        &self,
+        id: &value_modifiers::ScalarValueId<K>,
+    ) -> Result<Option<value_modifiers::ScalarValueObservation>, String> {
+        self.permit_cap(CAP_VALUES, VALUES)?;
+        self.world.scalar_value(id)
+    }
+
+    pub fn resolved_scalar_value<K: Send + Sync + 'static>(
+        &self,
+        id: &value_modifiers::ScalarValueId<K>,
+    ) -> Result<Option<f64>, String> {
+        self.permit_cap(CAP_VALUES, VALUES)?;
+        self.world.resolved_scalar_value(id)
+    }
+
+    pub fn observe_atomic_resource<
+        T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    >(
+        &self,
+    ) -> Result<crate::atomic_commands::AtomicResourceObservation<T>, String> {
+        self.resource_type::<T>()?;
+        self.world.observe_atomic_resource::<T>()
+    }
+
+    pub fn observe_atomic_component<T: Component>(
+        &self,
+        target: &deferred_commands::EntityLifetime,
+    ) -> Result<crate::atomic_commands::AtomicComponentObservation<T>, String> {
+        self.component::<T>()?;
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.world.observe_atomic_component::<T>(target)
+    }
+
+    pub fn pending_deferred_commands(
+        &self,
+    ) -> Result<Vec<deferred_commands::DeferredCommandId>, String> {
+        self.permit_cap(CAP_COMMANDS, COMMANDS)?;
+        Ok(self.world.pending_deferred_commands())
+    }
+
+    pub fn deferred_receipt(
+        &self,
+        id: deferred_commands::DeferredCommandId,
+    ) -> Result<Option<&deferred_commands::DeferredReceipt>, String> {
+        self.permit_cap(CAP_COMMANDS, COMMANDS)?;
+        Ok(self.world.deferred_receipt(id))
+    }
+
+    pub fn deferred_receipts(
+        &self,
+    ) -> Result<impl Iterator<Item = &deferred_commands::DeferredReceipt>, String> {
+        self.permit_cap(CAP_COMMANDS, COMMANDS)?;
+        Ok(self.world.deferred_receipts())
+    }
+
+    pub fn job_input<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<J::Input>, String> {
+        self.permit_cap(CAP_JOBS, JOBS)?;
+        self.world.job_input(handle)
+    }
+
+    pub fn job_input_identity<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<jobs::JobInputIdentity>, String> {
+        self.permit_cap(CAP_JOBS, JOBS)?;
+        self.world.job_input_identity(handle)
+    }
+
+    pub fn job_observation<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<jobs::TypedJobObservation<J>>, String> {
+        self.permit_cap(CAP_JOBS, JOBS)?;
+        self.world.job_observation(handle)
+    }
+
+    pub fn read_change_cursor(&self, name: &str) -> Result<change_tracking::ChangeBatch, String> {
+        self.permit_cap(CAP_CHANGE_TRACKING, change_tracking::CHANGE_TRACKING)?;
+        self.world
+            .read_change_cursor(name)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
+        self.permit_cap(CAP_ENTITIES, ENTITIES)?;
+        self.component::<Transform>()?;
+        self.world.world_transform(id)
     }
 }
 
@@ -1017,6 +1471,21 @@ impl EngineBuilder {
         Ok(self)
     }
 
+    /// Register a read-only parallel tick system eligible for concurrent wave execution
+    /// on [`engine_model::parallel`].
+    ///
+    /// Its descriptor must declare `reads` only (`writes` must be empty); any deferred
+    /// structural commands or events emitted into [`ParallelCommandBuffer`] are replayed
+    /// deterministically in strict registration order after the wave joins.
+    pub fn add_parallel_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: ParallelSystemFn,
+    ) -> Result<&mut Self, String> {
+        add_parallel(&mut self.systems, descriptor, run)?;
+        Ok(self)
+    }
+
     pub fn add_checked_startup_system(
         &mut self,
         descriptor: SystemDescriptor,
@@ -1092,12 +1561,47 @@ fn add(
     Ok(())
 }
 
+fn add_parallel(
+    systems: &mut Vec<RegisteredSystem>,
+    descriptor: SystemDescriptor,
+    run: ParallelSystemFn,
+) -> Result<(), String> {
+    if descriptor.name.is_empty()
+        || descriptor.name.len() > 128
+        || descriptor.name.chars().any(char::is_control)
+    {
+        return Err("Parallel system names require 1..128 printable bytes".into());
+    }
+    if !descriptor.writes.is_empty() {
+        return Err(format!(
+            "Parallel system {} must not declare direct writes; use ParallelCommandBuffer",
+            descriptor.name
+        ));
+    }
+    if systems.iter().any(|s| s.descriptor.name == descriptor.name) {
+        return Err(format!("Duplicate system {}", descriptor.name));
+    }
+    let access = Some(Arc::new(AccessIndex::from_descriptor(&descriptor)));
+    systems.push(RegisteredSystem {
+        descriptor,
+        run: SystemRunner::Parallel(run),
+        access,
+    });
+    Ok(())
+}
+
 pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Result<(), String> {
     for system in systems {
-        if !matches!(system.run, SystemRunner::Checked(_)) {
+        if matches!(system.run, SystemRunner::Trusted(_)) {
             continue;
         }
         let d = &system.descriptor;
+        if matches!(system.run, SystemRunner::Parallel(_)) && !d.writes.is_empty() {
+            return Err(format!(
+                "Parallel system {} must not declare direct writes",
+                d.name
+            ));
+        }
         if d.reads.len() + d.writes.len() > 128 {
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
@@ -1203,7 +1707,7 @@ fn stage_plan(systems: &[RegisteredSystem]) -> Value {
         }
     }
     json!({
-        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked"}})).collect::<Vec<_>>(),
+        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked",SystemRunner::Parallel(_)=>"parallel"}})).collect::<Vec<_>>(),
         "declared_conflicts":conflicts
     })
 }
@@ -1226,7 +1730,7 @@ pub(crate) fn include_catalog(
         .iter()
         .chain(startup)
         .chain(reconcile)
-        .any(|s| matches!(s.run, SystemRunner::Checked(_)))
+        .any(|s| !matches!(s.run, SystemRunner::Trusted(_)))
     {
         catalog["access_declarations"] = json!("per_system");
         catalog["system_access"] = plan(systems, startup, reconcile);
@@ -1236,8 +1740,14 @@ pub(crate) fn include_catalog(
 pub(crate) fn descriptor(system: &RegisteredSystem) -> Value {
     let mut value =
         serde_json::to_value(&system.descriptor).expect("serializable system descriptor");
-    if matches!(system.run, SystemRunner::Checked(_)) {
-        value["access_enforcement"] = json!("checked");
+    match system.run {
+        SystemRunner::Trusted(_) => {}
+        SystemRunner::Checked(_) => {
+            value["access_enforcement"] = json!("checked");
+        }
+        SystemRunner::Parallel(_) => {
+            value["access_enforcement"] = json!("parallel");
+        }
     }
     value
 }
@@ -1352,5 +1862,330 @@ mod stage_plan_tests {
         assert!(waves[0].systems.contains(&"first".to_string()));
         assert!(waves[0].systems.contains(&"parallel_shape".to_string()));
         assert_eq!(waves[1].systems, vec!["second".to_string()]);
+    }
+
+    #[test]
+    fn parallel_wave_execution_matches_sequential_bit_exact_with_commands_events_and_checkpoints() {
+        const SCENE_ID: &str = "d0000000-0000-4000-8000-000000000000";
+        const OWNER_A: &str = "d0000000-0000-4000-8000-000000000001";
+        const OWNER_B: &str = "d0000000-0000-4000-8000-000000000002";
+
+        fn make_scene() -> Scene {
+            let mut entities = BTreeMap::new();
+            for (id, x) in [(OWNER_A, 1.0f32), (OWNER_B, 5.0f32)] {
+                entities.insert(
+                    id.into(),
+                    EntityDef {
+                        label: format!("Owner {id}"),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                engine_model::TRANSFORM.into(),
+                                json!(Transform {
+                                    translation: [x, 0.0, 0.0],
+                                    ..Transform::default()
+                                }),
+                            ),
+                            (
+                                engine_model::SHAPE.into(),
+                                json!({"kind": "box", "color": [0.2, 0.4, 0.6]}),
+                            ),
+                        ]),
+                    },
+                );
+            }
+            Scene {
+                schema_version: 1,
+                id: SCENE_ID.into(),
+                label: "Parallel wave parity".into(),
+                entities,
+            }
+        }
+
+        fn build_engine(parallel_enabled: bool) -> Engine {
+            let mut b = EngineBuilder::new();
+            b.add_plugin(deferred_commands::DeferredCommandsPlugin)
+                .unwrap();
+            b.set_parallel_systems(parallel_enabled);
+            // Wave 0: two parallel read-only observers emitting events + deferred spawn batches.
+            b.add_parallel_system(
+                SystemDescriptor::new("obs_a")
+                    .reads(ENTITIES)
+                    .reads(engine_model::TRANSFORM),
+                |w, tick, buf| {
+                    let t = w.get::<Transform>(OWNER_A)?.unwrap();
+                    buf.emit("obs_a", OWNER_A, None, format!("x={}", t.translation[0]));
+                    if tick.tick < 2 {
+                        let owner = w.entity_lifetime(OWNER_A)?.unwrap();
+                        let spawned_id = format!("d1000000-0000-4000-8000-{:012}", tick.tick + 1);
+                        let mut batch = EntityBatch::default();
+                        batch.spawn.insert(
+                            spawned_id,
+                            EntityDef {
+                                label: format!("SpawnA {}", tick.tick),
+                                parent: None,
+                                components: BTreeMap::from([(
+                                    engine_model::TRANSFORM.into(),
+                                    json!(Transform::default()),
+                                )]),
+                            },
+                        );
+                        buf.defer_entity_batch(owner, batch);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_system(
+                SystemDescriptor::new("obs_b")
+                    .reads(ENTITIES)
+                    .reads(engine_model::TRANSFORM),
+                |w, tick, buf| {
+                    let t = w.get::<Transform>(OWNER_B)?.unwrap();
+                    buf.emit("obs_b", OWNER_B, None, format!("x={}", t.translation[0]));
+                    if tick.tick < 2 {
+                        let owner = w.entity_lifetime(OWNER_B)?.unwrap();
+                        let spawned_id = format!("d2000000-0000-4000-8000-{:012}", tick.tick + 1);
+                        let mut batch = EntityBatch::default();
+                        batch.spawn.insert(
+                            spawned_id,
+                            EntityDef {
+                                label: format!("SpawnB {}", tick.tick),
+                                parent: None,
+                                components: BTreeMap::from([(
+                                    engine_model::TRANSFORM.into(),
+                                    json!(Transform::default()),
+                                )]),
+                            },
+                        );
+                        buf.defer_entity_batch(owner, batch);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            // Wave 1: checked writer moving all entities with Transform.
+            b.add_checked_system(
+                SystemDescriptor::new("move_all")
+                    .writes(engine_model::TRANSFORM)
+                    .after("obs_a")
+                    .after("obs_b"),
+                |w, _| {
+                    for id in w.query::<Transform>()? {
+                        w.get_mut::<Transform>(&id)?.unwrap().translation[0] += 1.25;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            // Wave 2: two post-move parallel observers.
+            b.add_parallel_system(
+                SystemDescriptor::new("post_a")
+                    .reads(ENTITIES)
+                    .reads(engine_model::TRANSFORM)
+                    .after("move_all"),
+                |w, _, buf| {
+                    let count = w.ids()?.len();
+                    let t = w.get::<Transform>(OWNER_A)?.unwrap();
+                    buf.emit(
+                        "post_a",
+                        OWNER_A,
+                        None,
+                        format!("n={count},x={}", t.translation[0]),
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_system(
+                SystemDescriptor::new("post_b")
+                    .reads(ENTITIES)
+                    .reads(engine_model::TRANSFORM)
+                    .after("move_all"),
+                |w, _, buf| {
+                    let t = w.get::<Transform>(OWNER_B)?.unwrap();
+                    buf.emit("post_b", OWNER_B, None, format!("x={}", t.translation[0]));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.build(make_scene(), 42).unwrap()
+        }
+
+        let mut par = build_engine(true);
+        let mut seq = build_engine(false);
+
+        // Host execution toggle must never alter catalog or catalog_hash.
+        assert_eq!(par.catalog_hash(), seq.catalog_hash());
+        assert_eq!(par.catalog(), seq.catalog());
+
+        for _ in 0..6 {
+            par.step(InputState::default()).unwrap();
+            seq.step(InputState::default()).unwrap();
+
+            assert_eq!(par.state_hash().unwrap(), seq.state_hash().unwrap());
+            assert_eq!(par.checkpoint().unwrap(), seq.checkpoint().unwrap());
+            assert_eq!(par.presentation_ref(), seq.presentation_ref());
+            assert_eq!(par.world().events(), seq.world().events());
+
+            let par_stats = par.parallel_wave_stats();
+            let seq_stats = seq.parallel_wave_stats();
+            assert_eq!(par_stats.waves_executed, 3);
+            assert_eq!(seq_stats.waves_executed, 3);
+            assert_eq!(seq_stats.parallel_waves_run, 0);
+            assert_eq!(seq_stats.systems_run_in_parallel, 0);
+            if parallel::worker_count() > 1 {
+                assert_eq!(par_stats.parallel_waves_run, 2);
+                assert_eq!(par_stats.systems_run_in_parallel, 4);
+            }
+        }
+        // Deferred spawn batches from ticks 0 and 1 must have spawned 4 new entities.
+        assert_eq!(par.world().ids().len(), 6);
+    }
+
+    #[test]
+    fn parallel_wave_error_priority_and_access_enforcement_match_sequential() {
+        const SCENE_ID: &str = "d3000000-0000-4000-8000-000000000000";
+        const ENT: &str = "d3000000-0000-4000-8000-000000000001";
+        let scene = Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Parallel error parity".into(),
+            entities: BTreeMap::from([(
+                ENT.into(),
+                EntityDef {
+                    label: "Node".into(),
+                    parent: None,
+                    components: BTreeMap::from([(
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform::default()),
+                    )]),
+                },
+            )]),
+        };
+
+        // Direct writes must be rejected when registering a parallel system.
+        let mut bad_builder = EngineBuilder::new();
+        assert!(
+            bad_builder
+                .add_parallel_system(
+                    SystemDescriptor::new("bad").writes(engine_model::TRANSFORM),
+                    |_, _, _| Ok(()),
+                )
+                .is_err()
+        );
+
+        let build_err_engine = |parallel_enabled: bool| -> Engine {
+            let mut b = EngineBuilder::new().with_parallel_systems(parallel_enabled);
+            b.add_parallel_system(
+                SystemDescriptor::new("p0").reads(engine_model::TRANSFORM),
+                |w, _, buf| {
+                    assert!(w.get::<Transform>(ENT)?.is_some());
+                    buf.emit("p0_ok", ENT, None, "before_error");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            b.add_parallel_system(
+                SystemDescriptor::new("p1_slow_fail").reads(engine_model::TRANSFORM),
+                |_, _, buf| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    buf.emit("p1_should_drop", ENT, None, "dropped");
+                    Err("p1 deliberate failure".into())
+                },
+            )
+            .unwrap();
+            b.add_parallel_system(
+                SystemDescriptor::new("p2_fast_fail").reads(engine_model::TRANSFORM),
+                |_, _, buf| {
+                    buf.emit("p2_should_drop", ENT, None, "dropped");
+                    Err("p2 deliberate failure".into())
+                },
+            )
+            .unwrap();
+            b.build(scene.clone(), 7).unwrap()
+        };
+
+        let mut par = build_err_engine(true);
+        let mut seq = build_err_engine(false);
+        let (par_res, par_trace) = par.step_traced(InputState::default());
+        let (seq_res, seq_trace) = seq.step_traced(InputState::default());
+        assert_eq!(par_res, Err("p1_slow_fail: p1 deliberate failure".into()));
+        assert_eq!(par_res, seq_res);
+        assert_eq!(par.world().events(), seq.world().events());
+        assert_eq!(par.world().events().len(), 1);
+        assert_eq!(par.world().events()[0].kind, "p0_ok");
+        assert_eq!(par_trace.len(), seq_trace.len());
+        assert_eq!(par_trace.len(), 2);
+        assert_eq!(par_trace[0].system, "p0");
+        assert_eq!(par_trace[1].system, "p1_slow_fail");
+
+        // Undeclared read inside a ParallelSystemFn must latch an access violation.
+        let mut undeclared = EngineBuilder::new();
+        undeclared
+            .add_parallel_system(SystemDescriptor::new("sneaky"), |w, _, _| {
+                let _ignored = w.get::<Transform>(ENT);
+                Ok(())
+            })
+            .unwrap();
+        let mut e = undeclared.build(scene, 7).unwrap();
+        assert!(
+            e.step(InputState::default())
+                .unwrap_err()
+                .contains("undeclared read")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parallel_wave_actually_overlaps_workers_on_multicore_host() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        if parallel::worker_count() < 2 {
+            return;
+        }
+        static ENTERED: AtomicUsize = AtomicUsize::new(0);
+        ENTERED.store(0, Ordering::SeqCst);
+
+        fn overlap_probe(
+            _w: &ReadWorld<'_>,
+            _tick: &TickContext,
+            _buf: &mut ParallelCommandBuffer,
+        ) -> Result<(), String> {
+            ENTERED.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while ENTERED.load(Ordering::SeqCst) < 2 {
+                if std::time::Instant::now() >= deadline {
+                    return Err("parallel wave workers did not overlap".into());
+                }
+                std::thread::yield_now();
+            }
+            Ok(())
+        }
+
+        let mut b = EngineBuilder::new().with_parallel_systems(true);
+        b.add_parallel_system(
+            SystemDescriptor::new("probe_a").reads(engine_model::TRANSFORM),
+            overlap_probe,
+        )
+        .unwrap();
+        b.add_parallel_system(
+            SystemDescriptor::new("probe_b").reads(engine_model::TRANSFORM),
+            overlap_probe,
+        )
+        .unwrap();
+        let scene = Scene {
+            schema_version: 1,
+            id: "d4000000-0000-4000-8000-000000000000".into(),
+            label: "Overlap probe".into(),
+            entities: BTreeMap::new(),
+        };
+        let mut engine = b.build(scene, 1).unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(ENTERED.load(Ordering::SeqCst), 2);
+        let stats = engine.parallel_wave_stats();
+        assert_eq!(stats.parallel_waves_run, 1);
+        assert_eq!(stats.systems_run_in_parallel, 2);
     }
 }

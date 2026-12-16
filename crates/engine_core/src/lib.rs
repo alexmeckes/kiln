@@ -92,6 +92,7 @@ pub mod spatial_volumes;
 pub(crate) mod swept_geometry;
 pub mod swept_triggers;
 pub mod system_access;
+pub use system_access::{ParallelCommandBuffer, ParallelSystemFn, ParallelWaveStats, ReadWorld};
 mod tick_dirty;
 pub mod time;
 pub mod typed_queries;
@@ -1972,6 +1973,25 @@ impl EngineWorld {
     }
     /// Every row before any modifier, in id order.
     pub(crate) fn base_presentation_rows(&self) -> Result<Vec<RenderEntity>, String> {
+        const PARALLEL_PRESENTATION_THRESHOLD: usize = 512;
+        const PARALLEL_PRESENTATION_MIN_CHUNK: usize = 64;
+
+        if self.entities.len() >= PARALLEL_PRESENTATION_THRESHOLD && parallel::worker_count() > 1 {
+            let entries: Vec<(&String, &EntityMeta)> = self.entities.iter().collect();
+            let chunks: Vec<Result<Vec<RenderEntity>, String>> =
+                parallel::map_chunks(entries.len(), PARALLEL_PRESENTATION_MIN_CHUNK, |range| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for &(id, meta) in &entries[range] {
+                        rows.push(self.presentation_row(id, meta)?);
+                    }
+                    Ok(rows)
+                });
+            let mut out = Vec::with_capacity(entries.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            return Ok(out);
+        }
         self.entities
             .iter()
             .map(|(id, meta)| self.presentation_row(id, meta))

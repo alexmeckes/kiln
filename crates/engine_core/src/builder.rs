@@ -21,6 +21,7 @@ pub struct EngineBuilder {
     pub(crate) restore_validator_names: BTreeMap<usize, &'static str>,
     // Host configuration like the validation policy: never catalog identity (EI-004).
     pub(crate) validation_watermarks: Vec<(String, ValidationWatermark)>,
+    pub(crate) parallel_systems: bool,
 }
 impl Default for EngineBuilder {
     fn default() -> Self {
@@ -61,6 +62,7 @@ impl EngineBuilder {
             restore_validators: vec![],
             restore_validator_names: BTreeMap::new(),
             validation_watermarks: vec![],
+            parallel_systems: true,
         };
         out.register_resource(
             ENTITY_LIFECYCLE,
@@ -954,6 +956,20 @@ impl EngineBuilder {
         self.restore_validator_names.clear();
         self
     }
+
+    /// Host execution toggle for deterministic parallel system wave execution (defaults to `true`).
+    /// Host policy only: never enters catalog identity, checkpoints, or state hashes.
+    pub fn with_parallel_systems(mut self, enabled: bool) -> Self {
+        self.parallel_systems = enabled;
+        self
+    }
+
+    /// Mutable host toggle for deterministic parallel system wave execution (defaults to `true`).
+    /// Host policy only: never enters catalog identity, checkpoints, or state hashes.
+    pub fn set_parallel_systems(&mut self, enabled: bool) -> &mut Self {
+        self.parallel_systems = enabled;
+        self
+    }
     pub fn model_registry(&self) -> &ComponentRegistry {
         &self.registry.model
     }
@@ -1087,10 +1103,12 @@ impl EngineBuilder {
         for system in &systems {
             processing::validate_system(&world, &system.descriptor)?;
         }
+        let tick_waves = system_access::StagePlan::from_registered(&systems).parallel_waves();
         let engine = Engine {
             world,
             registry,
             systems,
+            tick_waves,
             reconcile,
             restore_validators: self.restore_validators,
             restore_validator_names: Arc::new(self.restore_validator_names),
@@ -1104,6 +1122,8 @@ impl EngineBuilder {
             validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            parallel_systems: self.parallel_systems,
+            last_wave_stats: system_access::ParallelWaveStats::default(),
         };
         Ok((engine, startup))
     }

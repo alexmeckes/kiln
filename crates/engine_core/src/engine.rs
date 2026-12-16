@@ -159,6 +159,7 @@ pub struct Engine {
     pub(crate) world: EngineWorld,
     pub(crate) registry: Arc<Registry>,
     pub(crate) systems: Vec<RegisteredSystem>,
+    pub(crate) tick_waves: Vec<system_access::ParallelWave>,
     pub(crate) reconcile: Vec<RegisteredSystem>,
     pub(crate) restore_validators: Vec<WorldValidator>,
     pub(crate) restore_validator_names: Arc<BTreeMap<usize, &'static str>>,
@@ -173,6 +174,8 @@ pub struct Engine {
     pub(crate) validation: validation_policy::ValidationSchedule,
     pub(crate) component_check: ComponentCheck,
     pub(crate) last_step: LastStepRecord,
+    pub(crate) parallel_systems: bool,
+    pub(crate) last_wave_stats: system_access::ParallelWaveStats,
 }
 impl Engine {
     pub fn world(&self) -> &EngineWorld {
@@ -248,6 +251,18 @@ impl Engine {
     }
     pub fn presentation_mode(&self) -> PresentationMode {
         self.presentation.mode()
+    }
+    /// Toggle deterministic parallel execution for conflict-free `ParallelSystemFn` waves.
+    /// Host policy only: never affects catalog identity, checkpoints, or state hashes.
+    pub fn set_parallel_systems(&mut self, enabled: bool) {
+        self.parallel_systems = enabled;
+    }
+    pub fn parallel_systems(&self) -> bool {
+        self.parallel_systems
+    }
+    /// Execution wave counters recorded during the most recent step.
+    pub fn parallel_wave_stats(&self) -> system_access::ParallelWaveStats {
+        self.last_wave_stats
     }
     /// Rows, dirty rows of the latest step, full passes and the latest full pass's reason.
     /// Deterministic summary of mutations recorded during the latest completed `step()`.
@@ -328,6 +343,7 @@ impl Engine {
             world: candidate_world,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
+            tick_waves: self.tick_waves.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
             restore_validator_names: self.restore_validator_names.clone(),
@@ -341,6 +357,8 @@ impl Engine {
             validation,
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            parallel_systems: self.parallel_systems,
+            last_wave_stats: system_access::ParallelWaveStats::default(),
         })
     }
 
@@ -550,62 +568,127 @@ impl Engine {
             dt: 1. / TICK_HZ as f32,
             input,
         };
-        for system in &self.systems {
-            if system.descriptor.input_context.is_some()
-                || system.descriptor.processing.is_some()
-                || system.descriptor.owner.is_some()
-            {
-                processing::validate_system(&self.world, &system.descriptor)
-                    .inspect_err(|error| self.fault = Some(error.clone()))?;
-            }
-            let Some(context) = processing::sample(
-                &system.descriptor,
-                &self.world,
-                gameplay_admitted,
-                &domain_before,
-                &gameplay_context,
-            ) else {
-                continue;
-            };
-            let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
-            if trace.is_some() && sampling {
-                self.world.trace_events = Some(Vec::new());
-                self.world.trace_events_dropped = 0;
-            }
-            let before = watch
-                .filter(|_| sampling)
-                .map(|config| system_watch::sample(&self.world, config));
-            let result = profiling::observe_system(&mut profiler, &system.descriptor.name, || {
-                system.invoke(&mut self.world, &context)
+        let mut wave_stats = system_access::ParallelWaveStats::default();
+        let can_parallel_waves = self.parallel_systems
+            && profiler.is_none()
+            && watch.is_none()
+            && parallel::worker_count() > 1
+            && self.tick_waves.iter().any(|wave| {
+                wave.system_indices
+                    .iter()
+                    .filter(|&&idx| self.systems[idx].is_parallel())
+                    .count()
+                    >= 2
             });
-            if let Some(trace) = &mut trace {
-                let watched = before.map(|before| {
-                    system_watch::differences(
-                        before,
-                        system_watch::sample(&self.world, watch.unwrap()),
-                    )
-                });
-                let record = SystemTrace {
-                    system: system.descriptor.name.clone(),
-                    tick: context.tick,
-                    events: self.world.trace_events.take().unwrap_or_default(),
-                    events_dropped: self.world.trace_events_dropped,
-                    declared_reads: system.descriptor.reads.clone(),
-                    declared_writes: system.descriptor.writes.clone(),
-                    fault: result.as_ref().err().cloned(),
-                    watched: watch.map(|_| watched.unwrap_or_default()),
-                };
-                if let Some(budget) = &mut watch_budget {
-                    budget.push(trace, record);
+
+        if !can_parallel_waves {
+            wave_stats.waves_executed = self.tick_waves.len();
+            for system_idx in 0..self.systems.len() {
+                self.execute_tick_system_serial(
+                    system_idx,
+                    gameplay_admitted,
+                    &domain_before,
+                    &gameplay_context,
+                    &mut trace,
+                    &mut profiler,
+                    watch,
+                    &mut watch_budget,
+                )?;
+            }
+        } else if trace.is_none() {
+            for wave_idx in 0..self.tick_waves.len() {
+                wave_stats.waves_executed += 1;
+                let (parallel_indices, serial_indices): (Vec<usize>, Vec<usize>) = self.tick_waves
+                    [wave_idx]
+                    .system_indices
+                    .iter()
+                    .copied()
+                    .partition(|&idx| self.systems[idx].is_parallel());
+                if parallel_indices.len() >= 2 {
+                    self.execute_parallel_system_batch(
+                        &parallel_indices,
+                        gameplay_admitted,
+                        &domain_before,
+                        &gameplay_context,
+                        &mut None,
+                        &mut wave_stats,
+                    )?;
                 } else {
-                    trace.push(record);
+                    for system_idx in parallel_indices {
+                        self.execute_tick_system_serial(
+                            system_idx,
+                            gameplay_admitted,
+                            &domain_before,
+                            &gameplay_context,
+                            &mut None,
+                            &mut profiler,
+                            None,
+                            &mut watch_budget,
+                        )?;
+                    }
+                }
+                for system_idx in serial_indices {
+                    self.execute_tick_system_serial(
+                        system_idx,
+                        gameplay_admitted,
+                        &domain_before,
+                        &gameplay_context,
+                        &mut None,
+                        &mut profiler,
+                        None,
+                        &mut watch_budget,
+                    )?;
                 }
             }
-            if let Err(error) = result {
-                self.fault = Some(format!("{}: {error}", system.descriptor.name));
-                return Err(self.fault.clone().unwrap());
+        } else {
+            // Traced execution preserves exact 0..N registration trace ordering while still
+            // dispatching contiguous runs of `>= 2` parallel systems concurrently.
+            let mut idx = 0usize;
+            while idx < self.systems.len() {
+                wave_stats.waves_executed += 1;
+                if self.systems[idx].is_parallel() {
+                    let start = idx;
+                    while idx < self.systems.len() && self.systems[idx].is_parallel() {
+                        idx += 1;
+                    }
+                    let run_indices: Vec<usize> = (start..idx).collect();
+                    if run_indices.len() >= 2 {
+                        self.execute_parallel_system_batch(
+                            &run_indices,
+                            gameplay_admitted,
+                            &domain_before,
+                            &gameplay_context,
+                            &mut trace,
+                            &mut wave_stats,
+                        )?;
+                    } else {
+                        self.execute_tick_system_serial(
+                            start,
+                            gameplay_admitted,
+                            &domain_before,
+                            &gameplay_context,
+                            &mut trace,
+                            &mut profiler,
+                            None,
+                            &mut watch_budget,
+                        )?;
+                    }
+                } else {
+                    self.execute_tick_system_serial(
+                        idx,
+                        gameplay_admitted,
+                        &domain_before,
+                        &gameplay_context,
+                        &mut trace,
+                        &mut profiler,
+                        None,
+                        &mut watch_budget,
+                    )?;
+                    idx += 1;
+                }
             }
         }
+        self.last_wave_stats = wave_stats;
         if gameplay_admitted {
             self.world
                 .record_previous_actions(&gameplay_context.input.actions);
@@ -687,6 +770,178 @@ impl Engine {
             event_count,
         );
         self.world.finish_tick_dirty();
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_tick_system_serial(
+        &mut self,
+        system_idx: usize,
+        gameplay_admitted: bool,
+        domain_before: &BTreeMap<String, u64>,
+        gameplay_context: &TickContext,
+        trace: &mut Option<&mut Vec<SystemTrace>>,
+        profiler: &mut Option<&mut profiling::TickProfiler<'_>>,
+        watch: Option<&SystemWatchConfig>,
+        watch_budget: &mut Option<system_watch::TraceBudget>,
+    ) -> Result<(), String> {
+        let system = &self.systems[system_idx];
+        if system.descriptor.input_context.is_some()
+            || system.descriptor.processing.is_some()
+            || system.descriptor.owner.is_some()
+        {
+            processing::validate_system(&self.world, &system.descriptor)
+                .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        let Some(context) = processing::sample(
+            &system.descriptor,
+            &self.world,
+            gameplay_admitted,
+            domain_before,
+            gameplay_context,
+        ) else {
+            return Ok(());
+        };
+        let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
+        if trace.is_some() && sampling {
+            self.world.trace_events = Some(Vec::new());
+            self.world.trace_events_dropped = 0;
+        }
+        let before = watch
+            .filter(|_| sampling)
+            .map(|config| system_watch::sample(&self.world, config));
+        let result = profiling::observe_system(profiler, &system.descriptor.name, || {
+            system.invoke(&mut self.world, &context)
+        });
+        if let Some(trace) = trace {
+            let watched = before.map(|before| {
+                system_watch::differences(before, system_watch::sample(&self.world, watch.unwrap()))
+            });
+            let record = SystemTrace {
+                system: system.descriptor.name.clone(),
+                tick: context.tick,
+                events: self.world.trace_events.take().unwrap_or_default(),
+                events_dropped: self.world.trace_events_dropped,
+                declared_reads: system.descriptor.reads.clone(),
+                declared_writes: system.descriptor.writes.clone(),
+                fault: result.as_ref().err().cloned(),
+                watched: watch.map(|_| watched.unwrap_or_default()),
+            };
+            if let Some(budget) = watch_budget {
+                budget.push(trace, record);
+            } else {
+                trace.push(record);
+            }
+        }
+        if let Err(error) = result {
+            self.fault = Some(format!("{}: {error}", system.descriptor.name));
+            return Err(self.fault.clone().unwrap());
+        }
+        Ok(())
+    }
+
+    fn execute_parallel_system_batch(
+        &mut self,
+        indices: &[usize],
+        gameplay_admitted: bool,
+        domain_before: &BTreeMap<String, u64>,
+        gameplay_context: &TickContext,
+        trace: &mut Option<&mut Vec<SystemTrace>>,
+        wave_stats: &mut system_access::ParallelWaveStats,
+    ) -> Result<(), String> {
+        let mut active: Vec<(usize, std::borrow::Cow<'_, TickContext>)> =
+            Vec::with_capacity(indices.len());
+        for &system_idx in indices {
+            let system = &self.systems[system_idx];
+            if system.descriptor.input_context.is_some()
+                || system.descriptor.processing.is_some()
+                || system.descriptor.owner.is_some()
+            {
+                processing::validate_system(&self.world, &system.descriptor)
+                    .inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
+            if let Some(context) = processing::sample(
+                &system.descriptor,
+                &self.world,
+                gameplay_admitted,
+                domain_before,
+                gameplay_context,
+            ) {
+                active.push((system_idx, context));
+            }
+        }
+        if active.is_empty() {
+            return Ok(());
+        }
+        if active.len() < 2 {
+            let (system_idx, context) = active.pop().unwrap();
+            let system = &self.systems[system_idx];
+            if trace.is_some() {
+                self.world.trace_events = Some(Vec::new());
+                self.world.trace_events_dropped = 0;
+            }
+            let result = system.invoke(&mut self.world, context.as_ref());
+            if let Some(trace) = trace {
+                trace.push(SystemTrace {
+                    system: system.descriptor.name.clone(),
+                    tick: context.tick,
+                    events: self.world.trace_events.take().unwrap_or_default(),
+                    events_dropped: self.world.trace_events_dropped,
+                    declared_reads: system.descriptor.reads.clone(),
+                    declared_writes: system.descriptor.writes.clone(),
+                    fault: result.as_ref().err().cloned(),
+                    watched: None,
+                });
+            }
+            if let Err(error) = result {
+                self.fault = Some(format!("{}: {error}", system.descriptor.name));
+                return Err(self.fault.clone().unwrap());
+            }
+            return Ok(());
+        }
+
+        wave_stats.parallel_waves_run += 1;
+        wave_stats.systems_run_in_parallel += active.len();
+
+        let world_ref = &self.world;
+        let systems_ref = &self.systems;
+        let mut outputs: Vec<Option<(Result<(), String>, system_access::ParallelCommandBuffer)>> =
+            (0..active.len()).map(|_| None).collect();
+        parallel::for_each_chunk_mut(&mut outputs, 1, |offset, slot_chunk| {
+            for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
+                let (system_idx, ref context) = active[offset + local_idx];
+                *slot = Some(systems_ref[system_idx].invoke_parallel(world_ref, context.as_ref()));
+            }
+        });
+
+        for ((system_idx, context), output) in active.into_iter().zip(outputs) {
+            let (run_result, buffer) = output.expect("every parallel system slot executed");
+            let system = &self.systems[system_idx];
+            if trace.is_some() {
+                self.world.trace_events = Some(Vec::new());
+                self.world.trace_events_dropped = 0;
+            }
+            let final_result = match run_result {
+                Ok(()) => buffer.apply(&mut self.world),
+                Err(error) => Err(error),
+            };
+            if let Some(trace) = trace {
+                trace.push(SystemTrace {
+                    system: system.descriptor.name.clone(),
+                    tick: context.tick,
+                    events: self.world.trace_events.take().unwrap_or_default(),
+                    events_dropped: self.world.trace_events_dropped,
+                    declared_reads: system.descriptor.reads.clone(),
+                    declared_writes: system.descriptor.writes.clone(),
+                    fault: final_result.as_ref().err().cloned(),
+                    watched: None,
+                });
+            }
+            if let Err(error) = final_result {
+                self.fault = Some(format!("{}: {error}", system.descriptor.name));
+                return Err(self.fault.clone().unwrap());
+            }
+        }
         Ok(())
     }
 
@@ -846,6 +1101,7 @@ impl Engine {
             world: candidate,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
+            tick_waves: self.tick_waves.clone(),
             reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
             restore_validator_names: self.restore_validator_names.clone(),
@@ -859,6 +1115,8 @@ impl Engine {
             validation,
             component_check: ComponentCheck::default(),
             last_step: LastStepRecord::default(),
+            parallel_systems: self.parallel_systems,
+            last_wave_stats: system_access::ParallelWaveStats::default(),
         })
     }
     /// The authoritative digest from `snapshot()`, without projecting render entities.

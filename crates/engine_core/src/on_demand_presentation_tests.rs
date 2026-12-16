@@ -856,3 +856,202 @@ fn scopes_change_no_catalog_hash_or_identity() {
             .is_err()
     );
 }
+
+fn assert_render_entities_bit_exact(actual: &[RenderEntity], expected: &[RenderEntity]) {
+    assert_eq!(actual.len(), expected.len());
+    for (idx, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(a.id, b.id, "id mismatch at {idx}");
+        assert_eq!(
+            a.translation.map(f32::to_bits),
+            b.translation.map(f32::to_bits),
+            "translation bits mismatch at {idx}"
+        );
+        assert_eq!(
+            a.rotation.map(f32::to_bits),
+            b.rotation.map(f32::to_bits),
+            "rotation bits mismatch at {idx}"
+        );
+        assert_eq!(
+            a.scale.map(f32::to_bits),
+            b.scale.map(f32::to_bits),
+            "scale bits mismatch at {idx}"
+        );
+        assert_eq!(
+            a.color.map(f32::to_bits),
+            b.color.map(f32::to_bits),
+            "color bits mismatch at {idx}"
+        );
+        assert_eq!(
+            a.world_matrix.map(|m| m.map(|c| c.map(f32::to_bits))),
+            b.world_matrix.map(|m| m.map(|c| c.map(f32::to_bits))),
+            "world_matrix bits mismatch at {idx}"
+        );
+        assert_eq!(a, b, "RenderEntity mismatch at {idx}");
+    }
+}
+
+#[test]
+fn parallel_dirty_row_extraction_matches_per_tick_bit_for_bit_at_scale() {
+    // 1. Flat 1,024-entity world exercising parallel `try_compute_direct_flat`
+    //    (mixed transform-only patches + full Shape rebuilds) and `base_presentation_rows`.
+    let flat_scene = Scene {
+        schema_version: 1,
+        id: "e1000000-0000-4000-8000-ffffffffffff".into(),
+        label: "Parallel flat presentation".into(),
+        entities: (0..1_024usize)
+            .map(|i| {
+                (
+                    format!("e1000000-0000-4000-8000-{i:012}"),
+                    EntityDef {
+                        label: format!("Flat {i}"),
+                        parent: None,
+                        components: BTreeMap::from([
+                            (
+                                engine_model::TRANSFORM.into(),
+                                json!(Transform {
+                                    translation: [i as f32 * 0.5, -(i as f32) * 0.25, 0.0],
+                                    rotation: [0.0, 0.0, 0.0, 1.0],
+                                    scale: [1.0, 1.0, 1.0],
+                                }),
+                            ),
+                            (
+                                engine_model::SHAPE.into(),
+                                json!({"kind": "box", "color": [0.25, 0.5, 0.75]}),
+                            ),
+                        ]),
+                    },
+                )
+            })
+            .collect(),
+    };
+
+    let mut flat_builder = EngineBuilder::new();
+    flat_builder
+        .add_system(SystemDescriptor::new("move_horde"), |world, tick| {
+            let step = (tick.tick + 1) as f32;
+            let ids = world.ids();
+            for (idx, id) in ids.iter().enumerate() {
+                if let Some(t) = world.get_mut::<Transform>(id) {
+                    t.translation[0] += 0.125 * step;
+                    t.translation[1] -= 0.0625;
+                    if idx % 3 == 0 {
+                        let q = Quat::from_rotation_z(0.1 * step);
+                        t.rotation = q.to_array();
+                        t.scale = [1.25, 0.75, 1.0];
+                    }
+                }
+                if idx % 16 == 0
+                    && let Some(shape) = world.get_mut::<Shape>(id)
+                {
+                    shape.color[0] = ((step * 0.1) % 1.0).min(1.0);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let mut dirty = flat_builder.clone().build(flat_scene.clone(), 9).unwrap();
+    let mut reference = flat_builder.build(flat_scene, 9).unwrap();
+    dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    reference.set_presentation_mode(PresentationMode::PerTick);
+
+    for step_idx in 0..4 {
+        dirty.step(InputState::default()).unwrap();
+        reference.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(dirty.presentation_ref(), reference.presentation_ref());
+        let receipt = dirty.presentation_receipt();
+        assert_eq!(receipt.dirty_rows_last_step, 1_024);
+        if step_idx == 0 {
+            assert_eq!(receipt.full_rebuilt_last_step, 1_024);
+            assert_eq!(receipt.transform_patched_last_step, 0);
+        } else {
+            assert_eq!(receipt.full_rebuilt_last_step, 64);
+            assert_eq!(receipt.transform_patched_last_step, 960);
+        }
+    }
+
+    // 2. Hierarchical 1,024-entity world (512 parents + 512 children) exercising
+    //    parallel `compute` zero-clone fast path.
+    let mut hier_entities = BTreeMap::new();
+    for i in 0..512usize {
+        let parent_id = format!("e2000000-0000-4000-8000-{i:012}");
+        let child_id = format!("e2000000-0000-4000-8000-{:012}", i + 512);
+        hier_entities.insert(
+            parent_id.clone(),
+            EntityDef {
+                label: format!("Parent {i}"),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [i as f32, 0.0, 0.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "sphere", "color": [0.3, 0.6, 0.9]}),
+                    ),
+                ]),
+            },
+        );
+        hier_entities.insert(
+            child_id,
+            EntityDef {
+                label: format!("Child {i}"),
+                parent: Some(parent_id),
+                components: BTreeMap::from([
+                    (
+                        engine_model::TRANSFORM.into(),
+                        json!(Transform {
+                            translation: [0.0, 2.0, 0.0],
+                            ..Transform::default()
+                        }),
+                    ),
+                    (
+                        engine_model::SHAPE.into(),
+                        json!({"kind": "box", "color": [0.8, 0.4, 0.2]}),
+                    ),
+                ]),
+            },
+        );
+    }
+    let hier_scene = Scene {
+        schema_version: 1,
+        id: "e2000000-0000-4000-8000-ffffffffffff".into(),
+        label: "Parallel hierarchical presentation".into(),
+        entities: hier_entities,
+    };
+    let mut hier_builder = EngineBuilder::new();
+    hier_builder
+        .add_system(SystemDescriptor::new("move_parents"), |world, tick| {
+            let step = (tick.tick + 1) as f32;
+            for i in 0..512usize {
+                let id = format!("e2000000-0000-4000-8000-{i:012}");
+                if let Some(t) = world.get_mut::<Transform>(&id) {
+                    t.translation[0] += 0.25;
+                    t.rotation = Quat::from_rotation_y(0.05 * step).to_array();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut hier_dirty = hier_builder.clone().build(hier_scene.clone(), 13).unwrap();
+    let mut hier_ref = hier_builder.build(hier_scene, 13).unwrap();
+    hier_dirty.set_presentation_mode(PresentationMode::DirtyRows);
+    hier_ref.set_presentation_mode(PresentationMode::PerTick);
+
+    for _ in 0..3 {
+        hier_dirty.step(InputState::default()).unwrap();
+        hier_ref.step(InputState::default()).unwrap();
+        assert_render_entities_bit_exact(
+            hier_dirty.presentation_ref(),
+            hier_ref.presentation_ref(),
+        );
+        assert_eq!(
+            hier_dirty.presentation_receipt().dirty_rows_last_step,
+            1_024
+        );
+    }
+}
