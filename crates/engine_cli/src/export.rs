@@ -34,6 +34,7 @@ pub enum ExportTarget {
     Web,
     Macos,
     Windows,
+    Linux,
     Android,
     Ios,
 }
@@ -45,6 +46,7 @@ impl ExportTarget {
             Self::Web => "web",
             Self::Macos => "macos",
             Self::Windows => "windows",
+            Self::Linux => "linux",
             Self::Android => "android",
             Self::Ios => "ios",
         }
@@ -63,6 +65,7 @@ impl ExportTarget {
             }
             Self::Macos | Self::Ios => "macos",
             Self::Windows => "windows",
+            Self::Linux => "linux",
         };
         if std::env::consts::OS != required {
             return Err(CliError::new(
@@ -274,7 +277,8 @@ pub fn targets() -> Value {
                     {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
                     {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
                     {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
-                    {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
+                    {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"},
+                    {"target":"linux","label":"Linux native app","available":host == "linux","reason":if host == "linux" {None} else {Some("Build this target on Linux")},"runtime_requirement":"Linux (x86_64/arm64) with Vulkan GPU and ALSA/PulseAudio; no WebView"}
                 ],
                 "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
             })
@@ -287,7 +291,7 @@ pub fn options_schema() -> Value {
     SCHEMA
         .get_or_init(|| {
             json!({"type":"object","additionalProperties":false,"properties":{
-                "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
+                "target":{"type":"string","enum":["web","macos","windows","linux","android","ios"],"default":"web"},
                 "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
                 "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
                 "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
@@ -361,6 +365,13 @@ impl Project {
                 json!({}),
             ));
         }
+        if options.target == ExportTarget::Linux && options.backend != DesktopBackend::Native {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "Linux exports require --backend native",
+                json!({"target":"linux","backend":options.backend}),
+            ));
+        }
 
         validate_packaging(&options)?;
 
@@ -395,7 +406,7 @@ impl Project {
             {
                 return Err(CliError::new(
                     "invalid_export_options",
-                    "Desktop settings require a macos or windows export target",
+                    "Desktop settings require a macos, windows, or linux export target",
                     json!({"target":"web"}),
                 ));
             }
@@ -677,6 +688,11 @@ pub(crate) fn package_desktop(
                 PathBuf::from("engine-game.exe"),
                 PathBuf::from("engine-game.exe"),
             ),
+            ExportTarget::Linux => (
+                PathBuf::new(),
+                PathBuf::from("engine-game"),
+                PathBuf::from("engine-game"),
+            ),
             ExportTarget::Web | ExportTarget::Android | ExportTarget::Ios => {
                 unreachable!("desktop packaging requires a desktop target")
             }
@@ -790,7 +806,7 @@ pub(crate) fn package_desktop(
             "application_build":web_export["manifest"]["application_build"],
             "shell_build":shell,"payloads":payloads,
             "signing":{"status":"unsigned","notarized":false},
-            "runtime_requirement": if config.backend == engine_desktop::RendererBackend::Native {"Native OS GPU and audio devices; no WebView"} else if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
+            "runtime_requirement": if target == ExportTarget::Linux {"Linux Vulkan GPU and audio devices; no WebView"} else if config.backend == engine_desktop::RendererBackend::Native {"Native OS GPU and audio devices; no WebView"} else if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
             "development_service_required":false,"studio_included":false,"service_routes":[],
             "storage":{"scope":"per_user_app_id","app_id":config.app_id,"survives_relaunch":true},
             "build_scope":if config.backend == engine_desktop::RendererBackend::Native {"native Rust application factory and shared wgpu renderer for host OS and architecture"} else {"native shell for the host OS and architecture; unchanged Wasm simulation"}
@@ -1167,7 +1183,11 @@ mod tests {
         };
         assert_eq!(options.target, ExportTarget::Macos);
         assert_eq!(options.app_name.as_deref(), Some("My Game"));
-        assert!(serde_json::from_value::<ExportOptions>(json!({"target":"linux"})).is_err());
+        let linux_opts: ExportOptions =
+            serde_json::from_value(json!({"target":"linux","backend":"native"})).unwrap();
+        assert_eq!(linux_opts.target, ExportTarget::Linux);
+        assert_eq!(linux_opts.backend, DesktopBackend::Native);
+        assert!(serde_json::from_value::<ExportOptions>(json!({"target":"plan9"})).is_err());
         assert!(
             serde_json::from_value::<ExportOptions>(json!({"target":"web","unknown":true}))
                 .is_err()
@@ -1616,7 +1636,11 @@ mod tests {
 
     #[test]
     fn fixture_shell_packaging_checks_both_layouts_without_claiming_native_execution() {
-        for target in [ExportTarget::Macos, ExportTarget::Windows] {
+        for target in [
+            ExportTarget::Macos,
+            ExportTarget::Windows,
+            ExportTarget::Linux,
+        ] {
             let (_directory, project, web) = fixture();
             let output = project.root().join(format!("exports/{}", target.name()));
             let config = desktop_config(&project, &options(target)).unwrap();
@@ -1693,8 +1717,13 @@ mod tests {
                         .join("Example Game.app/Contents/MacOS/engine-game")
                         .is_file()
                 );
-            } else {
+            } else if target == ExportTarget::Windows {
                 assert!(output.join("engine-game.exe").is_file());
+            } else {
+                assert!(output.join("engine-game").is_file());
+                assert!(output.join("desktop.json").is_file());
+                assert_eq!(manifest["executable"], "engine-game");
+                assert_eq!(manifest["launch_path"], "engine-game");
             }
             let existing = fs::read(output.join("export-manifest.json")).unwrap();
             assert_eq!(
@@ -1811,5 +1840,69 @@ mod tests {
             .map(|p| (p.path, p.sha256, p.bytes))
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn linux_export_validates_host_backend_and_target_metadata() {
+        let (_directory, project, web) = fixture();
+        let output = project.root().join("exports/linux-app");
+
+        // Targets list advertises Linux native Vulkan target cleanly.
+        let targets_json = targets();
+        let linux_target = targets_json["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["target"] == "linux")
+            .expect("linux target advertised");
+        assert_eq!(linux_target["available"], cfg!(target_os = "linux"));
+        assert!(
+            linux_target["runtime_requirement"]
+                .as_str()
+                .unwrap()
+                .contains("Vulkan")
+        );
+
+        // CLI parses `--target linux --backend native` cleanly.
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/linux-app",
+            "--target",
+            "linux",
+            "--backend",
+            "native",
+            "--app-id",
+            "com.example.linux",
+        ])
+        .unwrap();
+        let crate::Command::Export {
+            options: parsed, ..
+        } = cli.command
+        else {
+            panic!("expected Export command");
+        };
+        assert_eq!(parsed.target, ExportTarget::Linux);
+        assert_eq!(parsed.backend, DesktopBackend::Native);
+
+        // Non-native backend fails on Linux (or host refusal on non-Linux hosts).
+        let webgl_linux = ExportOptions {
+            target: ExportTarget::Linux,
+            backend: DesktopBackend::Webgl,
+            app_id: Some("com.example.linux".into()),
+            ..ExportOptions::default()
+        };
+        let err = project
+            .export_with_options("scene.json", &web, &output, webgl_linux)
+            .unwrap_err();
+        if cfg!(target_os = "linux") {
+            assert_eq!(err.code, "invalid_export_options");
+        } else {
+            assert_eq!(err.code, "export_target_unavailable");
+            assert_eq!(err.details["required_host_os"], "linux");
+        }
     }
 }
