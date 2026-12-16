@@ -4,14 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111318" />
-    <title>Engine Studio</title>
+    <title>Kiln Studio</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="./playtest.css" />
   </head>
   <body>
     <header class="menubar">
-      <a class="brand" href="./"><span class="brand-icon">◇</span> ENGINE <span>STUDIO</span></a>
+      <a class="brand" href="./"><span class="brand-icon">◇</span> KILN <span>STUDIO</span></a>
       <div class="project-name">
         <span class="status-dot" id="connection-dot"></span
         ><span id="project-name">Opening project</span>
@@ -138,7 +138,7 @@
             <span class="x-axis">X</span><span class="y-axis">Y</span><span class="z-axis">Z</span>
           </div>
           <div id="loading" class="loading">
-            <span class="loading-mark">◇</span><strong>Opening the engine</strong
+            <span class="loading-mark">◇</span><strong>Opening Kiln</strong
             ><small>Rust · WebAssembly · wgpu</small>
           </div>
           <div class="viewport-bottom">
@@ -961,13 +961,13 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
       <div class="contract-grid">
         <section>
           <h3>Discover</h3>
-          <code>cargo engine project --project .</code><code>cargo engine schema</code>
+          <code>cargo kiln project --project .</code><code>cargo kiln schema</code>
           <h3>Edit and verify</h3>
-          <code>cargo engine inspect scene.json</code
-          ><code>cargo engine apply scene.json --project . --request edit.json</code
-          ><code>cargo engine scenario --project . --request scenario.json</code>
+          <code>cargo kiln inspect scene.json</code
+          ><code>cargo kiln apply scene.json --project . --request edit.json</code
+          ><code>cargo kiln scenario --project . --request scenario.json</code>
           <h3>Connect a coding agent</h3>
-          <code>cargo engine mcp --project .</code>
+          <code>cargo kiln mcp --project .</code>
         </section>
         <section>
           <h3>Current capabilities</h3>

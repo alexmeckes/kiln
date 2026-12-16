@@ -1,8 +1,8 @@
-# Rust Game Engine
+# Kiln
 
-A deterministic Rust engine for independent 2D and 3D games featuring fixed-tick simulation, typed gameplay plugins, shared `wgpu` GPU rendering, and an agent-first authoring workflow. Coding agents operate through structured CLI, MCP, and HTTP APIs; humans edit the same projects in browser Studio. Both share the same guarded transactions, schemas, and validation. Game rules live in game crates.
+**Kiln** is a deterministic Rust game engine for independent 2D and 3D games featuring fixed-tick simulation, typed gameplay plugins, shared `wgpu` GPU rendering, and an agent-first authoring workflow. Coding agents operate through structured CLI (`kiln`), MCP, and HTTP APIs; humans edit the same projects in browser Kiln Studio. Both share the same guarded transactions, schemas, and validation. Game rules live in game crates.
 
-Play and export to the web (WebGPU / WebGL2), Windows & macOS WebView players, the [native Rust desktop player](docs/native-player.md) (Windows DX12 & macOS Metal), bounded [Android APKs / AABs](docs/mobile-exports.md), and [iOS apps](docs/ios-exports.md). Exported games run standalone without Studio, an engine service, an agent, or model credentials. See [runtime support](#choose-a-runtime) for host bounds and [architecture](docs/agent-first-architecture.md) for the shared project model.
+Play and export to the web (WebGPU / WebGL2), Windows & macOS WebView players, the [native Rust desktop player](docs/native-player.md) (Windows DX12, macOS Metal & Linux Vulkan), bounded [Android APKs / AABs](docs/mobile-exports.md), and [iOS apps](docs/ios-exports.md). Exported games run standalone without Studio, a Kiln service, an agent, or model credentials. See [runtime support](#choose-a-runtime) for host bounds and [architecture](docs/agent-first-architecture.md) for the shared project model. *(The primary CLI binary is `kiln`; `engine` remains built as a backwards-compatible alias alongside stable `engine.toml` and `engine.*@1` schema identifiers.)*
 
 ## Highlights
 
@@ -48,7 +48,7 @@ git clone https://github.com/alexmeckes/game-engine.git
 cd game-engine
 cargo build -p engine_cli --locked -j2
 ./scripts/build-web.sh
-target/debug/engine serve --project . --port 4180 --web web
+target/debug/kiln serve --project . --port 4180 --web web
 ```
 
 `./scripts/build-web.sh` installs the pinned `wasm-bindgen` CLI into `.tools/` on first use and generates `web/pkg`. Useful flags: `--dev` (faster unoptimized dev build), `--2d` (lean 2D WebGPU+WebGL), and `--2d-webgpu` (ultra-lean 2D WebGPU, `-37.0%` raw `.wasm`).
@@ -72,23 +72,23 @@ After changing runtime Rust source, rebuild both the native CLI and Wasm, then r
 Create a standalone project in a fresh directory outside this checkout. The first native gameplay check needs only the Rust toolchain:
 
 ```sh
-target/debug/engine new ../my-game --template game
-target/debug/engine feedback --project ../my-game --request ../my-game/tests/advance.scenario.json
+target/debug/kiln new ../my-game --template game
+target/debug/kiln feedback --project ../my-game --request ../my-game/tests/advance.scenario.json
 ```
 
 For Studio and cross-runtime parity, install `wasm-bindgen-cli` if you have not already run `./scripts/build-web.sh`:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
-target/debug/engine build --project ../my-game --profile dev
-target/debug/engine test --project ../my-game --compact
+target/debug/kiln build --project ../my-game --profile dev
+target/debug/kiln test --project ../my-game --compact
 ```
 
 Then launch a standalone window or watched Studio session:
 
 ```sh
-target/debug/engine play --project ../my-game --hot-reload
-target/debug/engine dev --project ../my-game --port 4180
+target/debug/kiln play --project ../my-game --hot-reload
+target/debug/kiln dev --project ../my-game --port 4180
 ```
 
 - `engine.toml` selects the entry scene, SDK, and game crate (`game/src/lib.rs`). The same Rust factory compiles for native and Wasm.
@@ -101,8 +101,8 @@ target/debug/engine dev --project ../my-game --port 4180
 Launch a game's entry scene directly in the native Rust/`wgpu` player (Windows DX12 & macOS Metal), without Studio or Wasm compilation:
 
 ```sh
-target/debug/engine play --project ../my-game
-target/debug/engine play --project . --scene examples/physics.scene.json
+target/debug/kiln play --project ../my-game
+target/debug/kiln play --project . --scene examples/physics.scene.json
 ```
 
 Controls: **Escape** pauses/resumes, **F3** toggles the diagnostics/co-op/hot-reload HUD, **F5** saves, **F9** loads paused.
@@ -113,7 +113,7 @@ Controls: **Escape** pauses/resumes, **F3** toggles the diagnostics/co-op/hot-re
 - **Standalone browser player** (also works on Linux):
 
 ```sh
-target/debug/engine play --project ../my-game --target web --profile dev --no-open --port 0
+target/debug/kiln play --project ../my-game --target web --profile dev --no-open --port 0
 ```
 
 Web play serves an immutable in-memory player without Studio or editing APIs, prints a structured `play_ready` URL on stderr with `--no-open`, and keeps IndexedDB saves scoped to origin/port.
@@ -130,18 +130,18 @@ Agents follow a deterministic **discover → inspect → guarded edit → verify
 CLI, MCP, and HTTP delegate to the same `Project` operations and return actionable recovery hints (`suggestions`) on typos, unregistered component/action kinds, invalid arguments, and unknown UUIDs:
 
 ```sh
-target/debug/engine --compact project --project . --summary
-target/debug/engine inspect examples/physics.scene.json --summary
-target/debug/engine scenario --project . --request examples/physics.scenario.json
-target/debug/engine scene-diff --from examples/physics.scene.json --to modified.scene.json --compact
+target/debug/kiln --compact project --project . --summary
+target/debug/kiln inspect examples/physics.scene.json --summary
+target/debug/kiln scenario --project . --request examples/physics.scenario.json
+target/debug/kiln scene-diff --from examples/physics.scene.json --to modified.scene.json --compact
 ```
 
 Launch MCP over newline-delimited JSON-RPC on stdio with absolute paths (add `--compact-schemas` to shrink non-discovery tool schemas):
 
 ```sh
-/absolute/engine/target/debug/engine mcp \
+/absolute/kiln/target/debug/kiln mcp \
   --project /absolute/my-game \
-  --web /absolute/engine/web
+  --web /absolute/kiln/web
 ```
 
 For local top-down games, discover `kind:"recipe"` and use `engine character` to compose guarded edits from reusable engine systems:
@@ -158,8 +158,8 @@ Run native scenarios directly without building Wasm:
 
 ```sh
 PROJECT="$PWD/examples/workshop-game"
-target/debug/engine test-suite --project "$PROJECT"
-target/debug/engine feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
+target/debug/kiln test-suite --project "$PROJECT"
+target/debug/kiln feedback --project "$PROJECT" --request "$PROJECT/tests/launch.scenario.json"
 ```
 
 - Check `result.passed` and `result.failure_summary` (or failed entries in `result.scenario.assertions[]`).
@@ -215,9 +215,9 @@ Examples exercise reusable engine systems while keeping gameplay policy strictly
 | [Neon Swarm](examples/neon-swarm/README.md) | Vertical-slice 2D horde showcase: 2,048-unit `SpriteBatches2d`, `SpatialHash2d` batches, live parallel ECS waves, custom WGSL sprite shaders, and Freeverb/pitch SFX |
 
 ```sh
-target/debug/engine build --project examples/tactics-game --profile dev
-target/debug/engine test --project examples/tactics-game --compact
-target/debug/engine dev --project examples/tactics-game --port 4180
+target/debug/kiln build --project examples/tactics-game --profile dev
+target/debug/kiln test --project examples/tactics-game --compact
+target/debug/kiln dev --project examples/tactics-game --port 4180
 ```
 
 Character workflows: [character preparation](docs/characters.md), [rig mapping](docs/rig-mapping.md), [retargeting](docs/retargeting.md), [IK](docs/ik.md), and [root-motion capsule bridge](docs/character-root-motion.md).
@@ -227,10 +227,10 @@ Character workflows: [character preparation](docs/characters.md), [rig mapping](
 Run static checks before compiling, iterate quickly with `--mode iteration`, and run target verification before shipping:
 
 ```sh
-target/debug/engine doctor --project ../my-game --target web
-target/debug/engine verify --project ../my-game --mode iteration \
+target/debug/kiln doctor --project ../my-game --target web
+target/debug/kiln verify --project ../my-game --mode iteration \
   --output ../my-game/.engine/evidence/iteration-01
-target/debug/engine verify --project ../my-game --target web \
+target/debug/kiln verify --project ../my-game --target web \
   --output ../my-game/.engine/evidence/web-01
 ```
 
@@ -243,7 +243,7 @@ target/debug/engine verify --project ../my-game --target web \
 Export to a fresh output directory (never overwrites an existing package):
 
 ```sh
-target/debug/engine export --project . \
+target/debug/kiln export --project . \
   --scene examples/physics.scene.json --web web --output dist
 ```
 

@@ -66,9 +66,9 @@ use store::{MAX_DOCUMENT_BYTES, SceneStore, atomic_write_new, catalog_revision, 
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "engine",
+    name = "kiln",
     version,
-    about = "Inspectable Rust game scenes and reproducible simulation"
+    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host"
 )]
 pub struct Cli {
     #[command(subcommand)]

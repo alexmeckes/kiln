@@ -107,9 +107,9 @@ fn watched_worker_command() -> Option<std::ffi::OsString> {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "engine",
+    name = "kiln",
     version,
-    about = "Inspectable Rust game scenes and reproducible simulation"
+    about = "Kiln — deterministic Rust game engine CLI, MCP server, and Studio host"
 )]
 struct EntryCli {
     /// Emit single-line compact JSON instead of pretty-printed JSON.

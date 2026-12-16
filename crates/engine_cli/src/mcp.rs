@@ -295,7 +295,7 @@ impl McpAdapter {
                 }
             },
             "serverInfo": {
-                "name": "rust-game-engine",
+                "name": "kiln",
                 "version": env!("CARGO_PKG_VERSION")
             },
             "instructions": instructions

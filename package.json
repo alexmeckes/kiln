@@ -1,5 +1,5 @@
 {
-  "name": "rust-game-engine-tooling",
+  "name": "kiln-tooling",
   "private": true,
   "engines": {
     "node": ">=22"
