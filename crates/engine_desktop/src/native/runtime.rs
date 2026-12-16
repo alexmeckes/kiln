@@ -118,6 +118,28 @@ impl PlayerRuntime {
             _ => Ok(()),
         }
     }
+    /// Build a validated single-scene hot-reload candidate preserving the active
+    /// simulation's seed and validation policy. Never mutates `self` on failure.
+    pub fn hot_reload_candidate(&self, scene: engine_model::Scene) -> Result<Self> {
+        let Self::Scene(active) = self else {
+            return Err(
+                "Live scene hot-reload requires a single offline Scene runtime (not World or Co-op)"
+                    .into(),
+            );
+        };
+        let seed = active.engine().seed();
+        let policy = active.engine().validation_policy();
+        let mut candidate = Simulation::new(scene, seed)?;
+        if engine_core::canonical_hash(&active.engine().catalog())?
+            != engine_core::canonical_hash(&candidate.engine().catalog())?
+        {
+            return Err("Hot-reload scene catalog disagrees with the running application".into());
+        }
+        candidate.engine_mut().set_validation_policy(policy)?;
+        crate::native_ui::NativeUi::validate(candidate.engine().world())?;
+        crate::native_input::NativeInput::validate(candidate.engine().world())?;
+        Ok(Self::Scene(Box::new(candidate)))
+    }
     /// The durable progress envelope of the current state (`docs/progress-saves.md`).
     #[cfg(feature = "mobile")]
     pub fn capture_progress(&self, label: &str) -> Result<engine_runtime::progress::ProgressSave> {
