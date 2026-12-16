@@ -320,9 +320,9 @@ fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
 
     // Tiny surfaces must not panic.
     let mut tiny = vec![0u8; 4];
-    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None, None);
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None, None, None);
     let mut empty = Vec::new();
-    stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None, None);
+    stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None, None, None);
 
     // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
     // and green/yellow/red sparkline bars.
@@ -343,6 +343,7 @@ fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
             present_mode: "fifo",
             backend: "Dx12",
         }),
+        None,
         None,
         None,
     );
@@ -431,8 +432,17 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
     let size = [420, 160];
     let mut without_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
     let mut with_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
-    stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None, None);
-    stamp_perf_overlay(&mut with_coop, size, &perf, 12, None, Some(&stats), None);
+    stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None, None, None);
+    stamp_perf_overlay(
+        &mut with_coop,
+        size,
+        &perf,
+        12,
+        None,
+        Some(&stats),
+        None,
+        None,
+    );
 
     let count_glyphs = |buf: &[u8]| {
         let (pixels, _) = buf.as_chunks::<4>();
@@ -448,7 +458,55 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
 
     // Tiny surface with co-op stats must not panic
     let mut tiny = vec![0u8; 4];
-    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats), None);
+    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats), None, None);
+
+    // UDP + rollback HUD lines format cleanly and stamp additional glyph pixels
+    let udp_stats = super::super::UdpCoopStats {
+        connected: true,
+        transport: "UDP-RELAY".into(),
+        room_code: Some("WAVE-17".into()),
+        peer: "alice".into(),
+        session_id: Some("relay:WAVE-17".into()),
+        current_tick: 120,
+        confirmed_tick: Some(118),
+        rollback_window: 8,
+        rollbacks: 2,
+        resimulated_ticks: 6,
+        mispredictions: 2,
+        packets_sent: 125,
+        packets_received: 121,
+        snapshots_received: 0,
+        last_snapshot_tick: None,
+        last_error: None,
+    };
+    let udp_lines = super::format_udp_coop_hud_lines(&udp_stats);
+    assert_eq!(udp_lines[0], "UDP-RELAY ALICE T:120 C:118 RB:2 RS:6");
+    assert_eq!(udp_lines[1], "PKT S:125 R:121 OK");
+    let mut with_udp = vec![0u8; (size[0] * size[1] * 4) as usize];
+    stamp_perf_overlay(
+        &mut with_udp,
+        size,
+        &perf,
+        12,
+        None,
+        None,
+        Some(&udp_stats),
+        None,
+    );
+    assert!(
+        count_glyphs(&with_udp) > count_glyphs(&without_coop),
+        "expected UDP rollback HUD lines to stamp additional glyph pixels"
+    );
+    stamp_perf_overlay(
+        &mut tiny,
+        [1, 1],
+        &perf,
+        1,
+        None,
+        None,
+        Some(&udp_stats),
+        None,
+    );
 
     // Hot-reload HUD line formats cleanly and stamps additional glyph pixels
     let reload_stats = super::super::HotReloadStats {
@@ -470,11 +528,21 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         12,
         None,
         None,
+        None,
         Some(&reload_stats),
     );
     assert!(
         count_glyphs(&with_reload) > count_glyphs(&without_coop),
         "expected hot-reload HUD line to stamp additional glyph pixels"
     );
-    stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, None, Some(&reload_stats));
+    stamp_perf_overlay(
+        &mut tiny,
+        [1, 1],
+        &perf,
+        1,
+        None,
+        None,
+        None,
+        Some(&reload_stats),
+    );
 }

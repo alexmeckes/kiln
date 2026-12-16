@@ -7,9 +7,13 @@ mod offscreen;
 mod pages;
 mod presentation_faults;
 mod resources;
+pub mod udp_coop;
 pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
 pub use hot_reload::{HotReloadConfig, HotReloadStats, SceneHotReloader};
 pub use pages::PageLoader;
+pub use udp_coop::{
+    DEFAULT_ROLLBACK_WINDOW, NativeUdpCoopSession, UdpCoopEndpoint, UdpCoopJoinConfig, UdpCoopStats,
+};
 #[cfg(feature = "mobile")]
 pub mod mobile;
 #[cfg(all(feature = "mobile", target_os = "ios"))]
@@ -78,6 +82,7 @@ pub struct Options {
     pub trace_mode: Option<TraceMode>,
     pub fps_overlay: bool,
     pub coop: Option<CoopJoinConfig>,
+    pub udp_coop: Option<UdpCoopJoinConfig>,
     pub hot_reload: Option<HotReloadConfig>,
 }
 #[cfg(feature = "native")]
@@ -97,6 +102,10 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     let mut saw_fullscreen = false;
     let mut saw_borderless = false;
     let mut coop_join: Option<std::net::SocketAddr> = None;
+    let mut udp_join: Option<std::net::SocketAddr> = None;
+    let mut udp_relay: Option<std::net::SocketAddr> = None;
+    let mut room_code: Option<String> = None;
+    let mut rollback_window: Option<usize> = None;
     let mut coop_peer: Option<String> = None;
     let mut coop_ticket_file: Option<PathBuf> = None;
     let mut coop_lead: Option<u8> = None;
@@ -166,6 +175,48 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                 })?;
                 coop_join = Some(addr);
             }
+            "--udp-join" => {
+                if udp_join.is_some() {
+                    return Err("Duplicate --udp-join argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --udp-join address (expected host:port)")?;
+                let addr: std::net::SocketAddr = value.parse().map_err(|_| {
+                    format!("Invalid --udp-join address '{value}': expected IP:PORT")
+                })?;
+                udp_join = Some(addr);
+            }
+            "--udp-relay" => {
+                if udp_relay.is_some() {
+                    return Err("Duplicate --udp-relay argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --udp-relay address (expected host:port)")?;
+                let addr: std::net::SocketAddr = value.parse().map_err(|_| {
+                    format!("Invalid --udp-relay address '{value}': expected IP:PORT")
+                })?;
+                udp_relay = Some(addr);
+            }
+            "--room" => {
+                if room_code.is_some() {
+                    return Err("Duplicate --room argument".into());
+                }
+                room_code = Some(args.next().ok_or("Missing --room code")?);
+            }
+            "--rollback-window" => {
+                if rollback_window.is_some() {
+                    return Err("Duplicate --rollback-window argument".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("Missing --rollback-window value (expected 1..30)")?;
+                let window: usize = value.parse().map_err(|_| {
+                    format!("Invalid --rollback-window '{value}': expected integer 1..30")
+                })?;
+                rollback_window = Some(window);
+            }
             "--coop-peer" => {
                 if coop_peer.is_some() {
                     return Err("Duplicate --coop-peer argument".into());
@@ -201,7 +252,51 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
             _ => return Err(format!("Unknown native player argument: {arg}")),
         }
     }
-    if coop_join.is_some()
+    let has_udp_flags = udp_join.is_some()
+        || udp_relay.is_some()
+        || room_code.is_some()
+        || rollback_window.is_some();
+    let has_tcp_only_flags = coop_join.is_some() || coop_lead.is_some();
+    if has_udp_flags && has_tcp_only_flags {
+        return Err(
+            "Cannot combine TCP co-op flags (--coop-join/--coop-lead) with UDP rollback flags (--udp-join/--udp-relay/--room/--rollback-window)"
+                .into(),
+        );
+    }
+    if has_udp_flags {
+        let endpoint = match (udp_join, udp_relay, room_code) {
+            (Some(addr), None, None) => UdpCoopEndpoint::Direct { addr },
+            (None, Some(addr), Some(code)) => UdpCoopEndpoint::Relay {
+                addr,
+                room_code: code,
+            },
+            (Some(_), Some(_), _) | (Some(_), None, Some(_)) => {
+                return Err("--udp-join cannot be combined with --udp-relay or --room".into());
+            }
+            (None, Some(_), None) | (None, None, Some(_)) => {
+                return Err(
+                    "UDP relay co-op requires both --udp-relay <host:port> and --room <code> together"
+                        .into(),
+                );
+            }
+            (None, None, None) => {
+                return Err(
+                    "--udp-join <host:port> or --udp-relay <host:port> --room <code> is required with --rollback-window"
+                        .into(),
+                );
+            }
+        };
+        let peer = coop_peer.ok_or("--coop-peer <peer> is required with UDP co-op")?;
+        let ticket_file =
+            coop_ticket_file.ok_or("--coop-ticket-file <path> is required with UDP co-op")?;
+        let window = rollback_window.unwrap_or(udp_coop::DEFAULT_ROLLBACK_WINDOW);
+        options.udp_coop = Some(UdpCoopJoinConfig::from_ticket_file(
+            endpoint,
+            peer,
+            &ticket_file,
+            window,
+        )?);
+    } else if coop_join.is_some()
         || coop_peer.is_some()
         || coop_ticket_file.is_some()
         || coop_lead.is_some()
@@ -225,12 +320,12 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     if options.offscreen && (options.script.is_none() || options.report.is_none()) {
         return Err("--offscreen requires --script and --report".into());
     }
-    if options.offscreen && options.coop.is_some() {
-        return Err("--offscreen cannot be combined with --coop-join".into());
+    if options.offscreen && (options.coop.is_some() || options.udp_coop.is_some()) {
+        return Err("--offscreen cannot be combined with --coop-join or --udp-join".into());
     }
     if let Some(scene_path) = hot_reload_path {
-        if options.coop.is_some() {
-            return Err("--hot-reload cannot be combined with --coop-join".into());
+        if options.coop.is_some() || options.udp_coop.is_some() {
+            return Err("--hot-reload cannot be combined with --coop-join or --udp-join".into());
         }
         if options.offscreen {
             return Err("--hot-reload cannot be combined with --offscreen".into());
@@ -735,6 +830,145 @@ mod tests {
                 "alice",
                 "--coop-ticket-file",
                 ticket_path.to_str().unwrap(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--udp-join",
+                "127.0.0.1:45101",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_path.to_str().unwrap(),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_args_validates_udp_join_relay_and_rollback_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let ticket_path = temp.path().join("alice.ticket");
+        std::fs::write(
+            &ticket_path,
+            "desktop-cli-udp-secret-alice-0000000000000000\n",
+        )
+        .unwrap();
+        let ticket = ticket_path.to_str().unwrap();
+
+        // Direct UDP join with explicit rollback window
+        let direct = parse(&[
+            "--udp-join",
+            "127.0.0.1:7779",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+            "--rollback-window",
+            "12",
+        ])
+        .unwrap();
+        let udp = direct.udp_coop.expect("udp_coop parsed");
+        assert_eq!(
+            udp.endpoint,
+            UdpCoopEndpoint::Direct {
+                addr: "127.0.0.1:7779".parse().unwrap()
+            }
+        );
+        assert_eq!(udp.peer, "alice");
+        assert_eq!(udp.rollback_window, 12);
+
+        // Relay UDP join with default rollback window
+        let relay = parse(&[
+            "--udp-relay",
+            "127.0.0.1:7780",
+            "--room",
+            "WAVE-17",
+            "--coop-peer",
+            "alice",
+            "--coop-ticket-file",
+            ticket,
+        ])
+        .unwrap();
+        let udp_relay = relay.udp_coop.expect("udp_relay parsed");
+        assert_eq!(
+            udp_relay.endpoint,
+            UdpCoopEndpoint::Relay {
+                addr: "127.0.0.1:7780".parse().unwrap(),
+                room_code: "WAVE-17".into()
+            }
+        );
+        assert_eq!(udp_relay.rollback_window, udp_coop::DEFAULT_ROLLBACK_WINDOW);
+
+        // Invalid combinations rejected cleanly
+        assert!(
+            parse(&[
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-join",
+                "127.0.0.1:7777",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--udp-relay",
+                "127.0.0.1:7780",
+                "--room",
+                "WAVE-17",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--udp-relay",
+                "127.0.0.1:7780",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--rollback-window",
+                "31",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--udp-join",
+                "127.0.0.1:7779",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket,
+                "--offscreen",
+                "--script",
+                "script.json",
+                "--report",
+                "report.json",
             ])
             .is_err()
         );

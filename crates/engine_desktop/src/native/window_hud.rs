@@ -152,8 +152,44 @@ pub(super) fn format_coop_hud_line(stats: &crate::native::CoopStats) -> String {
     )
 }
 
+/// Format compact live UDP + rollback telemetry lines for the host F3 diagnostics HUD.
+/// Uses `UdpCoopStats` only, so private invitation tickets can never appear.
+pub(super) fn format_udp_coop_hud_lines(stats: &crate::native::UdpCoopStats) -> [String; 2] {
+    let peer: String = stats.peer.chars().take(10).collect();
+    let confirmed = stats
+        .confirmed_tick
+        .map_or_else(|| "-".to_owned(), |tick| tick.to_string());
+    let line_a = format!(
+        "{} {} T:{} C:{} RB:{} RS:{}",
+        stats.transport.to_ascii_uppercase(),
+        peer.to_ascii_uppercase(),
+        stats.current_tick,
+        confirmed,
+        stats.rollbacks,
+        stats.resimulated_ticks,
+    );
+    let status = match (&stats.last_error, stats.connected) {
+        (Some(err), _) => {
+            let short: String = err
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == ' ')
+                .take(14)
+                .collect();
+            format!("ERR:{}", short.trim().to_ascii_uppercase())
+        }
+        (None, true) => "OK".to_owned(),
+        (None, false) => "DISC".to_owned(),
+    };
+    let line_b = format!(
+        "PKT S:{} R:{} {}",
+        stats.packets_sent, stats.packets_received, status
+    );
+    [line_a, line_b]
+}
+
 /// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
 /// Strictly presentation-only; safely clips to any surface size without panicking.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stamp_perf_overlay(
     rgba: &mut [u8],
     size: [u32; 2],
@@ -161,6 +197,7 @@ pub(super) fn stamp_perf_overlay(
     entities: usize,
     frame_stats: Option<engine_render::RenderFrameStats>,
     coop_stats: Option<&crate::native::CoopStats>,
+    udp_coop_stats: Option<&crate::native::UdpCoopStats>,
     hot_reload_stats: Option<&HotReloadStats>,
 ) {
     let [width, height] = size;
@@ -191,6 +228,7 @@ pub(super) fn stamp_perf_overlay(
         )
     });
     let line4 = coop_stats.map(format_coop_hud_line);
+    let udp_lines = udp_coop_stats.map(format_udp_coop_hud_lines);
     let line5 = hot_reload_stats.map(format_hot_reload_hud_line);
     let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
     if let Some(ref extra) = line3 {
@@ -198,6 +236,10 @@ pub(super) fn stamp_perf_overlay(
     }
     if let Some(ref coop_line) = line4 {
         lines.push(coop_line.as_bytes());
+    }
+    if let Some(ref pair) = udp_lines {
+        lines.push(pair[0].as_bytes());
+        lines.push(pair[1].as_bytes());
     }
     if let Some(ref reload_line) = line5 {
         lines.push(reload_line.as_bytes());

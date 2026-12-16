@@ -69,6 +69,18 @@ pub struct PlayOptions {
     /// Native co-op host socket address to join (`HOST:PORT`).
     #[arg(long)]
     pub coop_join: Option<String>,
+    /// Native UDP fast-action host socket address to join (`HOST:PORT`).
+    #[arg(long)]
+    pub udp_join: Option<String>,
+    /// Native UDP room relay socket address (`HOST:PORT`, paired with `--room`).
+    #[arg(long)]
+    pub udp_relay: Option<String>,
+    /// Relay room code (`4..=16` uppercase `[A-Z0-9-]`, paired with `--udp-relay`).
+    #[arg(long)]
+    pub room: Option<String>,
+    /// Deterministic rollback window in ticks (`1..=30`, default `8`) for UDP co-op.
+    #[arg(long)]
+    pub rollback_window: Option<usize>,
     /// Native co-op peer slot name (1..=32 ASCII alphanumeric, '_' or '-').
     #[arg(long)]
     pub coop_peer: Option<String>,
@@ -78,7 +90,7 @@ pub struct PlayOptions {
     /// Client input lead in simulation ticks (1..=7, default 2).
     #[arg(long)]
     pub coop_lead: Option<u8>,
-    /// Watch the authored scene file and hot-reload valid edits in the native player (dev-only; incompatible with --target web and --coop-join).
+    /// Watch the authored scene file and hot-reload valid edits in the native player (dev-only; incompatible with --target web, --coop-join, and --udp-join).
     #[arg(long)]
     pub hot_reload: bool,
 }
@@ -324,23 +336,58 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
                 json!({}),
             ));
         }
-        let coop = crate::network_native::validate_play_coop_flags(
-            options.coop_join.as_deref(),
-            options.coop_peer.as_deref(),
-            options.coop_ticket_file.as_deref(),
-            options.coop_lead,
-        )?;
-        if options.hot_reload && coop.is_some() {
+        let has_udp_flags = options.udp_join.is_some()
+            || options.udp_relay.is_some()
+            || options.room.is_some()
+            || options.rollback_window.is_some();
+        let has_tcp_only_flags = options.coop_join.is_some() || options.coop_lead.is_some();
+        if has_udp_flags && has_tcp_only_flags {
             return Err(CliError::new(
                 "invalid_play_options",
-                "--hot-reload cannot be combined with native co-op flags (--coop-join)",
+                "Cannot combine TCP co-op flags (--coop-join/--coop-lead) with UDP rollback flags (--udp-join/--udp-relay/--room/--rollback-window)",
+                json!({}),
+            ));
+        }
+        let (coop, udp_coop) = if has_udp_flags {
+            let udp = crate::network_native::validate_play_udp_flags(
+                options.udp_join.as_deref(),
+                options.udp_relay.as_deref(),
+                options.room.as_deref(),
+                options.coop_peer.as_deref(),
+                options.coop_ticket_file.as_deref(),
+                options.rollback_window,
+            )?;
+            (None, udp)
+        } else {
+            let tcp = crate::network_native::validate_play_coop_flags(
+                options.coop_join.as_deref(),
+                options.coop_peer.as_deref(),
+                options.coop_ticket_file.as_deref(),
+                options.coop_lead,
+            )?;
+            (tcp, None)
+        };
+        if options.hot_reload && (coop.is_some() || udp_coop.is_some()) {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--hot-reload cannot be combined with native co-op flags (--coop-join/--udp-join/--udp-relay)",
                 json!({}),
             ));
         }
         if let Some(spec) = &coop {
             let _ = spec.load_ticket()?;
         }
-        return native::run(&root, &scene, &web, &options, coop.as_ref());
+        if let Some(spec) = &udp_coop {
+            let _ = spec.load_ticket()?;
+        }
+        return native::run(
+            &root,
+            &scene,
+            &web,
+            &options,
+            coop.as_ref(),
+            udp_coop.as_ref(),
+        );
     }
     if options.app_id.is_some()
         || options.app_name.is_some()
@@ -348,6 +395,10 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         || options.script.is_some()
         || options.report.is_some()
         || options.coop_join.is_some()
+        || options.udp_join.is_some()
+        || options.udp_relay.is_some()
+        || options.room.is_some()
+        || options.rollback_window.is_some()
         || options.coop_peer.is_some()
         || options.coop_ticket_file.is_some()
         || options.coop_lead.is_some()

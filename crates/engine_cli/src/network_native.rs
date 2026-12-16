@@ -36,6 +36,12 @@ pub const MAX_CONNECTIONS_LIMIT: usize = 64;
 pub const MIN_ROOM_CODE_LEN: usize = 4;
 /// Maximum relay room code length in bytes (`4..=16` ASCII `[A-Z0-9-]`).
 pub const MAX_ROOM_CODE_LEN: usize = 16;
+/// Minimum rollback history window in simulation ticks for native UDP co-op.
+pub const MIN_ROLLBACK_WINDOW: usize = 1;
+/// Maximum rollback history window in simulation ticks for native UDP co-op.
+pub const MAX_ROLLBACK_WINDOW: usize = engine_runtime::network::rollback::MAX_ROLLBACK_TICKS;
+/// Default rollback history window when `--rollback-window` is omitted.
+pub const DEFAULT_ROLLBACK_WINDOW: usize = 8;
 
 /// A validated private invitation ticket whose formatting always redacts its value.
 #[derive(Clone, PartialEq, Eq)]
@@ -573,6 +579,247 @@ pub fn validate_play_coop_flags(
         ));
     };
     let spec = NativeCoopJoinSpec::parse(join, peer.to_owned(), ticket_file.to_path_buf(), lead)?;
+    Ok(Some(spec))
+}
+
+/// Target endpoint for joining a native UDP + rollback co-op session via `engine play`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeUdpPlayEndpoint {
+    Direct(SocketAddr),
+    Relay(NativeRelaySpec),
+}
+
+/// Validated configuration for joining a native UDP + rollback session via `engine play`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeUdpJoinSpec {
+    pub endpoint: NativeUdpPlayEndpoint,
+    pub peer: String,
+    pub ticket_file: PathBuf,
+    pub rollback_window: usize,
+}
+
+impl fmt::Debug for NativeUdpJoinSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeUdpJoinSpec")
+            .field("endpoint", &self.endpoint)
+            .field("peer", &self.peer)
+            .field("ticket_file", &self.ticket_file)
+            .field("rollback_window", &self.rollback_window)
+            .finish()
+    }
+}
+
+impl NativeUdpJoinSpec {
+    pub fn parse_direct(
+        addr: &str,
+        peer: String,
+        ticket_file: PathBuf,
+        rollback_window: Option<usize>,
+    ) -> Result<Self, CliError> {
+        let addr = addr.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_udp_addr",
+                "Native UDP --udp-join must be a valid IP:PORT socket address (e.g. 127.0.0.1:7779)",
+                json!({ "addr": addr }),
+            )
+        })?;
+        let spec = Self {
+            endpoint: NativeUdpPlayEndpoint::Direct(addr),
+            peer,
+            ticket_file,
+            rollback_window: rollback_window.unwrap_or(DEFAULT_ROLLBACK_WINDOW),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn parse_relay(
+        relay: &str,
+        room_code: &str,
+        peer: String,
+        ticket_file: PathBuf,
+        rollback_window: Option<usize>,
+    ) -> Result<Self, CliError> {
+        let relay_spec = NativeRelaySpec::parse(relay, room_code)?;
+        let spec = Self {
+            endpoint: NativeUdpPlayEndpoint::Relay(relay_spec),
+            peer,
+            ticket_file,
+            rollback_window: rollback_window.unwrap_or(DEFAULT_ROLLBACK_WINDOW),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        match &self.endpoint {
+            NativeUdpPlayEndpoint::Direct(addr) => {
+                if addr.port() == 0 {
+                    return Err(CliError::new(
+                        "invalid_udp_addr",
+                        "Native UDP --udp-join requires a nonzero server port",
+                        json!({ "addr": addr.to_string() }),
+                    ));
+                }
+                if addr.ip().is_unspecified() {
+                    return Err(CliError::new(
+                        "invalid_udp_addr",
+                        "Native UDP --udp-join requires a concrete host address, not an unspecified wildcard address",
+                        json!({ "addr": addr.to_string() }),
+                    ));
+                }
+            }
+            NativeUdpPlayEndpoint::Relay(relay_spec) => relay_spec.validate()?,
+        }
+        validate_peer_id(&self.peer)?;
+        validate_rollback_window(self.rollback_window)?;
+        if self.ticket_file.as_os_str().is_empty() {
+            return Err(CliError::new(
+                "invalid_coop_ticket_file",
+                "Native UDP co-op --coop-ticket-file requires a non-empty file path",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Loads and validates this peer's ticket without exposing secret bytes.
+    pub fn load_ticket(&self) -> Result<RedactedTicket, CliError> {
+        let ticket = load_peer_ticket(&self.ticket_file, &self.peer)?;
+        RedactedTicket::new(ticket)
+    }
+
+    /// Command-line arguments forwarded to the native desktop player binary.
+    /// Passes `--coop-ticket-file` (never raw secret bytes on argv).
+    pub fn player_args(&self) -> Vec<OsString> {
+        let mut args = match &self.endpoint {
+            NativeUdpPlayEndpoint::Direct(addr) => {
+                vec![
+                    OsString::from("--udp-join"),
+                    OsString::from(addr.to_string()),
+                ]
+            }
+            NativeUdpPlayEndpoint::Relay(spec) => vec![
+                OsString::from("--udp-relay"),
+                OsString::from(spec.relay.to_string()),
+                OsString::from("--room"),
+                OsString::from(&spec.room_code),
+            ],
+        };
+        args.extend([
+            OsString::from("--coop-peer"),
+            OsString::from(&self.peer),
+            OsString::from("--coop-ticket-file"),
+            self.ticket_file.as_os_str().to_os_string(),
+            OsString::from("--rollback-window"),
+            OsString::from(self.rollback_window.to_string()),
+        ]);
+        args
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        match &self.endpoint {
+            NativeUdpPlayEndpoint::Direct(addr) => json!({
+                "transport": "udp",
+                "addr": addr.to_string(),
+                "peer": self.peer,
+                "ticket_file": self.ticket_file,
+                "rollback_window": self.rollback_window,
+            }),
+            NativeUdpPlayEndpoint::Relay(spec) => json!({
+                "transport": "udp_relay",
+                "relay": spec.relay.to_string(),
+                "room_code": spec.room_code,
+                "peer": self.peer,
+                "ticket_file": self.ticket_file,
+                "rollback_window": self.rollback_window,
+            }),
+        }
+    }
+}
+
+pub fn validate_rollback_window(window: usize) -> Result<usize, CliError> {
+    if !(MIN_ROLLBACK_WINDOW..=MAX_ROLLBACK_WINDOW).contains(&window) {
+        return Err(CliError::new(
+            "invalid_rollback_window",
+            "Native UDP --rollback-window must be within 1..=30 ticks",
+            json!({
+                "rollback_window": window,
+                "minimum": MIN_ROLLBACK_WINDOW,
+                "maximum": MAX_ROLLBACK_WINDOW,
+            }),
+        ));
+    }
+    Ok(window)
+}
+
+/// Validates `--udp-join` / `--udp-relay` / `--room` / `--rollback-window` flags
+/// passed to `engine play`.
+pub fn validate_play_udp_flags(
+    udp_join: Option<&str>,
+    udp_relay: Option<&str>,
+    room: Option<&str>,
+    peer: Option<&str>,
+    ticket_file: Option<&Path>,
+    rollback_window: Option<usize>,
+) -> Result<Option<NativeUdpJoinSpec>, CliError> {
+    if udp_join.is_none() && udp_relay.is_none() && room.is_none() && rollback_window.is_none() {
+        return Ok(None);
+    }
+    if udp_join.is_some() && (udp_relay.is_some() || room.is_some()) {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "--udp-join cannot be combined with --udp-relay or --room",
+            json!({
+                "has_udp_join": true,
+                "has_udp_relay": udp_relay.is_some(),
+                "has_room": room.is_some(),
+            }),
+        ));
+    }
+    if udp_join.is_none() && (udp_relay.is_some() ^ room.is_some()) {
+        return Err(CliError::new(
+            "invalid_coop_relay",
+            "UDP relay play requires both --udp-relay <IP:PORT> and --room <CODE> together",
+            json!({
+                "has_udp_relay": udp_relay.is_some(),
+                "has_room": room.is_some(),
+            }),
+        ));
+    }
+    if udp_join.is_none() && udp_relay.is_none() {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "--rollback-window requires --udp-join <IP:PORT> or --udp-relay <IP:PORT> --room <CODE>",
+            json!({ "has_rollback_window": true }),
+        ));
+    }
+    let (Some(peer), Some(ticket_file)) = (peer, ticket_file) else {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "Native UDP co-op play requires --coop-peer and --coop-ticket-file together",
+            json!({
+                "has_coop_peer": peer.is_some(),
+                "has_coop_ticket_file": ticket_file.is_some(),
+            }),
+        ));
+    };
+    let spec = if let Some(addr) = udp_join {
+        NativeUdpJoinSpec::parse_direct(
+            addr,
+            peer.to_owned(),
+            ticket_file.to_path_buf(),
+            rollback_window,
+        )?
+    } else {
+        NativeUdpJoinSpec::parse_relay(
+            udp_relay.expect("checked above"),
+            room.expect("checked above"),
+            peer.to_owned(),
+            ticket_file.to_path_buf(),
+            rollback_window,
+        )?
+    };
     Ok(Some(spec))
 }
 
