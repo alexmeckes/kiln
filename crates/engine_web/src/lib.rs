@@ -136,6 +136,7 @@ impl WasmSimulation {
         self.runtime.simulation()
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn sprite_batches_shared(
         &self,
         alpha: f32,
