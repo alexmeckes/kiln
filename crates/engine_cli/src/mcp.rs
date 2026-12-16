@@ -810,6 +810,21 @@ impl McpAdapter {
                 self.project
                     .inspect_filtered(&path, source_only, summary, &entity_ids)
             }
+            "engine_scene_diff" => {
+                let from = text(&args, "from")?;
+                let to = text(&args, "to")?;
+                let max_changes = take_field(&mut args, "max_changes")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::scene_diff::DEFAULT_MAX_CHANGES);
+                crate::scene_diff::diff_project_scenes(
+                    &self.project,
+                    &from,
+                    &to,
+                    crate::scene_diff::SceneDiffOptions { max_changes },
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1188,6 +1203,17 @@ fn build_tool_definitions() -> Vec<Value> {
                 "entity_ids": {"type": "array", "maxItems": 256, "items": {"type": "string"}, "description": "Optional list of entity UUIDs to include"}
             }),
             vec!["path"],
+            true,
+        ),
+        (
+            "engine_scene_diff",
+            "Compute a compact deterministic structural diff between two project scene files (added/removed/modified entities and bounded RFC 6901 JSON-pointer component changes). Read-only: never builds, writes, or runs game startup.",
+            json!({
+                "from": path,
+                "to": path,
+                "max_changes": {"type": "integer", "minimum": 1, "maximum": 512, "default": 64, "description": "Maximum component-level JSON pointer changes to retain"}
+            }),
+            vec!["from", "to"],
             true,
         ),
         (
