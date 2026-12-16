@@ -15,7 +15,17 @@ import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
 import { MixerPreviewAudio } from './game-host-audio.js';
-import { TilesPanel } from './tiles-panel.js';
+import {
+  TilesPanel,
+  LEVEL_MAP,
+  CHUNKED_LEVEL_MAP,
+  worldToLevelMapCell,
+  worldToChunkedMapCell,
+  pickTileAtLevelMap,
+  pickTileAtChunkedMap,
+  buildTileStrokeBatch,
+  applyChunkedStroke,
+} from './tiles-panel.js';
 import { matchesContentObservation } from './content2d-preview.js';
 import { NavigationOverlay } from './navigation-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
@@ -484,6 +494,7 @@ const effectsPanel = new EffectsPanel({
 // persistence, uncertain request retries and the ordinary Studio undo journal.
 const content2dContext = () => ({
   selectedEntity: state.scene?.entities[state.selected],
+  sceneEntities: state.scene?.entities || {},
   defaultTexture: [...state.assets.values()].find((asset) => asset.kind === 'texture')?.asset_id,
   defaultAudio: [...state.assets.values()].find((asset) => asset.kind === 'audio')?.asset_id,
   connected: state.connected,
@@ -493,6 +504,118 @@ const content2dContext = () => ({
   catalog: state.catalog,
   selected: state.selected,
 });
+async function applySpriteShaderPreset({ preset, json, parameters, entityId }) {
+  ensureEditable();
+  const targetId = entityId || state.selected;
+  if (!targetId || !state.scene?.entities?.[targetId]) {
+    throw new Error('Select a sprite entity before applying a shader preset.');
+  }
+  const observed = {
+    path: state.path,
+    revision: state.revision,
+    catalog: state.catalog,
+    scene: state.scene,
+    projectId: state.project?.project_id,
+    entityId: targetId,
+  };
+  const bytes = new TextEncoder().encode(json);
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (v) =>
+    v.toString(16).padStart(2, '0'),
+  ).join('');
+  busy(true, `Importing ${preset.label} shader…`);
+  let assetId = hash;
+  try {
+    if (state.renderer?.import_material_program) {
+      await state.renderer.import_material_program(hash, bytes);
+    }
+    if (state.connected) {
+      const response = await fetch('/api/assets/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bytes,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error?.message || 'Sprite shader asset import failed');
+      }
+      assetId = result.result?.asset_id || hash;
+      state.assets.set(assetId, {
+        asset_id: assetId,
+        name: `${preset.id}.material`,
+        kind: 'material_program',
+        bytes: bytes.length,
+        ...result.result,
+      });
+    } else {
+      state.assets.set(assetId, {
+        asset_id: assetId,
+        name: `${preset.id}.material`,
+        kind: 'material_program',
+        bytes: bytes.length,
+      });
+    }
+    state.loadedAssets.add(assetId);
+    renderAssets();
+  } finally {
+    busy(false);
+  }
+  if (
+    state.path !== observed.path ||
+    state.revision !== observed.revision ||
+    state.catalog !== observed.catalog ||
+    state.scene !== observed.scene ||
+    state.project?.project_id !== observed.projectId
+  ) {
+    throw new Error('The scene changed while importing the sprite shader. Retry applying.');
+  }
+  if (state.connected) {
+    let prepared;
+    busy(true, 'Preparing sprite shader…');
+    try {
+      prepared = await api('/api/material', {
+        action: 'prepare',
+        scene: observed.path,
+        entity_id: observed.entityId,
+        source: { kind: 'asset', asset_id: assetId },
+        parameters,
+        document_revision: observed.revision,
+        validation_catalog: observed.catalog,
+      });
+    } finally {
+      busy(false);
+    }
+    if (
+      state.path !== observed.path ||
+      state.revision !== observed.revision ||
+      state.catalog !== observed.catalog ||
+      state.scene !== observed.scene ||
+      state.project?.project_id !== observed.projectId ||
+      prepared.document_revision !== observed.revision ||
+      prepared.validation_catalog !== observed.catalog
+    ) {
+      throw new Error('The scene changed during shader preparation. Retry applying.');
+    }
+    await commit(prepared.operations, `Apply ${preset.label} sprite shader`);
+    return;
+  }
+  const existing = state.scene.entities[targetId].components['engine.surface@1'];
+  const operations = [];
+  if (existing !== undefined) {
+    operations.push({
+      op: 'component.remove',
+      entity_id: targetId,
+      component: 'engine.surface@1',
+      expected: clone(existing),
+    });
+  }
+  operations.push({
+    op: 'component.add',
+    entity_id: targetId,
+    component: 'engine.surface@1',
+    value: { program: assetId, parameters },
+  });
+  await commit(operations, `Apply ${preset.label} sprite shader`);
+}
 const spritesPanel = new SpritesPanel({
   root: $('sprites-panel'),
   api,
@@ -507,6 +630,7 @@ const spritesPanel = new SpritesPanel({
       report.candidate_component['engine.sprite_animation@1'];
     await commit([{ op: 'scene.replace', value: candidate }], 'Update sprite animation');
   },
+  applyShader: applySpriteShaderPreset,
   onError: fail,
 });
 const tilesPanel = new TilesPanel({
@@ -517,6 +641,9 @@ const tilesPanel = new TilesPanel({
     if (!matchesContentObservation(report, content2dContext()))
       throw new Error('Tile preview is stale. Prepare again before applying.');
     await commit(report.operations, 'Update level map');
+  },
+  onViewportBrushToggle: (active) => {
+    setTool(active ? 'tile-brush' : 'select');
   },
   onError: fail,
 });
@@ -1971,10 +2098,189 @@ const coords = (event) => {
   return [(event.clientX - r.left) / r.width, (event.clientY - r.top) / r.height];
 };
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+function selectedTileMapTarget() {
+  const candidates = [state.selected, tilesPanel.brushState().mapId].filter(Boolean);
+  for (const id of candidates) {
+    const entity = state.scene?.entities?.[id];
+    if (!entity?.components) continue;
+    if (entity.components[LEVEL_MAP]) {
+      return { id, kind: 'level', entity, component: entity.components[LEVEL_MAP] };
+    }
+    if (entity.components[CHUNKED_LEVEL_MAP]) {
+      return { id, kind: 'chunked', entity, component: entity.components[CHUNKED_LEVEL_MAP] };
+    }
+  }
+  return null;
+}
+function viewportTileCell(nx, ny, target) {
+  if (!state.renderer?.screen_to_world_2d || !target) return null;
+  const planeZ = target.entity.components?.[TRANSFORM]?.translation?.[2] ?? 0;
+  let world;
+  try {
+    world = JSON.parse(state.renderer.screen_to_world_2d(nx, ny, planeZ));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(world) || world.length < 2) return null;
+  if (target.kind === 'chunked') {
+    return worldToChunkedMapCell(world, target.component)?.global ?? null;
+  }
+  return worldToLevelMapCell(world, target.entity.components?.[TRANSFORM], target.component);
+}
+async function commitViewportTileStroke(stroke) {
+  if (!stroke || stroke.cells.size === 0) return;
+  ensureEditable();
+  const observed = {
+    path: state.path,
+    revision: state.revision,
+    catalog: state.catalog,
+    scene: state.scene,
+    projectId: state.project?.project_id,
+    entityId: stroke.targetId,
+  };
+  const entity = state.scene?.entities?.[stroke.targetId];
+  if (!entity?.components) return;
+  if (stroke.kind === 'chunked') {
+    const source = entity.components[CHUNKED_LEVEL_MAP];
+    if (!source) return;
+    const applied = applyChunkedStroke(source, {
+      mode: stroke.mode,
+      tile: stroke.tile,
+      globalCells: [...stroke.cells.values()],
+      brushSize: stroke.brushSize,
+    });
+    if (applied.changedCells === 0) return;
+    if (state.connected) {
+      let prepared;
+      busy(true, 'Preparing chunked tile stroke…');
+      try {
+        prepared = await api('/api/tiles', {
+          action: 'chunk_prepare',
+          scene: observed.path,
+          map: observed.entityId,
+          document_revision: observed.revision,
+          validation_catalog: observed.catalog,
+          candidate: applied.candidate,
+        });
+      } finally {
+        busy(false);
+      }
+      if (
+        state.path !== observed.path ||
+        state.revision !== observed.revision ||
+        state.catalog !== observed.catalog ||
+        state.scene !== observed.scene ||
+        state.project?.project_id !== observed.projectId ||
+        prepared.document_revision !== observed.revision ||
+        prepared.validation_catalog !== observed.catalog
+      ) {
+        throw new Error('The scene changed during tile stroke preparation. Try painting again.');
+      }
+      if (prepared.operations?.length) {
+        await commit(prepared.operations, 'Paint chunked level map');
+      }
+      return;
+    }
+    const nextScene = clone(state.scene);
+    nextScene.entities[stroke.targetId].components[CHUNKED_LEVEL_MAP] = applied.candidate;
+    await commit([{ op: 'scene.replace', value: nextScene }], 'Paint chunked level map');
+    return;
+  }
+  const source = entity.components[LEVEL_MAP];
+  if (!source) return;
+  const edits = buildTileStrokeBatch({
+    mode: stroke.mode,
+    tile: stroke.tile,
+    cells: [...stroke.cells.values()],
+    brushSize: stroke.brushSize,
+    bounds: source.size,
+  });
+  if (!edits.length) return;
+  if (state.connected) {
+    let prepared;
+    busy(true, 'Preparing tile stroke…');
+    try {
+      prepared = await api('/api/tiles', {
+        action: 'prepare',
+        scene: observed.path,
+        map: observed.entityId,
+        document_revision: observed.revision,
+        validation_catalog: observed.catalog,
+        edits,
+      });
+    } finally {
+      busy(false);
+    }
+    if (
+      state.path !== observed.path ||
+      state.revision !== observed.revision ||
+      state.catalog !== observed.catalog ||
+      state.scene !== observed.scene ||
+      state.project?.project_id !== observed.projectId ||
+      prepared.document_revision !== observed.revision ||
+      prepared.validation_catalog !== observed.catalog
+    ) {
+      throw new Error('The scene changed during tile stroke preparation. Try painting again.');
+    }
+    if (prepared.operations?.length) {
+      await commit(prepared.operations, 'Paint level map');
+    }
+    return;
+  }
+  const nextScene = clone(state.scene);
+  const nextMap = nextScene.entities[stroke.targetId].components[LEVEL_MAP];
+  const [cols] = nextMap.size;
+  for (const edit of edits) {
+    nextMap.cells[edit.cell[1] * cols + edit.cell[0]] = edit.tile;
+  }
+  await commit([{ op: 'scene.replace', value: nextScene }], 'Paint level map');
+}
 canvas.addEventListener('pointerdown', (event) => {
   if (!state.renderer || !live()) return;
   canvas.focus();
   const [nx, ny] = coords(event);
+  if (event.button === 0 && state.tool === 'tile-brush' && !state.playing) {
+    const target = selectedTileMapTarget();
+    if (!target) {
+      notify(
+        'Select an entity with engine.level_map@1 or engine.chunked_level_map@1 to paint tiles.',
+      );
+      return;
+    }
+    const cell = viewportTileCell(nx, ny, target);
+    if (!cell) {
+      notify('Switch projection to 2D and click inside the tilemap bounds to paint.');
+      return;
+    }
+    const brush = tilesPanel.brushState();
+    if (brush.mode === 'eyedropper') {
+      const sampled =
+        target.kind === 'chunked'
+          ? pickTileAtChunkedMap(target.component, cell)
+          : pickTileAtLevelMap(target.component, cell);
+      tilesPanel.selectTileFromEyedropper(sampled);
+      notify(sampled ? `Picked tile "${sampled}"` : 'Sampled empty tile (Erase)');
+      return;
+    }
+    dragging = {
+      pointerId: event.pointerId,
+      button: event.button,
+      start: [nx, ny],
+      last: [nx, ny],
+      axis: '',
+      changed: true,
+      tileStroke: {
+        targetId: target.id,
+        kind: target.kind,
+        mode: brush.mode,
+        tile: brush.tile,
+        brushSize: brush.brushSize,
+        cells: new Map([[cell.join(','), cell]]),
+      },
+    };
+    canvas.setPointerCapture(event.pointerId);
+    return;
+  }
   let axis = '';
   if (event.button === 0 && state.tool === 'move' && state.selected && !state.playing)
     axis = state.renderer.gizmo_hit(live(), nx, ny);
@@ -1996,6 +2302,15 @@ canvas.addEventListener('pointermove', (event) => {
   const [nx, ny] = coords(event),
     dx = nx - dragging.last[0],
     dy = ny - dragging.last[1];
+  if (dragging.tileStroke) {
+    const target = selectedTileMapTarget();
+    if (target && target.id === dragging.tileStroke.targetId) {
+      const cell = viewportTileCell(nx, ny, target);
+      if (cell) dragging.tileStroke.cells.set(cell.join(','), cell);
+    }
+    dragging.last = [nx, ny];
+    return;
+  }
   if (Math.abs(nx - dragging.start[0]) + Math.abs(ny - dragging.start[1]) > 0.004)
     dragging.changed = true;
   if (dragging.button === 2) {
@@ -2029,6 +2344,10 @@ canvas.addEventListener('pointerup', (event) => {
   const finished = dragging;
   dragging = null;
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  if (finished.tileStroke) {
+    commitViewportTileStroke(finished.tileStroke).catch(fail);
+    return;
+  }
   if (finished.axis && finished.changed && finished.value) {
     state.editor.load_scene(JSON.stringify(state.scene));
     commit([fieldOperation(TRANSFORM, 'translation', finished.value)], 'Move entity').catch(fail);
@@ -2085,6 +2404,7 @@ window.addEventListener('keydown', (event) => {
     if (event.code === 'KeyF') frameSelection();
     if (event.code === 'KeyW') setTool('move');
     if (event.code === 'KeyQ') setTool('select');
+    if (event.code === 'KeyB') setTool('tile-brush');
     if (event.code === 'Delete' || event.code === 'Backspace') {
       event.preventDefault();
       deleteEntity().catch(fail);
@@ -2137,6 +2457,8 @@ function setTool(tool) {
   state.renderer?.set_gizmos(!state.playing && tool === 'move');
   $('select-tool').classList.toggle('active', tool === 'select');
   $('move-tool').classList.toggle('active', tool === 'move');
+  $('tile-brush-tool')?.classList.toggle('active', tool === 'tile-brush');
+  tilesPanel?.setViewportBrushActive?.(tool === 'tile-brush');
 }
 async function deleteEntity() {
   if (!state.selected) return;
@@ -2167,6 +2489,9 @@ $('pause-button').addEventListener('click', () => {
 $('step-button').addEventListener('click', () => stepStudioFrame().catch(fail));
 $('select-tool').addEventListener('click', () => setTool('select'));
 $('move-tool').addEventListener('click', () => setTool('move'));
+$('tile-brush-tool')?.addEventListener('click', () =>
+  setTool(state.tool === 'tile-brush' ? 'select' : 'tile-brush'),
+);
 $('frame-button').addEventListener('click', frameSelection);
 $('projection').addEventListener('change', () =>
   state.renderer.set_projection($('projection').value),
@@ -2893,6 +3218,9 @@ function animate(now) {
         syncState(frame);
         $('frame-stat').textContent =
           `${state.snapshot?.entities.length || 0} ENTITIES · ${state.frames} FRAMES`;
+        if ($('debug-panel')?.classList.contains('active')) {
+          debugController?.refreshProfiler?.();
+        }
         state.lastUi = now;
       }
     }
@@ -3657,7 +3985,7 @@ async function previewDebugFrame(frame) {
 }
 
 // Exact-state previews never copy debugger state into the authored document.
-mountDebugger({
+const debugController = mountDebugger({
   api,
   scenePath: () => state.path,
   sceneMode: () =>
@@ -3667,4 +3995,17 @@ mountDebugger({
   projectId: () => state.project?.project_id || location.origin,
   onError: fail,
   preview: previewDebugFrame,
+  readProfile: () =>
+    typeof studioProfile === 'function' ? studioProfile({ samples: true }) : null,
+  setProfiling: (enabled) => {
+    if (typeof profiler === 'undefined') return false;
+    profiler.setEnabled(enabled);
+    if (typeof live === 'function') live()?.set_profiling?.(profiler.enabled);
+    return profiler.enabled;
+  },
+  resetProfile: () => {
+    if (typeof profiler === 'undefined') return;
+    profiler.reset();
+    if (typeof live === 'function') live()?.reset_profile?.();
+  },
 });

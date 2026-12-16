@@ -51,6 +51,7 @@ const hostChecks = [
   'check-player-observation-contract.mjs',
   'check-effects-panel.mjs',
   'check-content2d-panels.mjs',
+  'check-studio-visual-authoring.mjs',
   'check-audio-host.mjs',
   'check-audio-effects-host.mjs',
   'check-audio-reverb-host.mjs',
