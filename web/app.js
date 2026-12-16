@@ -11,7 +11,14 @@ import init, {
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { ProgressPanel } from './progress-panel.js';
-import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
+import {
+  EffectsPanel,
+  RENDER_PIPELINE_COMPONENT,
+  buildPostFxPatch,
+  buildRenderPipelineApplyOperations,
+  matchesEffectObservation,
+} from './effects-panel.js';
+import { ScriptPanel } from './script-panel.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
 import { MixerPreviewAudio } from './game-host-audio.js';
@@ -481,6 +488,8 @@ async function activateScene(scene, revision = '', preserveHistory = false, canP
   renderTree();
   renderInspector();
   renderScenes();
+  scriptPanel.syncFromScene();
+  effectsPanel.syncPostFxFromScene(state.scene, state.selected);
   syncState();
   savedStatus();
   return true;
@@ -511,6 +520,40 @@ const effectsPanel = new EffectsPanel({
     candidate.entities[report.entity].components['engine.particle_emitter@1'] =
       report.candidate_component['engine.particle_emitter@1'];
     await commit([{ op: 'scene.replace', value: candidate }], 'Update particle effect');
+  },
+  applyPostFx: async (values) => {
+    ensureEditable();
+    const entities = state.scene?.entities || {};
+    const targetId =
+      (state.selected && entities[state.selected]?.components?.[RENDER_PIPELINE_COMPONENT]
+        ? state.selected
+        : null) ||
+      Object.keys(entities).find((id) => entities[id]?.components?.[RENDER_PIPELINE_COMPONENT]) ||
+      state.selected ||
+      Object.keys(entities)[0];
+    if (!targetId || !entities[targetId]) {
+      throw new Error('Open a scene with at least one entity before applying Post-FX.');
+    }
+    const existing = entities[targetId].components?.[RENDER_PIPELINE_COMPONENT] || {};
+    const nextPipeline = buildPostFxPatch(existing, values);
+    const operations = buildRenderPipelineApplyOperations(state.scene, targetId, nextPipeline);
+    if (operations.length > 0) {
+      await commit(operations, 'Update Post-FX & 3D atmosphere');
+    }
+    return { entityId: targetId, operations, pipeline: nextPipeline };
+  },
+  onError: fail,
+});
+const scriptPanel = new ScriptPanel({
+  root: $('script-panel'),
+  context: () => ({
+    scene: state.scene,
+    selected: state.selected,
+    connected: state.connected,
+  }),
+  apply: async ({ operations }) => {
+    ensureEditable();
+    await commit(operations, 'Update entity script');
   },
   onError: fail,
 });
@@ -956,6 +999,8 @@ function select(id) {
   state.renderer?.select(state.selected);
   renderTree();
   renderInspector();
+  scriptPanel.syncFromScene();
+  effectsPanel.syncPostFxFromScene(state.scene, state.selected);
   if (uiBoundsOverlay.enabled && state.scene) uiBoundsOverlay.render(state.scene, state.selected);
 }
 function renderTree() {
@@ -3367,6 +3412,7 @@ if (!playMode)
     navigationOverlay: () => navigationOverlay.observation(),
     uiOverlay: () => uiBoundsOverlay.observation(),
     effects: () => effectsPanel.observation(),
+    script: () => scriptPanel.observation(),
     sprites: () => spritesPanel.observation(),
     tiles: () => tilesPanel.observation(),
     audio: () => ({ ...audioPanel.observation(), device: audioPreview.observation() }),
