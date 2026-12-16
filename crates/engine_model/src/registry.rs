@@ -1259,12 +1259,18 @@ pub fn builtin_registry() -> ComponentRegistry {
     registry
         .register_component_asset_references(
             "engine.light2d_receiver@1",
-            vec![AssetReferenceDeclaration::new(
-                AssetKind::Texture,
-                [AssetPathSegment::optional_field("normal_texture")],
-            )],
+            vec![
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    [AssetPathSegment::optional_field("normal_texture")],
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    [AssetPathSegment::optional_field("emissive_texture")],
+                ),
+            ],
         )
-        .expect("builtin2D normal asset");
+        .expect("builtin2D receiver assets");
     registry
         .register_component_asset_references(
             "engine.material@1",

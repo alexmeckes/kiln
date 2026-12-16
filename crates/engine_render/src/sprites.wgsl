@@ -10,9 +10,13 @@ struct _engine_Camera {
 @group(1) @binding(1) var _engine_atlas_sampler: sampler;
 @group(2) @binding(2) var _engine_normal_atlas: texture_2d<f32>;
 @group(2) @binding(3) var _engine_normal_sampler: sampler;
+@group(2) @binding(6) var _engine_emissive_atlas: texture_2d<f32>;
+@group(2) @binding(7) var _engine_emissive_sampler: sampler;
 struct _engine_SpriteMaterial {
     emissive_normal: vec4<f32>,
-    rest: array<vec4<f32>, 12>,
+    alpha: vec4<f32>,
+    specular: vec4<f32>, // z = specular_intensity, w = shininess
+    rest: array<vec4<f32>, 10>,
 };
 @group(2) @binding(10) var<uniform> _engine_sprite_material: _engine_SpriteMaterial;
 struct _engine_SpriteInput {
@@ -85,11 +89,21 @@ fn _engine_visibility2d(origin: vec2<f32>, point: vec2<f32>, mask: u32, radius: 
     for(var i=0u;i<8u;i+=1u) { visible += select(1.,0.,_engine_shadow2d(origin+taps[i]*radius,point,mask)); }
     return visible*0.125;
 }
-fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f32>) -> vec3<f32> {
-    if receiver.x == 0. { return vec3(1.); }
+struct _engine_Lit2d {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+};
+fn _engine_illumination2d(world: vec3<f32>, receiver: vec4<f32>, normal: vec3<f32>) -> _engine_Lit2d {
+    if receiver.x == 0. { return _engine_Lit2d(vec3(1.), vec3(0.)); }
+    let point = world.xy;
     var light_sum = _engine_lighting2d.ambient_count.rgb;
+    var spec_sum = vec3(0.);
     let light_count = u32(_engine_lighting2d.ambient_count.w);
     let receiver_mask = u32(receiver.y);
+    let spec_intensity = _engine_sprite_material.specular.z;
+    let shininess = max(_engine_sprite_material.specular.w, 1.);
+    let view_vec = _engine_camera.eye.xyz - world;
+    let view_dir = view_vec * inverseSqrt(max(dot(view_vec, view_vec), 1e-12));
     for (var index=0u; index<32u; index+=1u) {
         if index >= light_count { break; }
         let light = _engine_lighting2d.lights[index];
@@ -109,9 +123,12 @@ fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f3
                 spot_factor = smoothstep(cos_outer, cos_inner, cos_theta);
             }
         }
+        let light_vec = vec3(-relative, light.shape.x);
+        let light_dir = light_vec * inverseSqrt(max(dot(light_vec, light_vec), 1e-12));
+        let n_dot_l = max(0., dot(normal, light_dir));
         var diffuse = 1.;
         if receiver.w > 0. {
-            diffuse = max(0.,dot(normal,normalize(vec3(-relative,light.shape.x))));
+            diffuse = n_dot_l;
             if diffuse <= 0. { continue; }
         }
         let visibility = _engine_visibility2d(light.position_radius.xy,point,u32(light.masks_layers.y),light.shape.y);
@@ -121,9 +138,25 @@ fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f3
         if light.shape.z != 1. {
             radial = pow(max(base_atten, 0.), 2.*light.shape.z);
         }
-        light_sum += light.color_intensity.rgb*(light.color_intensity.w*radial*spot_factor*visibility*diffuse);
+        let energy = light.color_intensity.rgb*(light.color_intensity.w*radial*spot_factor*visibility);
+        light_sum += energy*diffuse;
+        if spec_intensity > 0. && n_dot_l > 0. {
+            let half_vec = light_dir + view_dir;
+            let half_dir = half_vec * inverseSqrt(max(dot(half_vec, half_vec), 1e-12));
+            let n_dot_h = max(0., dot(normal, half_dir));
+            let spec = select(0., pow(max(n_dot_h, 1e-6), shininess), n_dot_h > 0.);
+            spec_sum += energy*(spec_intensity*spec);
+        }
     }
-    return light_sum;
+    return _engine_Lit2d(light_sum, spec_sum);
+}
+fn _engine_receiver_emissive(uv: vec2<f32>, frame_min: vec2<f32>, frame_max: vec2<f32>, frame_half: vec2<f32>) -> vec3<f32> {
+    let base = _engine_sprite_material.emissive_normal.rgb;
+    if dot(base, base) <= 0. { return vec3(0.); }
+    let texel = 0.5 / vec2<f32>(textureDimensions(_engine_emissive_atlas, 0));
+    let inset = min(texel, frame_half);
+    let clamped = clamp(uv, frame_min + inset, frame_max - inset);
+    return base * textureSampleLevel(_engine_emissive_atlas, _engine_emissive_sampler, clamped, 0.).rgb;
 }
 // ENGINE_MATERIAL_PROGRAM
 @vertex fn _engine_sprite_vertex(input: _engine_SpriteInput, @builtin(vertex_index) index: u32) -> _engine_SpriteOutput {
@@ -171,10 +204,12 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
             let texel_n = 0.5/vec2<f32>(textureDimensions(_engine_normal_atlas,0));
             let inset_n = min(texel_n,frame_half);
             let sampled = textureSampleLevel(_engine_normal_atlas,_engine_normal_sampler,clamp(input.uv,frame_min+inset_n,frame_max-inset_n),0.).xyz*2.-1.;
+            let strength = _engine_sprite_material.emissive_normal.w;
+            let scaled = vec3(sampled.xy*strength,sampled.z);
             let inv_det = 1./determinant;
             let tangent = normalize((dx*uy.y-dy*ux.y)*inv_det);
             let bitangent = normalize((dy*ux.x-dx*uy.x)*inv_det);
-            let mapped = tangent*sampled.x-bitangent*sampled.y+vec3(0.,0.,1.)*sampled.z;
+            let mapped = tangent*scaled.x-bitangent*scaled.y+vec3(0.,0.,1.)*scaled.z;
             normal = mapped*inverseSqrt(max(dot(mapped,mapped),1e-12));
         }
     }
@@ -186,8 +221,10 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
     let inset = min(texel,frame_half);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv)) * effect.base_color;
+    let lit = _engine_illumination2d(input.world,input.lighting,effect.normal);
+    let receiver_emissive = _engine_receiver_emissive(effect.uv,frame_min,frame_max,frame_half);
     let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
-    return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting,effect.normal)+effect.emission+_engine_sprite_material.emissive_normal.rgb),color.a*fade);
+    return vec4(_engine_radiance(color.rgb*lit.diffuse+lit.specular+effect.emission+receiver_emissive),color.a*fade);
 }
 
 @fragment fn _engine_sprite_fragment(input:_engine_SpriteOutput) -> @location(0) vec4<f32> { return _engine_shade_sprite(input); }

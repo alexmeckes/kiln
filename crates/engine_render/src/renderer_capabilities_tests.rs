@@ -944,3 +944,304 @@ fn lighting2d_spot_cone_penumbra_falloff_32_lights_and_emissive_render_on_gpu() 
     assert_eq!(caps["lighting2d"]["active_lights"], 32);
     assert_eq!(caps["lighting2d"]["uniform_bytes"], 6688);
 }
+
+#[test]
+fn lighting2d_normal_strength_specular_emissive_mask_and_hdr_bloom_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.8,
+                "near": 0.05,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let encode_png = |img: &image::RgbaImage| -> (String, Vec<u8>) {
+        let mut bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let id = format!("{:x}", Sha256::digest(&bytes));
+        (id, bytes)
+    };
+
+    let (white_id, white_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([255, 255, 255, 255]),
+    ));
+    let (dark_id, dark_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([25, 25, 25, 255]),
+    ));
+    // Tangent-space normal tilted strongly toward +X ([225, 128, 180] -> nx~+0.76, ny~0, nz~+0.41).
+    let (normal_id, normal_png) = encode_png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([225, 128, 180, 255]),
+    ));
+    // Split emissive mask: left half black (x < 2), right half white (x >= 2).
+    let mut split_img = image::RgbaImage::new(4, 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            let v = if x < 2 { 0 } else { 255 };
+            split_img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+        }
+    }
+    let (mask_id, mask_png) = encode_png(&split_img);
+
+    renderer.import_texture(&white_id, &white_png).unwrap();
+    renderer.import_texture(&dark_id, &dark_png).unwrap();
+    renderer.import_texture(&normal_id, &normal_png).unwrap();
+    renderer.import_texture(&mask_id, &mask_png).unwrap();
+
+    let world_to_pixel = |x: f32, y: f32| -> usize {
+        let px = (((x + 4.0) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        let py = (((4.0 - y) / 8.0) * 128.0).clamp(0.0, 127.0) as usize;
+        (py * 128 + px) * 4
+    };
+    let make_env = || -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e7980000-0000-4000-8000-000000000001",
+            "label": "DarkEnv",
+            "kind": "empty",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "env",
+            "active": true,
+            "light2d_environment": {"ambient": [0.0, 0.0, 0.0]}
+        }))
+        .unwrap()
+    };
+    let make_light = |x: f32, y: f32, height: f32, intensity: f32| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e7980000-0000-4000-8000-000000000002",
+            "label": "Lamp",
+            "kind": "empty",
+            "translation": [x, y, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "light",
+            "active": true,
+            "light2d": {
+                "color": [1.0, 1.0, 1.0],
+                "intensity": intensity,
+                "radius": 6.0,
+                "height": height
+            }
+        }))
+        .unwrap()
+    };
+    let make_sprite = |tex: &str,
+                       size: f32,
+                       recv: serde_json::Value,
+                       surface: Option<serde_json::Value>|
+     -> RenderEntity {
+        let mut obj = serde_json::json!({
+            "id": "e7980000-0000-4000-8000-000000000003",
+            "label": "Quad",
+            "kind": "sprite",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "prop",
+            "active": true,
+            "sprite": {
+                "texture": tex,
+                "size": [size, size],
+                "anchor": [0.5, 0.5],
+                "uv_rect": [0.0, 0.0, 1.0, 1.0],
+                "tint": [1.0, 1.0, 1.0, 1.0],
+                "layer": 0,
+                "flip_x": false,
+                "flip_y": false
+            },
+            "light2d_receiver": recv
+        });
+        if let Some(surface) = surface {
+            obj["surface"] = surface;
+        }
+        serde_json::from_value(obj).unwrap()
+    };
+
+    // 1) Normal-map strength: light on -X side vs +X-tilted normal map.
+    // strength=0.0 flattens normal to +Z (bright); strength=2.0 tilts away from -X light (dimmer).
+    let lamp_left = make_light(-2.5, 0.0, 1.0, 2.5);
+    let sprite_flat = make_sprite(
+        &white_id,
+        2.0,
+        serde_json::json!({"normal_texture": normal_id, "normal_strength": 0.0}),
+        None,
+    );
+    let sprite_relief = make_sprite(
+        &white_id,
+        2.0,
+        serde_json::json!({"normal_texture": normal_id, "normal_strength": 2.0}),
+        None,
+    );
+    renderer
+        .draw_entities(&[make_env(), lamp_left.clone(), sprite_flat], &[])
+        .unwrap();
+    let r_strength0 = renderer.capture_rgba().unwrap().rgba[world_to_pixel(0.0, 0.0)];
+    renderer
+        .draw_entities(&[make_env(), lamp_left, sprite_relief], &[])
+        .unwrap();
+    let r_strength2 = renderer.capture_rgba().unwrap().rgba[world_to_pixel(0.0, 0.0)];
+    assert!(
+        r_strength0 > r_strength2 + 30,
+        "expected normal_strength=2.0 tilted away from light to darken vs 0.0: s0={r_strength0} s2={r_strength2}"
+    );
+
+    // 2) Blinn-Phong 2D specular glint: dark albedo sprite brightens sharply with specular_intensity > 0.
+    let lamp_overhead = make_light(0.0, 0.0, 1.5, 2.0);
+    let matte = make_sprite(
+        &dark_id,
+        2.0,
+        serde_json::json!({"specular_intensity": 0.0, "shininess": 16.0}),
+        None,
+    );
+    let glossy = make_sprite(
+        &dark_id,
+        2.0,
+        serde_json::json!({"specular_intensity": 2.5, "shininess": 16.0}),
+        None,
+    );
+    renderer
+        .draw_entities(&[make_env(), lamp_overhead.clone(), matte], &[])
+        .unwrap();
+    let r_matte = renderer.capture_rgba().unwrap().rgba[world_to_pixel(0.0, 0.0)];
+    renderer
+        .draw_entities(&[make_env(), lamp_overhead, glossy], &[])
+        .unwrap();
+    let r_glossy = renderer.capture_rgba().unwrap().rgba[world_to_pixel(0.0, 0.0)];
+    assert!(
+        r_glossy > r_matte + 80,
+        "expected Blinn-Phong specular glint to brighten glossy sprite: matte={r_matte} glossy={r_glossy}"
+    );
+
+    // 3) Selective emissive_texture mask: left half dark, right half glowing in zero-ambient dark.
+    let masked = make_sprite(
+        &white_id,
+        4.0,
+        serde_json::json!({
+            "emissive_color": [0.0, 1.0, 0.5],
+            "emissive_intensity": 2.0,
+            "emissive_texture": mask_id
+        }),
+        None,
+    );
+    renderer.draw_entities(&[make_env(), masked], &[]).unwrap();
+    let mask_frame = renderer.capture_rgba().unwrap();
+    let g_left = mask_frame.rgba[world_to_pixel(-1.0, 0.0) + 1];
+    let g_right = mask_frame.rgba[world_to_pixel(1.0, 0.0) + 1];
+    assert!(
+        g_left < 10 && g_right > 180,
+        "expected emissive_texture to mask left dark and right bright: left={g_left} right={g_right}"
+    );
+
+    // 4) Verified 2D HDR Bloom halo outside sprite silhouette for BOTH Light2dReceiver emissive
+    // AND ProgramDomain::Sprite SpriteOutput.emission!
+    let bloom_cfg = serde_json::json!({
+        "hdr": "auto",
+        "post": {
+            "bloom": {
+                "enabled": true,
+                "strength": 1.5,
+                "threshold": 1.0,
+                "radius": 3.0
+            }
+        }
+    })
+    .to_string();
+    let nobloom_cfg = serde_json::json!({
+        "hdr": "auto",
+        "post": {
+            "bloom": {
+                "enabled": false,
+                "strength": 0.0,
+                "threshold": 1.0,
+                "radius": 2.0
+            }
+        }
+    })
+    .to_string();
+
+    // Small 1.0x1.0 sprite centered at (0,0) spans [-0.5, +0.5]; sample halo outside at x = +0.75.
+    let halo_idx = world_to_pixel(0.75, 0.0);
+    let hdr_receiver = make_sprite(
+        &dark_id,
+        1.0,
+        serde_json::json!({
+            "emissive_color": [1.0, 0.15, 0.0],
+            "emissive_intensity": 8.0
+        }),
+        None,
+    );
+    pollster::block_on(renderer.configure_render_pipeline(&nobloom_cfg).unwrap()).unwrap();
+    renderer
+        .draw_entities(&[make_env(), hdr_receiver.clone()], &[])
+        .unwrap();
+    let halo_off = renderer.capture_rgba().unwrap().rgba[halo_idx];
+
+    pollster::block_on(renderer.configure_render_pipeline(&bloom_cfg).unwrap()).unwrap();
+    renderer
+        .draw_entities(&[make_env(), hdr_receiver], &[])
+        .unwrap();
+    let halo_recv_on = renderer.capture_rgba().unwrap().rgba[halo_idx];
+    assert!(
+        halo_off < 5 && halo_recv_on > 15,
+        "expected HDR bloom halo outside Light2dReceiver emissive sprite: off={halo_off} on={halo_recv_on}"
+    );
+
+    // Custom ProgramDomain::Sprite outputting HDR SpriteOutput.emission also produces real bloom halo!
+    let sprite_prog_bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "engine-material-program",
+        "version": 1,
+        "domain": "sprite",
+        "label": "HDR Neon Glow",
+        "source": "fn sprite_effect(input: SpriteInput) -> SpriteOutput { var out = sprite_default(input); out.emission = vec3<f32>(0.0, 8.0, 2.0); return out; }"
+    }))
+    .unwrap();
+    let sprite_prog_id = format!("{:x}", Sha256::digest(&sprite_prog_bytes));
+    pollster::block_on(
+        renderer
+            .import_material_program(&sprite_prog_id, &sprite_prog_bytes)
+            .unwrap(),
+    )
+    .unwrap();
+    let hdr_shader_sprite = make_sprite(
+        &dark_id,
+        1.0,
+        serde_json::json!({}),
+        Some(serde_json::json!({"program": sprite_prog_id})),
+    );
+    renderer
+        .draw_entities(&[make_env(), hdr_shader_sprite], &[])
+        .unwrap();
+    let halo_shader_green = renderer.capture_rgba().unwrap().rgba[halo_idx + 1];
+    assert!(
+        halo_shader_green > 15,
+        "expected HDR bloom halo outside ProgramDomain::Sprite emissive sprite: green={halo_shader_green}"
+    );
+}

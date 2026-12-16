@@ -149,15 +149,19 @@ const SPRITE_SURFACE_BODY: &str = r#"    let effect = _engine_material(MaterialI
     let inset = min(texel,frame_half);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(effect.uv),dpdy(effect.uv)) * effect.base_color;
+    let lit = _engine_illumination2d(input.world,input.lighting,effect.normal);
+    let receiver_emissive = _engine_receiver_emissive(effect.uv,frame_min,frame_max,frame_half);
     let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
-    return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting,effect.normal)+effect.emission+_engine_sprite_material.emissive_normal.rgb),color.a*fade);"#;
+    return vec4(_engine_radiance(color.rgb*lit.diffuse+lit.specular+effect.emission+receiver_emissive),color.a*fade);"#;
 const SPRITE_DOMAIN_BODY: &str = r#"    let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
     let inset = min(texel,frame_half);
     let uv = clamp(input.uv,frame_min+inset,frame_max-inset);
     let atlas_color = textureSampleGrad(_engine_atlas,_engine_atlas_sampler,uv,dpdx(input.uv),dpdy(input.uv));
     let effect = _engine_sprite_effect(SpriteInput(atlas_color,input.uv,input.world.xy,_engine_camera.lights_info.z,input.tint));
+    let lit = _engine_illumination2d(input.world,input.lighting,normal);
+    let receiver_emissive = _engine_receiver_emissive(input.uv,frame_min,frame_max,frame_half);
     let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
-    return vec4(_engine_radiance(effect.base_color.rgb*_engine_illumination2d(input.world.xy,input.lighting,normal)+effect.emission+_engine_sprite_material.emissive_normal.rgb),effect.base_color.a*fade);"#;
+    return vec4(_engine_radiance(effect.base_color.rgb*lit.diffuse+lit.specular+effect.emission+receiver_emissive),effect.base_color.a*fade);"#;
 
 const SOFT_DEPTH: &str = include_str!("soft-depth.wgsl");
 const OIT: &str = include_str!("oit-output.wgsl");
