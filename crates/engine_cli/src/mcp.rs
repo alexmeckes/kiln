@@ -825,6 +825,31 @@ impl McpAdapter {
                     crate::scene_diff::SceneDiffOptions { max_changes },
                 )
             }
+            "engine_image_diff" => {
+                let from = text(&args, "from")?;
+                let to = text(&args, "to")?;
+                let channel_tolerance = take_field(&mut args, "channel_tolerance")
+                    .map(serde_json::from_value::<u8>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(0);
+                let max_diff_percent = take_field(&mut args, "max_diff_percent")
+                    .map(serde_json::from_value::<f64>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let heatmap = take_field(&mut args, "heatmap")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                crate::image_diff::diff_project_images(
+                    &self.project,
+                    &from,
+                    &to,
+                    channel_tolerance,
+                    max_diff_percent,
+                    heatmap.as_deref(),
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1012,10 +1037,16 @@ fn discover_operation_name(tool_name: &str) -> Option<&'static str> {
 
 fn compact_description(description: &str) -> String {
     let trimmed = description.trim();
-    if let Some((first, _)) = trimmed.split_once(". ") {
-        format!("{first}.")
+    let sentence = match (trimmed.find(". "), trimmed.find("; ")) {
+        (Some(a), Some(b)) => &trimmed[..a.min(b)],
+        (Some(a), None) => &trimmed[..a],
+        (None, Some(b)) => &trimmed[..b],
+        (None, None) => trimmed,
+    };
+    if sentence.ends_with('.') {
+        sentence.to_owned()
     } else {
-        trimmed.to_owned()
+        format!("{sentence}.")
     }
 }
 
@@ -1215,6 +1246,19 @@ fn build_tool_definitions() -> Vec<Value> {
             }),
             vec!["from", "to"],
             true,
+        ),
+        (
+            "engine_image_diff",
+            "Compare two PNG images for visual regression testing. Reports changed pixels/percent, max channel delta, MAE, PSNR, tight changed_bounds box, and optional magenta/red diff heatmap PNG.",
+            json!({
+                "from": path,
+                "to": path,
+                "channel_tolerance": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Per-channel absolute difference tolerated before counting a pixel as changed"},
+                "max_diff_percent": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional max percentage of changed pixels still treated as matched"},
+                "heatmap": {"type": "string", "description": "Optional project-relative output path for an RGBA diff heatmap PNG"}
+            }),
+            vec!["from", "to"],
+            false,
         ),
         (
             "engine_apply",

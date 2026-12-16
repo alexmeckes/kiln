@@ -25,6 +25,7 @@ pub mod presentation;
 pub mod profile_stats;
 pub mod progress;
 pub mod recipes;
+pub mod schedule_telemetry;
 pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 

@@ -190,7 +190,10 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     let mut check_outcome = false;
     let result = match EntryCli::try_parse() {
         Ok(parsed) => {
-            let compact = env_compact || parsed.compact || parsed.compact_json;
+            let compact = env_compact
+                || parsed.compact
+                || parsed.compact_json
+                || matches!(&parsed.command, Command::ImageDiff { compact: true, .. });
             let cli = Cli {
                 command: parsed.command,
             };
@@ -307,6 +310,7 @@ pub(crate) fn execute_with_application(
             | Command::FeedbackSession { .. }
             | Command::NativeAuthoring { .. }
             | Command::SceneDiff { .. }
+            | Command::ImageDiff { .. }
     ) {
         return execute(cli);
     }

@@ -24,6 +24,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod effects;
 pub mod export;
+pub mod image_diff;
 pub mod material;
 pub mod mcp;
 pub mod navigation;
@@ -445,6 +446,27 @@ pub enum Command {
         /// Maximum component-level JSON pointer changes to retain (1..=512, default 64).
         #[arg(long, default_value_t = scene_diff::DEFAULT_MAX_CHANGES)]
         max_changes: usize,
+    },
+    /// Compare two PNG images for visual regression testing with optional diff heatmap output.
+    ImageDiff {
+        /// Baseline PNG file path.
+        #[arg(long)]
+        from: PathBuf,
+        /// Candidate PNG file path.
+        #[arg(long)]
+        to: PathBuf,
+        /// Per-channel tolerance (`0..=255`, default `0`).
+        #[arg(long, default_value_t = 0)]
+        channel_tolerance: u8,
+        /// Optional maximum differing pixel percentage (`0.0..=100.0`) still treated as matched.
+        #[arg(long)]
+        max_diff_percent: Option<f64>,
+        /// Optional output path to write an RGBA diff heatmap PNG.
+        #[arg(long)]
+        heatmap: Option<PathBuf>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
     },
     /// Build and watch a game project, serving its last successful build.
     Dev {
@@ -1170,6 +1192,22 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             to,
             max_changes,
         } => scene_diff::diff_files(&from, &to, scene_diff::SceneDiffOptions { max_changes }),
+        Command::ImageDiff {
+            from,
+            to,
+            channel_tolerance,
+            max_diff_percent,
+            heatmap,
+            compact: _,
+        } => image_diff::diff_files(
+            &from,
+            &to,
+            image_diff::ImageDiffOptions {
+                channel_tolerance,
+                max_diff_percent,
+                heatmap,
+            },
+        ),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {
@@ -1461,7 +1499,14 @@ impl SceneInspection {
     fn finish(mut self, include_runtime: bool) -> Value {
         if include_runtime {
             match Simulation::new(self.model, 1) {
-                Ok(simulation) => self.report["runtime_catalog"] = simulation.catalog(),
+                Ok(simulation) => {
+                    if let Ok(plan) = engine_runtime::schedule_telemetry::summarize_engine_schedule(
+                        simulation.engine(),
+                    ) {
+                        self.report["schedule_plan"] = json!(plan);
+                    }
+                    self.report["runtime_catalog"] = simulation.catalog();
+                }
                 Err(error) => self.report["runtime_diagnostic"] = json!(error),
             }
         }
