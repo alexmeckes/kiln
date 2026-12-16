@@ -850,6 +850,50 @@ impl McpAdapter {
                     heatmap.as_deref(),
                 )
             }
+            "engine_script_check" => {
+                let file = take_field(&mut args, "file")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let source = take_field(&mut args, "source")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let scene = take_field(&mut args, "scene")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let dry_run_ticks = take_field(&mut args, "dry_run_ticks")
+                    .map(serde_json::from_value::<u32>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(0);
+                let fuel_limit = take_field(&mut args, "fuel_limit")
+                    .map(serde_json::from_value::<u32>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
+                let params = take_field(&mut args, "params")
+                    .map(
+                        serde_json::from_value::<
+                            std::collections::BTreeMap<
+                                String,
+                                engine_features::script_vm::ScriptValue,
+                            >,
+                        >,
+                    )
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or_default();
+                crate::script_check::check_project_script(
+                    &self.project,
+                    file.as_deref(),
+                    source.as_deref(),
+                    scene.as_deref(),
+                    dry_run_ticks,
+                    fuel_limit,
+                    params,
+                )
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1259,6 +1303,20 @@ fn build_tool_definitions() -> Vec<Value> {
             }),
             vec!["from", "to"],
             false,
+        ),
+        (
+            "engine_script_check",
+            "Validate and optionally fuel-profile engine.script@1 scripts (inline source, project-confined file, or scene JSON) without booting the game.",
+            json!({
+                "file": {"type": "string", "description": "Project-relative script file path"},
+                "source": {"type": "string", "description": "Inline script source code"},
+                "scene": {"type": "string", "description": "Project-relative scene JSON path"},
+                "dry_run_ticks": {"type": "integer", "minimum": 0, "maximum": 120, "default": 0},
+                "fuel_limit": {"type": "integer", "minimum": 64, "maximum": 16384},
+                "params": {"type": "object"}
+            }),
+            vec![],
+            true,
         ),
         (
             "engine_apply",

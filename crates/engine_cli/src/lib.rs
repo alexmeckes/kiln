@@ -42,6 +42,7 @@ mod regression_suite;
 pub mod scenario;
 pub mod scene_diff;
 mod schema;
+pub mod script_check;
 pub mod sequence;
 pub mod service;
 pub mod sprites;
@@ -467,6 +468,30 @@ pub enum Command {
         /// Optional output path to write an RGBA diff heatmap PNG.
         #[arg(long)]
         heatmap: Option<PathBuf>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Validate and optionally fuel-profile `engine.script@1` scripts without booting a game.
+    ScriptCheck {
+        /// Optional project directory used to confine relative `--file` / `--scene` paths.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Path to a script source file.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Inline script source code.
+        #[arg(long)]
+        source: Option<String>,
+        /// Path to a scene JSON file whose `engine.script@1` components will all be validated.
+        #[arg(long)]
+        scene: Option<PathBuf>,
+        /// Optional deterministic dry-run tick count (`0..=120`, default `0`).
+        #[arg(long, default_value_t = 0)]
+        dry_run_ticks: u32,
+        /// Optional per-tick fuel limit override (`64..=16384`).
+        #[arg(long)]
+        fuel_limit: Option<u32>,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1212,6 +1237,23 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 heatmap,
             },
         ),
+        Command::ScriptCheck {
+            project,
+            file,
+            source,
+            scene,
+            dry_run_ticks,
+            fuel_limit,
+            compact: _,
+        } => script_check::run_script_check(script_check::ScriptCheckOptions {
+            project,
+            file,
+            source,
+            scene,
+            dry_run_ticks,
+            fuel_limit,
+            params: std::collections::BTreeMap::new(),
+        }),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

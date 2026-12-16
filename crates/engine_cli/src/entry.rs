@@ -193,7 +193,11 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
             let compact = env_compact
                 || parsed.compact
                 || parsed.compact_json
-                || matches!(&parsed.command, Command::ImageDiff { compact: true, .. });
+                || matches!(
+                    &parsed.command,
+                    Command::ImageDiff { compact: true, .. }
+                        | Command::ScriptCheck { compact: true, .. }
+                );
             let cli = Cli {
                 command: parsed.command,
             };
@@ -206,6 +210,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     | Command::Profile { .. }
                     | Command::Verify(_)
                     | Command::VerifyPackage { .. }
+                    | Command::ScriptCheck { .. }
             );
             output = CommandOutput::for_command(&cli.command, compact);
             execute_with_application(cli, factory)
@@ -311,6 +316,7 @@ pub(crate) fn execute_with_application(
             | Command::NativeAuthoring { .. }
             | Command::SceneDiff { .. }
             | Command::ImageDiff { .. }
+            | Command::ScriptCheck { .. }
     ) {
         return execute(cli);
     }

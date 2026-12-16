@@ -11,9 +11,12 @@ const ENTITY_B: &str = "e1000000-0000-4000-8000-000000000002";
 
 #[derive(Default)]
 struct MockHost {
+    id: String,
     tick: u64,
     dt: f64,
     pos: [f64; 3],
+    rot_yaw: f64,
+    scale: [f64; 3],
     vars: BTreeMap<String, ScriptValue>,
     globals: BTreeMap<String, ScriptValue>,
     params: BTreeMap<String, ScriptValue>,
@@ -21,11 +24,19 @@ struct MockHost {
     signals: Vec<String>,
     emitted_signals: Vec<String>,
     events: Vec<(String, ScriptValue)>,
+    cues: Vec<String>,
     active: bool,
     despawned: bool,
 }
 
 impl ScriptHost for MockHost {
+    fn entity_id(&self) -> &str {
+        if self.id.is_empty() {
+            ENTITY_A
+        } else {
+            &self.id
+        }
+    }
     fn tick(&self) -> u64 {
         self.tick
     }
@@ -43,6 +54,38 @@ impl ScriptHost for MockHost {
         for (slot, d) in self.pos.iter_mut().zip(delta) {
             *slot += d;
         }
+        Ok(())
+    }
+    fn get_entity_pos(&self, id: &str) -> Option<[f64; 3]> {
+        (id == self.entity_id()).then_some(self.pos)
+    }
+    fn set_entity_pos(&mut self, id: &str, pos: [f64; 3]) -> Result<bool, String> {
+        if id == self.entity_id() {
+            self.pos = pos;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    fn find_nearest_entity(&self, _name_prefix: &str, _max_radius: f64) -> Option<String> {
+        None
+    }
+    fn get_rotation(&self) -> f64 {
+        self.rot_yaw
+    }
+    fn set_rotation(&mut self, yaw_rad: f64) -> Result<(), String> {
+        self.rot_yaw = yaw_rad;
+        Ok(())
+    }
+    fn set_rotation_euler(&mut self, _rx: f64, ry: f64, _rz: f64) -> Result<(), String> {
+        self.rot_yaw = ry;
+        Ok(())
+    }
+    fn get_scale(&self) -> [f64; 3] {
+        self.scale
+    }
+    fn set_scale(&mut self, scale: [f64; 3]) -> Result<(), String> {
+        self.scale = scale;
         Ok(())
     }
     fn get_var(&self, key: &str) -> Option<ScriptValue> {
@@ -77,6 +120,10 @@ impl ScriptHost for MockHost {
     }
     fn emit_event(&mut self, name: &str, value: ScriptValue) -> Result<(), String> {
         self.events.push((name.to_owned(), value));
+        Ok(())
+    }
+    fn play_cue(&mut self, cue: &str) -> Result<(), String> {
+        self.cues.push(cue.to_owned());
         Ok(())
     }
     fn set_active(&mut self, active: bool) -> Result<(), String> {
@@ -693,4 +740,274 @@ fn script_plugin_does_not_alter_features_plugin_catalog_hash() {
             .unwrap()
             .contains_key(SCRIPT_STATE)
     );
+}
+
+#[test]
+fn wave22_entity_transform_nearest_tiebreak_rotation_and_scale_builtins() {
+    const ENTITY_C: &str = "e1000000-0000-4000-8000-000000000003";
+    const ENTITY_D: &str = "e1000000-0000-4000-8000-000000000004";
+
+    let seeker_script = r#"
+        let me = entity_id();
+        set_global("self_id", me);
+
+        // Two equally distant "Enemy_" targets (ENTITY_B at +5, ENTITY_C at -5):
+        // ascending UUID tie-break must pick ENTITY_B deterministically.
+        let nearest = find_nearest_entity("Enemy_", 10.0);
+        set_global("nearest_enemy", nearest);
+        let too_close = find_nearest_entity("Enemy_", 2.0);
+        set_global("none_in_range", too_close);
+
+        let d_vec2 = distance(vec2(0.0, 0.0), vec2(3.0, 4.0));
+        let d_vec3 = distance(vec3(1.0, 2.0, 2.0), vec3(1.0, 2.0, 5.0));
+        let d_ent = distance(me, nearest);
+        let d_missing = distance(me, "00000000-0000-4000-8000-000000000000");
+        set_global("d_vec2", d_vec2);
+        set_global("d_vec3", d_vec3);
+        set_global("d_ent", d_ent);
+        set_global("d_missing", d_missing);
+
+        // Read/write another entity's position + missing entity returns false/null.
+        let before_pos = get_entity_pos(nearest);
+        set_global("enemy_before", before_pos);
+        set_global("missing_pos", get_entity_pos("00000000-0000-4000-8000-000000000000"));
+        set_global("moved_ok", set_entity_pos(nearest, 9.0, 0.0, 0.0));
+        set_global("moved_missing", set_entity_pos("00000000-0000-4000-8000-000000000000", 1.0, 2.0, 3.0));
+
+        // Rotation & scale round-trip via libm.
+        set_rotation(1.0);
+        set_global("yaw_after", get_rotation());
+        set_rotation_euler(0.0, 0.5, 0.0);
+        set_global("euler_yaw", get_rotation());
+        set_scale(2.0, 3.0, 4.0);
+        set_global("scale_after", get_scale());
+    "#;
+
+    let passive_entity = |label: &str, pos: [f32; 3]| EntityDef {
+        label: label.into(),
+        parent: None,
+        components: BTreeMap::from([(
+            engine_model::TRANSFORM.into(),
+            json!(Transform {
+                translation: pos,
+                ..Transform::default()
+            }),
+        )]),
+    };
+
+    let scene = build_script_scene(vec![
+        (
+            ENTITY_A,
+            script_entity(
+                "Seeker",
+                [0.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: seeker_script.into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        (ENTITY_B, passive_entity("Enemy_Alpha", [5.0, 0.0, 0.0])),
+        (ENTITY_C, passive_entity("Enemy_Beta", [-5.0, 0.0, 0.0])),
+        (ENTITY_D, passive_entity("Ally_Close", [1.0, 0.0, 0.0])),
+    ]);
+
+    let mut engine = build_engine(scene).unwrap();
+    engine.step(InputState::default()).unwrap();
+
+    let st = engine.world().resource::<ScriptState>().unwrap();
+    assert!(st.last_errors.is_empty(), "{:?}", st.last_errors);
+    assert_eq!(
+        st.globals.get("self_id"),
+        Some(&ScriptValue::Str(ENTITY_A.into()))
+    );
+    assert_eq!(
+        st.globals.get("nearest_enemy"),
+        Some(&ScriptValue::Str(ENTITY_B.into())),
+        "equal-distance tie-break must deterministically select ascending UUID"
+    );
+    assert_eq!(st.globals.get("none_in_range"), Some(&ScriptValue::Null));
+    assert_eq!(st.globals.get("d_vec2"), Some(&ScriptValue::Float(5.0)));
+    assert_eq!(st.globals.get("d_vec3"), Some(&ScriptValue::Float(3.0)));
+    assert_eq!(st.globals.get("d_ent"), Some(&ScriptValue::Float(5.0)));
+    assert_eq!(st.globals.get("d_missing"), Some(&ScriptValue::Null));
+    assert_eq!(
+        st.globals.get("enemy_before"),
+        Some(&ScriptValue::Vec3([5.0, 0.0, 0.0]))
+    );
+    assert_eq!(st.globals.get("missing_pos"), Some(&ScriptValue::Null));
+    assert_eq!(st.globals.get("moved_ok"), Some(&ScriptValue::Bool(true)));
+    assert_eq!(
+        st.globals.get("moved_missing"),
+        Some(&ScriptValue::Bool(false))
+    );
+    assert_eq!(
+        engine
+            .world()
+            .get::<Transform>(ENTITY_B)
+            .unwrap()
+            .translation,
+        [9.0, 0.0, 0.0]
+    );
+    let yaw = st
+        .globals
+        .get("yaw_after")
+        .and_then(ScriptValue::as_f64)
+        .unwrap();
+    assert!((yaw - 1.0).abs() < 1e-5, "yaw={yaw}");
+    let euler_yaw = st
+        .globals
+        .get("euler_yaw")
+        .and_then(ScriptValue::as_f64)
+        .unwrap();
+    assert!((euler_yaw - 0.5).abs() < 1e-5, "euler_yaw={euler_yaw}");
+    assert_eq!(
+        st.globals.get("scale_after"),
+        Some(&ScriptValue::Vec3([2.0, 3.0, 4.0]))
+    );
+    assert_eq!(
+        engine.world().get::<Transform>(ENTITY_A).unwrap().scale,
+        [2.0, 3.0, 4.0]
+    );
+}
+
+#[test]
+fn wave22_audio_cue_dispatch_and_splitmix64_rng_determinism() {
+    // 1. SplitMix64 rand_f32 / rand_range determinism + exact checkpoint parity + play_cue without AudioPlugin.
+    let rng_script = r#"
+        let r = rand_f32(1337);
+        let x = rand_range(1337, -10.0, 10.0);
+        set_var("r", r);
+        set_var("x", x);
+        play_cue("laser_shot");
+    "#;
+    let scene = build_script_scene(vec![(
+        ENTITY_A,
+        script_entity(
+            "RngActor",
+            [0.0; 3],
+            ScriptComponent {
+                enabled: true,
+                source: rng_script.into(),
+                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                params: BTreeMap::new(),
+            },
+        ),
+    )]);
+
+    let mut continuous = build_engine(scene.clone()).unwrap();
+    continuous.advance(8, InputState::default()).unwrap();
+
+    let mut split = build_engine(scene.clone()).unwrap();
+    split.advance(3, InputState::default()).unwrap();
+    let cp = split.checkpoint().unwrap();
+    let mut restored = build_engine(scene).unwrap();
+    restored.restore(cp).unwrap();
+    restored.advance(5, InputState::default()).unwrap();
+
+    assert_eq!(
+        continuous.state_hash().unwrap(),
+        restored.state_hash().unwrap()
+    );
+    let st = continuous.world().resource::<ScriptState>().unwrap();
+    assert_eq!(st.last_cues.len(), 1);
+    assert_eq!(st.last_cues[0].cue, "laser_shot");
+    assert_eq!(st.last_cues[0].entity_id, ENTITY_A);
+    let r = st.entity_vars[ENTITY_A]["r"].as_f64().unwrap();
+    let x = st.entity_vars[ENTITY_A]["x"].as_f64().unwrap();
+    assert!((0.0..1.0).contains(&r));
+    assert!((-10.0..=10.0).contains(&x));
+    assert_eq!(r, deterministic_rand_f32(1337, 7));
+
+    // 2. When AudioMixer IS present (via FeaturesPlugin), play_cue also dispatches to AudioMixer.
+    let mixer_scene = build_script_scene(vec![
+        (
+            ENTITY_A,
+            script_entity(
+                "CueEmitter",
+                [1.0, 2.0, 3.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: "play_cue(\"ping\");".into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        (
+            ENTITY_B,
+            EntityDef {
+                label: "Mixer".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    crate::audio_mixer::AUDIO_MIXER.into(),
+                    json!({
+                        "seed": 7,
+                        "buses": { "master": { "gain": 1.0 } },
+                        "cues": {
+                            "ping": {
+                                "bus": "master",
+                                "variants": [{ "asset": "a".repeat(64), "duration_ticks": 30 }]
+                            }
+                        }
+                    }),
+                )]),
+            },
+        ),
+    ]);
+    let mut b = EngineBuilder::new();
+    b.add_plugin(FeaturesPlugin).unwrap();
+    b.add_plugin(ScriptPlugin).unwrap();
+    let mut engine = b.build(mixer_scene, 1).unwrap();
+    engine.step(InputState::default()).unwrap();
+    let mixer_state = engine
+        .world()
+        .get::<crate::audio_mixer::AudioMixerState>(ENTITY_B)
+        .unwrap();
+    assert_eq!(mixer_state.voices.len(), 1);
+    assert_eq!(mixer_state.voices[0].cue, "ping");
+}
+
+#[test]
+fn wave22_dry_run_script_validates_profiles_fuel_and_reports_errors() {
+    let report = dry_run_script(
+        r#"
+            let step = get_var("step", 0) + 1;
+            set_var("step", step);
+            let s = get_param("step_x", 1.0);
+            translate(s, 0.0, 0.0);
+            emit_signal("tick_done");
+            emit_event("prog", step);
+            play_cue("beep");
+        "#,
+        BTreeMap::from([("step_x".into(), ScriptValue::Float(2.5))]),
+        DEFAULT_SCRIPT_FUEL,
+        4,
+    );
+    assert!(report.valid, "{:?}", report.diagnostics);
+    assert_eq!(report.ticks_run, 4);
+    assert!(report.total_fuel_used > 0);
+    assert!(report.max_tick_fuel > 0);
+    assert_eq!(report.vars.get("step"), Some(&ScriptValue::Int(4)));
+    assert_eq!(report.final_pos, [10.0, 0.0, 0.0]);
+    assert_eq!(report.events.len(), 4);
+    assert_eq!(report.cues.len(), 4);
+    assert_eq!(report.signals.len(), 4);
+
+    // 0-tick syntax check passes without stepping.
+    let syntax_only = dry_run_script("let x = sin(0.5);", BTreeMap::new(), DEFAULT_SCRIPT_FUEL, 0);
+    assert!(syntax_only.valid);
+    assert_eq!(syntax_only.ticks_run, 0);
+
+    // Over-limit ticks rejected cleanly.
+    let over_ticks = dry_run_script(
+        "let x = 1;",
+        BTreeMap::new(),
+        DEFAULT_SCRIPT_FUEL,
+        MAX_DRY_RUN_TICKS + 1,
+    );
+    assert!(!over_ticks.valid);
+    assert!(!over_ticks.diagnostics.is_empty());
 }
