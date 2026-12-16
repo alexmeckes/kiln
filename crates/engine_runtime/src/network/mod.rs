@@ -5,9 +5,17 @@ use engine_core::{Checkpoint, Component, EngineBuilder, EngineWorld, InputState,
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+pub mod channel;
 mod client;
 mod pages;
 mod world;
+pub use channel::{
+    BROWSER_FRAME_HEADER_BYTES, BROWSER_FRAME_MAGIC, BROWSER_FRAME_VERSION, BrowserFramedTransport,
+    BrowserJsonFrame, MemoryNetTransport, NetChannel, NetPacket, NetTransport, TransportKind,
+    decode_browser_binary, decode_browser_json, encode_browser_binary, encode_browser_json,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use channel::{TcpTransportAdapter, UdpTransportAdapter};
 pub use pages::NetworkPagePlan;
 pub use world::NetworkWorldObservation;
 mod lag;

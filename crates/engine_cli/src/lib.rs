@@ -107,14 +107,17 @@ pub enum Command {
         #[arg(long, default_value = "node")]
         node: String,
     },
-    /// Statically check an exported mobile package; exits 1 when any check fails.
+    /// Statically check an exported web, mobile, or desktop package; exits 1 when any check fails.
     VerifyPackage {
-        /// The export output directory (holds `export-manifest.json`).
+        /// The export output directory (holds `export-manifest.json` or `manifest.json`).
         #[arg(long)]
         package: PathBuf,
         /// Fail unless the package was built for this channel (lab or internal).
         #[arg(long, value_enum)]
         expect_channel: Option<export::ReleaseChannel>,
+        /// Optional explicit target check (`web`, `windows`, `macos`, `linux`, `android`).
+        #[arg(long, value_enum)]
+        target: Option<export::ExportTarget>,
     },
     /// One online Gradle build of the Android template that fills `~/.gradle` for the
     /// offline `engine export --package aab` (developer-approved setup I-7).
@@ -670,7 +673,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::VerifyPackage {
             package,
             expect_channel,
-        } => verify_package::verify(&package, expect_channel),
+            target,
+        } => verify_package::verify_with_target(&package, expect_channel, target),
         Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite {
