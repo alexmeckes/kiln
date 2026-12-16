@@ -1,0 +1,6 @@
+format_version = 1
+name = "Neon Swarm"
+entry_scene = "scenes/arena.scene.json"
+game_crate = "game"
+engine_path = "../.."
+tests = ["tests/swarm_wave.scenario.json"]

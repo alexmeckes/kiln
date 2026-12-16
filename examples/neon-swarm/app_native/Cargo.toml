@@ -1,0 +1,14 @@
+[package]
+name = "engine_project_native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "engine_project"
+path = "src/main.rs"
+
+[dependencies]
+game = { path = "../game" }
+engine_runtime = { path = "../../../crates/engine_runtime" }
+engine_cli = { path = "../../../crates/engine_cli", default-features = false }

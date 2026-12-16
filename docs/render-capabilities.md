@@ -126,6 +126,38 @@ the legacy reflected/sheared static-transform fallback. Such assets must satisfy
 the shared transform contract; the baked compatibility path cannot discard their
 deformation semantics.
 
+## Custom 2D sprite shaders & WGSL standard library prelude
+
+Bounded authored WGSL programs (`engine_assets::material_program`) support three
+domains — `Surface` (`material_effect`), `Post` (`post_effect`), and `Sprite`
+(`sprite_effect`) — validated through `naga` (`ValidationFlags::all()`) and
+WebGL2 GLSL ES 300 portability translation. When `engine_assets` is compiled
+without the optional `shader-compiler` feature (`--no-default-features`),
+program compilation returns a structured `feature_disabled` diagnostic cleanly.
+
+- **Built-in WGSL stdlib prelude (`crates/engine_assets/src/material_program/stdlib.wgsl`)**:
+  Automatically injected into `Surface`, `Post`, and `Sprite` programs without
+  consuming the author's `MAX_PROGRAM_FUNCTIONS` (`16`) limit or inflating
+  expression counts for unused helpers (redefining a reserved helper produces a
+  source-located `material_source_restricted` diagnostic):
+  `engine_hash21`, `engine_value_noise2d`, `engine_fbm2d` (unrolled 4-octave
+  loop-free FBM), `engine_sdf_circle`, `engine_sdf_box`, `engine_hsv_to_rgb`,
+  `engine_rgb_to_hsv`, `engine_fresnel`, `engine_remap`, `engine_palette_cos`,
+  and `engine_dither_bayer4`.
+- **Custom 2D sprite domain (`ProgramDomain::Sprite`, `"domain": "sprite"`)**:
+  Defines `sprite_effect(input: SpriteInput) -> SpriteOutput` and
+  `sprite_default(input: SpriteInput) -> SpriteOutput` where
+  `SpriteInput { base_color: vec4<f32>, uv: vec2<f32>, world_position: vec2<f32>, time_seconds: f32, tint: vec4<f32> }`
+  and `SpriteOutput { base_color: vec4<f32>, emission: vec3<f32> }`. Vertex
+  deformation is rejected (`sprite_vertex_contract`), and `SceneRenderer` admits
+  sprite shaders on 2D sprite/tilemap entities (alpha, additive, cutout; LDR and
+  HDR) while rejecting domain mismatches on 3D meshes, shapes, trails, or
+  particles.
+- **Bounded LRU sprite pipeline cache (`crates/engine_render/src/renderer_sprite_programs.rs`)**:
+  Caches compiled `SpritePipelines` by SHA-256 `(wgsl, hdr)` key up to
+  `DEFAULT_SPRITE_PIPELINE_CACHE_CAPACITY = 32` with deterministic LRU eviction
+  and exposes `SceneRenderer::sprite_pipeline_cache_stats()`.
+
 ## Verification
 
 Run focused checks before browser evidence:

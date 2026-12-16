@@ -1,0 +1,40 @@
+{
+  "actions": [
+    { "actions": { "move_right": 1.0 } },
+    { "actions": { "move_right": 1.0 } },
+    { "actions": { "move_right": 1.0, "move_up": 1.0 } },
+    { "actions": { "move_right": 1.0, "move_up": 1.0 } },
+    { "actions": { "move_up": 1.0, "dash": 1.0 } },
+    { "actions": { "move_up": 1.0 } },
+    { "actions": { "move_left": 1.0 } },
+    { "actions": { "move_left": 1.0 } },
+    { "actions": { "move_left": 1.0, "move_down": 1.0 } },
+    { "actions": { "move_down": 1.0 } }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/neon_swarm.state@1/tick",
+      "value": 45
+    },
+    {
+      "op": "eq",
+      "path": "/resources/neon_swarm.state@1/active_swarm",
+      "value": 2048
+    },
+    {
+      "op": "ge",
+      "path": "/resources/neon_swarm.state@1/kills",
+      "value": 4
+    },
+    {
+      "op": "ge",
+      "path": "/resources/neon_swarm.state@1/score",
+      "value": 400
+    }
+  ],
+  "checkpoint_at": 20,
+  "path": "scenes/arena.scene.json",
+  "seed": 7,
+  "ticks": 45
+}

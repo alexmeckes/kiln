@@ -1,0 +1,17 @@
+{
+  "format": "engine-material-program",
+  "version": 1,
+  "domain": "sprite",
+  "label": "Neon Swarm Hit Flash",
+  "parameters": {
+    "flash": {
+      "type": "float",
+      "default": 0.85
+    },
+    "pulse_speed": {
+      "type": "float",
+      "default": 6.0
+    }
+  },
+  "source": "fn sprite_effect(input: SpriteInput) -> SpriteOutput {\n    var out = sprite_default(input);\n    let phase = fract(input.time_seconds * param_pulse_speed() * 0.25 + input.uv.y * 0.5);\n    let neon = engine_palette_cos(\n        phase,\n        vec3<f32>(0.55, 0.55, 0.65),\n        vec3<f32>(0.45, 0.45, 0.35),\n        vec3<f32>(1.0, 1.0, 1.0),\n        vec3<f32>(0.0, 0.33, 0.67),\n    );\n    let intensity = clamp(param_flash(), 0.0, 1.0);\n    let rim = engine_remap(length(input.uv - vec2<f32>(0.5, 0.5)), 0.15, 0.5, 0.2, 1.0);\n    out.base_color = vec4<f32>(mix(out.base_color.rgb, neon, intensity * 0.8), out.base_color.a);\n    out.emission = neon * intensity * clamp(rim, 0.0, 1.0) * 1.4;\n    return out;\n}\n"
+}
