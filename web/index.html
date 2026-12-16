@@ -70,6 +70,7 @@
           <div class="tool-group">
             <button id="select-tool" class="tool active" title="Select (Q)">↖</button
             ><button id="move-tool" class="tool" title="Move (W)">✥</button
+            ><button id="tile-brush-tool" class="tool" title="Tile brush (B)">✎</button
             ><button id="frame-button" class="tool" title="Frame selection (F)">⊡</button
             ><span class="separator"></span
             ><button id="undo-button" title="Undo (⌘Z)" disabled>↶</button
@@ -238,6 +239,48 @@
                 >
 []</textarea>
               </label>
+            </div>
+            <div class="debug-profiler-card" id="debug-profiler-card">
+              <div class="debug-profiler-header">
+                <strong>Live Frame &amp; Wave Profiler</strong>
+                <div class="debug-profiler-actions">
+                  <button id="debug-profiler-toggle" type="button" aria-pressed="false">
+                    Enable profiler
+                  </button>
+                  <button id="debug-profiler-reset" type="button">Reset</button>
+                  <button id="debug-profiler-refresh" type="button">Refresh</button>
+                </div>
+              </div>
+              <div class="debug-profiler-body">
+                <canvas
+                  id="debug-profiler-sparkline"
+                  width="240"
+                  height="44"
+                  aria-label="Live frame-time sparkline (16.67 ms 60 Hz budget line)"
+                ></canvas>
+                <div class="debug-profiler-metrics">
+                  <div>
+                    <span class="debug-metric-label">Frame CPU</span>
+                    <span id="debug-prof-frame" class="mono">n/a</span>
+                  </div>
+                  <div>
+                    <span class="debug-metric-label">Sim / Render</span>
+                    <span id="debug-prof-breakdown" class="mono">n/a</span>
+                  </div>
+                  <div>
+                    <span class="debug-metric-label">Presentation</span>
+                    <span id="debug-prof-presentation" class="mono">n/a</span>
+                  </div>
+                  <div>
+                    <span class="debug-metric-label">Validation</span>
+                    <span id="debug-prof-validation" class="mono">n/a</span>
+                  </div>
+                  <div>
+                    <span class="debug-metric-label">StagePlan Waves</span>
+                    <span id="debug-prof-waves" class="mono">n/a</span>
+                  </div>
+                </div>
+              </div>
             </div>
             <pre id="debug-report">
 Queries select fields; evidence bundles retain full state. Trace attributes emitted events to systems, without claiming causality for arbitrary writes.</pre>
@@ -415,6 +458,30 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                   aria-label="Sprite animation candidate JSON"
                 ></textarea>
               </label>
+              <div class="sprite-shader-box">
+                <div class="sprite-shader-header">
+                  <strong>Sprite Shader (WGSL)</strong>
+                  <select
+                    data-sprite="shaderPreset"
+                    aria-label="Sprite WGSL shader preset"
+                  ></select>
+                </div>
+                <p data-sprite="shaderMeta" class="sprite-shader-meta">
+                  domain: "sprite" · WGSL stdlib presets
+                </p>
+                <div data-sprite="shaderParams" class="sprite-shader-params"></div>
+                <pre
+                  data-sprite="shaderSource"
+                  class="sprite-shader-source"
+                  aria-label="Sprite WGSL shader source preview"
+                ></pre>
+                <div class="sprite-shader-actions">
+                  <button data-sprite="shaderCopy" type="button">Copy JSON</button>
+                  <button data-sprite="shaderApply" type="button" class="primary">
+                    Apply to sprite
+                  </button>
+                </div>
+              </div>
             </div>
             <p data-sprite="status" role="status">
               Inspect a sprite to author named frames and fixed-tick clips without running gameplay.
@@ -424,14 +491,43 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
             <div class="content2d-controls">
               <button data-tile="refresh">Refresh maps</button>
               <label>Map<select data-tile="map" aria-label="Level map"></select></label>
+              <div class="tile-brush-modes" role="group" aria-label="Quick tile brush modes">
+                <button type="button" data-tile-mode="paint" class="active" aria-pressed="true">
+                  Paint
+                </button>
+                <button type="button" data-tile-mode="erase" aria-pressed="false">Erase</button>
+                <button type="button" data-tile-mode="eyedropper" aria-pressed="false">
+                  Eyedropper
+                </button>
+              </div>
               <label
                 >Brush<select data-tile="tool" aria-label="Tile brush">
                   <option value="paint">Paint</option>
+                  <option value="erase">Erase</option>
+                  <option value="eyedropper">Eyedropper</option>
                   <option value="fill">Flood fill</option>
                   <option value="rectangle">Rectangle</option>
                   <option value="stamp">Room stamp</option>
                 </select></label
               >
+              <label
+                >Size<select data-tile="brushSize" aria-label="Tile brush size">
+                  <option value="1">1×1</option>
+                  <option value="3">3×3</option>
+                </select></label
+              >
+              <label
+                >Layer<input
+                  data-tile="layer"
+                  aria-label="Tilemap layer"
+                  type="number"
+                  min="-10000"
+                  max="10000"
+                  value="0"
+              /></label>
+              <label
+                >Chunk<select data-tile="chunk" aria-label="Chunked map chunk" disabled></select
+              ></label>
               <label
                 >Tile<select data-tile="tile" aria-label="Paint tile">
                   <option value="">Erase / empty</option>
@@ -442,6 +538,9 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                 ><input data-tile="transparent" type="checkbox" checked />Skip empty stamp
                 cells</label
               >
+              <button data-tile="viewportBrush" type="button" aria-pressed="false">
+                Viewport brush
+              </button>
               <button data-tile="preview" disabled>Prepare preview</button>
               <button data-tile="apply" disabled>Apply map</button>
             </div>
