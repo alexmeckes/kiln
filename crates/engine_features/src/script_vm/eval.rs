@@ -1,0 +1,1515 @@
+//! Fuel-bounded, deterministic AST evaluator and `libm` math builtins for `engine.script@1`.
+//!
+//! Every statement, loop iteration, operator, and call consumes fuel so adversarial
+//! or buggy scripts (including infinite `while true {}` loops) halt deterministically
+//! with `"script_fuel_exhausted"`. All floating-point math routes through `libm` and
+//! rejects NaN/Inf/out-of-wire-range values to guarantee 100% native == `wasm32` parity.
+
+use super::parser::{BinOp, Expr, FnDef, Program, Span, Stmt, UnaryOp};
+use super::{
+    MAX_CALL_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_STRING_BYTES, ScriptValue, canonical_f64,
+    is_finite_wire_f64,
+};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Deterministic runtime error returned when a script halts abnormally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalError {
+    pub code: &'static str,
+    pub message: String,
+    pub span: Option<Span>,
+}
+
+impl EvalError {
+    pub fn new(code: &'static str, message: impl Into<String>, span: Option<Span>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            span,
+        }
+    }
+
+    pub fn fuel_exhausted(span: Option<Span>) -> Self {
+        Self::new(
+            "script_fuel_exhausted",
+            "script exceeded its per-tick fuel limit",
+            span,
+        )
+    }
+
+    pub fn call_depth(span: Option<Span>) -> Self {
+        Self::new(
+            "script_call_depth_exceeded",
+            format!("script call depth exceeded maximum of {MAX_CALL_DEPTH}"),
+            span,
+        )
+    }
+
+    pub fn div_by_zero(span: Option<Span>) -> Self {
+        Self::new("script_div_by_zero", "division or modulo by zero", span)
+    }
+
+    pub fn non_finite(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::new("script_non_finite", message, span)
+    }
+
+    pub fn int_overflow(span: Option<Span>) -> Self {
+        Self::new(
+            "script_int_overflow",
+            format!("integer operation overflowed JS-safe range +/-{MAX_SAFE_INT}"),
+            span,
+        )
+    }
+
+    pub fn type_error(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::new("script_type_error", message, span)
+    }
+
+    pub fn arity_error(name: &str, expected: &str, got: usize, span: Option<Span>) -> Self {
+        Self::new(
+            "script_arity_error",
+            format!("builtin/function '{name}' expected {expected} argument(s), got {got}"),
+            span,
+        )
+    }
+
+    pub fn host_error(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::new("script_host_error", message, span)
+    }
+}
+
+impl fmt::Display for EvalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(span) = self.span {
+            write!(
+                f,
+                "{} at {}:{}: {}",
+                self.code, span.line, span.col, self.message
+            )
+        } else {
+            write!(f, "{}: {}", self.code, self.message)
+        }
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+/// Outcome of evaluating a script program on one tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvalOutcome {
+    pub value: ScriptValue,
+    pub fuel_used: u32,
+}
+
+/// Host interface exposed to script builtins. Implemented by the engine runtime in `host.rs`
+/// and by lightweight mock hosts in unit tests.
+pub trait ScriptHost {
+    fn tick(&self) -> u64;
+    fn dt(&self) -> f64;
+    fn get_pos(&self) -> [f64; 3];
+    fn set_pos(&mut self, pos: [f64; 3]) -> Result<(), String>;
+    fn translate(&mut self, delta: [f64; 3]) -> Result<(), String>;
+    fn get_var(&self, key: &str) -> Option<ScriptValue>;
+    fn set_var(&mut self, key: &str, value: ScriptValue) -> Result<(), String>;
+    fn get_global(&self, key: &str) -> Option<ScriptValue>;
+    fn set_global(&mut self, key: &str, value: ScriptValue) -> Result<(), String>;
+    fn get_param(&self, key: &str) -> Option<ScriptValue>;
+    fn action_pressed(&self, name: &str) -> bool;
+    fn action_value(&self, name: &str) -> f64;
+    fn emit_signal(&mut self, name: &str) -> Result<(), String>;
+    fn has_signal(&self, name: &str) -> bool;
+    fn emit_event(&mut self, name: &str, value: ScriptValue) -> Result<(), String>;
+    fn set_active(&mut self, active: bool) -> Result<(), String>;
+    fn despawn_self(&mut self);
+}
+
+enum Flow {
+    None,
+    Break(Span),
+    Continue(Span),
+    Return(ScriptValue),
+}
+
+struct Evaluator<'a, H: ScriptHost> {
+    functions: BTreeMap<&'a str, &'a FnDef>,
+    scopes: Vec<BTreeMap<String, ScriptValue>>,
+    host: &'a mut H,
+    fuel_limit: u32,
+    fuel_remaining: u32,
+    call_depth: usize,
+    loop_depth: usize,
+}
+
+impl<'a, H: ScriptHost> Evaluator<'a, H> {
+    fn new(program: &'a Program, host: &'a mut H, fuel_limit: u32) -> Self {
+        let mut functions = BTreeMap::new();
+        for func in &program.functions {
+            functions.insert(func.name.as_str(), func);
+        }
+        Self {
+            functions,
+            scopes: vec![BTreeMap::new()],
+            host,
+            fuel_limit,
+            fuel_remaining: fuel_limit,
+            call_depth: 0,
+            loop_depth: 0,
+        }
+    }
+
+    #[inline]
+    fn fuel_used(&self) -> u32 {
+        self.fuel_limit.saturating_sub(self.fuel_remaining)
+    }
+
+    #[inline]
+    fn consume_fuel(&mut self, cost: u32, span: Option<Span>) -> Result<(), EvalError> {
+        if self.fuel_remaining < cost {
+            self.fuel_remaining = 0;
+            return Err(EvalError::fuel_exhausted(span));
+        }
+        self.fuel_remaining -= cost;
+        Ok(())
+    }
+
+    #[inline]
+    fn checked_f64(value: f64, span: Option<Span>) -> Result<f64, EvalError> {
+        if is_finite_wire_f64(value) {
+            Ok(canonical_f64(value))
+        } else {
+            Err(EvalError::non_finite(
+                "floating-point result is NaN, infinite, or exceeds wire bounds",
+                span,
+            ))
+        }
+    }
+
+    #[inline]
+    fn checked_i64(value: Option<i64>, span: Option<Span>) -> Result<i64, EvalError> {
+        match value {
+            Some(v) if (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&v) => Ok(v),
+            _ => Err(EvalError::int_overflow(span)),
+        }
+    }
+
+    fn define_var(&mut self, name: String, value: ScriptValue) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, value);
+        }
+    }
+
+    fn assign_var(&mut self, name: &str, value: ScriptValue, span: Span) -> Result<(), EvalError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                *slot = value;
+                return Ok(());
+            }
+        }
+        Err(EvalError::new(
+            "script_unknown_ident",
+            format!("cannot assign to undeclared variable '{name}'"),
+            Some(span),
+        ))
+    }
+
+    fn lookup_var(&self, name: &str, span: Span) -> Result<ScriptValue, EvalError> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(val) = scope.get(name) {
+                return Ok(val.clone());
+            }
+        }
+        Err(EvalError::new(
+            "script_unknown_ident",
+            format!("unknown variable '{name}'"),
+            Some(span),
+        ))
+    }
+
+    fn exec_block(&mut self, stmts: &'a [Stmt]) -> Result<Flow, EvalError> {
+        self.scopes.push(BTreeMap::new());
+        let outcome = self.exec_stmts(stmts);
+        self.scopes.pop();
+        outcome
+    }
+
+    fn exec_stmts(&mut self, stmts: &'a [Stmt]) -> Result<Flow, EvalError> {
+        for stmt in stmts {
+            let flow = self.exec_stmt(stmt)?;
+            if !matches!(flow, Flow::None) {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::None)
+    }
+
+    fn exec_stmt(&mut self, stmt: &'a Stmt) -> Result<Flow, EvalError> {
+        match stmt {
+            Stmt::Let { name, value, span } => {
+                self.consume_fuel(1, Some(*span))?;
+                let val = self.eval_expr(value)?;
+                self.define_var(name.clone(), val);
+                Ok(Flow::None)
+            }
+            Stmt::Assign { name, value, span } => {
+                self.consume_fuel(1, Some(*span))?;
+                let val = self.eval_expr(value)?;
+                self.assign_var(name, val, *span)?;
+                Ok(Flow::None)
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                span,
+            } => {
+                self.consume_fuel(1, Some(*span))?;
+                let cond_val = self.eval_expr(cond)?;
+                let truthy = cond_val.as_bool().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("'if' condition must be bool, got {}", cond_val.type_name()),
+                        Some(cond.span()),
+                    )
+                })?;
+                if truthy {
+                    self.exec_block(then_branch)
+                } else if let Some(else_stmts) = else_branch {
+                    self.exec_block(else_stmts)
+                } else {
+                    Ok(Flow::None)
+                }
+            }
+            Stmt::While { cond, body, span } => {
+                self.consume_fuel(1, Some(*span))?;
+                self.loop_depth += 1;
+                let result = (|| {
+                    loop {
+                        self.consume_fuel(1, Some(*span))?;
+                        let cond_val = self.eval_expr(cond)?;
+                        let truthy = cond_val.as_bool().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "'while' condition must be bool, got {}",
+                                    cond_val.type_name()
+                                ),
+                                Some(cond.span()),
+                            )
+                        })?;
+                        if !truthy {
+                            break;
+                        }
+                        match self.exec_block(body)? {
+                            Flow::None | Flow::Continue(_) => {}
+                            Flow::Break(_) => break,
+                            Flow::Return(v) => return Ok(Flow::Return(v)),
+                        }
+                    }
+                    Ok(Flow::None)
+                })();
+                self.loop_depth -= 1;
+                result
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                inclusive,
+                body,
+                span,
+            } => {
+                self.consume_fuel(1, Some(*span))?;
+                let start_val = self.eval_expr(start)?;
+                let end_val = self.eval_expr(end)?;
+                let start_i = start_val.as_i64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "'for' range start must be int, got {}",
+                            start_val.type_name()
+                        ),
+                        Some(start.span()),
+                    )
+                })?;
+                let end_i = end_val.as_i64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("'for' range end must be int, got {}", end_val.type_name()),
+                        Some(end.span()),
+                    )
+                })?;
+                self.loop_depth += 1;
+                let result = (|| {
+                    let mut current = start_i;
+                    loop {
+                        let in_range = if *inclusive {
+                            current <= end_i
+                        } else {
+                            current < end_i
+                        };
+                        if !in_range {
+                            break;
+                        }
+                        self.consume_fuel(1, Some(*span))?;
+                        self.scopes.push(BTreeMap::new());
+                        self.define_var(var.clone(), ScriptValue::Int(current));
+                        let flow = self.exec_stmts(body);
+                        self.scopes.pop();
+                        match flow? {
+                            Flow::None | Flow::Continue(_) => {}
+                            Flow::Break(_) => break,
+                            Flow::Return(v) => return Ok(Flow::Return(v)),
+                        }
+                        if current == end_i {
+                            break;
+                        }
+                        current = Self::checked_i64(current.checked_add(1), Some(*span))?;
+                    }
+                    Ok(Flow::None)
+                })();
+                self.loop_depth -= 1;
+                result
+            }
+            Stmt::Break(span) => {
+                self.consume_fuel(1, Some(*span))?;
+                if self.loop_depth == 0 {
+                    return Err(EvalError::new(
+                        "script_control_flow",
+                        "'break' used outside of a loop",
+                        Some(*span),
+                    ));
+                }
+                Ok(Flow::Break(*span))
+            }
+            Stmt::Continue(span) => {
+                self.consume_fuel(1, Some(*span))?;
+                if self.loop_depth == 0 {
+                    return Err(EvalError::new(
+                        "script_control_flow",
+                        "'continue' used outside of a loop",
+                        Some(*span),
+                    ));
+                }
+                Ok(Flow::Continue(*span))
+            }
+            Stmt::Return(expr, span) => {
+                self.consume_fuel(1, Some(*span))?;
+                let val = match expr {
+                    Some(e) => self.eval_expr(e)?,
+                    None => ScriptValue::Null,
+                };
+                Ok(Flow::Return(val))
+            }
+            Stmt::Expr(expr, span) => {
+                self.consume_fuel(1, Some(*span))?;
+                self.eval_expr(expr)?;
+                Ok(Flow::None)
+            }
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &'a Expr) -> Result<ScriptValue, EvalError> {
+        match expr {
+            Expr::Null(_) => Ok(ScriptValue::Null),
+            Expr::Bool(b, _) => Ok(ScriptValue::Bool(*b)),
+            Expr::Int(i, _) => Ok(ScriptValue::Int(*i)),
+            Expr::Float(f, _) => Ok(ScriptValue::Float(canonical_f64(*f))),
+            Expr::Str(s, _) => Ok(ScriptValue::Str(s.clone())),
+            Expr::Ident(name, span) => {
+                self.consume_fuel(1, Some(*span))?;
+                self.lookup_var(name, *span)
+            }
+            Expr::Unary { op, expr, span } => {
+                self.consume_fuel(1, Some(*span))?;
+                let val = self.eval_expr(expr)?;
+                match op {
+                    UnaryOp::Neg => match val {
+                        ScriptValue::Int(i) => Ok(ScriptValue::Int(Self::checked_i64(
+                            i.checked_neg(),
+                            Some(*span),
+                        )?)),
+                        ScriptValue::Float(f) => {
+                            Ok(ScriptValue::Float(Self::checked_f64(-f, Some(*span))?))
+                        }
+                        ScriptValue::Vec2([x, y]) => Ok(ScriptValue::Vec2([
+                            Self::checked_f64(-x, Some(*span))?,
+                            Self::checked_f64(-y, Some(*span))?,
+                        ])),
+                        ScriptValue::Vec3([x, y, z]) => Ok(ScriptValue::Vec3([
+                            Self::checked_f64(-x, Some(*span))?,
+                            Self::checked_f64(-y, Some(*span))?,
+                            Self::checked_f64(-z, Some(*span))?,
+                        ])),
+                        other => Err(EvalError::type_error(
+                            format!("cannot negate value of type {}", other.type_name()),
+                            Some(*span),
+                        )),
+                    },
+                    UnaryOp::Not => match val {
+                        ScriptValue::Bool(b) => Ok(ScriptValue::Bool(!b)),
+                        other => Err(EvalError::type_error(
+                            format!("operator '!' requires bool, got {}", other.type_name()),
+                            Some(*span),
+                        )),
+                    },
+                }
+            }
+            Expr::Binary {
+                op,
+                left,
+                right,
+                span,
+            } => {
+                self.consume_fuel(1, Some(*span))?;
+                match op {
+                    BinOp::And => {
+                        let lhs = self.eval_expr(left)?;
+                        let lhs_b = lhs.as_bool().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("operator '&&' requires bool, got {}", lhs.type_name()),
+                                Some(left.span()),
+                            )
+                        })?;
+                        if !lhs_b {
+                            return Ok(ScriptValue::Bool(false));
+                        }
+                        let rhs = self.eval_expr(right)?;
+                        let rhs_b = rhs.as_bool().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("operator '&&' requires bool, got {}", rhs.type_name()),
+                                Some(right.span()),
+                            )
+                        })?;
+                        Ok(ScriptValue::Bool(rhs_b))
+                    }
+                    BinOp::Or => {
+                        let lhs = self.eval_expr(left)?;
+                        let lhs_b = lhs.as_bool().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("operator '||' requires bool, got {}", lhs.type_name()),
+                                Some(left.span()),
+                            )
+                        })?;
+                        if lhs_b {
+                            return Ok(ScriptValue::Bool(true));
+                        }
+                        let rhs = self.eval_expr(right)?;
+                        let rhs_b = rhs.as_bool().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("operator '||' requires bool, got {}", rhs.type_name()),
+                                Some(right.span()),
+                            )
+                        })?;
+                        Ok(ScriptValue::Bool(rhs_b))
+                    }
+                    _ => {
+                        let lhs = self.eval_expr(left)?;
+                        let rhs = self.eval_expr(right)?;
+                        self.eval_binary(*op, lhs, rhs, *span)
+                    }
+                }
+            }
+            Expr::Field {
+                target,
+                field,
+                span,
+            } => {
+                self.consume_fuel(1, Some(*span))?;
+                let val = self.eval_expr(target)?;
+                match (&val, field.as_str()) {
+                    (ScriptValue::Vec2([x, _]), "x") => Ok(ScriptValue::Float(*x)),
+                    (ScriptValue::Vec2([_, y]), "y") => Ok(ScriptValue::Float(*y)),
+                    (ScriptValue::Vec3([x, _, _]), "x") => Ok(ScriptValue::Float(*x)),
+                    (ScriptValue::Vec3([_, y, _]), "y") => Ok(ScriptValue::Float(*y)),
+                    (ScriptValue::Vec3([_, _, z]), "z") => Ok(ScriptValue::Float(*z)),
+                    _ => Err(EvalError::type_error(
+                        format!("value of type {} has no field '.{field}'", val.type_name()),
+                        Some(*span),
+                    )),
+                }
+            }
+            Expr::Call { callee, args, span } => {
+                self.consume_fuel(1, Some(*span))?;
+                let mut evaluated = Vec::with_capacity(args.len());
+                for arg in args {
+                    evaluated.push(self.eval_expr(arg)?);
+                }
+                self.eval_call(callee, evaluated, *span)
+            }
+        }
+    }
+
+    fn eval_binary(
+        &self,
+        op: BinOp,
+        lhs: ScriptValue,
+        rhs: ScriptValue,
+        span: Span,
+    ) -> Result<ScriptValue, EvalError> {
+        match op {
+            BinOp::Eq => Ok(ScriptValue::Bool(values_equal(&lhs, &rhs))),
+            BinOp::Ne => Ok(ScriptValue::Bool(!values_equal(&lhs, &rhs))),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let ord = compare_values(&lhs, &rhs, span)?;
+                let matched = match op {
+                    BinOp::Lt => ord.is_lt(),
+                    BinOp::Le => ord.is_le(),
+                    BinOp::Gt => ord.is_gt(),
+                    BinOp::Ge => ord.is_ge(),
+                    _ => unreachable!(),
+                };
+                Ok(ScriptValue::Bool(matched))
+            }
+            BinOp::Add => match (lhs, rhs) {
+                (ScriptValue::Int(a), ScriptValue::Int(b)) => Ok(ScriptValue::Int(
+                    Self::checked_i64(a.checked_add(b), Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Float(b)) => {
+                    Ok(ScriptValue::Float(Self::checked_f64(a + b, Some(span))?))
+                }
+                (ScriptValue::Int(a), ScriptValue::Float(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64((a as f64) + b, Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Int(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64(a + (b as f64), Some(span))?,
+                )),
+                (ScriptValue::Str(mut a), ScriptValue::Str(b)) => {
+                    if a.len() + b.len() > MAX_SCRIPT_STRING_BYTES {
+                        return Err(EvalError::host_error(
+                            format!("string concatenation exceeds {MAX_SCRIPT_STRING_BYTES} bytes"),
+                            Some(span),
+                        ));
+                    }
+                    a.push_str(&b);
+                    Ok(ScriptValue::Str(a))
+                }
+                (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax + bx, Some(span))?,
+                        Self::checked_f64(ay + by, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax + bx, Some(span))?,
+                        Self::checked_f64(ay + by, Some(span))?,
+                        Self::checked_f64(az + bz, Some(span))?,
+                    ]))
+                }
+                (a, b) => Err(EvalError::type_error(
+                    format!("cannot add {} and {}", a.type_name(), b.type_name()),
+                    Some(span),
+                )),
+            },
+            BinOp::Sub => match (lhs, rhs) {
+                (ScriptValue::Int(a), ScriptValue::Int(b)) => Ok(ScriptValue::Int(
+                    Self::checked_i64(a.checked_sub(b), Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Float(b)) => {
+                    Ok(ScriptValue::Float(Self::checked_f64(a - b, Some(span))?))
+                }
+                (ScriptValue::Int(a), ScriptValue::Float(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64((a as f64) - b, Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Int(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64(a - (b as f64), Some(span))?,
+                )),
+                (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax - bx, Some(span))?,
+                        Self::checked_f64(ay - by, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax - bx, Some(span))?,
+                        Self::checked_f64(ay - by, Some(span))?,
+                        Self::checked_f64(az - bz, Some(span))?,
+                    ]))
+                }
+                (a, b) => Err(EvalError::type_error(
+                    format!("cannot subtract {} and {}", a.type_name(), b.type_name()),
+                    Some(span),
+                )),
+            },
+            BinOp::Mul => match (lhs, rhs) {
+                (ScriptValue::Int(a), ScriptValue::Int(b)) => Ok(ScriptValue::Int(
+                    Self::checked_i64(a.checked_mul(b), Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Float(b)) => {
+                    Ok(ScriptValue::Float(Self::checked_f64(a * b, Some(span))?))
+                }
+                (ScriptValue::Int(a), ScriptValue::Float(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64((a as f64) * b, Some(span))?,
+                )),
+                (ScriptValue::Float(a), ScriptValue::Int(b)) => Ok(ScriptValue::Float(
+                    Self::checked_f64(a * (b as f64), Some(span))?,
+                )),
+                (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax * bx, Some(span))?,
+                        Self::checked_f64(ay * by, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec2([ax, ay]), scalar) | (scalar, ScriptValue::Vec2([ax, ay]))
+                    if scalar.as_f64().is_some() =>
+                {
+                    let s = scalar.as_f64().unwrap();
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax * s, Some(span))?,
+                        Self::checked_f64(ay * s, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax * bx, Some(span))?,
+                        Self::checked_f64(ay * by, Some(span))?,
+                        Self::checked_f64(az * bz, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), scalar)
+                | (scalar, ScriptValue::Vec3([ax, ay, az]))
+                    if scalar.as_f64().is_some() =>
+                {
+                    let s = scalar.as_f64().unwrap();
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax * s, Some(span))?,
+                        Self::checked_f64(ay * s, Some(span))?,
+                        Self::checked_f64(az * s, Some(span))?,
+                    ]))
+                }
+                (a, b) => Err(EvalError::type_error(
+                    format!("cannot multiply {} and {}", a.type_name(), b.type_name()),
+                    Some(span),
+                )),
+            },
+            BinOp::Div => match (lhs, rhs) {
+                (ScriptValue::Int(a), ScriptValue::Int(b)) => {
+                    if b == 0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Int(Self::checked_i64(
+                        a.checked_div(b),
+                        Some(span),
+                    )?))
+                }
+                (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                    let denom = b.as_f64().unwrap();
+                    if denom == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Float(Self::checked_f64(
+                        a.as_f64().unwrap() / denom,
+                        Some(span),
+                    )?))
+                }
+                (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                    if bx == 0.0 || by == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax / bx, Some(span))?,
+                        Self::checked_f64(ay / by, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec2([ax, ay]), scalar) if scalar.as_f64().is_some() => {
+                    let denom = scalar.as_f64().unwrap();
+                    if denom == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Vec2([
+                        Self::checked_f64(ax / denom, Some(span))?,
+                        Self::checked_f64(ay / denom, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                    if bx == 0.0 || by == 0.0 || bz == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax / bx, Some(span))?,
+                        Self::checked_f64(ay / by, Some(span))?,
+                        Self::checked_f64(az / bz, Some(span))?,
+                    ]))
+                }
+                (ScriptValue::Vec3([ax, ay, az]), scalar) if scalar.as_f64().is_some() => {
+                    let denom = scalar.as_f64().unwrap();
+                    if denom == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Vec3([
+                        Self::checked_f64(ax / denom, Some(span))?,
+                        Self::checked_f64(ay / denom, Some(span))?,
+                        Self::checked_f64(az / denom, Some(span))?,
+                    ]))
+                }
+                (a, b) => Err(EvalError::type_error(
+                    format!("cannot divide {} by {}", a.type_name(), b.type_name()),
+                    Some(span),
+                )),
+            },
+            BinOp::Rem => match (lhs, rhs) {
+                (ScriptValue::Int(a), ScriptValue::Int(b)) => {
+                    if b == 0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Int(Self::checked_i64(
+                        a.checked_rem(b),
+                        Some(span),
+                    )?))
+                }
+                (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                    let denom = b.as_f64().unwrap();
+                    if denom == 0.0 {
+                        return Err(EvalError::div_by_zero(Some(span)));
+                    }
+                    Ok(ScriptValue::Float(Self::checked_f64(
+                        libm::fmod(a.as_f64().unwrap(), denom),
+                        Some(span),
+                    )?))
+                }
+                (a, b) => Err(EvalError::type_error(
+                    format!(
+                        "cannot compute remainder of {} and {}",
+                        a.type_name(),
+                        b.type_name()
+                    ),
+                    Some(span),
+                )),
+            },
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+    }
+
+    fn eval_call(
+        &mut self,
+        callee: &str,
+        args: Vec<ScriptValue>,
+        span: Span,
+    ) -> Result<ScriptValue, EvalError> {
+        if let Some(func) = self.functions.get(callee).copied() {
+            return self.call_user_fn(func, args, span);
+        }
+        self.call_builtin(callee, args, span)
+    }
+
+    fn call_user_fn(
+        &mut self,
+        func: &'a FnDef,
+        args: Vec<ScriptValue>,
+        span: Span,
+    ) -> Result<ScriptValue, EvalError> {
+        if args.len() != func.params.len() {
+            return Err(EvalError::arity_error(
+                &func.name,
+                &func.params.len().to_string(),
+                args.len(),
+                Some(span),
+            ));
+        }
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(EvalError::call_depth(Some(span)));
+        }
+        self.call_depth += 1;
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_loop_depth = self.loop_depth;
+        self.loop_depth = 0;
+        let mut frame = BTreeMap::new();
+        for (param, value) in func.params.iter().zip(args) {
+            frame.insert(param.clone(), value);
+        }
+        self.scopes.push(frame);
+        let outcome = self.exec_stmts(&func.body);
+        self.scopes = saved_scopes;
+        self.loop_depth = saved_loop_depth;
+        self.call_depth -= 1;
+        match outcome? {
+            Flow::Return(val) => Ok(val),
+            Flow::None => Ok(ScriptValue::Null),
+            Flow::Break(s) | Flow::Continue(s) => Err(EvalError::new(
+                "script_control_flow",
+                "break/continue escaped loop",
+                Some(s),
+            )),
+        }
+    }
+
+    fn call_builtin(
+        &mut self,
+        name: &str,
+        args: Vec<ScriptValue>,
+        span: Span,
+    ) -> Result<ScriptValue, EvalError> {
+        match name {
+            // --- Deterministic libm Math Builtins ---
+            "sin" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::sin(x),
+                    Some(span),
+                )?))
+            }
+            "cos" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::cos(x),
+                    Some(span),
+                )?))
+            }
+            "tan" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::tan(x),
+                    Some(span),
+                )?))
+            }
+            "atan2" => {
+                let (y, x) = expect_2_nums(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::atan2(y, x),
+                    Some(span),
+                )?))
+            }
+            "sqrt" => {
+                let x = expect_1_num(name, &args, span)?;
+                if x < 0.0 {
+                    return Err(EvalError::non_finite(
+                        "sqrt argument must be non-negative",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::sqrt(x),
+                    Some(span),
+                )?))
+            }
+            "abs" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                match args[0] {
+                    ScriptValue::Int(i) => Ok(ScriptValue::Int(Self::checked_i64(
+                        i.checked_abs(),
+                        Some(span),
+                    )?)),
+                    ScriptValue::Float(f) => Ok(ScriptValue::Float(Self::checked_f64(
+                        libm::fabs(f),
+                        Some(span),
+                    )?)),
+                    ref other => Err(EvalError::type_error(
+                        format!("abs() requires int or float, got {}", other.type_name()),
+                        Some(span),
+                    )),
+                }
+            }
+            "min" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                match (&args[0], &args[1]) {
+                    (ScriptValue::Int(a), ScriptValue::Int(b)) => {
+                        Ok(ScriptValue::Int((*a).min(*b)))
+                    }
+                    (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                        let af = a.as_f64().unwrap();
+                        let bf = b.as_f64().unwrap();
+                        Ok(ScriptValue::Float(canonical_f64(if af <= bf {
+                            af
+                        } else {
+                            bf
+                        })))
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "min() requires numbers, got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+            "max" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                match (&args[0], &args[1]) {
+                    (ScriptValue::Int(a), ScriptValue::Int(b)) => {
+                        Ok(ScriptValue::Int((*a).max(*b)))
+                    }
+                    (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                        let af = a.as_f64().unwrap();
+                        let bf = b.as_f64().unwrap();
+                        Ok(ScriptValue::Float(canonical_f64(if af >= bf {
+                            af
+                        } else {
+                            bf
+                        })))
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "max() requires numbers, got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+            "clamp" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                match (&args[0], &args[1], &args[2]) {
+                    (ScriptValue::Int(x), ScriptValue::Int(lo), ScriptValue::Int(hi)) => {
+                        if lo > hi {
+                            return Err(EvalError::type_error(
+                                "clamp() requires min <= max",
+                                Some(span),
+                            ));
+                        }
+                        Ok(ScriptValue::Int((*x).clamp(*lo, *hi)))
+                    }
+                    (x, lo, hi)
+                        if x.as_f64().is_some()
+                            && lo.as_f64().is_some()
+                            && hi.as_f64().is_some() =>
+                    {
+                        let xv = x.as_f64().unwrap();
+                        let lov = lo.as_f64().unwrap();
+                        let hiv = hi.as_f64().unwrap();
+                        if lov > hiv {
+                            return Err(EvalError::type_error(
+                                "clamp() requires min <= max",
+                                Some(span),
+                            ));
+                        }
+                        Ok(ScriptValue::Float(canonical_f64(xv.clamp(lov, hiv))))
+                    }
+                    _ => Err(EvalError::type_error(
+                        "clamp() requires 3 numeric arguments",
+                        Some(span),
+                    )),
+                }
+            }
+            "lerp" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let t = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "lerp() third argument t must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                match (&args[0], &args[1]) {
+                    (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                        let af = a.as_f64().unwrap();
+                        let bf = b.as_f64().unwrap();
+                        Ok(ScriptValue::Float(Self::checked_f64(
+                            af + (bf - af) * t,
+                            Some(span),
+                        )?))
+                    }
+                    (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                        Ok(ScriptValue::Vec2([
+                            Self::checked_f64(ax + (bx - ax) * t, Some(span))?,
+                            Self::checked_f64(ay + (by - ay) * t, Some(span))?,
+                        ]))
+                    }
+                    (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                        Ok(ScriptValue::Vec3([
+                            Self::checked_f64(ax + (bx - ax) * t, Some(span))?,
+                            Self::checked_f64(ay + (by - ay) * t, Some(span))?,
+                            Self::checked_f64(az + (bz - az) * t, Some(span))?,
+                        ]))
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "lerp() requires matching numeric, vec2, or vec3 operands, got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+            "floor" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::floor(x),
+                    Some(span),
+                )?))
+            }
+            "ceil" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::ceil(x),
+                    Some(span),
+                )?))
+            }
+            "round" => {
+                let x = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::round(x),
+                    Some(span),
+                )?))
+            }
+            "vec2" => {
+                let (x, y) = expect_2_nums(name, &args, span)?;
+                Ok(ScriptValue::Vec2([
+                    Self::checked_f64(x, Some(span))?,
+                    Self::checked_f64(y, Some(span))?,
+                ]))
+            }
+            "vec3" => {
+                let (x, y, z) = expect_3_nums(name, &args, span)?;
+                Ok(ScriptValue::Vec3([
+                    Self::checked_f64(x, Some(span))?,
+                    Self::checked_f64(y, Some(span))?,
+                    Self::checked_f64(z, Some(span))?,
+                ]))
+            }
+            "len" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                match args[0] {
+                    ScriptValue::Vec2([x, y]) => Ok(ScriptValue::Float(Self::checked_f64(
+                        libm::sqrt(x * x + y * y),
+                        Some(span),
+                    )?)),
+                    ScriptValue::Vec3([x, y, z]) => Ok(ScriptValue::Float(Self::checked_f64(
+                        libm::sqrt(x * x + y * y + z * z),
+                        Some(span),
+                    )?)),
+                    ref other => Err(EvalError::type_error(
+                        format!("len() requires vec2 or vec3, got {}", other.type_name()),
+                        Some(span),
+                    )),
+                }
+            }
+            "dot" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                match (&args[0], &args[1]) {
+                    (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => Ok(
+                        ScriptValue::Float(Self::checked_f64(ax * bx + ay * by, Some(span))?),
+                    ),
+                    (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                        Ok(ScriptValue::Float(Self::checked_f64(
+                            ax * bx + ay * by + az * bz,
+                            Some(span),
+                        )?))
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "dot() requires matching vec2 or vec3 arguments, got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+            "normalize" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                match args[0] {
+                    ScriptValue::Vec2([x, y]) => {
+                        let mag = libm::sqrt(x * x + y * y);
+                        if mag == 0.0 {
+                            Ok(ScriptValue::Vec2([0.0, 0.0]))
+                        } else {
+                            Ok(ScriptValue::Vec2([
+                                Self::checked_f64(x / mag, Some(span))?,
+                                Self::checked_f64(y / mag, Some(span))?,
+                            ]))
+                        }
+                    }
+                    ScriptValue::Vec3([x, y, z]) => {
+                        let mag = libm::sqrt(x * x + y * y + z * z);
+                        if mag == 0.0 {
+                            Ok(ScriptValue::Vec3([0.0, 0.0, 0.0]))
+                        } else {
+                            Ok(ScriptValue::Vec3([
+                                Self::checked_f64(x / mag, Some(span))?,
+                                Self::checked_f64(y / mag, Some(span))?,
+                                Self::checked_f64(z / mag, Some(span))?,
+                            ]))
+                        }
+                    }
+                    ref other => Err(EvalError::type_error(
+                        format!(
+                            "normalize() requires vec2 or vec3, got {}",
+                            other.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+
+            // --- Engine Host Builtins ---
+            "tick" => {
+                expect_0(name, &args, span)?;
+                let tick = i64::try_from(self.host.tick())
+                    .map_err(|_| EvalError::int_overflow(Some(span)))?;
+                Ok(ScriptValue::Int(tick))
+            }
+            "dt" => {
+                expect_0(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    self.host.dt(),
+                    Some(span),
+                )?))
+            }
+            "get_pos" => {
+                expect_0(name, &args, span)?;
+                let [x, y, z] = self.host.get_pos();
+                Ok(ScriptValue::Vec3([
+                    canonical_f64(x),
+                    canonical_f64(y),
+                    canonical_f64(z),
+                ]))
+            }
+            "set_pos" => {
+                let pos = expect_vec3_or_3_nums(name, &args, span)?;
+                self.host
+                    .set_pos(pos)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "translate" => {
+                let delta = expect_vec3_or_3_nums(name, &args, span)?;
+                self.host
+                    .translate(delta)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "get_var" => {
+                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                Ok(self.host.get_var(key).unwrap_or(default))
+            }
+            "set_var" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let key = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("set_var() key must be str, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                self.host
+                    .set_var(key, args[1].clone().canonicalize())
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "get_global" => {
+                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                Ok(self.host.get_global(key).unwrap_or(default))
+            }
+            "set_global" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let key = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("set_global() key must be str, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                self.host
+                    .set_global(key, args[1].clone().canonicalize())
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "get_param" => {
+                let (key, default) = expect_key_and_opt_default(name, &args, span)?;
+                Ok(self.host.get_param(key).unwrap_or(default))
+            }
+            "action_pressed" => {
+                let key = expect_1_str(name, &args, span)?;
+                Ok(ScriptValue::Bool(self.host.action_pressed(key)))
+            }
+            "action_value" => {
+                let key = expect_1_str(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    self.host.action_value(key),
+                    Some(span),
+                )?))
+            }
+            "emit_signal" => {
+                let key = expect_1_str(name, &args, span)?;
+                self.host
+                    .emit_signal(key)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "has_signal" => {
+                let key = expect_1_str(name, &args, span)?;
+                Ok(ScriptValue::Bool(self.host.has_signal(key)))
+            }
+            "emit_event" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let key = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("emit_event() name must be str, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                self.host
+                    .emit_event(key, args[1].clone().canonicalize())
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "set_active" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                let active = args[0].as_bool().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("set_active() requires bool, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                self.host
+                    .set_active(active)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "despawn_self" => {
+                expect_0(name, &args, span)?;
+                self.host.despawn_self();
+                Ok(ScriptValue::Null)
+            }
+            _ => Err(EvalError::new(
+                "script_unknown_ident",
+                format!("unknown function or builtin '{name}'"),
+                Some(span),
+            )),
+        }
+    }
+}
+
+fn values_equal(a: &ScriptValue, b: &ScriptValue) -> bool {
+    match (a, b) {
+        (ScriptValue::Null, ScriptValue::Null) => true,
+        (ScriptValue::Bool(x), ScriptValue::Bool(y)) => x == y,
+        (ScriptValue::Int(x), ScriptValue::Int(y)) => x == y,
+        (ScriptValue::Float(x), ScriptValue::Float(y)) => x == y,
+        (ScriptValue::Int(x), ScriptValue::Float(y)) => (*x as f64) == *y,
+        (ScriptValue::Float(x), ScriptValue::Int(y)) => *x == (*y as f64),
+        (ScriptValue::Str(x), ScriptValue::Str(y)) => x == y,
+        (ScriptValue::Vec2(x), ScriptValue::Vec2(y)) => x == y,
+        (ScriptValue::Vec3(x), ScriptValue::Vec3(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn compare_values(
+    a: &ScriptValue,
+    b: &ScriptValue,
+    span: Span,
+) -> Result<std::cmp::Ordering, EvalError> {
+    match (a, b) {
+        (ScriptValue::Int(x), ScriptValue::Int(y)) => Ok(x.cmp(y)),
+        (x, y) if x.as_f64().is_some() && y.as_f64().is_some() => {
+            Ok(x.as_f64().unwrap().total_cmp(&y.as_f64().unwrap()))
+        }
+        (ScriptValue::Str(x), ScriptValue::Str(y)) => Ok(x.cmp(y)),
+        _ => Err(EvalError::type_error(
+            format!("cannot compare {} and {}", a.type_name(), b.type_name()),
+            Some(span),
+        )),
+    }
+}
+
+fn expect_0(name: &str, args: &[ScriptValue], span: Span) -> Result<(), EvalError> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(EvalError::arity_error(name, "0", args.len(), Some(span)))
+    }
+}
+
+fn expect_1_num(name: &str, args: &[ScriptValue], span: Span) -> Result<f64, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+    }
+    args[0].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() requires numeric argument, got {}",
+                args[0].type_name()
+            ),
+            Some(span),
+        )
+    })
+}
+
+fn expect_2_nums(name: &str, args: &[ScriptValue], span: Span) -> Result<(f64, f64), EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+    }
+    let a = args[0].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() arg 1 must be numeric, got {}",
+                args[0].type_name()
+            ),
+            Some(span),
+        )
+    })?;
+    let b = args[1].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() arg 2 must be numeric, got {}",
+                args[1].type_name()
+            ),
+            Some(span),
+        )
+    })?;
+    Ok((a, b))
+}
+
+fn expect_3_nums(
+    name: &str,
+    args: &[ScriptValue],
+    span: Span,
+) -> Result<(f64, f64, f64), EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+    }
+    let a = args[0].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() arg 1 must be numeric, got {}",
+                args[0].type_name()
+            ),
+            Some(span),
+        )
+    })?;
+    let b = args[1].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() arg 2 must be numeric, got {}",
+                args[1].type_name()
+            ),
+            Some(span),
+        )
+    })?;
+    let c = args[2].as_f64().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() arg 3 must be numeric, got {}",
+                args[2].type_name()
+            ),
+            Some(span),
+        )
+    })?;
+    Ok((a, b, c))
+}
+
+fn expect_vec3_or_3_nums(
+    name: &str,
+    args: &[ScriptValue],
+    span: Span,
+) -> Result<[f64; 3], EvalError> {
+    if args.len() == 1 {
+        if let ScriptValue::Vec3(v) = args[0] {
+            return Ok(v);
+        }
+        return Err(EvalError::type_error(
+            format!(
+                "{name}() single argument must be vec3, got {}",
+                args[0].type_name()
+            ),
+            Some(span),
+        ));
+    }
+    let (x, y, z) = expect_3_nums(name, args, span)?;
+    Ok([x, y, z])
+}
+
+fn expect_1_str<'a>(name: &str, args: &'a [ScriptValue], span: Span) -> Result<&'a str, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+    }
+    args[0].as_str().ok_or_else(|| {
+        EvalError::type_error(
+            format!(
+                "{name}() requires str argument, got {}",
+                args[0].type_name()
+            ),
+            Some(span),
+        )
+    })
+}
+
+fn expect_key_and_opt_default<'a>(
+    name: &str,
+    args: &'a [ScriptValue],
+    span: Span,
+) -> Result<(&'a str, ScriptValue), EvalError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::arity_error(
+            name,
+            "1 or 2",
+            args.len(),
+            Some(span),
+        ));
+    }
+    let key = args[0].as_str().ok_or_else(|| {
+        EvalError::type_error(
+            format!("{name}() key must be str, got {}", args[0].type_name()),
+            Some(span),
+        )
+    })?;
+    let default = args.get(1).cloned().unwrap_or(ScriptValue::Null);
+    Ok((key, default))
+}
+
+/// Evaluate a parsed [`Program`] with strict fuel budgeting against `host`.
+///
+/// Top-level statements execute in declaration order. If a script defines a zero-argument
+/// `fn on_tick()` and has no top-level statements, `on_tick()` is invoked automatically.
+/// On error, returns `(EvalError, fuel_used)` so the runtime can record exact fuel receipts.
+pub fn evaluate_program<H: ScriptHost>(
+    program: &Program,
+    host: &mut H,
+    fuel_limit: u32,
+) -> Result<EvalOutcome, (EvalError, u32)> {
+    let mut eval = Evaluator::new(program, host, fuel_limit);
+    let outcome = if program.statements.is_empty() {
+        if let Some(on_tick) = eval.functions.get("on_tick").copied() {
+            if on_tick.params.is_empty() {
+                eval.call_user_fn(on_tick, Vec::new(), on_tick.span)
+            } else {
+                Ok(ScriptValue::Null)
+            }
+        } else {
+            Ok(ScriptValue::Null)
+        }
+    } else {
+        match eval.exec_stmts(&program.statements) {
+            Ok(Flow::Return(val)) => Ok(val),
+            Ok(Flow::None) => Ok(ScriptValue::Null),
+            Ok(Flow::Break(s) | Flow::Continue(s)) => Err(EvalError::new(
+                "script_control_flow",
+                "break/continue outside loop",
+                Some(s),
+            )),
+            Err(err) => Err(err),
+        }
+    };
+    let fuel_used = eval.fuel_used();
+    match outcome {
+        Ok(value) => Ok(EvalOutcome { value, fuel_used }),
+        Err(err) => Err((err, fuel_used)),
+    }
+}
