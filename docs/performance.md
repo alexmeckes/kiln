@@ -3967,3 +3967,54 @@ diagnostic/error priority, and identical pixels/vertices):
 
 `python scripts/check-perf-smoke.py` passes all **13/13** release timing
 budgets (`1.80×`–`9.43×` headroom) and all **5/5** structural/hash invariants.
+
+## Deep allocation, BVH broadphase & zero-copy pass (Wave 20, 2026-12-16)
+
+Wave 20 eliminated per-tick scratch allocations, redundant clones, and linear
+broadphase scans across `engine_core`, `engine_model`, `engine_render`,
+`engine_physics`, `engine_physics2d`, `engine_runtime`, `engine_features`, and
+`engine_desktop` with zero `unsafe` and 100% bit-exact parity:
+
+- **Core & model (`engine_core`, `engine_model`)**: bounded `thread_local!`
+  `CANONICAL_SCRATCH` reuse + zero-copy top-level unsorted map streaming in
+  `canonical_hash` (`-99.98%` allocation bytes), persistent `PresentationScratch`
+  + direct-slice parallel transform extraction in `OnDemandPresentation`, live
+  direct `Surface`/`Shape` validation avoiding per-tick full `Scene` projection,
+  and single-pass `SpriteBatches2d` ID classification + parallel batch
+  validation (`>= 4,096`).
+- **Rendering (`engine_render`)**: persistent per-worker chunk buffers for 65k
+  parallel sprite quads (`0` per-frame chunk allocs), 16-byte `QuadSortKey`
+  in-place sort, L1-resident `O(1)` bit-exact IEEE-754 sRGB encode LUT +
+  chunked 2×2 mip kernels, and zero-output + ortho-frustum 2D light culling.
+- **Physics & runtime (`engine_physics`, `engine_physics2d`, `engine_runtime`)**:
+  cached flat median-split AABB BVH broadphase (`QueryIndex`, zero-alloc 64-slot
+  traversal, exact UUID tie-breaking), epoch-stamped validation & tick-sync
+  scratch reuse, and zero-copy rollback/replication/presentation hierarchy paths.
+- **Features & native desktop UI (`engine_features`, `engine_desktop`)**:
+  L1-resident inlined `SpatialHash2d` + bulk `rebuild`, zero-clone borrowed
+  `ui_layout::Tree<'a>`, parallel `extract_particles`, and fast opaque/alpha
+  span paths in `native_ui_canvas.rs`.
+
+### Measured `[profile.release]` Wave 20 results (Windows x86_64, 8 cores)
+
+| Benchmark / Case | Pre-Wave 20 median | Wave 20 median | Speedup | Parity |
+| --- | ---: | ---: | ---: | --- |
+| `query_scaling_bench` `2048-ray-1` | `0.0514 ms` | `0.0004 ms` | **128.5×** | 27/27 exact |
+| `query_scaling_bench` `2048-sphere_cast-1` | `0.0605 ms` | `0.0006 ms` | **100.8×** | 27/27 exact |
+| `query_scaling_bench` `2048-ray-128` | `0.6940 ms` | `0.0973 ms` | **7.13×** | 27/27 exact |
+| `query_scaling_bench` `2048-overlap-128` | `0.2405 ms` | `0.0815 ms` | **2.95×** | 27/27 exact |
+| `surface_validation_bench` `N=1000, surfaces=true` tick | `2.2829 ms` | `0.0995 ms` | **22.94×** | exact checkpoint |
+| `canonical_hash_bench` `nested` alloc bytes | `264,600 B` | `64 B` | **-99.98% B** | 5/5 exact digests |
+| `perception_bench` 2D `dense` (32×64×256) | `28.776 ms` | `10.222 ms` | **2.82×** | exact `seq_sha` |
+| `srgb_mip_1024` (1024×1024 full sRGB mip chain) | `4.022 ms` | `1.674 ms` | **2.40×** | bit-exact checksum |
+| `sprites_65k_50pct_culled` / `sprites_65k_dense` | `3.449 / 6.305 ms` | `1.685 / 3.270 ms` | **2.05× / 1.93×** | bit-exact (`0` chunk allocs) |
+| `ui_text_tick_bench` `fonts_96` / `fonts_319` | `0.701 / 1.136 ms` | `0.369 / 0.673 ms` | **1.90× / 1.69×** | 5/5 exact hashes |
+| `body_scaling_bench` 3D `512 dynamic` | `1.371 ms` | `0.714 ms` | **1.92×** | 6/6 exact checkpoints |
+| `composition_scaling_bench` 2D `64 actors` | `1.942 ms` | `1.453 ms` | **1.34×** | 72/72 exact hashes |
+| `SpatialHash2d` 16,000-entry `rebuild` | `0.557 ms` | `0.445 ms` | **1.25×** | `all_hashes_matched=true` |
+| `check-perf-smoke` `runtime.1000.complete_tick_ms` | `0.1323 ms` | `0.0956 ms` | **1.38×** | 13/13 budgets + 5/5 invariants |
+| `check-perf-smoke` `horde.4000.periodic_300.presentation_ms` | `0.4892 ms` | `0.2473 ms` | **1.98×** | 13/13 budgets + 5/5 invariants |
+
+`python scripts/check-perf-smoke.py --check-neon-swarm` passes all **13/13**
+release timing budgets (`2.74×`–`9.20×` headroom), all **5/5** structural/hash
+invariants, and `examples/neon-swarm/game` (`5/5`).
