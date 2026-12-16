@@ -1,12 +1,14 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
 pub mod coop;
+pub mod hot_reload;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
 mod presentation_faults;
 mod resources;
 pub use coop::{CoopJoinConfig, CoopStats, CoopTransport, NativeCoopSession};
+pub use hot_reload::{HotReloadConfig, HotReloadStats, SceneHotReloader};
 pub use pages::PageLoader;
 #[cfg(feature = "mobile")]
 pub mod mobile;
@@ -76,6 +78,7 @@ pub struct Options {
     pub trace_mode: Option<TraceMode>,
     pub fps_overlay: bool,
     pub coop: Option<CoopJoinConfig>,
+    pub hot_reload: Option<HotReloadConfig>,
 }
 #[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
@@ -97,6 +100,7 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     let mut coop_peer: Option<String> = None;
     let mut coop_ticket_file: Option<PathBuf> = None;
     let mut coop_lead: Option<u8> = None;
+    let mut hot_reload_path: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--resources" => {
@@ -187,6 +191,13 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
                     .map_err(|_| format!("Invalid --coop-lead '{value}': expected integer 1..7"))?;
                 coop_lead = Some(lead);
             }
+            "--hot-reload" => {
+                if hot_reload_path.is_some() {
+                    return Err("Duplicate --hot-reload argument".into());
+                }
+                let value = args.next().ok_or("Missing --hot-reload scene path")?;
+                hot_reload_path = Some(PathBuf::from(value));
+            }
             _ => return Err(format!("Unknown native player argument: {arg}")),
         }
     }
@@ -216,6 +227,15 @@ pub(super) fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Opti
     }
     if options.offscreen && options.coop.is_some() {
         return Err("--offscreen cannot be combined with --coop-join".into());
+    }
+    if let Some(scene_path) = hot_reload_path {
+        if options.coop.is_some() {
+            return Err("--hot-reload cannot be combined with --coop-join".into());
+        }
+        if options.offscreen {
+            return Err("--hot-reload cannot be combined with --offscreen".into());
+        }
+        options.hot_reload = Some(HotReloadConfig::new(scene_path)?);
     }
     if options.script.is_some() && options.report.is_none() {
         return Err("Script requires --report".into());
@@ -655,6 +675,67 @@ mod tests {
                 "alice",
                 "--coop-ticket-file",
                 ticket_arg,
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_args_accepts_hot_reload_and_rejects_conflicts_and_invalid_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let scene_path = temp.path().join("main.scene.json");
+        std::fs::write(
+            &scene_path,
+            r#"{"schema_version":1,"id":"00000000-0000-4000-8000-000000000001","label":"Test","entities":{}}"#,
+        )
+        .unwrap();
+        let scene_arg = scene_path.to_str().unwrap();
+
+        let opts = parse(&["--hot-reload", scene_arg]).unwrap();
+        let hr = opts.hot_reload.as_ref().expect("hot-reload parsed");
+        assert_eq!(hr.scene_path, scene_path);
+        assert_eq!(hr.poll_interval_ms, hot_reload::DEFAULT_HOT_RELOAD_POLL_MS);
+
+        // Missing value, duplicate flag, missing file
+        assert!(parse(&["--hot-reload"]).is_err());
+        assert!(parse(&["--hot-reload", scene_arg, "--hot-reload", scene_arg]).is_err());
+        assert!(
+            parse(&[
+                "--hot-reload",
+                temp.path().join("absent.json").to_str().unwrap()
+            ])
+            .is_err()
+        );
+
+        // Incompatible with --offscreen and --coop-join
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--offscreen",
+                "--script",
+                "script.json",
+                "--report",
+                "report.json",
+            ])
+            .is_err()
+        );
+        let ticket_path = temp.path().join("alice.ticket");
+        std::fs::write(
+            &ticket_path,
+            "desktop-cli-coop-secret-alice-0000000000000000\n",
+        )
+        .unwrap();
+        assert!(
+            parse(&[
+                "--hot-reload",
+                scene_arg,
+                "--coop-join",
+                "127.0.0.1:45100",
+                "--coop-peer",
+                "alice",
+                "--coop-ticket-file",
+                ticket_path.to_str().unwrap(),
             ])
             .is_err()
         );

@@ -1,6 +1,7 @@
 use super::{
-    DesktopHostStats, Options, PageLoader, PlayerRuntime, PresentModeOption, TraceMode, WindowMode,
-    count_events_at_tick, data_dir, dispatch_desktop_host_requests, resources::Resources,
+    DesktopHostStats, HotReloadStats, Options, PageLoader, PlayerRuntime, PresentModeOption,
+    SceneHotReloader, TraceMode, WindowMode, count_events_at_tick, data_dir,
+    dispatch_desktop_host_requests, hot_reload::format_hot_reload_hud_line, resources::Resources,
     sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
 };
 use crate::{
@@ -402,6 +403,7 @@ fn prepare_devices(
 enum PendingAdmission {
     World(Box<engine_runtime::session::PreparedScene>),
     Load(PlayerRuntime, bool),
+    HotReload(PlayerRuntime),
     Active,
     Pages {
         candidate: Option<PlayerRuntime>,
@@ -514,6 +516,7 @@ struct Player {
     rejected_save_controls: u64,
     last_save_error: Option<String>,
     host_requests: DesktopHostStats,
+    hot_reloader: Option<SceneHotReloader>,
 }
 
 impl Player {
@@ -839,7 +842,8 @@ impl Player {
     fn advance_pages(&mut self) -> Result<bool> {
         let engine = match self.pending.as_ref() {
             Some(PendingAdmission::World(candidate)) => candidate.simulation().engine(),
-            Some(PendingAdmission::Load(candidate, _)) => candidate.engine(),
+            Some(PendingAdmission::Load(candidate, _))
+            | Some(PendingAdmission::HotReload(candidate)) => candidate.engine(),
             Some(PendingAdmission::Pages {
                 candidate: Some(candidate),
                 ..
@@ -866,7 +870,8 @@ impl Player {
                 self.resources
                     .own_initial_audio("candidate", candidate.simulation().engine())?;
             }
-            Some(PendingAdmission::Load(candidate, _)) => {
+            Some(PendingAdmission::Load(candidate, _))
+            | Some(PendingAdmission::HotReload(candidate)) => {
                 *candidate = candidate.chunk_page_candidate(&plan, &pages)?;
                 self.resources
                     .own_engine("candidate", candidate.engine(), &self.renderer)?;
@@ -958,6 +963,19 @@ impl Player {
                 true,
             )
             .map(Some),
+            PendingAdmission::HotReload(candidate) => {
+                let paused = self.paused() || !self.focused || !self.visible;
+                prepare_devices(
+                    &mut self.renderer,
+                    &self.audio,
+                    &self.resources.ui_images,
+                    candidate.engine(),
+                    self.size,
+                    device.clone(),
+                    paused,
+                )
+                .map(Some)
+            }
             PendingAdmission::Pages { candidate, guard } => {
                 if *guard != engine_core::canonical_hash(&self.runtime.observation()?)? {
                     return Err("Page candidate belongs to a stale runtime observation".into());
@@ -1006,6 +1024,24 @@ impl Player {
                         self.publish_load(candidate, devices.unwrap(), record)?;
                         self.resources.promote()?;
                     }
+                    PendingAdmission::HotReload(candidate) => {
+                        let camera = if self.runtime.engine().world().scene_id()
+                            == candidate.engine().world().scene_id()
+                        {
+                            CameraPlacement::Preserve
+                        } else {
+                            CameraPlacement::FrameScene
+                        };
+                        self.runtime = candidate;
+                        self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
+                        self.accept_devices(devices.unwrap(), camera)?;
+                        self.resources.promote()?;
+                        self.last_save_error = None;
+                        if let Some(reloader) = &mut self.hot_reloader {
+                            reloader
+                                .record_success(format!("tick {}", self.runtime.engine().tick()));
+                        }
+                    }
                     PendingAdmission::Pages { candidate, .. } => {
                         self.runtime = candidate.unwrap();
                         self.runtime_ui_generation = self.runtime_ui_generation.wrapping_add(1);
@@ -1042,10 +1078,14 @@ impl Player {
                 self.resources.ledger.trim();
                 self.resources
                     .reconcile(&mut self.renderer, &mut self.audio, false)?;
-                if self.strict_trace || matches!(pending, PendingAdmission::Active) {
-                    return Err(error);
+                if matches!(pending, PendingAdmission::HotReload(_)) {
+                    self.record_hot_reload_failure(&error);
+                } else {
+                    if self.strict_trace || matches!(pending, PendingAdmission::Active) {
+                        return Err(error);
+                    }
+                    self.reject_save_control(&error)?;
                 }
-                self.reject_save_control(&error)?;
             }
         }
         if let Some(pending_record) = self.pending_record.take() {
@@ -1263,6 +1303,70 @@ impl Player {
         Ok(())
     }
 
+    fn record_hot_reload_failure(&mut self, error: &str) {
+        let message = if let Some(reloader) = &mut self.hot_reloader {
+            reloader.record_failure(error)
+        } else {
+            error.chars().take(160).collect()
+        };
+        self.last_save_error = Some(format!("Hot-reload failed: {message}"));
+    }
+
+    fn begin_hot_reload(&mut self, scene_result: Result<engine_model::Scene>) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let candidate =
+            match scene_result.and_then(|scene| self.runtime.hot_reload_candidate(scene)) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    self.record_hot_reload_failure(&error);
+                    return Ok(());
+                }
+            };
+        if let Err(error) = self
+            .resources
+            .own_engine("candidate", candidate.engine(), &self.renderer)
+            .and_then(|()| {
+                self.resources
+                    .own_initial_audio("candidate", candidate.engine())
+            })
+        {
+            self.resources.release("candidate");
+            self.record_hot_reload_failure(&error);
+            return Ok(());
+        }
+        self.resources.release("warm");
+        self.pending = Some(PendingAdmission::HotReload(candidate));
+        self.resources.start(&mut self.renderer, &mut self.audio)?;
+        Ok(())
+    }
+
+    fn poll_hot_reload(&mut self, now: Instant) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let changed = self
+            .hot_reloader
+            .as_mut()
+            .and_then(|reloader| reloader.poll_if_changed(now));
+        if let Some(scene_result) = changed {
+            self.begin_hot_reload(scene_result)?;
+        }
+        Ok(())
+    }
+
+    fn trigger_hot_reload(&mut self) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let Some(reloader) = self.hot_reloader.as_mut() else {
+            return Ok(());
+        };
+        let scene_result = reloader.force_read();
+        self.begin_hot_reload(scene_result)
+    }
+
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
         if code == "AltLeft" {
             self.alt[0] = down;
@@ -1278,6 +1382,9 @@ impl Player {
         if down && !repeat && code == "F3" && !self.strict_trace {
             self.perf_overlay.toggle();
             return Ok(());
+        }
+        if down && !repeat && code == "F6" && !self.strict_trace && self.hot_reloader.is_some() {
+            return self.trigger_hot_reload();
         }
         let game_owns_escape = self.game_owns_escape();
         if code == "Escape" {
@@ -1531,6 +1638,7 @@ impl Player {
                 engine.presentation_ref().len(),
                 Some(stats),
                 self.runtime.coop_stats(),
+                self.hot_reloader.as_ref().map(SceneHotReloader::stats),
             );
             self.ui_upload.upload_keyed(
                 &mut self.renderer,
@@ -2095,6 +2203,9 @@ impl HostLoop {
             self.player.runtime.engine().world(),
             !self.player.audio_paused(),
         );
+        if self.script.is_none() {
+            self.player.poll_hot_reload(now)?;
+        }
         self.player.poll_resources()?;
         if self.player.pending.is_some() {
             self.reset_clock(now);
@@ -2519,6 +2630,7 @@ fn stamp_perf_overlay(
     entities: usize,
     frame_stats: Option<engine_render::RenderFrameStats>,
     coop_stats: Option<&super::CoopStats>,
+    hot_reload_stats: Option<&HotReloadStats>,
 ) {
     let [width, height] = size;
     if width == 0
@@ -2548,12 +2660,16 @@ fn stamp_perf_overlay(
         )
     });
     let line4 = coop_stats.map(format_coop_hud_line);
+    let line5 = hot_reload_stats.map(format_hot_reload_hud_line);
     let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
     if let Some(ref extra) = line3 {
         lines.push(extra.as_bytes());
     }
     if let Some(ref coop_line) = line4 {
         lines.push(coop_line.as_bytes());
+    }
+    if let Some(ref reload_line) = line5 {
+        lines.push(reload_line.as_bytes());
     }
     let scale: u32 = if width >= 1200 { 2 } else { 1 };
     let pad = 6 * scale;
@@ -2661,6 +2777,18 @@ pub(super) fn run(
     if let Some(coop_config) = options.coop.take() {
         runtime = runtime.into_coop(coop_config)?;
     }
+    let hot_reloader = match options.hot_reload.take() {
+        Some(config) => {
+            if !matches!(runtime, PlayerRuntime::Scene(_)) {
+                return Err(
+                    "Live scene hot-reload requires a single scene package (not World or Co-op)"
+                        .into(),
+                );
+            }
+            Some(SceneHotReloader::new(config)?)
+        }
+        None => None,
+    };
     let config = package.config.clone();
     let mut pages = PageLoader::new(package.clone())?;
     if engine_features::needs_chunk_pages(runtime.engine().world())? {
@@ -2834,6 +2962,7 @@ pub(super) fn run(
         rejected_save_controls: 0,
         last_save_error: None,
         host_requests: DesktopHostStats::default(),
+        hot_reloader,
     };
     if let Some(preferences) = player.store.input_preferences()? {
         player
@@ -3217,9 +3346,9 @@ mod tests {
 
         // Tiny surfaces must not panic.
         let mut tiny = vec![0u8; 4];
-        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None);
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 5, None, None, None);
         let mut empty = Vec::new();
-        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None);
+        stamp_perf_overlay(&mut empty, [0, 0], &perf, 0, None, None, None);
 
         // Standard surface receives HUD background, bitmap glyphs, 16.7ms reference line,
         // and green/yellow/red sparkline bars.
@@ -3240,6 +3369,7 @@ mod tests {
                 present_mode: "fifo",
                 backend: "Dx12",
             }),
+            None,
             None,
         );
         let (pixels, _) = rgba.as_chunks::<4>();
@@ -3327,8 +3457,8 @@ mod tests {
         let size = [420, 160];
         let mut without_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
         let mut with_coop = vec![0u8; (size[0] * size[1] * 4) as usize];
-        stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None);
-        stamp_perf_overlay(&mut with_coop, size, &perf, 12, None, Some(&stats));
+        stamp_perf_overlay(&mut without_coop, size, &perf, 12, None, None, None);
+        stamp_perf_overlay(&mut with_coop, size, &perf, 12, None, Some(&stats), None);
 
         let count_glyphs = |buf: &[u8]| {
             let (pixels, _) = buf.as_chunks::<4>();
@@ -3344,6 +3474,34 @@ mod tests {
 
         // Tiny surface with co-op stats must not panic
         let mut tiny = vec![0u8; 4];
-        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats));
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, Some(&stats), None);
+
+        // Hot-reload HUD line formats cleanly and stamps additional glyph pixels
+        let reload_stats = super::super::HotReloadStats {
+            watched_path: "scenes/main.scene.json".into(),
+            reloads_succeeded: 4,
+            reloads_failed: 1,
+            last_status: Some("tick 0".into()),
+            last_error: None,
+        };
+        assert_eq!(
+            super::format_hot_reload_hud_line(&reload_stats),
+            "HOTRELOAD OK:4 ERR:1"
+        );
+        let mut with_reload = vec![0u8; (size[0] * size[1] * 4) as usize];
+        stamp_perf_overlay(
+            &mut with_reload,
+            size,
+            &perf,
+            12,
+            None,
+            None,
+            Some(&reload_stats),
+        );
+        assert!(
+            count_glyphs(&with_reload) > count_glyphs(&without_coop),
+            "expected hot-reload HUD line to stamp additional glyph pixels"
+        );
+        stamp_perf_overlay(&mut tiny, [1, 1], &perf, 1, None, None, Some(&reload_stats));
     }
 }
