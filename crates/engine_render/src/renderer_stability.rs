@@ -469,6 +469,7 @@ mod tests {
             },
             map_size: 1024,
             snap: true,
+            pcf_radius: 1.0,
         };
         let direction = Vec3::new(-0.5, 0.8, 0.35).normalize();
         let snapped = authored_projection(&settings, direction);

@@ -869,6 +869,9 @@ impl SceneRenderer {
             exposure: 1.0,
             fog_color: Vec3::new(0.08, 0.12, 0.18),
             fog_density: 0.003,
+            fog_height_falloff: 0.0,
+            fog_base_height: 0.0,
+            ibl_specular: 0.0,
         };
         result.update_camera();
         Ok(result)

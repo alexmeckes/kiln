@@ -1741,14 +1741,22 @@ impl SceneRenderer {
         self.note_shadow_frame(self.shadow_settings.is_some(), directional_size);
         self.light_count = light_count;
         let uniforms = Uniforms {
-            lights_info: [light_count as f32, 0., self.presentation_time, 0.],
+            lights_info: [
+                light_count as f32,
+                self.ibl_specular,
+                self.presentation_time,
+                self.shadow_settings.map_or(1.0, |s| s.pcf_radius),
+            ],
             lights,
             local_projections: local_plan.projections,
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.effective_camera().eye().extend(1.).to_array(),
-            light_direction: self.light_direction.extend(0.).to_array(),
-            light_color: self.light_color.extend(0.).to_array(),
+            light_direction: self
+                .light_direction
+                .extend(self.fog_height_falloff)
+                .to_array(),
+            light_color: self.light_color.extend(self.fog_base_height).to_array(),
             ambient_exposure: self.ambient.extend(self.exposure).to_array(),
             fog_color_density: self.fog_color.extend(self.fog_density).to_array(),
             settings: [
@@ -2021,7 +2029,8 @@ impl SceneRenderer {
             }
             self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
-        } else if target.effects.is_some()
+        } else if (settings.ssao.enabled && settings.ssao.intensity > 0.)
+            || target.effects.is_some()
             || trail_needs_soft_depth
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
             || (!gpu_visible.is_empty()
@@ -2372,6 +2381,13 @@ impl SceneRenderer {
             }
             self.post_pass_count += post_materials.len();
         }
+        let ssao_camera = (settings.ssao.enabled && settings.ssao.intensity > 0.).then(|| {
+            tone::SsaoCamera::from_view(
+                &self.effective_camera(),
+                target.size,
+                self.soft_depth_projection(target.size),
+            )
+        });
         self.post_pass_count += self.post_passes.tone.process(
             &self.queue,
             &mut encoder,
@@ -2382,6 +2398,7 @@ impl SceneRenderer {
                 hdr: self.active_hdr,
                 time_seconds: self.presentation_time,
                 grade: self.grade.as_ref(),
+                ssao_camera,
             },
         );
         let has_overlay_lines = debug_depth_end > editor_count

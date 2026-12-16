@@ -6,14 +6,101 @@ struct ToneSettings {
     tint: vec4<f32>,
     bloom: vec4<f32>, // threshold, strength, radius, enabled
     lut: vec4<f32>, // size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend
-    view: vec4<f32>, // overscan in internal pixels, presentation time seconds (when grain active), unused
+    view: vec4<f32>, // overscan in internal pixels, grain time seconds, ssao px/m scale, ssao perspective flag
     feel: vec4<f32>, // vignette, chromatic_aberration, film_grain, crt_scanlines
+    ssao: vec4<f32>, // radius, bias, intensity, enabled
+    ssao_eye: vec4<f32>,
+    ssao_forward: vec4<f32>,
+    ssao_inv_vp: mat4x4<f32>,
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
+@group(0) @binding(3) var depth_image: texture_2d<f32>;
 // LUT strips (N*N by N, texel x = b*N + r, y = g, row 0 at the top), read as raw bytes.
 // The second strip is the first when the grade has none.
 @group(1) @binding(0) var lut_a: texture_2d<f32>;
 @group(1) @binding(1) var lut_b: texture_2d<f32>;
+// The 4x4 Bayer matrix 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5.
+fn bayer(cell: vec2<u32>) -> f32 {
+    let x = cell.x ^ cell.y;
+    return f32(((x & 1u) << 3u) | ((cell.y & 1u) << 2u) | (((x >> 1u) & 1u) << 1u) | ((cell.y >> 1u) & 1u));
+}
+fn unpack_depth(pixel: vec2<i32>, dims: vec2<i32>) -> f32 {
+    let p = clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1));
+    let packed = textureLoad(depth_image, p, 0).rgb;
+    return dot(packed, vec3<f32>(65536.0, 256.0, 1.0)) * (255.0 / 16777215.0);
+}
+fn reconstruct_world(pixel: vec2<i32>, depth: f32, inv_dims: vec2<f32>) -> vec3<f32> {
+    let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * inv_dims;
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let h = settings.ssao_inv_vp * ndc;
+    return h.xyz / select(h.w, 1.0, abs(h.w) < 1e-6);
+}
+fn compute_ssao(pixel: vec2<i32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(depth_image, 0));
+    if dims.x <= 1 || dims.y <= 1 {
+        return 1.0;
+    }
+    let d0 = unpack_depth(pixel, dims);
+    if d0 >= 0.99998 {
+        return 1.0;
+    }
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(dims);
+    let p0 = reconstruct_world(pixel, d0, inv_dims);
+    let dr = unpack_depth(pixel + vec2<i32>(1, 0), dims);
+    let dl = unpack_depth(pixel - vec2<i32>(1, 0), dims);
+    let dd = unpack_depth(pixel + vec2<i32>(0, 1), dims);
+    let du = unpack_depth(pixel - vec2<i32>(0, 1), dims);
+    let dx = select(
+        p0 - reconstruct_world(pixel - vec2<i32>(1, 0), dl, inv_dims),
+        reconstruct_world(pixel + vec2<i32>(1, 0), dr, inv_dims) - p0,
+        abs(dr - d0) < abs(dl - d0),
+    );
+    let dy = select(
+        p0 - reconstruct_world(pixel - vec2<i32>(0, 1), du, inv_dims),
+        reconstruct_world(pixel + vec2<i32>(0, 1), dd, inv_dims) - p0,
+        abs(dd - d0) < abs(du - d0),
+    );
+    let raw_n = cross(dy, dx);
+    let n_len_sq = dot(raw_n, raw_n);
+    if n_len_sq < 1e-12 {
+        return 1.0;
+    }
+    var n0 = raw_n * inverseSqrt(n_len_sq);
+    let forward = settings.ssao_forward.xyz;
+    if dot(n0, forward) > 0.0 {
+        n0 = -n0;
+    }
+    let radius = settings.ssao.x;
+    let bias = settings.ssao.y;
+    let intensity = settings.ssao.z;
+    let cam_depth = select(1.0, max(dot(p0 - settings.ssao_eye.xyz, forward), 0.1), settings.view.w > 0.5);
+    let screen_r = clamp(radius * settings.view.z / cam_depth, 3.0, 36.0);
+    let cell = bitcast<vec2<u32>>(pixel) & vec2<u32>(3u);
+    let angle0 = bayer(cell) * (6.2831853 / 16.0);
+    var occ = 0.0;
+    for (var i = 0u; i < 8u; i += 1u) {
+        let frac = (f32(i) + 0.5) * 0.125;
+        let theta = angle0 + f32(i) * 2.3999632;
+        let step_px = vec2<f32>(cos(theta), sin(theta)) * (screen_r * (0.25 + 0.75 * frac));
+        let sp = clamp(pixel + vec2<i32>(round(step_px)), vec2<i32>(0), dims - vec2<i32>(1));
+        if sp.x == pixel.x && sp.y == pixel.y {
+            continue;
+        }
+        let ds = unpack_depth(sp, dims);
+        if ds >= 0.99998 {
+            continue;
+        }
+        let ps = reconstruct_world(sp, ds, inv_dims);
+        let diff = ps - p0;
+        let dist = length(diff);
+        if dist > 0.0001 && dist < radius * 1.5 {
+            let horizon = dot(n0, diff) / dist;
+            let range_w = smoothstep(radius * 1.5, radius * 0.15, dist);
+            occ += max(0.0, horizon - bias) * range_w;
+        }
+    }
+    return clamp(1.0 - (occ * 0.125) * intensity * 1.8, 0.0, 1.0);
+}
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
 fn aces(color: vec3<f32>) -> vec3<f32> {
     let finite = finite_texel(vec4(color,1.)).rgb;
@@ -39,6 +126,9 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 }
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     var color = source(input.uv);
+    if settings.ssao.w > 0.5 && settings.ssao.z > 0.0 {
+        color *= compute_ssao(vec2<i32>(floor(input.position.xy)));
+    }
     if settings.feel.y > 0.0 {
         let centered = input.uv - vec2(0.5);
         let radial = length(centered);
@@ -119,11 +209,6 @@ fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
         return mix(near,far,weight.z);
     }
     return lut_texel(lut,size,min(vec3<i32>(floor(position+vec3(0.5))),top));
-}
-// The 4x4 Bayer matrix 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5.
-fn bayer(cell: vec2<u32>) -> f32 {
-    let x = cell.x ^ cell.y;
-    return f32(((x & 1u) << 3u) | ((cell.y & 1u) << 2u) | (((x >> 1u) & 1u) << 1u) | ((cell.y >> 1u) & 1u));
 }
 // Grades the display image. The input is the 8-bit sRGB image tone mapping wrote, so
 // each channel is rounded to its byte before it indexes the cube, and the result is
