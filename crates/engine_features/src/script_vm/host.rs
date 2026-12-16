@@ -4,18 +4,21 @@
 use super::eval::{ScriptHost, evaluate_program};
 use super::parser::{Program, parse_program};
 use super::{
-    DEFAULT_SCRIPT_ACTION_THRESHOLD, DEFAULT_SCRIPT_FUEL, MAX_SCRIPT_ENTITIES,
-    MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_ERRORS, MAX_SCRIPT_EVENTS,
-    MAX_SCRIPT_FUEL, MAX_SCRIPT_GLOBALS, MAX_SCRIPT_NAME_BYTES, MAX_SCRIPT_PARAMS,
-    MAX_SCRIPT_POSITION_ABS, MAX_SCRIPT_SIGNALS, MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES,
-    MIN_SCRIPT_FUEL, SCRIPT, SCRIPT_STATE, ScriptComponent, ScriptErrorReceipt, ScriptEvent,
-    ScriptState, ScriptValue, canonical_f64, is_valid_script_name, is_valid_script_string,
-    validate_script_value,
+    DEFAULT_SCRIPT_ACTION_THRESHOLD, DEFAULT_SCRIPT_FUEL, MAX_DRY_RUN_TICKS, MAX_SCRIPT_CUES,
+    MAX_SCRIPT_ENTITIES, MAX_SCRIPT_ENTITIES_WITH_VARS, MAX_SCRIPT_ENTITY_VARS, MAX_SCRIPT_ERRORS,
+    MAX_SCRIPT_EVENTS, MAX_SCRIPT_FUEL, MAX_SCRIPT_GLOBALS, MAX_SCRIPT_NAME_BYTES,
+    MAX_SCRIPT_PARAMS, MAX_SCRIPT_POSITION_ABS, MAX_SCRIPT_SCALE, MAX_SCRIPT_SIGNALS,
+    MAX_SCRIPT_SOURCE_BYTES, MAX_SCRIPT_STRING_BYTES, MIN_SCRIPT_FUEL, MIN_SCRIPT_SCALE, SCRIPT,
+    SCRIPT_STATE, ScriptComponent, ScriptCueRequest, ScriptDryRunReport, ScriptErrorReceipt,
+    ScriptEvent, ScriptState, ScriptValue, canonical_f64, is_valid_script_name,
+    is_valid_script_string, validate_script_value,
 };
+use crate::audio_mixer::{AudioMixer, AudioPlayOptions};
 use engine_core::{
-    EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext, Transform,
+    EngineBuilder, EngineWorld, InputState, Plugin, SystemDescriptor, TickContext, Transform,
     activation::{ACTIVATION, ActivationPlugin},
 };
+use engine_model::{EntityDef, Scene};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -258,6 +261,16 @@ pub fn validate_script_state(state: &ScriptState) -> Result<(), String> {
         }
         validate_script_value(&event.value)?;
     }
+    if state.last_cues.len() > MAX_SCRIPT_CUES {
+        return Err(format!(
+            "ScriptState last_cues exceeds maximum of {MAX_SCRIPT_CUES} entries"
+        ));
+    }
+    for req in &state.last_cues {
+        if !engine_model::is_canonical_uuid(&req.entity_id) || !is_valid_script_name(&req.cue) {
+            return Err("ScriptState last_cues contains an invalid entity_id or cue name".into());
+        }
+    }
     if state.last_errors.len() > MAX_SCRIPT_ERRORS {
         return Err(format!(
             "ScriptState last_errors exceeds maximum of {MAX_SCRIPT_ERRORS} entries"
@@ -414,6 +427,10 @@ struct WorldScriptHost<'a> {
 }
 
 impl ScriptHost for WorldScriptHost<'_> {
+    fn entity_id(&self) -> &str {
+        self.entity_id
+    }
+
     fn tick(&self) -> u64 {
         self.tick.tick
     }
@@ -492,6 +509,194 @@ impl ScriptHost for WorldScriptHost<'_> {
             }
             *axis = canonical_f32(next as f32);
         }
+        self.world.insert(self.entity_id, transform)
+    }
+
+    fn get_entity_pos(&self, id: &str) -> Option<[f64; 3]> {
+        self.world.get::<Transform>(id).map(|t| {
+            [
+                canonical_f64(f64::from(t.translation[0])),
+                canonical_f64(f64::from(t.translation[1])),
+                canonical_f64(f64::from(t.translation[2])),
+            ]
+        })
+    }
+
+    fn set_entity_pos(&mut self, id: &str, pos: [f64; 3]) -> Result<bool, String> {
+        if !pos
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_SCRIPT_POSITION_ABS)
+        {
+            return Err(format!(
+                "set_entity_pos coordinates must be finite within +/-{MAX_SCRIPT_POSITION_ABS}"
+            ));
+        }
+        let Some(mut transform) = self.world.get::<Transform>(id).cloned() else {
+            return Ok(false);
+        };
+        transform.translation = [
+            canonical_f32(pos[0] as f32),
+            canonical_f32(pos[1] as f32),
+            canonical_f32(pos[2] as f32),
+        ];
+        self.world.insert(id, transform)?;
+        Ok(true)
+    }
+
+    fn find_nearest_entity(&self, name_prefix: &str, max_radius: f64) -> Option<String> {
+        let [ox, oy, oz] = self.get_pos();
+        let mut best: Option<(f64, String)> = None;
+        for id in self.world.query::<Transform>() {
+            if id == self.entity_id || !self.world.is_entity_active(&id) {
+                continue;
+            }
+            if !name_prefix.is_empty() {
+                let label_match = self
+                    .world
+                    .label(&id)
+                    .is_some_and(|label| label.starts_with(name_prefix));
+                if !label_match && !id.starts_with(name_prefix) {
+                    continue;
+                }
+            }
+            let Some(t) = self.world.get::<Transform>(&id) else {
+                continue;
+            };
+            let dx = f64::from(t.translation[0]) - ox;
+            let dy = f64::from(t.translation[1]) - oy;
+            let dz = f64::from(t.translation[2]) - oz;
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if !dist.is_finite() || dist > max_radius {
+                continue;
+            }
+            // Ascending UUID iteration order guarantees deterministic lexicographic tie-breaking.
+            let is_closer = match &best {
+                None => true,
+                Some((best_dist, _)) => dist < *best_dist,
+            };
+            if is_closer {
+                best = Some((dist, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn get_rotation(&self) -> f64 {
+        self.world
+            .get::<Transform>(self.entity_id)
+            .map(|t| {
+                let [x, y, z, w] = [
+                    f64::from(t.rotation[0]),
+                    f64::from(t.rotation[1]),
+                    f64::from(t.rotation[2]),
+                    f64::from(t.rotation[3]),
+                ];
+                canonical_f64(libm::atan2(
+                    2.0 * (w * y + x * z),
+                    1.0 - 2.0 * (y * y + z * z),
+                ))
+            })
+            .unwrap_or(0.0)
+    }
+
+    fn set_rotation(&mut self, yaw_rad: f64) -> Result<(), String> {
+        if !yaw_rad.is_finite() {
+            return Err("set_rotation yaw must be finite".into());
+        }
+        let mut transform = self
+            .world
+            .get::<Transform>(self.entity_id)
+            .ok_or_else(|| {
+                format!(
+                    "set_rotation requires {} on entity {}",
+                    engine_model::TRANSFORM,
+                    self.entity_id
+                )
+            })?
+            .clone();
+        let half = yaw_rad * 0.5;
+        transform.rotation = [
+            0.0,
+            canonical_f32(libm::sin(half) as f32),
+            0.0,
+            canonical_f32(libm::cos(half) as f32),
+        ];
+        self.world.insert(self.entity_id, transform)
+    }
+
+    fn set_rotation_euler(&mut self, rx: f64, ry: f64, rz: f64) -> Result<(), String> {
+        if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
+            return Err("set_rotation_euler angles must be finite".into());
+        }
+        let mut transform = self
+            .world
+            .get::<Transform>(self.entity_id)
+            .ok_or_else(|| {
+                format!(
+                    "set_rotation_euler requires {} on entity {}",
+                    engine_model::TRANSFORM,
+                    self.entity_id
+                )
+            })?
+            .clone();
+        let (sx, cx) = (libm::sin(rx * 0.5), libm::cos(rx * 0.5));
+        let (sy, cy) = (libm::sin(ry * 0.5), libm::cos(ry * 0.5));
+        let (sz, cz) = (libm::sin(rz * 0.5), libm::cos(rz * 0.5));
+        let qx = sx * cy * cz - cx * sy * sz;
+        let qy = cx * sy * cz + sx * cy * sz;
+        let qz = cx * cy * sz - sx * sy * cz;
+        let qw = cx * cy * cz + sx * sy * sz;
+        let norm = libm::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+        if norm == 0.0 || !norm.is_finite() {
+            return Err("set_rotation_euler produced degenerate quaternion".into());
+        }
+        transform.rotation = [
+            canonical_f32((qx / norm) as f32),
+            canonical_f32((qy / norm) as f32),
+            canonical_f32((qz / norm) as f32),
+            canonical_f32((qw / norm) as f32),
+        ];
+        self.world.insert(self.entity_id, transform)
+    }
+
+    fn get_scale(&self) -> [f64; 3] {
+        self.world
+            .get::<Transform>(self.entity_id)
+            .map(|t| {
+                [
+                    canonical_f64(f64::from(t.scale[0])),
+                    canonical_f64(f64::from(t.scale[1])),
+                    canonical_f64(f64::from(t.scale[2])),
+                ]
+            })
+            .unwrap_or([1.0, 1.0, 1.0])
+    }
+
+    fn set_scale(&mut self, scale: [f64; 3]) -> Result<(), String> {
+        if !scale
+            .iter()
+            .all(|v| v.is_finite() && (MIN_SCRIPT_SCALE..=MAX_SCRIPT_SCALE).contains(v))
+        {
+            return Err(format!(
+                "set_scale components must be finite within {MIN_SCRIPT_SCALE}..={MAX_SCRIPT_SCALE}"
+            ));
+        }
+        let mut transform = self
+            .world
+            .get::<Transform>(self.entity_id)
+            .ok_or_else(|| {
+                format!(
+                    "set_scale requires {} on entity {}",
+                    engine_model::TRANSFORM,
+                    self.entity_id
+                )
+            })?
+            .clone();
+        transform.scale = [
+            canonical_f32(scale[0] as f32),
+            canonical_f32(scale[1] as f32),
+            canonical_f32(scale[2] as f32),
+        ];
         self.world.insert(self.entity_id, transform)
     }
 
@@ -606,6 +811,42 @@ impl ScriptHost for WorldScriptHost<'_> {
         Ok(())
     }
 
+    fn play_cue(&mut self, cue: &str) -> Result<(), String> {
+        if !is_valid_script_name(cue) {
+            return Err(format!("Invalid audio cue name '{cue}'"));
+        }
+        if self.state.last_cues.len() == MAX_SCRIPT_CUES {
+            self.state.last_cues.remove(0);
+        }
+        self.state.last_cues.push(ScriptCueRequest {
+            entity_id: self.entity_id.to_owned(),
+            cue: cue.to_owned(),
+            tick: self.tick.tick,
+        });
+        // Dispatch to an active registered AudioMixer if present without hard-requiring AudioPlugin.
+        if self.world.has_component_type::<AudioMixer>() {
+            let mixer_match = self.world.query::<AudioMixer>().into_iter().find_map(|id| {
+                if !self.world.is_entity_active(&id) {
+                    return None;
+                }
+                let sound_cue = self.world.get::<AudioMixer>(&id)?.cues.get(cue)?;
+                Some((id, sound_cue.spatial.is_some()))
+            });
+            if let Some((mixer_id, is_spatial)) = mixer_match {
+                let options = AudioPlayOptions {
+                    position: is_spatial.then(|| {
+                        self.world
+                            .get::<Transform>(self.entity_id)
+                            .map_or([0.0; 3], |t| t.translation)
+                    }),
+                    gain: 1.0,
+                };
+                let _ = crate::audio_mixer::play_cue(self.world, &mixer_id, cue, options);
+            }
+        }
+        Ok(())
+    }
+
     fn set_active(&mut self, active: bool) -> Result<(), String> {
         self.world.set_entity_active(self.entity_id, active)
     }
@@ -641,6 +882,7 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
         .clone();
     state.last_fuel_used.clear();
     state.last_events.clear();
+    state.last_cues.clear();
     state.last_errors.clear();
 
     let promoted = std::mem::take(&mut state.next_tick_signals);
@@ -713,4 +955,142 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
         .resource_mut::<ScriptState>()
         .ok_or("ScriptState resource missing")? = state;
     Ok(())
+}
+
+/// Validate a script source and optionally execute up to `MAX_DRY_RUN_TICKS` (120)
+/// deterministic fixed ticks in an isolated in-memory world without booting a game.
+pub fn dry_run_script(
+    source: &str,
+    params: BTreeMap<String, ScriptValue>,
+    fuel_limit: u32,
+    ticks: u32,
+) -> ScriptDryRunReport {
+    const DRY_RUN_SCENE_ID: &str = "d2000000-0000-4000-8000-000000000000";
+    const DRY_RUN_ENTITY_ID: &str = "d2000000-0000-4000-8000-000000000001";
+
+    let source_bytes = source.len();
+    let mut report = ScriptDryRunReport {
+        valid: false,
+        diagnostics: Vec::new(),
+        source_bytes,
+        fuel_limit,
+        ticks_run: 0,
+        total_fuel_used: 0,
+        max_tick_fuel: 0,
+        events: Vec::new(),
+        signals: Vec::new(),
+        cues: Vec::new(),
+        vars: BTreeMap::new(),
+        final_pos: [0.0, 0.0, 0.0],
+    };
+
+    if ticks > MAX_DRY_RUN_TICKS {
+        report.diagnostics.push(format!(
+            "dry_run_ticks {ticks} exceeds maximum of {MAX_DRY_RUN_TICKS}"
+        ));
+        return report;
+    }
+
+    let component = ScriptComponent {
+        enabled: true,
+        source: source.to_owned(),
+        fuel_limit,
+        params,
+    };
+    if let Err(err) = validate_script_component(&component) {
+        report.diagnostics.push(err);
+        return report;
+    }
+    if ticks == 0 {
+        report.valid = true;
+        return report;
+    }
+
+    let scene = Scene {
+        schema_version: 1,
+        id: DRY_RUN_SCENE_ID.into(),
+        label: "Script dry-run scene".into(),
+        entities: BTreeMap::from([(
+            DRY_RUN_ENTITY_ID.into(),
+            EntityDef {
+                label: "DryRunScript".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                    (SCRIPT.into(), json!(component)),
+                ]),
+            },
+        )]),
+    };
+
+    let mut builder = EngineBuilder::new();
+    if let Err(err) = builder.add_plugin(ScriptPlugin) {
+        report.diagnostics.push(err);
+        return report;
+    }
+    let mut engine = match builder.build(scene, 1) {
+        Ok(engine) => engine,
+        Err(err) => {
+            report.diagnostics.push(err);
+            return report;
+        }
+    };
+
+    let mut had_runtime_error = false;
+    for _ in 0..ticks {
+        if let Err(err) = engine.step(InputState::default()) {
+            report.diagnostics.push(err);
+            had_runtime_error = true;
+            break;
+        }
+        report.ticks_run += 1;
+        if let Some(state) = engine.world().resource::<ScriptState>() {
+            let tick_fuel = state
+                .last_fuel_used
+                .get(DRY_RUN_ENTITY_ID)
+                .copied()
+                .unwrap_or(0);
+            report.total_fuel_used += u64::from(tick_fuel);
+            report.max_tick_fuel = report.max_tick_fuel.max(tick_fuel);
+            for event in &state.last_events {
+                if report.events.len() < MAX_SCRIPT_EVENTS {
+                    report.events.push(event.clone());
+                }
+            }
+            for cue in &state.last_cues {
+                if report.cues.len() < MAX_SCRIPT_CUES {
+                    report.cues.push(cue.clone());
+                }
+            }
+            for sig in &state.next_tick_signals {
+                if report.signals.len() < MAX_SCRIPT_SIGNALS {
+                    report.signals.push(sig.clone());
+                }
+            }
+            if !state.last_errors.is_empty() {
+                had_runtime_error = true;
+                for err in &state.last_errors {
+                    report
+                        .diagnostics
+                        .push(format!("tick {}: [{}] {}", err.tick, err.code, err.message));
+                }
+                break;
+            }
+        }
+    }
+
+    if let Some(state) = engine.world().resource::<ScriptState>()
+        && let Some(vars) = state.entity_vars.get(DRY_RUN_ENTITY_ID)
+    {
+        report.vars = vars.clone();
+    }
+    if let Some(t) = engine.world().get::<Transform>(DRY_RUN_ENTITY_ID) {
+        report.final_pos = [
+            canonical_f64(f64::from(t.translation[0])),
+            canonical_f64(f64::from(t.translation[1])),
+            canonical_f64(f64::from(t.translation[2])),
+        ];
+    }
+    report.valid = !had_runtime_error && report.diagnostics.is_empty();
+    report
 }

@@ -16,11 +16,13 @@ use engine_core::Component;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub use eval::{EvalError, EvalOutcome, ScriptHost, evaluate_program};
+pub use eval::{
+    EvalError, EvalOutcome, ScriptHost, deterministic_rand_f32, evaluate_program, splitmix64_mix,
+};
 pub use host::{
     ScriptCacheStats, ScriptPlugin, ScriptTypesPlugin, clear_compiled_script_cache,
-    compiled_script_cache_stats, emit_script_signal, set_script_global, validate_script_component,
-    validate_script_state,
+    compiled_script_cache_stats, dry_run_script, emit_script_signal, set_script_global,
+    validate_script_component, validate_script_state,
 };
 pub use parser::{BinOp, Expr, FnDef, ParseError, Program, Span, Stmt, UnaryOp, parse_program};
 
@@ -38,13 +40,17 @@ pub const MAX_SCRIPT_ENTITIES_WITH_VARS: usize = 256;
 pub const MAX_SCRIPT_GLOBALS: usize = 256;
 pub const MAX_SCRIPT_SIGNALS: usize = 256;
 pub const MAX_SCRIPT_EVENTS: usize = 128;
+pub const MAX_SCRIPT_CUES: usize = 128;
 pub const MAX_SCRIPT_ERRORS: usize = 64;
+pub const MAX_DRY_RUN_TICKS: u32 = 120;
 pub const MAX_SCRIPT_STRING_BYTES: usize = 256;
 pub const MAX_SCRIPT_NAME_BYTES: usize = 64;
 pub const MAX_CALL_DEPTH: usize = 32;
 pub const MAX_AST_DEPTH: usize = 64;
 pub const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 pub const MAX_SCRIPT_POSITION_ABS: f64 = 100_000.0;
+pub const MIN_SCRIPT_SCALE: f64 = 0.001;
+pub const MAX_SCRIPT_SCALE: f64 = 1_000.0;
 pub const DEFAULT_SCRIPT_ACTION_THRESHOLD: f32 = 0.5;
 
 fn default_true() -> bool {
@@ -228,6 +234,15 @@ pub struct ScriptEvent {
     pub value: ScriptValue,
 }
 
+/// Deterministic receipt recording an audio cue requested by a script via `play_cue(name)`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptCueRequest {
+    pub entity_id: String,
+    pub cue: String,
+    pub tick: u64,
+}
+
 /// Deterministic receipt recorded when a script halts with a runtime error
 /// (such as `"script_fuel_exhausted"` or `"script_call_depth_exceeded"`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -239,9 +254,28 @@ pub struct ScriptErrorReceipt {
     pub message: String,
 }
 
+/// Structured report produced by [`dry_run_script`] for zero-game-startup CLI/MCP
+/// syntax validation and fuel profiling.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptDryRunReport {
+    pub valid: bool,
+    pub diagnostics: Vec<String>,
+    pub source_bytes: usize,
+    pub fuel_limit: u32,
+    pub ticks_run: u32,
+    pub total_fuel_used: u64,
+    pub max_tick_fuel: u32,
+    pub events: Vec<ScriptEvent>,
+    pub signals: Vec<String>,
+    pub cues: Vec<ScriptCueRequest>,
+    pub vars: BTreeMap<String, ScriptValue>,
+    pub final_pos: [f64; 3],
+}
+
 /// Checkpointed world resource (`engine.script_state@1`) storing per-entity persistent
 /// variables, shared globals, next-tick signal queues, fuel receipts, emitted events,
-/// and runtime error receipts.
+/// audio cue requests, and runtime error receipts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptState {
@@ -257,6 +291,8 @@ pub struct ScriptState {
     pub last_fuel_used: BTreeMap<String, u32>,
     #[serde(default)]
     pub last_events: Vec<ScriptEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_cues: Vec<ScriptCueRequest>,
     #[serde(default)]
     pub last_errors: Vec<ScriptErrorReceipt>,
 }

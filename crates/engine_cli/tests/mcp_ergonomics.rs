@@ -1317,3 +1317,111 @@ fn mcp_engine_image_diff_computes_metrics_writes_heatmap_and_enforces_confinemen
     assert!(inspect_res["schedule_plan"]["waves_count"].is_u64());
     assert!(inspect_res["schedule_plan"]["conflicts"].is_array());
 }
+
+#[test]
+fn mcp_engine_script_check_validates_source_file_scene_and_enforces_confinement() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scripts")).unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+    fs::write(
+        dir.path().join("scripts/orbit.ks"),
+        "let a = get_var(\"a\", 0.0) + dt(); set_var(\"a\", a); set_pos(cos(a), 0.0, sin(a)); play_cue(\"hum\");",
+    )
+    .unwrap();
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let list = adapter
+        .handle(json!({"jsonrpc":"2.0","id":30,"method":"tools/list","params":{}}))
+        .unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "engine_script_check"));
+
+    // 1. Inline source with dry_run_ticks & params.
+    let inline = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_script_check",
+                "arguments": {
+                    "source": "let s = get_param(\"step\", 1.0); translate(s, 0.0, 0.0); emit_event(\"moved\", tick());",
+                    "dry_run_ticks": 3,
+                    "fuel_limit": 512,
+                    "params": { "step": 2.0 }
+                }
+            }
+        }))
+        .unwrap();
+    assert_ne!(inline["result"]["isError"], true, "{inline}");
+    let res = &inline["result"]["structuredContent"]["result"];
+    assert_eq!(res["passed"], true);
+    assert_eq!(res["report"]["ticks_run"], 3);
+    assert_eq!(res["report"]["final_pos"], json!([6.0, 0.0, 0.0]));
+    assert_eq!(res["report"]["events"].as_array().unwrap().len(), 3);
+
+    // 2. Project-confined file check.
+    let file_check = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_script_check",
+                "arguments": {
+                    "file": "scripts/orbit.ks",
+                    "dry_run_ticks": 4
+                }
+            }
+        }))
+        .unwrap();
+    assert_ne!(file_check["result"]["isError"], true, "{file_check}");
+    let file_res = &file_check["result"]["structuredContent"]["result"];
+    assert_eq!(file_res["passed"], true);
+    assert_eq!(file_res["report"]["cues"].as_array().unwrap().len(), 4);
+
+    // 3. Path traversal is rejected.
+    let escape = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_script_check",
+                "arguments": {
+                    "file": "../outside.ks"
+                }
+            }
+        }))
+        .unwrap();
+    assert_eq!(escape["result"]["isError"], true);
+
+    // 4. `kiln script-check --compact` CLI binary emits single-line compact JSON.
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args([
+            "script-check",
+            "--source",
+            "translate(1.0, 0.0, 0.0);",
+            "--dry-run-ticks",
+            "2",
+            "--compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["passed"], true);
+    assert_eq!(
+        parsed["result"]["report"]["final_pos"],
+        json!([2.0, 0.0, 0.0])
+    );
+}
