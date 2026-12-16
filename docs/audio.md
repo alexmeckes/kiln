@@ -247,8 +247,10 @@ Native diagnostics expose stream voices, buffered segments/bytes, segment
 crossings and underrun frames alongside the shared audio cache reservation and
 resource-ledger budgets. Target checks validate stream dependencies and duration;
 runtime admission remains responsible for simultaneous voice/window capacity.
-Independent speed, reverb and rooms remain unsupported on native. Filters,
-compression and resolved occlusion are supported as described below.
+Filters, compression, resolved occlusion, generated stereo reverb, rectangular
+acoustic rooms and independent playback speed resampling are supported on native
+desktop as described below; imported reverb impulse assets remain unsupported on
+native desktop, and Android/iOS still exclude speed, reverb, rooms, DSP and occlusion.
 
 ```sh
 python3 scripts/check-native-audio-stream.py --output test-results/native-audio-stream-new
@@ -265,27 +267,48 @@ Automatic beat detection and sample-accurate simulation/device lock remain outsi
 
 ### Native desktop DSP
 
-Native desktop applies each cue's resolved gain, high-pass, low-pass and compressor
-in that order, followed by spatial downmix, distance attenuation and equal-power
-panning. The shared acoustic-box and completed-physics resolver supplies occlusion
-gain and cutoff; the device neither repeats visibility queries nor feeds results
-back into simulation. A resolved occlusion cutoff may fall below the authored
-high-pass cutoff. This is valid even though authored filter limits must be ordered.
+Native desktop applies each cue's resolved gain, high-pass, low-pass, compressor
+and optional stereo software reverb/room reflections in that order, followed by
+spatial downmix, distance attenuation and equal-power panning. The shared
+acoustic-box and completed-physics resolver supplies occlusion gain and cutoff;
+the device neither repeats visibility queries nor feeds results back into
+simulation. A resolved occlusion cutoff may fall below the authored high-pass
+cutoff. This is valid even though authored filter limits must be ordered.
 
-Filter coefficients are prepared on the host at the device sample rate (8–192 kHz),
-with cutoffs capped at 0.499 times that rate. Low/high-pass filters use Q=1
-(Web Audio Q=0 dB). The stereo-linked peak compressor has a soft knee and
-exponential attack/release, including explicit zero-time settings. It uses unity
-makeup gain; Web Audio's compressor has automatic makeup and different envelope
-behavior, so matching authored intent does not promise matching PCM or loudness.
+- **Stereo software reverb & acoustic rooms (`native_audio/reverb.rs`)**:
+  Authored generated `AudioReverb` (`impulse: None`) and rectangular `AudioRoom`
+  projections (`AudioRoomFrame`, up to 6 first-order wall reflections plus Sabine
+  tail) run through a deterministic zero-allocation-per-callback stereo
+  Freeverb/Schroeder processor (8 parallel lowpass-damped comb filters + 4 series
+  allpass filters per channel with stereo spread, deterministic `seed` jitter,
+  exact per-comb RT60 feedback gain `10^(-3 * D / (fs * decay))` clamped
+  `<= 0.985`, pre-delay bounded `<= 0.1 s`, denormal flush `< 1e-20`, and NaN/Inf
+  sanitization). Setting `wet = 0.0` bypasses wet processing bit-for-bit, and
+  finite reverb voices drain their bounded decay tail cleanly on clip completion.
+- **Pitch & independent speed resampling (`native_audio/mixer.rs`)**:
+  Effective playback rates (`speed_q8` when authored, else `pitch_q8`, sanitized
+  against NaN/Inf/negative and clamped to `0.25x..=4.0x`) use smooth 4-point
+  cubic Hermite (Catmull-Rom) interpolation with wrapped loop stencils and
+  segment-boundary linear fallback across both clip and streamed voices, while
+  preserving a zero-overhead direct read path at integer phase and exact linear
+  interpolation parity at `rate == 1.0`.
+
+Filter coefficients and reverb ring buffers are prepared on the host at the
+device sample rate (8–192 kHz), with filter cutoffs capped at 0.499 times that
+rate. Low/high-pass filters use Q=1 (Web Audio Q=0 dB). The stereo-linked peak
+compressor has a soft knee and exponential attack/release, including explicit
+zero-time settings. It uses unity makeup gain; Web Audio's compressor has
+automatic makeup and different envelope behavior, so matching authored intent
+does not promise matching PCM or loudness.
 
 The bounded callback performs no allocation, decoding or coefficient preparation.
 A missing stream chunk outputs silence while zero input advances the device DSP
-history. Filter/envelope history survives ordinary host updates and stream segment changes;
-parameter changes, pause/resume, phase correction and graph replacement reset it.
-Loads and world activation rebuild device graphs from saved logical phase. Device
-history is never saved. Independent speed, convolution reverb and room processing
-remain rejected, including dormant cues. Android/iOS still reject DSP and occlusion;
+history. Filter/envelope/reverb history survives ordinary host updates and stream
+segment changes; parameter changes, pause/resume, phase correction and graph
+replacement reset it. Loads and world activation rebuild device graphs from saved
+logical phase. Device history is never saved. Imported reverb impulse files
+(`reverb.impulse`) remain rejected on native desktop, including dormant cues.
+Android/iOS still reject independent speed, reverb, rooms, DSP and occlusion;
 offline target checks use the selected target, independently of the build host.
 
 ```sh

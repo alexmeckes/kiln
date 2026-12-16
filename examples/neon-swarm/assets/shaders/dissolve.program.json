@@ -1,0 +1,17 @@
+{
+  "format": "engine-material-program",
+  "version": 1,
+  "domain": "sprite",
+  "label": "Neon Swarm Dissolve",
+  "parameters": {
+    "threshold": {
+      "type": "float",
+      "default": 0.42
+    },
+    "edge_color": {
+      "type": "vec3",
+      "default": [0.15, 0.95, 1.0]
+    }
+  },
+  "source": "fn sprite_effect(input: SpriteInput) -> SpriteOutput {\n    var out = sprite_default(input);\n    let n = engine_fbm2d(input.uv * 7.5 + input.world_position * 0.2);\n    let core = engine_sdf_circle(input.uv - vec2<f32>(0.5, 0.5), 0.42);\n    let field = clamp(n - core * 0.35, 0.0, 1.0);\n    let t = clamp(param_threshold(), 0.0, 1.0);\n    let mask = smoothstep(t - 0.05, t + 0.05, field);\n    let rim = smoothstep(t - 0.12, t, field) * (1.0 - mask);\n    out.base_color.a *= mask;\n    out.emission = param_edge_color() * rim * 2.2;\n    return out;\n}\n"
+}

@@ -189,6 +189,32 @@ length-prefixed `2 MiB` JSON framing and `WireRequest`/`WireResponse` protocol:
   matchmaking; run it behind TLS termination or a VPN/private tunnel on
   untrusted networks.
 
+### Pure-`std::net` UDP transport, NAT room relay & deterministic rollback
+
+For latency-sensitive action games, `engine_runtime::network::udp` (non-`wasm32`,
+zero external crates) and `engine_runtime::network::rollback` (native + `wasm32`)
+add an MTU-safe UDP datagram transport and deterministic checkpoint rollback:
+
+- **MTU-safe binary framing (`udp.rs`)**: 24-byte header (`ENGU` v1, channel
+  `UnreliableInput` | `UnreliableSnapshot` | `ReliableControl` | `Heartbeat`,
+  RFC-1982 wraparound `u16` sequence/ack, 32-bit rolling `AckTracker`, session
+  token, payload `<= 1200 B` MTU cap). Unreliable input/snapshot channels use
+  latest-wins semantics with zero head-of-line blocking (and optional redundant
+  input history); reliable control messages use a bounded resend queue (`<= 64`
+  unacked entries) for join/leave/control frames with secret-redacted `Debug`.
+- **Host, client & NAT room relay**: `UdpNetworkHost`, `UdpNetworkClient`, and
+  `UdpRoomRelay` (`ENGR` framing with `4..=16`-char `[A-Z0-9-]` room codes
+  matching `relay.rs`). `engine network-serve --udp-bind <IP:PORT>` enables UDP
+  hosting alongside existing TCP (`--native-bind`) and HTTP transports.
+- **Deterministic rollback window (`rollback.rs`)**: `RollbackSession` maintains
+  a bounded ring buffer (`max_rollback_ticks` clamped `1..=30`) of exact
+  `engine_core::Checkpoint` snapshots and per-peer predicted vs confirmed input
+  frames. `advance_predicted` predicts missing remote inputs by repeating the
+  last confirmed input; `receive_remote_input` / `receive_remote_batch` restores
+  the earliest mispredicted `Checkpoint` via `restored_candidate` and resimulates
+  deterministically to `current_tick`, returning `RollbackReport { rolled_back,
+  from_tick, resimulated_ticks, mispredictions }`.
+
 ### Scaling horde games past the 512 replicated-entity view cap
 
 Private-view replication caps each peer observation at `512` replicated scene
@@ -208,6 +234,10 @@ and 2 MiB wire frame limit.
   live `CoopRelayServer` / `RelayNetworkHost` / `connect_via_relay` two-peer
   convergence, delta `PollUpdate`, framing bounds, host-disconnect room cleanup,
   and ticket redaction.
+- `cargo test -p engine_runtime --lib --locked -j2 -- network::`: UDP framing,
+  wraparound sequence/ACK bitmasks, `UdpRoomRelay`, and live 2-peer UDP +
+  `RollbackSession` bit-exact `Checkpoint` convergence under simulated packet
+  loss and out-of-order delay.
 - `cargo test -p engine_desktop --features native --lib --locked -- coop`:
   `NativeCoopSession` deterministic convergence, delta reconciliation, config
   validation, and ticket redaction in `Debug`.

@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "30000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 22.0,
+          "minimum_width": 34.0,
+          "viewport_insets": [48, 12, 12, 12]
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            { "action": "move_left", "code": "KeyA", "kind": "keyboard", "value": 1 },
+            { "action": "move_left", "code": "ArrowLeft", "kind": "keyboard", "value": 1 },
+            { "action": "move_right", "code": "KeyD", "kind": "keyboard", "value": 1 },
+            { "action": "move_right", "code": "ArrowRight", "kind": "keyboard", "value": 1 },
+            { "action": "move_up", "code": "KeyW", "kind": "keyboard", "value": 1 },
+            { "action": "move_up", "code": "ArrowUp", "kind": "keyboard", "value": 1 },
+            { "action": "move_down", "code": "KeyS", "kind": "keyboard", "value": 1 },
+            { "action": "move_down", "code": "ArrowDown", "kind": "keyboard", "value": 1 },
+            { "action": "dash", "code": "Space", "kind": "keyboard", "value": 1 },
+            { "action": "restart", "code": "KeyR", "kind": "keyboard", "value": 1 }
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1],
+          "translation": [0, 0, 0]
+        },
+        "neon_swarm.config@1": {
+          "arena_half_extent": [16.0, 10.0],
+          "fire_cooldown_ticks": 6,
+          "fire_range": 9.5,
+          "player_speed": 7.5,
+          "swarm_count": 2048,
+          "swarm_speed": 2.4,
+          "threat_radius": 4.0
+        }
+      },
+      "label": "Arena Director",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.sprite@1": {
+          "anchor": [0.5, 0.5],
+          "filter": "nearest",
+          "layer": 20,
+          "size": [0.9, 0.9],
+          "texture": "f854f2977f618ac6b2b156b22621e57e000513b70f6443e93991ccc4eb06ae12",
+          "tint": [0.25, 1.0, 1.0, 1.0],
+          "uv_rect": [0, 0, 1, 1]
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1],
+          "translation": [0, 0, 0.2]
+        }
+      },
+      "label": "Player Core",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.audio_mixer@1": {
+          "buses": {
+            "master": { "gain": 0.75 },
+            "sfx": { "gain": 0.9, "parent": "master" }
+          },
+          "cues": {
+            "pulse_fire": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "dsp": {
+                "reverb": {
+                  "damping": 0.45,
+                  "decay_seconds": 0.65,
+                  "pre_delay_seconds": 0.015,
+                  "seed": 11,
+                  "wet": 0.35
+                }
+              },
+              "gain": [0.65, 0.8],
+              "pitch": [0.95, 1.05],
+              "speed": 1.5,
+              "variants": [
+                {
+                  "asset": "f62c63a2a30616ab83746cd3459c8715be118b5573abfd38c7ce78d22c14dfba",
+                  "duration_ticks": 60
+                }
+              ]
+            },
+            "swarm_pop": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "dsp": {
+                "reverb": {
+                  "damping": 0.35,
+                  "decay_seconds": 0.9,
+                  "pre_delay_seconds": 0.02,
+                  "seed": 23,
+                  "wet": 0.45
+                }
+              },
+              "gain": [0.7, 0.9],
+              "pitch": [0.9, 1.1],
+              "speed": 0.75,
+              "variants": [
+                {
+                  "asset": "f62c63a2a30616ab83746cd3459c8715be118b5573abfd38c7ce78d22c14dfba",
+                  "duration_ticks": 60
+                }
+              ]
+            }
+          },
+          "seed": 42
+        },
+        "engine.transform3d@1": {
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1],
+          "translation": [0, 0, 0]
+        }
+      },
+      "label": "Audio Director",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [0.05, 0.08, 0.14, 0.8],
+          "color": [0.65, 0.96, 1.0, 1.0],
+          "font_size": 15,
+          "kind": "text",
+          "rect": [12, 12, 460, 32],
+          "text": "NEON SWARM // WAVE 1 // SWARM 2048 // SCORE 0",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "HUD Status",
+      "parent": null
+    }
+  },
+  "id": "30000000-0000-4000-8000-000000000000",
+  "label": "Neon Swarm Arena",
+  "schema_version": 1
+}
