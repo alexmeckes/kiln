@@ -176,6 +176,9 @@ fn authored_audio_capabilities_follow_requested_target() {
         json!({"variants":[],"bus":"master","dsp":{"compressor":{}}}),
         json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"occlusion_mask":1}}),
         json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"physics":{}}}),
+        json!({"variants":[],"bus":"master","speed":1.}),
+        json!({"variants":[],"bus":"master","dsp":{"reverb":{}}}),
+        json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"room_mask":1}}),
     ] {
         let scene = scene_with(supported);
         assert!(
@@ -186,11 +189,9 @@ fn authored_audio_capabilities_follow_requested_target() {
             1
         );
     }
-    for unsupported in [
-        json!({"variants":[],"bus":"master","speed":1.}),
-        json!({"variants":[],"bus":"master","dsp":{"reverb":{}}}),
-        json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"room_mask":1}}),
-    ] {
+    for unsupported in
+        [json!({"variants":[],"bus":"master","dsp":{"reverb":{"impulse":"ir-asset"}}})]
+    {
         for mobile in [false, true] {
             let diagnostics = engine_desktop::capabilities::scene_diagnostics_for_target(
                 &scene_with(unsupported.clone()),
