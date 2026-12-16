@@ -1249,15 +1249,41 @@ type CapturedStep = (
     CachedPayload,
 );
 
-fn execute_step((step, input, progress): CapturedStep) -> Result<WireStep, String> {
+fn execute_step_ref(
+    step: fn(&CachedPayload, &CachedPayload) -> Result<WireStep, String>,
+    input: &CachedPayload,
+    progress: &CachedPayload,
+) -> Result<WireStep, String> {
     // A panic is a failed boundary, never a detached worker or partial queue.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&input, &progress)))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(input, progress)))
         .unwrap_or_else(|_| Err("captured callback panicked".into()))
+}
+
+fn execute_step((step, input, progress): CapturedStep) -> Result<WireStep, String> {
+    execute_step_ref(step, &input, &progress)
 }
 
 fn execute_steps(work: Vec<CapturedStep>) -> Vec<Result<WireStep, String>> {
     #[cfg(not(target_arch = "wasm32"))]
     if work.len() > 1 {
+        if crate::parallel::worker_count() > 1 {
+            // Route through the persistent pool to avoid per-tick OS thread spawns.
+            // Every participating worker joins before this returns, preserving strict
+            // selection order even when callbacks finish or fail out of order.
+            let mut results: Vec<Option<Result<WireStep, String>>> =
+                (0..work.len()).map(|_| None).collect();
+            crate::parallel::for_each_chunk_mut(&mut results, 1, |offset, slot_chunk| {
+                for (local_idx, slot) in slot_chunk.iter_mut().enumerate() {
+                    let (step, ref input, ref progress) = work[offset + local_idx];
+                    *slot = Some(execute_step_ref(step, input, progress));
+                }
+            });
+            return results
+                .into_iter()
+                .map(|slot| slot.expect("every captured job slot executed"))
+                .collect();
+        }
+        // Single-core host fallback: still allows bounded concurrency probes to overlap.
         return std::thread::scope(|scope| {
             let handles: Vec<_> = work
                 .into_iter()
@@ -1265,8 +1291,6 @@ fn execute_steps(work: Vec<CapturedStep>) -> Vec<Result<WireStep, String>> {
                     std::thread::Builder::new().spawn_scoped(scope, move || execute_step(unit))
                 })
                 .collect();
-            // Join every callback before inspecting outcomes. Preserve selection
-            // order even when callbacks finish or fail in a different order.
             handles
                 .into_iter()
                 .map(|handle| match handle {
