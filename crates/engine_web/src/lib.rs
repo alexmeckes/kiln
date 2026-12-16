@@ -13,6 +13,7 @@ mod frame_pacer;
 mod game_host;
 mod json_f64;
 mod navigation;
+mod net_bridge;
 mod network;
 mod network_view;
 mod particles;
@@ -23,6 +24,10 @@ mod progress;
 mod resource_loading;
 mod visual_preview;
 pub use frame_pacer::WasmFramePacer;
+pub use net_bridge::{
+    WasmFramedChannel, decode_net_frame_binary, decode_net_frame_json, encode_net_frame_binary,
+    encode_net_frame_json,
+};
 pub use platform::WasmPlatformHost;
 pub use resource_loading::WasmResourceLedger;
 
