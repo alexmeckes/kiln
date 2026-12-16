@@ -8,6 +8,7 @@
 const EMPTY_BUCKET: u32 = u32::MAX;
 const MIN_BUCKETS: usize = 64;
 const MAX_CELL_SPAN: i64 = 256;
+const PARALLEL_BATCH_THRESHOLD: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 struct SpatialEntry2d {
@@ -390,6 +391,79 @@ impl SpatialHash2d {
         best.map(|(dist, id)| (id, dist as f32))
     }
 
+    /// Execute a batch of `(x, y, radius)` circle queries into disjoint per-query
+    /// output buffers, running in parallel on native targets when `queries.len() >= 16`.
+    /// Results are bit-exact identical to calling [`Self::query_radius`] sequentially.
+    pub fn query_radius_batch(&self, queries: &[(f32, f32, f32)], out: &mut [Vec<u32>]) {
+        assert_eq!(
+            queries.len(),
+            out.len(),
+            "SpatialHash2d::query_radius_batch requires out.len() == queries.len()"
+        );
+        if queries.len() < PARALLEL_BATCH_THRESHOLD {
+            for (&(x, y, r), dst) in queries.iter().zip(out.iter_mut()) {
+                self.query_radius(x, y, r, dst);
+            }
+            return;
+        }
+        crate::parallel::for_each_chunk_mut(out, 4, |start, chunk| {
+            for (offset, dst) in chunk.iter_mut().enumerate() {
+                let (x, y, r) = queries[start + offset];
+                self.query_radius(x, y, r, dst);
+            }
+        });
+    }
+
+    /// Execute a batch of `(x0, y0, x1, y1, radius)` swept-capsule queries into disjoint
+    /// per-query output buffers, running in parallel on native targets when `queries.len() >= 16`.
+    /// Results are bit-exact identical to calling [`Self::query_segment`] sequentially.
+    pub fn query_segment_batch(&self, queries: &[(f32, f32, f32, f32, f32)], out: &mut [Vec<u32>]) {
+        assert_eq!(
+            queries.len(),
+            out.len(),
+            "SpatialHash2d::query_segment_batch requires out.len() == queries.len()"
+        );
+        if queries.len() < PARALLEL_BATCH_THRESHOLD {
+            for (&(x0, y0, x1, y1, r), dst) in queries.iter().zip(out.iter_mut()) {
+                self.query_segment(x0, y0, x1, y1, r, dst);
+            }
+            return;
+        }
+        crate::parallel::for_each_chunk_mut(out, 4, |start, chunk| {
+            for (offset, dst) in chunk.iter_mut().enumerate() {
+                let (x0, y0, x1, y1, r) = queries[start + offset];
+                self.query_segment(x0, y0, x1, y1, r, dst);
+            }
+        });
+    }
+
+    /// Execute a batch of `(x0, y0, dx, dy, max_dist, radius)` raycasts into disjoint
+    /// output slots, running in parallel on native targets when `queries.len() >= 16`.
+    /// Results and tie-breaking are bit-exact identical to [`Self::raycast_nearest`].
+    pub fn raycast_nearest_batch(
+        &self,
+        queries: &[(f32, f32, f32, f32, f32, f32)],
+        out: &mut [Option<(u32, f32)>],
+    ) {
+        assert_eq!(
+            queries.len(),
+            out.len(),
+            "SpatialHash2d::raycast_nearest_batch requires out.len() == queries.len()"
+        );
+        if queries.len() < PARALLEL_BATCH_THRESHOLD {
+            for (&(x0, y0, dx, dy, max_dist, r), dst) in queries.iter().zip(out.iter_mut()) {
+                *dst = self.raycast_nearest(x0, y0, dx, dy, max_dist, r);
+            }
+            return;
+        }
+        crate::parallel::for_each_chunk_mut(out, 4, |start, chunk| {
+            for (offset, dst) in chunk.iter_mut().enumerate() {
+                let (x0, y0, dx, dy, max_dist, r) = queries[start + offset];
+                *dst = self.raycast_nearest(x0, y0, dx, dy, max_dist, r);
+            }
+        });
+    }
+
     fn visit_capsule_cells(
         &self,
         x0: f32,
@@ -710,5 +784,74 @@ mod tests {
             tie_grid.raycast_nearest(0.0, 0.0, 1.0, 0.0, 20.0, 0.0),
             Some((12, 9.0))
         );
+    }
+
+    #[test]
+    fn batch_queries_match_sequential_bit_exact() {
+        let mut grid = SpatialHash2d::with_capacity(4.0, 2_504).unwrap();
+        let mut state: u64 = 0x517C_C1B7_2722_0A95;
+        let mut next_f32 = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 32) as u32) as f32 / (u32::MAX as f32)
+        };
+        let mut positions = Vec::with_capacity(2_504);
+        for id in 0..2_500_u32 {
+            let x = (next_f32() - 0.5) * 160.0;
+            let y = (next_f32() - 0.5) * 160.0;
+            let r = 0.25 + next_f32() * 1.25;
+            grid.insert(id, x, y, r).unwrap();
+            positions.push((x, y));
+        }
+        // Add an exact-distance tie-breaking cluster outside the random [-80, 80] arena.
+        for tie_id in [9_004_u32, 9_001, 9_003, 9_002] {
+            grid.insert(tie_id, 500.0, 500.0, 1.0).unwrap();
+            positions.push((500.0, 500.0));
+        }
+
+        const QUERIES: usize = 64;
+        let mut radius_queries = Vec::with_capacity(QUERIES);
+        let mut segment_queries = Vec::with_capacity(QUERIES);
+        let mut ray_queries = Vec::with_capacity(QUERIES);
+        for q in 0..QUERIES {
+            let (qx, qy) = positions[(q * 37) % positions.len()];
+            let (x1, y1) = positions[(q * 37 + 13) % positions.len()];
+            let angle = (q as f32) * 0.19;
+            radius_queries.push((qx, qy, 5.5));
+            segment_queries.push((qx, qy, x1, y1, 0.65));
+            if q == 0 {
+                // Direct hit on the isolated exact-distance tie cluster.
+                ray_queries.push((488.0, 500.0, 1.0, 0.0, 25.0, 0.0));
+            } else {
+                ray_queries.push((qx, qy, libm::cosf(angle), libm::sinf(angle), 30.0, 0.4));
+            }
+        }
+
+        // Pre-populate output slots with junk to verify batch methods clear each slot cleanly.
+        let mut par_radius: Vec<Vec<u32>> = (0..QUERIES).map(|q| vec![q as u32, 777]).collect();
+        let mut par_segment: Vec<Vec<u32>> = (0..QUERIES).map(|q| vec![888, q as u32]).collect();
+        let mut par_rays: Vec<Option<(u32, f32)>> = vec![Some((u32::MAX, -1.0)); QUERIES];
+
+        grid.query_radius_batch(&radius_queries, &mut par_radius);
+        grid.query_segment_batch(&segment_queries, &mut par_segment);
+        grid.raycast_nearest_batch(&ray_queries, &mut par_rays);
+
+        let mut seq_buf = Vec::new();
+        for (idx, &(qx, qy, r)) in radius_queries.iter().enumerate() {
+            grid.query_radius(qx, qy, r, &mut seq_buf);
+            assert_eq!(par_radius[idx], seq_buf, "radius batch mismatch at {idx}");
+        }
+        for (idx, &(x0, y0, x1, y1, r)) in segment_queries.iter().enumerate() {
+            grid.query_segment(x0, y0, x1, y1, r, &mut seq_buf);
+            assert_eq!(par_segment[idx], seq_buf, "segment batch mismatch at {idx}");
+        }
+        for (idx, &(x0, y0, dx, dy, max_dist, r)) in ray_queries.iter().enumerate() {
+            let expected = grid.raycast_nearest(x0, y0, dx, dy, max_dist, r);
+            assert_eq!(
+                par_rays[idx].map(|(id, d)| (id, d.to_bits())),
+                expected.map(|(id, d)| (id, d.to_bits())),
+                "raycast batch mismatch at {idx}"
+            );
+        }
+        assert_eq!(par_rays[0], Some((9_001, 11.0)));
     }
 }

@@ -715,8 +715,13 @@ fn run_spatial_bench(warmup_ticks: u32, measured_ticks: u32) -> Result<SpatialBe
         })
         .collect();
     let mut grid = SpatialHash2d::with_capacity(4.0, ENTRIES)?;
-    let mut out = Vec::with_capacity(256);
     let dt = 1.0_f32 / 60.0;
+
+    let mut radius_queries = Vec::with_capacity(QUERIES);
+    let mut segment_queries = Vec::with_capacity(QUERIES);
+    let mut ray_queries = Vec::with_capacity(QUERIES);
+    let mut batch_out: Vec<Vec<u32>> = (0..QUERIES).map(|_| Vec::with_capacity(128)).collect();
+    let mut ray_out: Vec<Option<(u32, f32)>> = vec![None; QUERIES];
 
     let mut rebuild_samples = Vec::with_capacity(measured_ticks as usize);
     let mut radius_samples = Vec::with_capacity(measured_ticks as usize);
@@ -735,29 +740,36 @@ fn run_spatial_bench(warmup_ticks: u32, measured_ticks: u32) -> Result<SpatialBe
         }
         let rebuild_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-        let t1 = Instant::now();
+        radius_queries.clear();
+        segment_queries.clear();
+        ray_queries.clear();
         for q in 0..QUERIES {
             let (qx, qy) = positions[(q * 241) % ENTRIES];
-            grid.query_radius(qx, qy, 4.0, &mut out);
-            checksum = checksum.wrapping_add(out.len() as u64);
+            let (x1, y1) = positions[(q * 241 + 17) % ENTRIES];
+            let angle = (q as f32) * 0.25;
+            radius_queries.push((qx, qy, 4.0));
+            segment_queries.push((qx, qy, x1, y1, 0.5));
+            ray_queries.push((qx, qy, libm::cosf(angle), libm::sinf(angle), 20.0, 0.4));
+        }
+
+        let t1 = Instant::now();
+        grid.query_radius_batch(&radius_queries, &mut batch_out);
+        for hits in &batch_out {
+            checksum = checksum.wrapping_add(hits.len() as u64);
         }
         let radius_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
         let t2 = Instant::now();
-        for q in 0..QUERIES {
-            let (x0, y0) = positions[(q * 241) % ENTRIES];
-            let (x1, y1) = positions[(q * 241 + 17) % ENTRIES];
-            grid.query_segment(x0, y0, x1, y1, 0.5, &mut out);
-            checksum = checksum.wrapping_add(out.len() as u64);
+        grid.query_segment_batch(&segment_queries, &mut batch_out);
+        for hits in &batch_out {
+            checksum = checksum.wrapping_add(hits.len() as u64);
         }
         let segment_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
         let t3 = Instant::now();
-        for q in 0..QUERIES {
-            let (x0, y0) = positions[(q * 241) % ENTRIES];
-            let angle = (q as f32) * 0.25;
-            let hit = grid.raycast_nearest(x0, y0, libm::cosf(angle), libm::sinf(angle), 20.0, 0.4);
-            if let Some((id, _)) = hit {
+        grid.raycast_nearest_batch(&ray_queries, &mut ray_out);
+        for hit in &ray_out {
+            if let Some((id, _)) = *hit {
                 checksum = checksum.wrapping_add(u64::from(id));
             }
         }

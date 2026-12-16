@@ -41,6 +41,7 @@ pub use navigation_mesh_prepare::{
 };
 pub mod motion_warp;
 pub mod navigation_prepare;
+pub mod parallel;
 pub mod particles;
 pub mod paths;
 pub mod perception;
