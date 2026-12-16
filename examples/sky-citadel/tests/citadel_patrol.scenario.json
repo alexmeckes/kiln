@@ -1,0 +1,41 @@
+{
+  "actions": [
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": {} },
+    { "actions": { "boost": 1.0 } }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/sky_citadel.state@1/tick",
+      "value": 60
+    },
+    {
+      "op": "eq",
+      "path": "/resources/sky_citadel.state@1/script_errors",
+      "value": 0
+    },
+    {
+      "op": "ge",
+      "path": "/resources/sky_citadel.state@1/pulse_events",
+      "value": 2
+    },
+    {
+      "op": "ge",
+      "path": "/resources/sky_citadel.state@1/beacon_charge",
+      "value": 4
+    }
+  ],
+  "checkpoint_at": 30,
+  "path": "scenes/citadel.scene.json",
+  "seed": 22,
+  "ticks": 60
+}

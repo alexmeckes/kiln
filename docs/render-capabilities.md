@@ -234,7 +234,7 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 - **Height-based exponential fog (`environment.fog`)**: `FogSettings { height_falloff: f32, base_height: f32 }`
   (`height_falloff: 0.0` in `0.0..=2.0`, `base_height: 0.0` in
   `-10000.0..=10000.0`; preserves existing `environment.fog_color` and
-  `environment.fog_density`). When `height_falloff > 0.0`, `mesh.wgsl` modulates
+  `environment.fog_density`). When `height_falloff > 0.0`, `arena.wgsl` modulates
   fog density by `exp(-max(world_pos.y - base_height, 0.0) * height_falloff)`
   so low valleys gather mist while elevated landmarks remain clear.
 - **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`)**:
@@ -243,12 +243,29 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   metallicity, and Schlick Fresnel `F0` without requiring an external cubemap.
 - **3D soft 9-tap PCF shadow radius (`environment.shadow.pcf_radius`)**:
   `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap percentage-closer
-  filter kernel in `mesh.wgsl` cleanly while preserving legacy sharpness at
+  filter kernel in `arena.wgsl` cleanly while preserving legacy sharpness at
   `1.0`.
+- **Procedural 3D sky dome (`environment.sky`)**: Wave 22 adds opt-in
+  `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32 }`
+  on `EnvironmentSettings` (default `enabled: false`, omitted when default;
+  linear RGB colors in `[0.0, 1.0]`, `sun_disc_size` in `0.0..=15.0` degrees,
+  `sun_disc_intensity` in `0.0..=20.0`). Rendered by a WebGPU + WebGL2 portable
+  fullscreen pass (`crates/engine_render/src/sky.wgsl`, `renderer_sky.rs`) at
+  far depth (`z = 1.0`, `CompareFunction::LessEqual`, depth writes off,
+  completely bypassed when `!sky.enabled`), reconstructing the world ray from
+  `inverse_view_projection` with an anti-aliased HDR sun disc aligned to
+  `-normalize(light_direction)`. When `sky.enabled && ibl_specular > 0.0`,
+  `arena.wgsl` synchronizes its analytic hemisphere reflection colors directly
+  with the authored `zenith_color`, `horizon_color`, and `ground_color` so
+  glossy metallic 3D surfaces reflect the active sky dome alongside
+  `height_falloff` fog.
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders for `vignette`, `chromatic_aberration`, `film_grain`,
 `crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`, and
 `environment.ibl_specular` alongside a visual Bezier ease / particle curve
 preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `punch_out`, `bell`)
-that commits guarded `engine.render_pipeline@1` edits.
+that commits guarded `engine.render_pipeline@1` edits. See
+`examples/sky-citadel/` for a standalone 3D vertical slice exercising SSAO,
+height fog, analytic IBL specular, soft 9-tap PCF shadows, and live
+`engine.script@1` entities together.

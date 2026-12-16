@@ -227,6 +227,28 @@ add an MTU-safe UDP datagram transport and deterministic checkpoint rollback:
   combinations (`--target web`, `--coop-join`, `--hot-reload`, `--offscreen`,
   partial relay flags, or out-of-range rollback window) are rejected before launch.
 
+### Cross-platform `NetTransport` & browser `ENGF` v1 WebSocket/WebRTC bridge
+
+To share one deterministic packet contract across native TCP/UDP, in-process
+tests, and browser WebSocket/WebRTC transports:
+
+- **Unified `NetTransport` (`crates/engine_runtime/src/network/channel.rs`)**:
+  defines unconditional native + `wasm32` `NetTransport`,
+  `TransportKind::{Tcp, Udp, Memory, BrowserFramed}`, `NetChannel`, `NetPacket`,
+  loopback `MemoryNetTransport`, and `BrowserFramedTransport` supporting both a
+  compact 18-byte-header `ENGF` v1 binary layout and zero-dep RFC 4648 base64
+  JSON framing, plus native `TcpTransportAdapter` / `UdpTransportAdapter`
+  wrappers.
+- **Wasm & JS browser bridge (`crates/engine_web/src/net_bridge.rs`, `web/network-host.js`)**:
+  exposes `encode_net_frame_binary` / `decode_net_frame_binary`,
+  `encode_net_frame_json` / `decode_net_frame_json`, and stateful
+  `WasmFramedChannel` bridging inbound/outbound browser socket frames directly
+  into `BrowserFramedTransport`. `web/network-host.js` exports matching zero-dep
+  JS codecs (`NET_CHANNELS`, `ENGF_MAGIC`, `ENGF_VERSION`, `encodeEngfBinary`,
+  `decodeEngfBinary`, `encodeEngfJson`, `decodeEngfJson`,
+  `createFramedSocketBridge`) verified byte-for-byte against Rust golden vectors
+  by `node scripts/check-browser-net-transport.mjs`.
+
 ### Scaling horde games past the 512 replicated-entity view cap
 
 Private-view replication caps each peer observation at `512` replicated scene
