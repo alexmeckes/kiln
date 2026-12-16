@@ -37,6 +37,8 @@ impl EmbeddedFaces {
     }
 }
 
+const INV_255: f32 = 1.0 / 255.0;
+
 #[inline(always)]
 fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
     if alpha <= 0. {
@@ -49,19 +51,80 @@ fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
         dest[3] = 255;
         return;
     }
-    let old = dest[3] as f32 / 255.;
+    let dst_a = dest[3];
+    if dst_a == 0 {
+        dest[0] = (color[0] * 255.).round() as u8;
+        dest[1] = (color[1] * 255.).round() as u8;
+        dest[2] = (color[2] * 255.).round() as u8;
+        dest[3] = (alpha * 255.).round() as u8;
+        return;
+    }
     let inv_alpha = 1. - alpha;
-    let combined = alpha + old * inv_alpha;
+    if dst_a == 255 {
+        let src_r = color[0] * alpha;
+        let src_g = color[1] * alpha;
+        let src_b = color[2] * alpha;
+        let dst_factor = INV_255 * inv_alpha;
+        dest[0] = ((src_r + dest[0] as f32 * dst_factor) * 255.).round() as u8;
+        dest[1] = ((src_g + dest[1] as f32 * dst_factor) * 255.).round() as u8;
+        dest[2] = ((src_b + dest[2] as f32 * dst_factor) * 255.).round() as u8;
+        dest[3] = 255;
+        return;
+    }
+    let old = dst_a as f32 * INV_255;
+    let old_inv = old * inv_alpha;
+    let combined = alpha + old_inv;
     if combined <= 0. {
         return;
     }
+    let inv_combined = 1. / combined;
+    let dst_scale = INV_255 * old_inv;
     for channel in 0..3 {
-        dest[channel] = (((color[channel] * alpha + dest[channel] as f32 / 255. * old * inv_alpha)
-            / combined)
-            * 255.)
-            .round() as u8;
+        dest[channel] =
+            (((color[channel] * alpha + dest[channel] as f32 * dst_scale) * inv_combined) * 255.)
+                .round() as u8;
     }
     dest[3] = (combined * 255.).round() as u8;
+}
+
+#[inline(always)]
+fn blend_span_constant_alpha(
+    chunks: &mut [[u8; 4]],
+    color: [f32; 4],
+    alpha: f32,
+    packed_on_zero: [u8; 4],
+) {
+    let inv_alpha = 1. - alpha;
+    let src_r = color[0] * alpha;
+    let src_g = color[1] * alpha;
+    let src_b = color[2] * alpha;
+    let opaque_dst_factor = INV_255 * inv_alpha;
+    for dest in chunks {
+        let dst_a = dest[3];
+        if dst_a == 0 {
+            *dest = packed_on_zero;
+        } else if dst_a == 255 {
+            dest[0] = ((src_r + dest[0] as f32 * opaque_dst_factor) * 255.).round() as u8;
+            dest[1] = ((src_g + dest[1] as f32 * opaque_dst_factor) * 255.).round() as u8;
+            dest[2] = ((src_b + dest[2] as f32 * opaque_dst_factor) * 255.).round() as u8;
+            dest[3] = 255;
+        } else {
+            let old = dst_a as f32 * INV_255;
+            let old_inv = old * inv_alpha;
+            let combined = alpha + old_inv;
+            if combined > 0. {
+                let inv_combined = 1. / combined;
+                let dst_scale = INV_255 * old_inv;
+                dest[0] =
+                    (((src_r + dest[0] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
+                dest[1] =
+                    (((src_g + dest[1] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
+                dest[2] =
+                    (((src_b + dest[2] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
+                dest[3] = (combined * 255.).round() as u8;
+            }
+        }
+    }
 }
 const PARALLEL_UI_PIXELS: usize = 65_536;
 const PARALLEL_UI_MIN_ROWS: usize = 8;
@@ -120,6 +183,29 @@ pub(super) fn clear_region_band(
     scale: f32,
 ) {
     let rows = band.len() / row_stride;
+    if masks.is_empty() {
+        let min_x = rect[0].max(clip[0]);
+        let max_x = (rect[0] + rect[2]).min(clip[0] + clip[2]);
+        let min_y = rect[1].max(clip[1]);
+        let max_y = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+        // Pixel center `x + 0.5` satisfies `min_x <= x + 0.5 <= max_x`.
+        let span_left = ((min_x - 0.5).ceil().max(left as f32) as u32).min(right);
+        let span_right = (((max_x - 0.5).floor() + 1.).max(0.) as u32).clamp(span_left, right);
+        if span_left >= span_right {
+            return;
+        }
+        let byte_start = (span_left as usize) * 4;
+        let byte_end = (span_right as usize) * 4;
+        for local_y in 0..rows {
+            let py_center = (start_y + local_y as u32) as f32 + 0.5;
+            if py_center >= min_y && py_center <= max_y {
+                let row = &mut band[local_y * row_stride..(local_y + 1) * row_stride];
+                row[byte_start..byte_end].fill(0);
+            }
+        }
+        return;
+    }
+    let inv_scale = 1. / scale;
     for local_y in 0..rows {
         let y = start_y + local_y as u32;
         let row = &mut band[local_y * row_stride..(local_y + 1) * row_stride];
@@ -127,7 +213,10 @@ pub(super) fn clear_region_band(
             let point = [x as f32 + 0.5, y as f32 + 0.5];
             if contains(rect, point)
                 && contains(clip, point)
-                && engine_features::ui_masks_contain(masks, point.map(|v| v / scale))
+                && engine_features::ui_masks_contain(
+                    masks,
+                    [point[0] * inv_scale, point[1] * inv_scale],
+                )
             {
                 let start = (x as usize) * 4;
                 row[start..start + 4].fill(0);
@@ -194,8 +283,19 @@ pub(super) fn fill_rect_band(
                 row[start..end].as_chunks_mut::<4>().0.fill(packed);
             } else {
                 let alpha = color[3] * vertical;
-                for dest in row[start..end].as_chunks_mut::<4>().0 {
-                    blend_pixel_unchecked(dest, color, alpha);
+                if alpha > 0. {
+                    let packed_on_zero = [
+                        packed[0],
+                        packed[1],
+                        packed[2],
+                        (alpha * 255.).round() as u8,
+                    ];
+                    blend_span_constant_alpha(
+                        row[start..end].as_chunks_mut::<4>().0,
+                        color,
+                        alpha,
+                        packed_on_zero,
+                    );
                 }
             }
         }
@@ -228,9 +328,20 @@ pub(super) fn blit_quad_band(
 ) {
     let rows = band.len() / row_stride;
     let (w, h) = (rect[2], rect[3]);
+    let inv_w = 1. / w;
+    let inv_h = 1. / h;
     let max_sx = image.width - 1;
     let max_sy = image.height - 1;
     let unmasked = masks.is_empty();
+    let unit_tint = tint == [1., 1., 1., 1.];
+    let tint_inv255 = [
+        tint[0] * INV_255,
+        tint[1] * INV_255,
+        tint[2] * INV_255,
+        tint[3] * INV_255,
+    ];
+    let inner_x = (x0.ceil().max(x as f32) as u32).min(ex);
+    let inner_end_x = (x1.floor().max(0.) as u32).clamp(inner_x, ex);
     for local_y in 0..rows {
         let py = start_y + local_y as u32;
         let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
@@ -238,26 +349,86 @@ pub(super) fn blit_quad_band(
             continue;
         }
         let row = &mut band[local_y * row_stride..(local_y + 1) * row_stride];
-        let v = ((py as f32 + 0.5 - rect[1]) / h).clamp(0., 0.999999);
+        let v = ((py as f32 + 0.5 - rect[1]) * inv_h).clamp(0., 0.999999);
         if !linear {
             let sy = ((source[1] + v * source[3]).floor() as u32).min(max_sy);
             let src_row = (sy * image.width) as usize;
+            if unmasked && !solid && unit_tint && vertical == 1. && inner_x < inner_end_x {
+                for px in x..inner_x {
+                    let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
+                    let sx = ((source[0] + u * source[2]).floor() as u32).min(max_sx);
+                    let src_offset = (src_row + sx as usize) * 4;
+                    let src_alpha = image.rgba[src_offset + 3];
+                    if src_alpha == 0 {
+                        continue;
+                    }
+                    let color = [
+                        image.rgba[src_offset] as f32 * INV_255,
+                        image.rgba[src_offset + 1] as f32 * INV_255,
+                        image.rgba[src_offset + 2] as f32 * INV_255,
+                        src_alpha as f32 * INV_255,
+                    ];
+                    let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                    blend_row_pixel_unmasked(row, px, color, horizontal);
+                }
+                for px in inner_x..inner_end_x {
+                    let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
+                    let sx = ((source[0] + u * source[2]).floor() as u32).min(max_sx);
+                    let src_offset = (src_row + sx as usize) * 4;
+                    let src_alpha = image.rgba[src_offset + 3];
+                    if src_alpha == 0 {
+                        continue;
+                    }
+                    let dst_offset = (px as usize) * 4;
+                    if src_alpha == 255 {
+                        row[dst_offset..dst_offset + 4]
+                            .copy_from_slice(&image.rgba[src_offset..src_offset + 4]);
+                    } else {
+                        let alpha_f = src_alpha as f32 * INV_255;
+                        let color = [
+                            image.rgba[src_offset] as f32 * INV_255,
+                            image.rgba[src_offset + 1] as f32 * INV_255,
+                            image.rgba[src_offset + 2] as f32 * INV_255,
+                            alpha_f,
+                        ];
+                        blend_pixel_unchecked(&mut row[dst_offset..dst_offset + 4], color, alpha_f);
+                    }
+                }
+                for px in inner_end_x..ex {
+                    let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
+                    let sx = ((source[0] + u * source[2]).floor() as u32).min(max_sx);
+                    let src_offset = (src_row + sx as usize) * 4;
+                    let src_alpha = image.rgba[src_offset + 3];
+                    if src_alpha == 0 {
+                        continue;
+                    }
+                    let color = [
+                        image.rgba[src_offset] as f32 * INV_255,
+                        image.rgba[src_offset + 1] as f32 * INV_255,
+                        image.rgba[src_offset + 2] as f32 * INV_255,
+                        src_alpha as f32 * INV_255,
+                    ];
+                    let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                    blend_row_pixel_unmasked(row, px, color, horizontal);
+                }
+                continue;
+            }
             for px in x..ex {
-                let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
+                let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
                 let sx = ((source[0] + u * source[2]).floor() as u32).min(max_sx);
                 let src_offset = (src_row + sx as usize) * 4;
                 let src_alpha = image.rgba[src_offset + 3];
                 if src_alpha == 0 {
                     continue;
                 }
-                let alpha_f = src_alpha as f32 / 255. * tint[3];
+                let alpha_f = src_alpha as f32 * tint_inv255[3];
                 let color = if solid {
                     [tint[0], tint[1], tint[2], alpha_f]
                 } else {
                     [
-                        image.rgba[src_offset] as f32 / 255. * tint[0],
-                        image.rgba[src_offset + 1] as f32 / 255. * tint[1],
-                        image.rgba[src_offset + 2] as f32 / 255. * tint[2],
+                        image.rgba[src_offset] as f32 * tint_inv255[0],
+                        image.rgba[src_offset + 1] as f32 * tint_inv255[1],
+                        image.rgba[src_offset + 2] as f32 * tint_inv255[2],
                         alpha_f,
                     ]
                 };
@@ -270,7 +441,7 @@ pub(super) fn blit_quad_band(
             }
         } else {
             for px in x..ex {
-                let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
+                let u = ((px as f32 + 0.5 - rect[0]) * inv_w).clamp(0., 0.999999);
                 let texel = bilinear(image, source, [u, v]);
                 if texel[3] <= 0. {
                     continue;

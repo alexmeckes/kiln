@@ -34,6 +34,8 @@ pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
     }
     ids.into_iter().map(str::to_owned).collect()
 }
+const PARALLEL_EXTRACT_THRESHOLD: usize = 1_024;
+
 /// A read-only projection. It neither samples mutable RNG nor advances animation.
 /// Callers may sort the returned stable UUID/serial order for their render backend.
 pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstance>, String> {
@@ -42,27 +44,83 @@ pub fn extract_particles(world: &EngineWorld) -> Result<Vec<ParticleRenderInstan
     {
         return Ok(Vec::new());
     }
+    let mut emitters: Vec<(&str, &ParticleEmitter, &ParticleState, Option<Mat4>)> = Vec::new();
     let mut total = 0usize;
-    let mut has_any = false;
-    for (id, _) in world.iter::<ParticleEmitter>() {
-        has_any = true;
-        if let Some(state) = world.get::<ParticleState>(id) {
-            total += state.particles.len();
-        }
-    }
-    if !has_any || total == 0 {
-        return Ok(Vec::new());
-    }
-    let mut output = Vec::with_capacity(total);
     for (id, source) in world.iter::<ParticleEmitter>() {
         let Some(state) = world.get::<ParticleState>(id) else {
             continue;
         };
+        if state.particles.is_empty() {
+            continue;
+        }
         let local_frame = if source.space == ParticleSpace::Local {
             Some(world.world_matrix(id)?)
         } else {
             None
         };
+        total += state.particles.len();
+        emitters.push((id, source, state, local_frame));
+    }
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+
+    if total >= PARALLEL_EXTRACT_THRESHOLD && crate::parallel::worker_count() > 1 {
+        let workers = crate::parallel::worker_count();
+        let target_chunk = (total.div_ceil(workers * 2)).max(256);
+        struct ExtractChunk<'a> {
+            id: &'a str,
+            source: &'a ParticleEmitter,
+            local_frame: Option<Mat4>,
+            particles: &'a [Particle],
+            out: Vec<ParticleRenderInstance>,
+        }
+        let mut chunks = Vec::new();
+        for &(id, source, state, local_frame) in &emitters {
+            for slice in state.particles.chunks(target_chunk) {
+                chunks.push(ExtractChunk {
+                    id,
+                    source,
+                    local_frame,
+                    particles: slice,
+                    out: Vec::new(),
+                });
+            }
+        }
+        crate::parallel::try_for_each_chunk_mut(&mut chunks, 1, |_, batch| {
+            for chunk in batch.iter_mut() {
+                let mut out = Vec::with_capacity(chunk.particles.len());
+                let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
+                for particle in chunk.particles {
+                    let birth_mat = match cached_frame {
+                        Some((prev, mat)) if prev == &particle.birth_frame => mat,
+                        _ => {
+                            let mat = Mat4::from_cols_array_2d(&particle.birth_frame);
+                            cached_frame = Some((&particle.birth_frame, mat));
+                            mat
+                        }
+                    };
+                    out.push(render_particle_with_frame(
+                        chunk.id,
+                        chunk.source,
+                        particle,
+                        birth_mat,
+                        chunk.local_frame,
+                    )?);
+                }
+                chunk.out = out;
+            }
+            Ok::<(), String>(())
+        })?;
+        let mut output = Vec::with_capacity(total);
+        for chunk in chunks {
+            output.extend(chunk.out);
+        }
+        return Ok(output);
+    }
+
+    let mut output = Vec::with_capacity(total);
+    for (id, source, state, local_frame) in emitters {
         let mut cached_frame: Option<(&[[f32; 4]; 4], Mat4)> = None;
         for particle in &state.particles {
             let birth_mat = match cached_frame {
@@ -164,19 +222,29 @@ fn render_particle_with_frame(
     let phase = particle.age_ticks as f32 / particle.lifetime_ticks as f32;
     let size = size_at(&source.size, phase);
     let color = color_at(&source.color, phase);
-    let rotation = runtime::sample_range(
-        source,
-        particle.serial,
-        7,
-        source.rotation[0],
-        source.rotation[1],
-    ) + runtime::sample_range(
-        source,
-        particle.serial,
-        8,
-        source.angular_velocity[0],
-        source.angular_velocity[1],
-    ) * time;
+    let base_rot = if source.rotation[0] == source.rotation[1] {
+        source.rotation[0]
+    } else {
+        runtime::sample_range(
+            source,
+            particle.serial,
+            7,
+            source.rotation[0],
+            source.rotation[1],
+        )
+    };
+    let ang_vel = if source.angular_velocity[0] == source.angular_velocity[1] {
+        source.angular_velocity[0]
+    } else {
+        runtime::sample_range(
+            source,
+            particle.serial,
+            8,
+            source.angular_velocity[0],
+            source.angular_velocity[1],
+        )
+    };
+    let rotation = base_rot + ang_vel * time;
     let uv_rect = source.texture.as_ref().map_or([0., 0., 1., 1.], |texture| {
         let count = texture.columns * texture.rows;
         let clock = particle.age_ticks / texture.frame_ticks;
