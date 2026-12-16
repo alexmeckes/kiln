@@ -198,6 +198,25 @@ three-viewport batch versus 6.37 seconds for three single-item batches. These ar
 shared-host observations, not performance guarantees. Cleanup removed 7.25 GiB
 of generated output while retaining current publications and evidence.
 
+## Live desktop scene hot-reload
+
+To inspect guarded scene edits (`apply` / `transact`) live in a native desktop
+window without relaunching the player on every edit, start standalone play with
+opt-in hot-reload:
+
+```sh
+target/debug/engine play --project /absolute/game --profile dev --hot-reload
+```
+
+The player polls the authored scene file and also reloads on demand when you
+press `F6`. Every reload validates a fresh candidate simulation (`Simulation::new`,
+UI/input/resource validation) before swapping `PlayerRuntime::Scene` and snapping
+`PresentationHistory`. Invalid JSON or schema failures roll back cleanly—keeping
+the running simulation intact, reporting a bounded error in the title bar and
+the F3 HUD line (`HOTRELOAD OK:<ok> ERR:<err>`), and recovering on the next
+valid save. `--hot-reload` is rejected with `--target web`, `--coop-join`, and
+`--offscreen`.
+
 ## Check behavior, then the paired build
 
 Run a declared native scenario as soon as the wiring is ready:

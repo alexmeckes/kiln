@@ -94,7 +94,9 @@ Legacy `schema` selects the custom application from its working directory.
   `apply --dry-run` (or `"params":{"dry_run":true,...}` via MCP/HTTP) to validate
   guards, operations, schemas and assets with zero disk writes, then publish one
   scene with `apply` or coordinated edits with `transact`. Both non-dry-run
-  operations write to the project.
+  operations write to the project. Compare two scene files concisely without
+  dumping full JSON via `engine scene-diff --from A.scene.json --to B.scene.json`
+  (or MCP `engine_scene_diff`).
   [Runnable edit and undo example](agent-workflows.md#create-inspect-edit-verify-undo)
 - **Candidate requiring tests before publication:** run the declared suite against
   the prepared change, then publish the exact tested writes. Retry an uncertain
@@ -120,6 +122,7 @@ exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
+| What changed between two authored scene files? | `scene-diff --from A.scene.json --to B.scene.json` (MCP `engine_scene_diff`) returns a deterministic compact `summary` plus sorted `entities_added`, `entities_removed`, and `entities_modified` with bounded JSON pointer diffs (`path`/`from`/`to`). |
 | Did a target or authored asset fail validation? | `doctor --project "$PROJECT" --target web` (add `--scene "$SCENE"` to scope scenes or `--compact` to deduplicate per-stage remediations). Read `findings` and blocked coverage. [Diagnostics](project-doctor.md) |
 | Did several cases pass, or does the next scene edit work? | Use a [feedback batch](native-feedback.md#check-a-batch-with-one-build) (with `"compact_passing":true`) for multiple cases and a [feedback session](native-feedback.md#check-successive-scene-edits) for successive edits. |
 | Can I wire a new Rust contract or check the HUD before compiling Wasm? | Use [native authoring](native-authoring.md) for guarded edits and layout batches. Pass `entity_ids` (up to 256) or `diagnostics_only:true` on `ui-layout` / `ui_layout_batch` to scope resolved boxes while preserving revisions and diagnostics. Use [scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries) for bound text, geometry and interaction. |
