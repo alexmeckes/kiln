@@ -3288,3 +3288,223 @@ fn wave26_directional_shadow_cascade_frustum_culling_culls_far_casters_and_keeps
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave27_local_shadow_atlas_perspective_frustum_culling_culls_off_face_casters_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.45,
+                "distance": 11.0,
+                "ortho_height": 10.0,
+                "fov_y": 1.08,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let luma = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let rgb = sample_avg_rgb(frame, x, y, 2);
+        0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    };
+    let make_shape =
+        |id: &str, kind: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "label": id,
+                "kind": kind,
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": scale,
+                "color": color,
+                "roughness": 0.9,
+                "metallic": 0.0,
+                "role": "object",
+                "active": true
+            }))
+            .unwrap()
+        };
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8270000-0000-4000-8000-000000000001",
+        "label": "LocalCullPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 1.0, 0.0],
+                "light_color": [0.0, 0.0, 0.0],
+                "ambient": [0.03, 0.03, 0.04],
+                "fog_density": 0.0,
+                "shadows": true
+            }
+        }
+    }))
+    .unwrap();
+    let ground = make_shape(
+        "e8270000-0000-4000-8000-000000000002",
+        "box",
+        [0.0, -0.5, 0.0],
+        [40.0, 1.0, 40.0],
+        [0.9, 0.9, 0.9],
+    );
+    // Asymmetric occluder on +X side: visible to +X/-Y faces of point light and spot cone,
+    // culled on the other 4 point-light cube faces (-X, +Y, +Z, -Z).
+    let sphere_occluder = make_shape(
+        "e8270000-0000-4000-8000-000000000003",
+        "sphere",
+        [1.8, 1.3, 0.0],
+        [1.1, 1.1, 1.1],
+        [0.4, 0.4, 0.5],
+    );
+    // Out-of-range caster beyond both lights' range (x = 35): culled on all 7 atlas faces.
+    let far_capsule = make_shape(
+        "e8270000-0000-4000-8000-000000000004",
+        "capsule",
+        [35.0, 2.0, 0.0],
+        [1.0, 2.0, 1.0],
+        [0.3, 0.7, 0.3],
+    );
+    let make_point = |cast_shadows: bool| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8270000-0000-4000-8000-000000000005",
+            "label": "Point6Face",
+            "kind": "none",
+            "translation": [0.0, 2.5, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "light": {
+                "kind": "point",
+                "color": [1.0, 0.95, 0.9],
+                "intensity": 90.0,
+                "range": 14.0,
+                "cast_shadows": cast_shadows
+            }
+        }))
+        .unwrap()
+    };
+    let make_spot = |cast_shadows: bool| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8270000-0000-4000-8000-000000000006",
+            "label": "Spot1Face",
+            "kind": "none",
+            "translation": [0.0, 6.0, 0.0],
+            "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "light": {
+                "kind": "spot",
+                "color": [0.9, 0.95, 1.0],
+                "intensity": 120.0,
+                "range": 18.0,
+                "inner_cone": 0.35,
+                "outer_cone": 0.75,
+                "cast_shadows": cast_shadows
+            }
+        }))
+        .unwrap()
+    };
+
+    // 1) With cast_shadows: true on 6-face point + 1-face spot (7 active faces), off-face casters
+    // are culled while the +X sphere still casts a crisp shadow on the ground at x ≈ +3.0 (px 93, 64).
+    let shadowed_entities = [
+        pipe.clone(),
+        ground.clone(),
+        sphere_occluder.clone(),
+        far_capsule.clone(),
+        make_point(true),
+        make_spot(true),
+    ];
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&shadowed_entities)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&shadowed_entities, &[]).unwrap();
+    let f_shadowed = renderer.capture_rgba().unwrap();
+
+    assert!(
+        renderer.local_shadow_culled_draws() >= 11,
+        "expected >= 11 culled local shadow draws (4+ off-face sphere + 7 out-of-range capsule), got {}",
+        renderer.local_shadow_culled_draws()
+    );
+    assert!(renderer.local_shadow_culled_instances() >= 11);
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["local_shadows"]["active_faces"], 7);
+    assert_eq!(
+        caps["shadows"]["local_shadow_culled_draws"].as_u64(),
+        Some(u64::from(renderer.local_shadow_culled_draws()))
+    );
+    assert_eq!(
+        caps["shadows"]["local_shadow_culled_instances"].as_u64(),
+        Some(u64::from(renderer.local_shadow_culled_instances()))
+    );
+
+    // 2) With cast_shadows: false, local shadow culling counters reset to 0 and shadow disappears.
+    let unshadowed_entities = [
+        pipe,
+        ground,
+        sphere_occluder,
+        far_capsule,
+        make_point(false),
+        make_spot(false),
+    ];
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&unshadowed_entities)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&unshadowed_entities, &[]).unwrap();
+    let f_unshadowed = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.local_shadow_culled_draws(), 0);
+    assert_eq!(renderer.local_shadow_culled_instances(), 0);
+    assert_ne!(sha(&f_shadowed), sha(&f_unshadowed));
+
+    let lit_side = luma(&f_shadowed, 42, 64);
+    let shadowed_side = luma(&f_shadowed, 93, 64);
+    let unshadowed_side = luma(&f_unshadowed, 93, 64);
+    assert!(
+        lit_side > shadowed_side + 50.0 && unshadowed_side > shadowed_side + 50.0,
+        "shadowed face must still render crisp occluder shadow after culling: lit={lit_side:.1}, shadowed={shadowed_side:.1}, unshadowed={unshadowed_side:.1}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

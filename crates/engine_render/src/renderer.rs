@@ -1092,6 +1092,8 @@ pub struct SceneRenderer {
     local_shadow_faces: usize,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
+    local_shadow_culled_draws: u32,
+    local_shadow_culled_instances: u32,
     mesh_instance_count: usize,
     mesh_batch_count: usize,
     lod_culled: usize,
@@ -1294,6 +1296,16 @@ impl SceneRenderer {
     /// Shadow-casting instances culled by directional cascade frustum culling on the last primary frame.
     pub fn shadow_culled_instances(&self) -> u32 {
         self.shadow_culled_instances
+    }
+
+    /// Shadow-casting draws culled by 12-face local shadow atlas perspective frustum culling on the last primary frame.
+    pub fn local_shadow_culled_draws(&self) -> u32 {
+        self.local_shadow_culled_draws
+    }
+
+    /// Shadow-casting instances culled by 12-face local shadow atlas perspective frustum culling on the last primary frame.
+    pub fn local_shadow_culled_instances(&self) -> u32 {
+        self.local_shadow_culled_instances
     }
 
     /// Zero-allocation snapshot of the latest frame's sprite/UI/backend statistics.
@@ -1521,6 +1533,8 @@ impl SceneRenderer {
             let mut receipt = self.shadow_receipt();
             receipt["shadow_culled_draws"] = self.shadow_culled_draws.into();
             receipt["shadow_culled_instances"] = self.shadow_culled_instances.into();
+            receipt["local_shadow_culled_draws"] = self.local_shadow_culled_draws.into();
+            receipt["local_shadow_culled_instances"] = self.local_shadow_culled_instances.into();
             receipt
         };
         value["stability"] = {

@@ -851,6 +851,8 @@ impl SceneRenderer {
             local_shadow_faces: 0,
             shadow_culled_draws: 0,
             shadow_culled_instances: 0,
+            local_shadow_culled_draws: 0,
+            local_shadow_culled_instances: 0,
             mesh_instance_count: 0,
             mesh_batch_count: 0,
             lod_culled: 0,
