@@ -17,6 +17,8 @@ ENGINE="$PWD/target/debug/engine"
 PROJECT="$PWD/examples/workshop-game"
 SCENE=scenes/main.scene.json
 
+# One-shot zero-compile AI onboarding snapshot (manifest, bounded entry scene entities, perf readiness, next commands):
+"$ENGINE" --compact context --project "$PROJECT"
 # Single-call zero-build bootstrap (manifest, build status, scenes, test_suite, counts):
 "$ENGINE" --compact project --project "$PROJECT" --summary
 # Or inspect a specific scene without compiling:
@@ -25,7 +27,12 @@ SCENE=scenes/main.scene.json
 
 Build a missing CLI with `cargo build -p engine_cli --locked -j2`. Pass `--compact`
 (before the subcommand), `--compact-json` (anywhere), or `ENGINE_CLI_COMPACT=1`
-for single-line JSON output. `project --summary` (also MCP `engine_project {"summary":true}`
+for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
+`kiln context --project "$PROJECT" --compact` (optional `--max-entities N`,
+default `64`; also MCP `engine_project_context` with `max_entities` in `1..=256`)
+to read `engine.toml` metadata, a bounded entry-scene entity/script directory,
+static `performance_readiness`, and ready-to-run next-step commands in one
+zero-compile call. `project --summary` (also MCP `engine_project {"summary":true}`
 and HTTP `GET /api/project?summary=true`) returns manifest metadata, `build`,
 `scenes`, `test_suite`, and asset/prefab counts in one zero-build call; use
 `build-status` or `test-suite` (MCP `engine_test_suite`, HTTP `GET /api/test-suite`)
@@ -122,6 +129,7 @@ exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
+| Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--max-entities N`) or MCP `engine_project_context` for manifest metadata, bounded entry-scene entities & scripts, `performance_readiness`, and next-step commands. |
 | What changed between two authored scene files? | `scene-diff --from A.scene.json --to B.scene.json` (MCP `engine_scene_diff`) returns a deterministic compact `summary` plus sorted `entities_added`, `entities_removed`, and `entities_modified` with bounded JSON pointer diffs (`path`/`from`/`to`). |
 | Did two rendered PNG captures differ, and where? | `image-diff --from A.png --to B.png` (MCP `engine_image_diff`; optional `--channel-tolerance`, `--max-diff-percent`, `--heatmap OUT.png`, `--compact`) reports `matched`, `dimensions_match`, `changed_pixels`, `changed_percent`, `max_channel_delta`, `mean_abs_error`, `psnr_db`, tight `changed_bounds { x, y, width, height }`, and an optional diff heatmap PNG. |
 | How much ECS parallelism does the registered schedule achieve? | Inspect the additive `StagePlan` schedule telemetry in `profile` / `inspect` output (total waves, parallel wave count, max wave width, per-wave system names, and access conflict pairs preventing concurrency). |

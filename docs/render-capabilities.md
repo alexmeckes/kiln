@@ -251,12 +251,19 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   depth buffer with a deterministic 8-direction golden-angle depth-horizon
   kernel to darken concave 3D creases and corners, bypassing the pass completely
   when `!ssao.enabled || ssao.intensity == 0.0`.
-- **Height-based exponential fog (`environment.fog`)**: `FogSettings { height_falloff: f32, base_height: f32 }`
+- **Height-based exponential fog & aerial-perspective sun scatter (`environment.fog`)**:
+  `FogSettings { height_falloff: f32, base_height: f32, sun_scatter: f32 }`
   (`height_falloff: 0.0` in `0.0..=2.0`, `base_height: 0.0` in
-  `-10000.0..=10000.0`; preserves existing `environment.fog_color` and
-  `environment.fog_density`). When `height_falloff > 0.0`, `arena.wgsl` modulates
-  fog density by `exp(-max(world_pos.y - base_height, 0.0) * height_falloff)`
-  so low valleys gather mist while elevated landmarks remain clear.
+  `-10000.0..=10000.0`, Wave 30 `sun_scatter: 0.0` in `0.0..=2.0`, each omitted
+  on serialization at its default; preserves existing `environment.fog_color`
+  and `environment.fog_density`). When `height_falloff > 0.0`, `arena.wgsl`
+  modulates fog density by `exp(-max(world_pos.y - base_height, 0.0) * height_falloff)`
+  so low valleys gather mist while elevated landmarks remain clear. When
+  `sun_scatter > 0.0` and `fog_density > 0.0`, `arena.wgsl` adds a directional
+  Mie-like forward in-scattering lobe (`pow(max(dot(view_ray, sun_dir), 0.0), 8.0) * sun_scatter`)
+  so distant geometry toward the sun warms atmospherically while geometry away
+  from the sun retains the base fog color (`sun_scatter == 0.0` stays 100%
+  bit-exact across WebGPU and WebGL2 GLSL ES 300).
 - **Analytic sky/ground hemisphere IBL specular (`environment.ibl_specular`)**:
   `f32` in `0.0..=4.0` (default `0.0`). Evaluates procedural zenith / horizon /
   ground-bounce reflection along `reflect(-V, N)` weighted by roughness,
@@ -333,7 +340,8 @@ In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
 `crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`,
-`environment.ibl_specular`, procedural Sky Dome presets (`daylight`,
+`environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
+procedural Sky Dome presets (`daylight`,
 `golden_hour`, `twilight`, `overcast`) and `environment.shadow.{cascades,
 cascade_split, cascade_blend}` controls alongside a visual Bezier ease /
 particle curve preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`,

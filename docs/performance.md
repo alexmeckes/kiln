@@ -4089,3 +4089,12 @@ budgets:
   `[build] physics2d = false`; `examples/neon-swarm/engine.toml` sets
   `[build] physics3d = false`) so both score `status: "ok", advisory_count: 0`
   on `kiln doctor --perf-only`.
+- **Native desktop UI canvas SIMD-friendly span fast paths (Wave 30)**:
+  `crates/engine_desktop/src/native_ui_canvas.rs` adds zero-`unsafe`, bit-exact
+  opaque horizontal span fills via `chunks.fill(packed_opaque)` (vectorized
+  SIMD stores/`memset` for solid panels, backgrounds, cards, buttons, and
+  borders), hoists premultiplied `src_255` and `inv_alpha` in
+  `blend_span_constant_alpha` so opaque-destination translucent pixels execute
+  1 FMA instead of 3 multiplications, and adds early-out zero-area/off-screen
+  rect & span bounds checks verified against scalar `blend_pixel_unchecked`
+  across all `0..=255` channel and alpha values.
