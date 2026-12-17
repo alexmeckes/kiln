@@ -894,6 +894,10 @@ impl McpAdapter {
                     params,
                 )
             }
+            "engine_perf_audit" => {
+                let audit = crate::doctor::performance::audit(self.project.root());
+                serde_json::to_value(audit).map_err(crate::serialization_error)
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1177,15 +1181,27 @@ fn compact_tool_definition(tool: &Value) -> Value {
         });
         return compact;
     }
-    if let Some(properties) = tool["inputSchema"]["properties"].as_object()
-        && !properties.is_empty()
-    {
-        compact["inputSchema"] = json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": slim_property_map(properties),
-            "required": tool["inputSchema"]["required"].clone(),
-        });
+    if let Some(properties) = tool["inputSchema"]["properties"].as_object() {
+        let required = tool["inputSchema"]["required"].clone();
+        let has_required = required.as_array().is_some_and(|arr| !arr.is_empty());
+        if !properties.is_empty() {
+            let mut schema = serde_json::Map::new();
+            schema.insert("type".into(), json!("object"));
+            schema.insert("additionalProperties".into(), json!(false));
+            schema.insert(
+                "properties".into(),
+                Value::Object(slim_property_map(properties)),
+            );
+            if has_required {
+                schema.insert("required".into(), required);
+            }
+            compact["inputSchema"] = Value::Object(schema);
+        } else if !has_required {
+            compact["inputSchema"] = json!({
+                "type": "object",
+                "additionalProperties": false
+            });
+        }
     }
     compact
 }
@@ -1315,6 +1331,13 @@ fn build_tool_definitions() -> Vec<Value> {
                 "fuel_limit": {"type": "integer", "minimum": 64, "maximum": 16384},
                 "params": {"type": "object"}
             }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_perf_audit",
+            "Static performance readiness audit. Inspects Cargo.toml ([profile.release], [profile.wasm-release]) and engine.toml ([build] physics2d/physics3d) without compiling.",
+            json!({}),
             vec![],
             true,
         ),

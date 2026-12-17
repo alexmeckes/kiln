@@ -109,6 +109,45 @@ for (const builtin of [
   );
 }
 
+for (const builtin of [
+  'dot',
+  'normalize',
+  'distance_2d',
+  'deg_to_rad',
+  'rad_to_deg',
+  'is_pressed',
+  'get_input_axis',
+  'find_entity_by_label',
+  'get_label',
+  'distance_to',
+  'move_toward_entity',
+  'get_var_or',
+]) {
+  assert.ok(
+    allRefBuiltins.includes(builtin),
+    `SCRIPT_BUILTIN_REFERENCE missing Wave 24/27 VM v4/v5 builtin: ${builtin}`,
+  );
+}
+
+const pursuitSnippet = findScriptSnippet('label_pursuit_guard');
+assert.ok(pursuitSnippet, 'expected Wave 27 label_pursuit_guard snippet in SCRIPT_SNIPPETS');
+for (const token of [
+  'find_entity_by_label',
+  'distance_to',
+  'move_toward_entity',
+  'look_at',
+  'get_var_or',
+]) {
+  assert.ok(
+    pursuitSnippet.source.includes(token),
+    `label_pursuit_guard snippet missing builtin: ${token}`,
+  );
+}
+const pursuitCheck = runLocalScriptQuickCheck({ source: pursuitSnippet.source, fuel_limit: 2048 });
+assert.equal(pursuitCheck.valid, true, 'label_pursuit_guard must pass local quick-check');
+assert.ok(pursuitCheck.builtins_used.includes('find_entity_by_label'));
+assert.ok(pursuitCheck.builtins_used.includes('move_toward_entity'));
+
 for (const snippet of SCRIPT_SNIPPETS) {
   assert.equal(findScriptSnippet(snippet.id)?.id, snippet.id);
   const validation = validateScriptSourceClient({
@@ -608,7 +647,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',
