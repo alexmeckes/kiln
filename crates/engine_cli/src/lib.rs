@@ -505,6 +505,9 @@ pub enum Command {
         /// Project directory containing `engine.toml` (defaults to `.`).
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Optional project-relative scene path to inspect instead of `engine.toml`'s `entry_scene`.
+        #[arg(long)]
+        scene: Option<String>,
         /// Maximum number of entry-scene entities to return (`1..=256`, default `64`).
         #[arg(long, default_value_t = context::DEFAULT_MAX_ENTITIES)]
         max_entities: usize,
@@ -1274,9 +1277,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         }),
         Command::Context {
             project,
+            scene,
             max_entities,
             compact: _,
-        } => context::build_project_context_with_limit(&project, max_entities),
+        } => context::build_project_context_with_options(&project, scene.as_deref(), max_entities),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

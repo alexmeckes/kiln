@@ -26,6 +26,16 @@ pub fn build_project_context_with_limit(
     project_root: &Path,
     max_entities: usize,
 ) -> Result<Value, CliError> {
+    build_project_context_with_options(project_root, None, max_entities)
+}
+
+/// Build a bounded zero-compile onboarding snapshot for `project_root`, optionally overriding
+/// which project-relative scene file is summarized instead of `engine.toml`'s `entry_scene`.
+pub fn build_project_context_with_options(
+    project_root: &Path,
+    scene_override: Option<&str>,
+    max_entities: usize,
+) -> Result<Value, CliError> {
     if max_entities == 0 || max_entities > MAX_ENTITIES_LIMIT {
         return Err(CliError::new(
             "invalid_context_options",
@@ -51,15 +61,32 @@ pub fn build_project_context_with_limit(
     }
 
     let manifest = read_project_manifest(&root);
-    let entry_scene = manifest
-        .entry_scene
-        .as_deref()
-        .map(|rel| inspect_entry_scene(&root, rel, max_entities))
-        .unwrap_or(Value::Null);
+    let (selected_scene_path, entry_scene) = match scene_override {
+        Some(override_path) => {
+            let trimmed = override_path.trim();
+            if trimmed.is_empty() {
+                return Err(CliError::new(
+                    "invalid_context_options",
+                    "scene must be a non-empty project-relative path",
+                    json!({ "scene": override_path }),
+                ));
+            }
+            let summary = inspect_scene_strict(&root, trimmed, max_entities)?;
+            (Some(trimmed.to_owned()), summary)
+        }
+        None => {
+            let summary = manifest
+                .entry_scene
+                .as_deref()
+                .map(|rel| inspect_entry_scene(&root, rel, max_entities))
+                .unwrap_or(Value::Null);
+            (manifest.entry_scene.clone(), summary)
+        }
+    };
     let performance_readiness = performance::audit(&root);
 
     let project_display = project_root.to_string_lossy().replace('\\', "/");
-    let script_check_cmd = match manifest.entry_scene.as_deref() {
+    let script_check_cmd = match selected_scene_path.as_deref() {
         Some(scene_rel) => format!(
             "kiln script-check --project {project_display} --scene {scene_rel} --dry-run-ticks 60 --compact"
         ),
@@ -204,6 +231,42 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
     }
 }
 
+fn inspect_scene_strict(
+    root: &Path,
+    relative_path: &str,
+    max_entities: usize,
+) -> Result<Value, CliError> {
+    let candidate = confined_path(root, relative_path, true)?;
+    match fs::metadata(&candidate) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(CliError::new(
+                "context_scene_not_found",
+                format!("Scene path is not a file: {relative_path}"),
+                json!({ "scene": relative_path }),
+            ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CliError::new(
+                "context_scene_not_found",
+                format!("Scene file not found: {relative_path}"),
+                json!({ "scene": relative_path }),
+            ));
+        }
+        Err(err) => return Err(CliError::io(&candidate, err)),
+    }
+    let confined = confined_path(root, relative_path, false)?;
+    let bytes = read_bounded(&confined, MAX_SCENE_BYTES)?;
+    let scene: Value = serde_json::from_slice(&bytes).map_err(|err| {
+        CliError::new(
+            "invalid_scene_json",
+            err.to_string(),
+            json!({ "scene": relative_path }),
+        )
+    })?;
+    Ok(summarize_scene_value(relative_path, &scene, max_entities))
+}
+
 fn inspect_entry_scene(root: &Path, relative_path: &str, max_entities: usize) -> Value {
     let confined = match confined_path(root, relative_path, false) {
         Ok(path) => path,
@@ -235,7 +298,10 @@ fn inspect_entry_scene(root: &Path, relative_path: &str, max_entities: usize) ->
             });
         }
     };
+    summarize_scene_value(relative_path, &scene, max_entities)
+}
 
+fn summarize_scene_value(relative_path: &str, scene: &Value, max_entities: usize) -> Value {
     let mut entity_entries: Vec<(&String, &Value)> = scene
         .get("entities")
         .and_then(Value::as_object)
@@ -414,5 +480,68 @@ mod tests {
         .unwrap();
         let escaped = build_project_context(dir.path()).unwrap();
         assert_eq!(escaped["entry_scene"]["error"], "path_outside_project");
+    }
+
+    #[test]
+    fn context_scene_override_inspects_alternate_scene_and_rejects_traversal_or_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"MultiScene\"\nentry_scene = \"scenes/main.scene.json\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "Hub", "components": { "engine.transform3d@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("scenes/boss.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "b2": { "label": "Arena", "components": { "engine.transform3d@1": {} } },
+                    "b1": { "label": "Boss", "components": { "engine.script@1": { "source": "tick();" }, "engine.transform3d@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let ctx = build_project_context_with_options(dir.path(), Some("scenes/boss.scene.json"), 1)
+            .unwrap();
+        assert_eq!(ctx["project"]["entry_scene"], "scenes/main.scene.json");
+        assert_eq!(ctx["entry_scene"]["path"], "scenes/boss.scene.json");
+        assert_eq!(ctx["entry_scene"]["entity_count"], 2);
+        assert_eq!(ctx["entry_scene"]["script_entity_count"], 1);
+        assert_eq!(ctx["entry_scene"]["truncated"], true);
+        assert_eq!(ctx["entry_scene"]["entities"][0]["id"], "b1");
+        assert_eq!(ctx["entry_scene"]["entities"][0]["label"], "Boss");
+        assert!(
+            ctx["commands"]["script_check"]
+                .as_str()
+                .unwrap()
+                .contains("scenes/boss.scene.json")
+        );
+
+        let traversal =
+            build_project_context_with_options(dir.path(), Some("../outside.scene.json"), 16)
+                .unwrap_err();
+        assert_eq!(traversal.code, "path_outside_project");
+
+        let missing =
+            build_project_context_with_options(dir.path(), Some("scenes/missing.scene.json"), 16)
+                .unwrap_err();
+        assert_eq!(missing.code, "context_scene_not_found");
+
+        let empty = build_project_context_with_options(dir.path(), Some("   "), 16).unwrap_err();
+        assert_eq!(empty.code, "invalid_context_options");
     }
 }

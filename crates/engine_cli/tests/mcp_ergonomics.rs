@@ -1635,4 +1635,112 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
     assert_eq!(parsed["result"]["project"]["name"], "Context Demo");
     assert_eq!(parsed["result"]["entry_scene"]["entity_count"], 3);
     assert_eq!(parsed["result"]["entry_scene"]["truncated"], true);
+
+    // Multi-scene override via MCP `scene_path` and CLI `--scene`, plus confinement checks.
+    let mut alt_entities = sample_entities();
+    alt_entities["00000000-0000-4000-8000-000000000004"] = json!({
+        "label": "boss",
+        "components": {
+            "engine.script@1": {"source": "let hp = 100;"}
+        }
+    });
+    write_scene(dir.path(), "scenes/alt.scene.json", alt_entities);
+
+    let mcp_override = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_project_context",
+                "arguments": {
+                    "scene_path": "scenes/alt.scene.json",
+                    "max_entities": 1
+                }
+            }
+        }))
+        .unwrap();
+    assert_ne!(mcp_override["result"]["isError"], true, "{mcp_override}");
+    let ov = &mcp_override["result"]["structuredContent"]["result"];
+    assert_eq!(ov["project"]["entry_scene"], "scenes/main.scene.json");
+    assert_eq!(ov["entry_scene"]["path"], "scenes/alt.scene.json");
+    assert_eq!(ov["entry_scene"]["entity_count"], 3);
+    assert_eq!(ov["entry_scene"]["script_entity_count"], 1);
+    assert_eq!(ov["entry_scene"]["truncated"], true);
+    assert_eq!(ov["entry_scene"]["entities"].as_array().unwrap().len(), 1);
+
+    let mcp_traversal = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 53,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_project_context",
+                "arguments": { "scene_path": "../outside.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(mcp_traversal["result"]["isError"], true);
+    assert_eq!(
+        mcp_traversal["result"]["structuredContent"]["error"]["code"],
+        "path_outside_project"
+    );
+
+    let mcp_missing = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 54,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_project_context",
+                "arguments": { "scene_path": "scenes/missing.scene.json" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(mcp_missing["result"]["isError"], true);
+    assert_eq!(
+        mcp_missing["result"]["structuredContent"]["error"]["code"],
+        "context_scene_not_found"
+    );
+
+    let cli_override = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["context", "--project"])
+        .arg(dir.path())
+        .args([
+            "--scene",
+            "scenes/alt.scene.json",
+            "--max-entities",
+            "1",
+            "--compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli_override.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_override.stdout)
+    );
+    let cli_override_text = String::from_utf8(cli_override.stdout).unwrap();
+    assert_eq!(cli_override_text.trim_end().lines().count(), 1);
+    let cli_override_json: Value = serde_json::from_str(&cli_override_text).unwrap();
+    assert_eq!(cli_override_json["ok"], true);
+    assert_eq!(
+        cli_override_json["result"]["entry_scene"]["path"],
+        "scenes/alt.scene.json"
+    );
+    assert_eq!(
+        cli_override_json["result"]["entry_scene"]["truncated"],
+        true
+    );
+
+    let cli_traversal = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["context", "--project"])
+        .arg(dir.path())
+        .args(["--scene", "../outside.scene.json", "--compact"])
+        .output()
+        .unwrap();
+    assert!(!cli_traversal.status.success());
+    let cli_traversal_json: Value = serde_json::from_slice(&cli_traversal.stdout).unwrap();
+    assert_eq!(cli_traversal_json["ok"], false);
+    assert_eq!(cli_traversal_json["error"]["code"], "path_outside_project");
 }

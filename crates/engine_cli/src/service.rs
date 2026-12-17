@@ -174,7 +174,8 @@ impl ProjectService {
                     | "change_not_found"
                     | "change_job_not_found"
                     | "discovery_not_found"
-                    | "script_check_missing_file" => 404,
+                    | "script_check_missing_file"
+                    | "context_scene_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -269,6 +270,17 @@ impl ProjectService {
                 Ok(Reply::Json(
                     serde_json::to_value(audit).map_err(crate::serialization_error)?,
                 ))
+            }
+            ("GET", "/api/context") => {
+                let max_entities = query_optional_usize(query, "max_entities")?
+                    .unwrap_or(crate::context::DEFAULT_MAX_ENTITIES);
+                let scene = query_optional_string(query, "scene")?;
+                let value = crate::context::build_project_context_with_options(
+                    self.project.root(),
+                    scene.as_deref(),
+                    max_entities,
+                )?;
+                Ok(Reply::Json(value))
             }
             ("POST", "/api/debug/frame") => {
                 let body: DebugFrameBody = read_json(request)?;
@@ -810,6 +822,40 @@ fn query_bool(query: &str, name: &str) -> Result<Option<bool>, CliError> {
         json!({}),
     ))
 }
+fn query_optional_string(query: &str, name: &str) -> Result<Option<String>, CliError> {
+    let mut values = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned());
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() || first.trim().is_empty() {
+        return Err(CliError::new(
+            "invalid_query",
+            format!("{name} requires one non-empty value"),
+            json!({}),
+        ));
+    }
+    Ok(Some(first))
+}
+fn query_optional_usize(query: &str, name: &str) -> Result<Option<usize>, CliError> {
+    let mut values = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value);
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_none()
+        && let Ok(parsed) = first.parse::<usize>()
+    {
+        return Ok(Some(parsed));
+    }
+    Err(CliError::new(
+        "invalid_query",
+        format!("{name} requires one unsigned integer value"),
+        json!({}),
+    ))
+}
 fn query_path(query: &str) -> Result<String, CliError> {
     let paths: Vec<_> = form_urlencoded::parse(query.as_bytes())
         .filter(|(key, _)| key == "path")
@@ -1189,6 +1235,118 @@ mod tests {
 
         // 3. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/perf-audit", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_context_supports_default_max_entities_scene_override_and_rejects_bad_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"HttpContext\"\nentry_scene = \"scenes/main.scene.json\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "One", "components": { "engine.transform3d@1": {} } },
+                    "e2": { "label": "Two", "components": { "engine.script@1": { "source": "tick();" } } },
+                    "e3": { "label": "Three", "components": { "engine.transform3d@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/alt.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "a1": { "label": "AltOne", "components": { "engine.script@1": { "source": "tick();" } } },
+                    "a2": { "label": "AltTwo", "components": { "engine.transform3d@1": {} } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Default entry scene.
+        let (status, resp) = get_json(&service, "/api/context", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["project"]["name"], "HttpContext");
+        assert_eq!(
+            resp["result"]["entry_scene"]["path"],
+            "scenes/main.scene.json"
+        );
+        assert_eq!(resp["result"]["entry_scene"]["entity_count"], 3);
+        assert_eq!(resp["result"]["entry_scene"]["script_entity_count"], 1);
+        assert_eq!(resp["result"]["entry_scene"]["truncated"], false);
+
+        // 2. Bounded via ?max_entities=2.
+        let (status, resp) = get_json(&service, "/api/context?max_entities=2", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["entry_scene"]["truncated"], true);
+        assert_eq!(
+            resp["result"]["entry_scene"]["entities"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 3. Valid percent-encoded ?scene= override with ?max_entities=1.
+        let (status, resp) = get_json(
+            &service,
+            "/api/context?scene=scenes%2Falt.scene.json&max_entities=1",
+            None,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(
+            resp["result"]["entry_scene"]["path"],
+            "scenes/alt.scene.json"
+        );
+        assert_eq!(resp["result"]["entry_scene"]["entity_count"], 2);
+        assert_eq!(resp["result"]["entry_scene"]["truncated"], true);
+        assert_eq!(resp["result"]["entry_scene"]["entities"][0]["id"], "a1");
+
+        // 4. Traversal rejection -> 403 path_outside_project.
+        let (status, resp) = get_json(&service, "/api/context?scene=..%2Foutside.scene.json", None);
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "path_outside_project");
+
+        // 5. Missing scene -> 404 context_scene_not_found.
+        let (status, resp) = get_json(
+            &service,
+            "/api/context?scene=scenes%2Fmissing.scene.json",
+            None,
+        );
+        assert_eq!(status, 404);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "context_scene_not_found");
+
+        // 6. Invalid max_entities bounds & syntax -> 400.
+        let (status, resp) = get_json(&service, "/api/context?max_entities=0", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_context_options");
+
+        let (status, resp) = get_json(&service, "/api/context?max_entities=abc", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        // 7. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/context", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
