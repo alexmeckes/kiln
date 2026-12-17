@@ -334,6 +334,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Hierarchy & Inspection (VM v9)',
+    builtins: Object.freeze([
+      'get_parent([entity_id])',
+      'get_children_count([entity_id])',
+      'has_component([entity_id,] kind)',
+      'get_entity_rotation(entity_id)',
+      'get_entity_scale(entity_id)',
+      'is_active([entity_id])',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',

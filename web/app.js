@@ -19,8 +19,9 @@ import {
   matchesEffectObservation,
 } from './effects-panel.js';
 import { ScriptPanel } from './script-panel.js';
-import { checkScript as apiCheckScript } from './project-api.js';
+import { checkScript as apiCheckScript, findEntities as apiFindEntities } from './project-api.js';
 import { createPerfAuditController } from './perf-audit-ui.js';
+import { createEntitySearchController } from './entity-search-ui.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
 import { MixerPreviewAudio } from './game-host-audio.js';
@@ -552,6 +553,33 @@ const perfAudit = createPerfAuditController({
   list: $('perf-audit-list'),
   summary: $('perf-audit-summary'),
   refreshButton: $('perf-audit-refresh'),
+});
+const entitySearch = createEntitySearchController({
+  button: $('entity-search-btn'),
+  popover: $('entity-search-popover'),
+  form: $('entity-search-form'),
+  labelInput: $('entity-search-label'),
+  componentInput: $('entity-search-component'),
+  resultsEl: $('entity-search-results'),
+  statusEl: $('entity-search-status'),
+  closeButton: $('entity-search-close'),
+  findEntities: apiFindEntities,
+  onSelectMatch: async (match) => {
+    if (match.scene === state.path && state.scene?.entities?.[match.id]) {
+      select(match.id);
+      frameSelection();
+      return;
+    }
+    if (state.connected && !state.playing && match.scene) {
+      await loadProjectScene(match.scene);
+      if (state.scene?.entities?.[match.id]) {
+        select(match.id);
+        frameSelection();
+      }
+      return;
+    }
+    record('entity search', `${match.scene} :: ${match.label || match.id}`);
+  },
 });
 const scriptPanel = new ScriptPanel({
   root: $('script-panel'),
@@ -3429,6 +3457,7 @@ if (!playMode)
     effects: () => effectsPanel.observation(),
     script: () => scriptPanel.observation(),
     perfAudit: () => perfAudit.observation(),
+    entitySearch: () => entitySearch.observation(),
     sprites: () => spritesPanel.observation(),
     tiles: () => tilesPanel.observation(),
     audio: () => ({ ...audioPanel.observation(), device: audioPreview.observation() }),

@@ -62,6 +62,14 @@ frame time.
 - `occlusion_texture`: optional PNG/JPEG content ID. Linear red is ambient
   occlusion; it attenuates ambient light only.
 - `occlusion_strength`: `[0,1]`, default `1`; zero disables the map's effect.
+- `clearcoat` & `clearcoat_roughness` (Wave 35): optional `f32` fields in
+  `0.0..=1.0` (`0.0` default, omitted on serialization when `0.0`) packed into
+  the two reserved `.z`/`.w` lanes of `_engine_MaterialParameters.occlusion`
+  (zero extra uniform bytes, separate material batch keys). When
+  `clearcoat > 0.0`, `arena.wgsl` evaluates an energy-conserving dielectric
+  clearcoat GGX lobe (`F0 = 0.04`) across directional, local, and analytic
+  sky/IBL lighting (WebGPU + WebGL2 GLSL ES 300 portable), staying 100%
+  bit-exact at `clearcoat == 0.0`.
 - `texture_transforms`: optional named transforms for `color`, `normal`,
   `metallic_roughness`, `emissive`, and `occlusion`.
 
@@ -374,5 +382,6 @@ alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
 `ease_out`, `ease_in_out`, `punch_out`, `bell`) that commits guarded
 `engine.render_pipeline@1` edits. See `examples/sky-citadel/` for a standalone
 3D vertical slice exercising SSAO, height fog, aerial-perspective `sun_scatter`,
-analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, CAS-lite
-`sharpen: 0.2`, IGN `dither: true`, and live `engine.script@1` entities together.
+analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, soft-knee
+HDR bloom (`knee: 0.35`), CAS-lite `sharpen: 0.2`, IGN `dither: true`, and live
+`engine.script@1` entities together.

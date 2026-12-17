@@ -128,6 +128,10 @@ execution remain bit-for-bit identical:
 | `distance_to(other_entity_id)` | Deterministic 3D distance via `libm::sqrt` from the current entity to `other_entity_id` (`-1.0` if missing or lacking a transform). |
 | `move_toward_entity(other_entity_id, max_step)` | Advance the current entity toward `other_entity_id` by at most `max_step` meters (`max_step >= 0`); returns `true` when already within `1e-5` or arrived on this tick, `false` while still moving or if target is missing. |
 | `get_var_or(key, default)` | Read `ScriptState::globals[key]` if present, otherwise return `default` without mutating state. |
+| `get_parent([entity_id])` / `get_children_count([entity_id])` | Wave 35 VM v9 read-only hierarchy queries: return the canonical parent UUID (`Null` if root/unknown) or direct child count for `self` (0 args) or `entity_id` (1 arg). |
+| `has_component([entity_id,] kind)` | Wave 35 VM v9 component presence check: return `Bool` whether `self` (1 arg) or `entity_id` (2 args) holds component kind `kind`. |
+| `get_entity_rotation(entity_id)` / `get_entity_scale(entity_id)` | Wave 35 VM v9 cross-entity transform reads matching `get_rotation()` / `get_scale()` representation (`Null` if missing or lacking transform). |
+| `is_active([entity_id])` | Wave 35 VM v9 activation query: return `Bool` whether `self` (0 args) or `entity_id` (1 arg) is currently active (`false` if missing/inactive). |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -182,7 +186,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v8 builtin reference cheatsheet.
+  built-in VM v2–v9 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.
