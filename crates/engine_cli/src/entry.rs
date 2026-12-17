@@ -563,7 +563,23 @@ mod tests {
             panic!("expected doctor");
         };
         assert!(options.compact);
+        assert!(!options.perf_only);
         assert_eq!(options.scenes, vec!["a.scene.json", "b.scene.json"]);
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "doctor",
+            "--project",
+            ".",
+            "--perf-only",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        let Command::Doctor { options, .. } = parsed.command else {
+            panic!("expected doctor");
+        };
+        assert!(options.perf_only);
 
         let parsed = EntryCli::try_parse_from([
             "engine",

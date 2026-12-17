@@ -264,6 +264,12 @@ impl ProjectService {
                 Ok(Reply::Json(value))
             }
             ("GET", "/api/test-suite") => Ok(Reply::Json(self.project.verification_suite()?)),
+            ("GET", "/api/perf-audit") => {
+                let audit = crate::doctor::performance::audit(self.project.root());
+                Ok(Reply::Json(
+                    serde_json::to_value(audit).map_err(crate::serialization_error)?,
+                ))
+            }
             ("POST", "/api/debug/frame") => {
                 let body: DebugFrameBody = read_json(request)?;
                 Ok(Reply::Json(crate::debug::browser_frame(
@@ -1086,6 +1092,103 @@ mod tests {
             r#"{"source":"let a = 1;"}"#,
             Some("http://evil.example"),
         );
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    fn get_json(service: &ProjectService, path: &str, origin: Option<&str>) -> (u16, Value) {
+        let addr = service.address();
+        let req_path = path.to_owned();
+        let origin_header = origin
+            .map(|o| format!("Origin: {o}\r\n"))
+            .unwrap_or_default();
+
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).expect("connect loopback service");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let raw = format!(
+                "GET {req_path} HTTP/1.1\r\nHost: {addr}\r\n{origin_header}Connection: close\r\n\r\n"
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).unwrap();
+            response
+        });
+
+        assert!(
+            service
+                .serve_one(Duration::from_secs(3))
+                .expect("serve_one")
+        );
+        let raw = client.join().expect("client thread");
+        let text = String::from_utf8(raw).expect("utf8 http response");
+        let (head, body) = text.split_once("\r\n\r\n").expect("http header/body split");
+        let status: u16 = head
+            .lines()
+            .next()
+            .expect("status line")
+            .split_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse()
+            .expect("u16 status");
+        let json: Value = serde_json::from_str(body).expect("json body");
+        (status, json)
+    }
+
+    #[test]
+    fn http_perf_audit_reports_optimal_suboptimal_and_rejects_cross_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Suboptimal project (no Cargo.toml or engine.toml) -> 200 OK with 3 advisories.
+        let (status, resp) = get_json(&service, "/api/perf-audit", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["status"], "advisory");
+        assert_eq!(resp["result"]["advisory_count"], 3);
+        let ids: Vec<&str> = resp["result"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "desktop_release_profile",
+                "wasm_release_profile",
+                "physics_solver_stripping"
+            ]
+        );
+
+        // 2. Optimal Cargo.toml & engine.toml -> 200 OK with status "ok" and 0 advisories.
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"Optimal\"\nentry_scene = \"main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+        )
+        .unwrap();
+        let (status, resp) = get_json(&service, "/api/perf-audit", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["status"], "ok");
+        assert_eq!(resp["result"]["advisory_count"], 0);
+
+        // 3. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/perf-audit", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
