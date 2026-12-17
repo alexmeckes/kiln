@@ -975,6 +975,8 @@ fn camera_bits(camera: &Camera) -> [u32; 11] {
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
+    #[cfg(test)]
+    ui_view_updates: u64,
     pending_upload: Option<upload::PendingUpload>,
     #[cfg(target_arch = "wasm32")]
     canvas: web_sys::HtmlCanvasElement,
@@ -1240,14 +1242,32 @@ impl SceneRenderer {
         &self.supported_present_modes
     }
 
+    /// Desired swapchain frame latency for `mode`: `1` for low-latency non-vsync/triple-buffered
+    /// modes (`Mailbox`, `Immediate`, `AutoNoVsync`) and `2` for vsync-paced modes (`Fifo`,
+    /// `FifoRelaxed`, `AutoVsync`).
+    pub fn desired_frame_latency_for_present_mode(mode: wgpu::PresentMode) -> u32 {
+        match mode {
+            wgpu::PresentMode::Mailbox
+            | wgpu::PresentMode::Immediate
+            | wgpu::PresentMode::AutoNoVsync => 1,
+            wgpu::PresentMode::Fifo
+            | wgpu::PresentMode::FifoRelaxed
+            | wgpu::PresentMode::AutoVsync => 2,
+        }
+    }
+
     /// Configure the surface present mode (`None` = auto: Mailbox if supported, else Fifo),
     /// falling back to `Fifo` if the requested mode is unsupported. Reconfigures the surface
-    /// immediately when the active mode changes.
+    /// immediately only when the active mode or desired frame latency changes.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_present_mode(&mut self, requested: Option<wgpu::PresentMode>) -> wgpu::PresentMode {
         let chosen = Self::select_present_mode(requested, &self.supported_present_modes);
-        if self.config.present_mode != chosen {
+        let latency = Self::desired_frame_latency_for_present_mode(chosen);
+        if self.config.present_mode != chosen
+            || self.config.desired_maximum_frame_latency != latency
+        {
             self.config.present_mode = chosen;
+            self.config.desired_maximum_frame_latency = latency;
             if let Some(surface) = &self.surface {
                 surface.configure(&self.device, &self.config);
             }
@@ -1479,6 +1499,7 @@ impl SceneRenderer {
             .map(|a| a.resident_bytes)
             .sum::<usize>()
             .into();
+        value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
         value["shadow_enabled"] = self.shadows.into();
         value["shadows"] = self.shadow_receipt();
         value["stability"] = {

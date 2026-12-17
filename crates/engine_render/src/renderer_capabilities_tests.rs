@@ -2802,3 +2802,176 @@ fn wave24_local_spot_and_point_shadows_bias_pcf_and_parity_render_on_gpu() {
     assert_ne!(sha(&f_spot_implicit), sha(&f_spot_and_point));
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave25_select_power_preference_honors_backend_and_env_override() {
+    assert_eq!(
+        SceneRenderer::select_power_preference("native", None),
+        wgpu::PowerPreference::HighPerformance
+    );
+    for backend in ["native_offscreen", "webgpu", "webgl", "auto", "mobile"] {
+        assert_eq!(
+            SceneRenderer::select_power_preference(backend, None),
+            wgpu::PowerPreference::LowPower,
+            "expected LowPower default for backend {backend}"
+        );
+    }
+    for low in ["low", "LOW", " low_power ", "LowPower"] {
+        assert_eq!(
+            SceneRenderer::select_power_preference("native", Some(low)),
+            wgpu::PowerPreference::LowPower
+        );
+    }
+    for high in ["high", "HIGH", " high_performance ", "HighPerformance"] {
+        assert_eq!(
+            SceneRenderer::select_power_preference("native_offscreen", Some(high)),
+            wgpu::PowerPreference::HighPerformance
+        );
+        assert_eq!(
+            SceneRenderer::select_power_preference("webgpu", Some(high)),
+            wgpu::PowerPreference::HighPerformance
+        );
+    }
+    for ignored in ["", "   ", "auto", "invalid"] {
+        assert_eq!(
+            SceneRenderer::select_power_preference("native", Some(ignored)),
+            wgpu::PowerPreference::HighPerformance
+        );
+        assert_eq!(
+            SceneRenderer::select_power_preference("native_offscreen", Some(ignored)),
+            wgpu::PowerPreference::LowPower
+        );
+    }
+}
+
+#[test]
+fn wave25_desired_frame_latency_for_present_mode_covers_all_modes() {
+    for low_latency in [
+        wgpu::PresentMode::Mailbox,
+        wgpu::PresentMode::Immediate,
+        wgpu::PresentMode::AutoNoVsync,
+    ] {
+        assert_eq!(
+            SceneRenderer::desired_frame_latency_for_present_mode(low_latency),
+            1
+        );
+    }
+    for vsync in [
+        wgpu::PresentMode::Fifo,
+        wgpu::PresentMode::FifoRelaxed,
+        wgpu::PresentMode::AutoVsync,
+    ] {
+        assert_eq!(
+            SceneRenderer::desired_frame_latency_for_present_mode(vsync),
+            2
+        );
+    }
+}
+
+#[test]
+fn wave25_gpu_capabilities_present_mode_latency_ui_views_fast_skip_and_empty_effects_render() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let initial_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    let power_pref = initial_caps["power_preference"].as_str().unwrap();
+    assert!(
+        power_pref == "low_power" || power_pref == "high_performance",
+        "unexpected power_preference: {power_pref}"
+    );
+    assert_eq!(initial_caps["desired_maximum_frame_latency"], 2);
+
+    // Verify set_present_mode updates desired_maximum_frame_latency and capabilities_json.
+    renderer.supported_present_modes = vec![
+        wgpu::PresentMode::Fifo,
+        wgpu::PresentMode::Mailbox,
+        wgpu::PresentMode::Immediate,
+    ];
+    assert_eq!(
+        renderer.set_present_mode(Some(wgpu::PresentMode::Mailbox)),
+        wgpu::PresentMode::Mailbox
+    );
+    assert_eq!(renderer.config.desired_maximum_frame_latency, 1);
+    let mailbox_caps: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(mailbox_caps["desired_maximum_frame_latency"], 1);
+    // Repeated identical present mode is an idempotent no-op.
+    assert_eq!(
+        renderer.set_present_mode(Some(wgpu::PresentMode::Mailbox)),
+        wgpu::PresentMode::Mailbox
+    );
+    assert_eq!(renderer.config.desired_maximum_frame_latency, 1);
+
+    assert_eq!(
+        renderer.set_present_mode(Some(wgpu::PresentMode::Immediate)),
+        wgpu::PresentMode::Immediate
+    );
+    assert_eq!(renderer.config.desired_maximum_frame_latency, 1);
+
+    assert_eq!(
+        renderer.set_present_mode(Some(wgpu::PresentMode::Fifo)),
+        wgpu::PresentMode::Fifo
+    );
+    assert_eq!(renderer.config.desired_maximum_frame_latency, 2);
+    let fifo_caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(fifo_caps["desired_maximum_frame_latency"], 2);
+
+    // Verify set_ui_views fast-skips when incoming Vec<UiViewSurface> equals stored surfaces.
+    assert_eq!(renderer.ui_view_updates, 0);
+    renderer.set_ui_views(Vec::new()).unwrap();
+    assert_eq!(renderer.ui_view_updates, 0);
+    let view_a = engine_features::UiViewSurface {
+        entity: "e8250000-0000-4000-8000-000000000001".into(),
+        view: "minimap".into(),
+        rect: [8.0, 8.0, 48.0, 48.0],
+        clip: [0.0, 0.0, 128.0, 128.0],
+        masks: Vec::new(),
+    };
+    renderer.set_ui_views(vec![view_a.clone()]).unwrap();
+    assert_eq!(renderer.ui_view_updates, 1);
+    renderer.set_ui_views(vec![view_a.clone()]).unwrap();
+    assert_eq!(
+        renderer.ui_view_updates, 1,
+        "equal ui_views must fast-skip replacement"
+    );
+    let mut view_b = view_a;
+    view_b.rect = [16.0, 16.0, 48.0, 48.0];
+    renderer.set_ui_views(vec![view_b]).unwrap();
+    assert_eq!(renderer.ui_view_updates, 2);
+    renderer.set_ui_views(Vec::new()).unwrap();
+    assert_eq!(renderer.ui_view_updates, 3);
+    renderer.set_ui_views(Vec::new()).unwrap();
+    assert_eq!(renderer.ui_view_updates, 3);
+
+    // Verify rendering with empty particles + trails succeeds cleanly with zero GPU faults.
+    let cube: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8250000-0000-4000-8000-000000000002",
+        "label": "Wave25Box",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.5, 1.5, 1.5],
+        "color": [0.25, 0.65, 0.95],
+        "roughness": 0.4,
+        "metallic": 0.1,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(std::slice::from_ref(&cube))
+            .unwrap(),
+    )
+    .unwrap();
+    renderer
+        .draw_entities_with_trails(std::slice::from_ref(&cube), &[], &[])
+        .unwrap();
+    let frame = renderer.capture_rgba().unwrap();
+    assert_eq!(frame.rgba.len(), 128 * 128 * 4);
+    assert!(frame.rgba.iter().any(|&b| b != 0));
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

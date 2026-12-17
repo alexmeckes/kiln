@@ -227,6 +227,30 @@ impl SceneRenderer {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::create_for_surface(instance, None, size, "native_offscreen").await
     }
+    /// Select GPU power preference for adapter admission.
+    /// Respects optional `KILN_GPU_POWER` (`"low"` -> `LowPower`, `"high"` -> `HighPerformance`,
+    /// case-insensitive). Otherwise defaults to `HighPerformance` for windowed native desktop
+    /// (`backend == "native"`) and `LowPower` for offscreen/browser/battery-sensitive paths.
+    pub fn select_power_preference(
+        backend: &str,
+        env_override: Option<&str>,
+    ) -> wgpu::PowerPreference {
+        if let Some(raw) = env_override {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "low" | "low_power" | "lowpower" => return wgpu::PowerPreference::LowPower,
+                "high" | "high_performance" | "highperformance" => {
+                    return wgpu::PowerPreference::HighPerformance;
+                }
+                _ => {}
+            }
+        }
+        if backend == "native" {
+            wgpu::PowerPreference::HighPerformance
+        } else {
+            wgpu::PowerPreference::LowPower
+        }
+    }
+
     async fn create_for_surface(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
@@ -234,15 +258,44 @@ impl SceneRenderer {
         backend: &str,
         #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
     ) -> Result<Self, RenderError> {
-        let adapter = instance
+        #[cfg(not(target_arch = "wasm32"))]
+        let env_override = std::env::var("KILN_GPU_POWER").ok();
+        #[cfg(target_arch = "wasm32")]
+        let env_override: Option<String> = None;
+        let preferred_power = Self::select_power_preference(backend, env_override.as_deref());
+        let (adapter, active_power) = match instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
+                power_preference: preferred_power,
                 compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
             })
             .await
-            .map_err(error)?;
+        {
+            Ok(adapter) => (adapter, preferred_power),
+            Err(primary_err) => {
+                let fallback_power = match preferred_power {
+                    wgpu::PowerPreference::HighPerformance => wgpu::PowerPreference::LowPower,
+                    _ => wgpu::PowerPreference::HighPerformance,
+                };
+                match instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: fallback_power,
+                        compatible_surface: surface.as_ref(),
+                        force_fallback_adapter: false,
+                        apply_limit_buckets: false,
+                    })
+                    .await
+                {
+                    Ok(adapter) => (adapter, fallback_power),
+                    Err(_) => return Err(error(primary_err)),
+                }
+            }
+        };
+        let power_preference_label = match active_power {
+            wgpu::PowerPreference::HighPerformance => "high_performance",
+            _ => "low_power",
+        };
         let info = adapter.get_info();
         let backend_name = backend_label(info.backend);
         let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
@@ -316,6 +369,8 @@ impl SceneRenderer {
             // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
             // pixel mode's translucent `rect` views blend through.
             config.view_formats = compose::surface_view_formats(config.format);
+            config.desired_maximum_frame_latency =
+                Self::desired_frame_latency_for_present_mode(config.present_mode);
             surface.configure(&device, &config);
             config
         } else {
@@ -326,7 +381,9 @@ impl SceneRenderer {
                 width,
                 height,
                 present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 2,
+                desired_maximum_frame_latency: Self::desired_frame_latency_for_present_mode(
+                    wgpu::PresentMode::Fifo,
+                ),
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: vec![],
             }
@@ -640,6 +697,8 @@ impl SceneRenderer {
         });
         let capabilities = serde_json::json!({
             "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
+            "power_preference":power_preference_label,
+            "desired_maximum_frame_latency":config.desired_maximum_frame_latency,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
             "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
@@ -708,6 +767,8 @@ impl SceneRenderer {
             backend_name,
             ui_views,
             ui_view_surfaces: Vec::new(),
+            #[cfg(test)]
+            ui_view_updates: 0,
             surface,
             #[cfg(not(target_arch = "wasm32"))]
             offscreen_output,
