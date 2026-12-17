@@ -138,6 +138,29 @@ fn canonical_f32(n: f32) -> f32 {
     if n == 0.0 { 0.0 } else { n }
 }
 
+#[inline]
+fn transform_yaw(t: &Transform) -> f64 {
+    let [x, y, z, w] = [
+        f64::from(t.rotation[0]),
+        f64::from(t.rotation[1]),
+        f64::from(t.rotation[2]),
+        f64::from(t.rotation[3]),
+    ];
+    canonical_f64(libm::atan2(
+        2.0 * (w * y + x * z),
+        1.0 - 2.0 * (y * y + z * z),
+    ))
+}
+
+#[inline]
+fn transform_scale(t: &Transform) -> [f64; 3] {
+    [
+        canonical_f64(f64::from(t.scale[0])),
+        canonical_f64(f64::from(t.scale[1])),
+        canonical_f64(f64::from(t.scale[2])),
+    ]
+}
+
 /// Validate an authored [`ScriptComponent`] including bounded source length, fuel range,
 /// parameter bounds, and compile-time syntax parsing with `line:col` diagnostics.
 pub fn validate_script_component(component: &ScriptComponent) -> Result<(), String> {
@@ -646,21 +669,43 @@ impl ScriptHost for WorldScriptHost<'_> {
         self.entity_labels.get(entity_id).cloned()
     }
 
+    fn get_parent(&self, entity_id: &str) -> Option<String> {
+        if !self.world.contains(entity_id) {
+            return None;
+        }
+        self.world.parent(entity_id).map(str::to_owned)
+    }
+
+    fn get_children_count(&self, entity_id: &str) -> usize {
+        if !self.world.contains(entity_id) {
+            return 0;
+        }
+        self.world.children(entity_id).len()
+    }
+
+    fn has_component(&self, entity_id: &str, kind: &str) -> bool {
+        if entity_id.is_empty() || kind.is_empty() || !self.world.contains(entity_id) {
+            return false;
+        }
+        matches!(self.world.component_json(entity_id, kind), Ok(Some(_)))
+    }
+
+    fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
+        self.world.get::<Transform>(entity_id).map(transform_yaw)
+    }
+
+    fn get_entity_scale(&self, entity_id: &str) -> Option<[f64; 3]> {
+        self.world.get::<Transform>(entity_id).map(transform_scale)
+    }
+
+    fn is_active(&self, entity_id: &str) -> bool {
+        self.world.contains(entity_id) && self.world.is_entity_active(entity_id)
+    }
+
     fn get_rotation(&self) -> f64 {
         self.world
             .get::<Transform>(self.entity_id)
-            .map(|t| {
-                let [x, y, z, w] = [
-                    f64::from(t.rotation[0]),
-                    f64::from(t.rotation[1]),
-                    f64::from(t.rotation[2]),
-                    f64::from(t.rotation[3]),
-                ];
-                canonical_f64(libm::atan2(
-                    2.0 * (w * y + x * z),
-                    1.0 - 2.0 * (y * y + z * z),
-                ))
-            })
+            .map(transform_yaw)
             .unwrap_or(0.0)
     }
 
@@ -809,13 +854,7 @@ impl ScriptHost for WorldScriptHost<'_> {
     fn get_scale(&self) -> [f64; 3] {
         self.world
             .get::<Transform>(self.entity_id)
-            .map(|t| {
-                [
-                    canonical_f64(f64::from(t.scale[0])),
-                    canonical_f64(f64::from(t.scale[1])),
-                    canonical_f64(f64::from(t.scale[2])),
-                ]
-            })
+            .map(transform_scale)
             .unwrap_or([1.0, 1.0, 1.0])
     }
 

@@ -138,6 +138,24 @@ pub trait ScriptHost {
     fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String>;
     fn find_entity_by_label(&self, label: &str) -> Option<String>;
     fn get_label(&self, entity_id: &str) -> Option<String>;
+    fn get_parent(&self, _entity_id: &str) -> Option<String> {
+        None
+    }
+    fn get_children_count(&self, _entity_id: &str) -> usize {
+        0
+    }
+    fn has_component(&self, _entity_id: &str, _kind: &str) -> bool {
+        false
+    }
+    fn get_entity_rotation(&self, entity_id: &str) -> Option<f64> {
+        (entity_id == self.entity_id()).then(|| self.get_rotation())
+    }
+    fn get_entity_scale(&self, entity_id: &str) -> Option<[f64; 3]> {
+        (entity_id == self.entity_id()).then(|| self.get_scale())
+    }
+    fn is_active(&self, entity_id: &str) -> bool {
+        entity_id == self.entity_id()
+    }
     fn get_rotation(&self) -> f64;
     fn set_rotation(&mut self, yaw_rad: f64) -> Result<(), String>;
     fn set_rotation_euler(&mut self, rx: f64, ry: f64, rz: f64) -> Result<(), String>;
@@ -1890,6 +1908,82 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     None => ScriptValue::Null,
                 })
             }
+            "get_parent" => {
+                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                Ok(match self.host.get_parent(id) {
+                    Some(parent) => ScriptValue::Str(parent),
+                    None => ScriptValue::Null,
+                })
+            }
+            "get_children_count" => {
+                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                let count = i64::try_from(self.host.get_children_count(id))
+                    .map_err(|_| EvalError::int_overflow(Some(span)))?;
+                Ok(ScriptValue::Int(count))
+            }
+            "has_component" => {
+                let (entity_id, kind) = match args.len() {
+                    1 => {
+                        let kind = args[0].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "has_component() component kind must be str, got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        (self.host.entity_id(), kind)
+                    }
+                    2 => {
+                        let id = args[0].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "has_component() entity_id must be str, got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        let kind = args[1].as_str().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "has_component() component kind must be str, got {}",
+                                    args[1].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        (id, kind)
+                    }
+                    got => {
+                        return Err(EvalError::arity_error(name, "1 or 2", got, Some(span)));
+                    }
+                };
+                Ok(ScriptValue::Bool(self.host.has_component(entity_id, kind)))
+            }
+            "get_entity_rotation" => {
+                let id = expect_1_str(name, &args, span)?;
+                match self.host.get_entity_rotation(id) {
+                    Some(yaw) => Ok(ScriptValue::Float(Self::checked_f64(yaw, Some(span))?)),
+                    None => Ok(ScriptValue::Null),
+                }
+            }
+            "get_entity_scale" => {
+                let id = expect_1_str(name, &args, span)?;
+                match self.host.get_entity_scale(id) {
+                    Some([sx, sy, sz]) => Ok(ScriptValue::Vec3([
+                        Self::checked_f64(sx, Some(span))?,
+                        Self::checked_f64(sy, Some(span))?,
+                        Self::checked_f64(sz, Some(span))?,
+                    ])),
+                    None => Ok(ScriptValue::Null),
+                }
+            }
+            "is_active" => {
+                let id = expect_opt_1_str_or_self(name, &args, self.host.entity_id(), span)?;
+                Ok(ScriptValue::Bool(self.host.is_active(id)))
+            }
             "distance_to" => {
                 let other_id = expect_1_str(name, &args, span)?;
                 let Some(cur) = self.host.get_entity_pos(self.host.entity_id()) else {
@@ -2683,6 +2777,27 @@ fn expect_1_str<'a>(name: &str, args: &'a [ScriptValue], span: Span) -> Result<&
             Some(span),
         )
     })
+}
+
+fn expect_opt_1_str_or_self<'a>(
+    name: &str,
+    args: &'a [ScriptValue],
+    self_id: &'a str,
+    span: Span,
+) -> Result<&'a str, EvalError> {
+    match args.len() {
+        0 => Ok(self_id),
+        1 => args[0].as_str().ok_or_else(|| {
+            EvalError::type_error(
+                format!(
+                    "{name}() entity_id must be str, got {}",
+                    args[0].type_name()
+                ),
+                Some(span),
+            )
+        }),
+        got => Err(EvalError::arity_error(name, "0 or 1", got, Some(span))),
+    }
 }
 
 fn expect_key_and_opt_default<'a>(
