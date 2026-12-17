@@ -2474,3 +2474,10 @@ fn wave32_tone_wgsl_with_cas_sharpen_translates_to_wgsl_and_webgl2_glsl_es_300()
     assert!(program_shader::TONE.contains("if settings.ssao_eye.w > 0.0"));
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn wave33_tone_wgsl_with_ign_debanding_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    assert!(program_shader::TONE.contains("fn ign_noise("));
+    assert!(program_shader::TONE.contains("if settings.ssao_forward.w > 0.5"));
+    validate_shader(program_shader::TONE);
+}

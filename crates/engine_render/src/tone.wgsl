@@ -10,7 +10,7 @@ struct ToneSettings {
     feel: vec4<f32>, // vignette, chromatic_aberration, film_grain, crt_scanlines
     ssao: vec4<f32>, // radius, bias, intensity, enabled
     ssao_eye: vec4<f32>, // eye.xyz, post.sharpen (CAS-lite strength 0..1)
-    ssao_forward: vec4<f32>,
+    ssao_forward: vec4<f32>, // forward.xyz, post.dither (1.0 enabled, 0.0 off)
     ssao_inv_vp: mat4x4<f32>,
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
@@ -199,6 +199,10 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 @fragment fn bloom_vertical(input: FullscreenOutput) -> @location(0) vec4<f32> {
     return blur(input.uv,vec2(0.,1.));
 }
+// Jorge Jimenez Interleaved Gradient Noise for 8-bit sRGB debanding.
+fn ign_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
 @fragment fn tone_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     var color = source(input.uv);
     if settings.ssao_eye.w > 0.0 {
@@ -256,6 +260,18 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
         q += vec2(dot(q, q + vec2(45.32)));
         let n = fract(q.x * q.y) * 2.0 - 1.0;
         color = clamp(color + vec3(n * settings.feel.z * 0.14), vec3(0.0), vec3(1.0));
+    }
+    if settings.ssao_forward.w > 0.5 {
+        let pos = floor(input.position.xy);
+        let n1 = ign_noise(pos);
+        let n2 = ign_noise(pos + vec2<f32>(17.0, 31.0));
+        let tri = (n1 + n2) - 1.0;
+        let dithered = clamp(
+            srgb_encode(color) + vec3<f32>(tri / 255.0),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        color = srgb_decode(dithered);
     }
     return vec4(color,1.);
 }

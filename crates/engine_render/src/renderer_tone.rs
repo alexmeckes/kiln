@@ -88,6 +88,7 @@ impl ToneSettings {
         } else {
             0.
         };
+        let dither_flag = if post.dither { 1. } else { 0. };
         let ssao_active = post.ssao.enabled && post.ssao.intensity > 0.;
         let (px_scale, persp_flag, ssao_vec, ssao_eye, ssao_forward, ssao_inv_vp) =
             if ssao_active && let Some(cam) = params.ssao_camera {
@@ -96,7 +97,7 @@ impl ToneSettings {
                     if cam.perspective { 1. } else { 0. },
                     [post.ssao.radius, post.ssao.bias, post.ssao.intensity, 1.],
                     [cam.eye[0], cam.eye[1], cam.eye[2], post.sharpen],
-                    [cam.forward[0], cam.forward[1], cam.forward[2], 0.],
+                    [cam.forward[0], cam.forward[1], cam.forward[2], dither_flag],
                     cam.inverse_view_projection,
                 )
             } else {
@@ -105,7 +106,7 @@ impl ToneSettings {
                     0.,
                     [0.; 4],
                     [0., 0., 0., post.sharpen],
-                    [0.; 4],
+                    [0., 0., 0., dither_flag],
                     [[0.; 4]; 4],
                 )
             };
@@ -454,5 +455,51 @@ mod tests {
             }),
         });
         assert_eq!(with_ssao.ssao_eye, [4., 5., 6., 0.75]);
+    }
+
+    #[test]
+    fn wave33_post_dither_packs_into_ssao_forward_w_with_and_without_ssao() {
+        let mut post = PostProcessSettings {
+            dither: true,
+            ..Default::default()
+        };
+        let without_ssao = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: None,
+        });
+        assert_eq!(without_ssao.ssao, [0.; 4]);
+        assert_eq!(without_ssao.ssao_forward, [0., 0., 0., 1.]);
+
+        post.ssao.enabled = true;
+        post.ssao.intensity = 1.0;
+        let with_ssao = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: Some(SsaoCamera {
+                inverse_view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                eye: [4., 5., 6.],
+                forward: [0., 0., -1.],
+                pixels_per_meter: 100.,
+                perspective: true,
+            }),
+        });
+        assert_eq!(with_ssao.ssao_forward, [0., 0., -1., 1.]);
+
+        let disabled = ToneSettings::new(&ToneParams {
+            post: &PostProcessSettings::default(),
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: None,
+        });
+        assert_eq!(disabled.ssao_forward, [0.; 4]);
     }
 }
