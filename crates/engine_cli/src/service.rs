@@ -64,6 +64,29 @@ struct ExportBody {
     #[serde(flatten)]
     options: crate::export::ExportOptions,
 }
+const MAX_SCRIPT_CHECK_REQUEST_BYTES: u64 = 64 * 1024;
+const DEFAULT_HTTP_SCRIPT_CHECK_TICKS: u32 = 60;
+const DEFAULT_HTTP_SCRIPT_CHECK_FUEL: u32 = 2_048;
+
+fn default_script_check_ticks() -> u32 {
+    DEFAULT_HTTP_SCRIPT_CHECK_TICKS
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptCheckBody {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    scene_path: Option<String>,
+    #[serde(default = "default_script_check_ticks")]
+    dry_run_ticks: u32,
+    #[serde(default)]
+    fuel_limit: Option<u32>,
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, engine_features::script_vm::ScriptValue>,
+}
+
 fn default_seed() -> u64 {
     1
 }
@@ -150,7 +173,8 @@ impl ProjectService {
                     "route_not_found"
                     | "change_not_found"
                     | "change_job_not_found"
-                    | "discovery_not_found" => 404,
+                    | "discovery_not_found"
+                    | "script_check_missing_file" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
@@ -179,6 +203,7 @@ impl ProjectService {
                     | "pending_recovery"
                     | "output_exists" => 409,
                     "size_limit"
+                    | "script_check_file_too_large"
                     | "tick_limit"
                     | "transaction_limit"
                     | "query_limit"
@@ -490,6 +515,35 @@ impl ProjectService {
                 let body = read_json(request)?;
                 Ok(Reply::Json(self.project.profile_input(body)?))
             }
+            ("POST", "/api/script-check") => {
+                let body: ScriptCheckBody =
+                    read_json_bounded(request, MAX_SCRIPT_CHECK_REQUEST_BYTES)?;
+                let effective_fuel = if body.source.is_some() {
+                    Some(body.fuel_limit.unwrap_or(DEFAULT_HTTP_SCRIPT_CHECK_FUEL))
+                } else {
+                    body.fuel_limit
+                };
+                let mut checked = crate::script_check::check_project_script(
+                    &self.project,
+                    None,
+                    body.source.as_deref(),
+                    body.scene_path.as_deref(),
+                    body.dry_run_ticks,
+                    effective_fuel,
+                    body.params,
+                )?;
+                if let Some(obj) = checked.as_object_mut() {
+                    if let Some(report_obj) = obj.get("report").and_then(Value::as_object).cloned()
+                    {
+                        for (key, val) in report_obj {
+                            obj.entry(key).or_insert(val);
+                        }
+                    } else if let Some(passed) = obj.get("passed").cloned() {
+                        obj.entry("valid".to_owned()).or_insert(passed);
+                    }
+                }
+                Ok(Reply::Json(checked))
+            }
             ("POST", "/api/simulate") => {
                 let body: SimulateBody = read_json(request)?;
                 if body.ticks > 10000 {
@@ -795,5 +849,245 @@ pub(crate) fn mime_type(path: &Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "woff2" => "font/woff2",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn post_json(
+        service: &ProjectService,
+        path: &str,
+        body: &str,
+        origin: Option<&str>,
+    ) -> (u16, Value) {
+        let addr = service.address();
+        let req_path = path.to_owned();
+        let req_body = body.as_bytes().to_vec();
+        let req_origin = origin
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("http://{addr}"));
+
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).expect("connect loopback service");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let raw = format!(
+                "POST {req_path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {req_origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                req_body.len()
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            stream.write_all(&req_body).unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).unwrap();
+            response
+        });
+
+        assert!(
+            service
+                .serve_one(Duration::from_secs(3))
+                .expect("serve HTTP request"),
+            "expected service to handle one request"
+        );
+        let raw = client.join().expect("client thread");
+        let text = String::from_utf8(raw).expect("UTF-8 HTTP response");
+        let (head, body_str) = text.split_once("\r\n\r\n").expect("HTTP response split");
+        let status = head
+            .lines()
+            .next()
+            .expect("status line")
+            .split_ascii_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse::<u16>()
+            .expect("numeric status code");
+        let json_body: Value = serde_json::from_str(body_str).expect("JSON response body");
+        (status, json_body)
+    }
+
+    fn create_test_service() -> (tempfile::TempDir, ProjectService) {
+        let dir = tempfile::tempdir().unwrap();
+        let project_root = dir.path().join("project");
+        let scenes_dir = project_root.join("scenes");
+        let web_dir = dir.path().join("web");
+        std::fs::create_dir_all(&scenes_dir).unwrap();
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html>").unwrap();
+
+        let scene = json!({
+            "schema_version": 1,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "label": "HTTP Script Check Scene",
+            "entities": {
+                "22222222-2222-4222-8222-222222222222": {
+                    "label": "Beacon",
+                    "parent": null,
+                    "components": {
+                        "engine.transform3d@1": {
+                            "translation": [0.0, 0.0, 0.0],
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0]
+                        },
+                        "engine.script@1": {
+                            "enabled": true,
+                            "fuel_limit": 1024,
+                            "source": "emit_signal(\"pulse\"); emit_event(\"beat\", tick()); play_cue(\"hum\");"
+                        }
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            scenes_dir.join("sample.scene.json"),
+            serde_json::to_string_pretty(&scene).unwrap(),
+        )
+        .unwrap();
+
+        let service = ProjectService::bind(&project_root, &web_dir, 0).unwrap();
+        (dir, service)
+    }
+
+    #[test]
+    fn http_script_check_valid_source_syntax_error_and_fuel_exhaustion() {
+        let (_dir, service) = create_test_service();
+
+        // 1. Valid inline source dry-run returns ScriptDryRunReport fields + envelope.
+        let valid_body = serde_json::to_string(&json!({
+            "source": "emit_event(\"ping\", tick()); emit_signal(\"ready\"); play_cue(\"chime\"); translate(0.5, 0.0, 0.0);",
+            "dry_run_ticks": 5,
+            "fuel_limit": 2048
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &valid_body, None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        let result = &resp["result"];
+        assert_eq!(result["valid"], true);
+        assert_eq!(result["passed"], true);
+        assert_eq!(result["mode"], "source");
+        assert_eq!(result["ticks_run"], 5);
+        assert!(result["max_tick_fuel"].as_u64().unwrap() > 0);
+        assert_eq!(result["events"].as_array().unwrap().len(), 5);
+        assert_eq!(result["signals"].as_array().unwrap().len(), 5);
+        assert_eq!(result["cues"].as_array().unwrap().len(), 5);
+        assert_eq!(result["report"]["valid"], true);
+
+        // 2. Syntax error returns structured line/col diagnostics (`ok: true`, `valid: false`).
+        let syntax_body = serde_json::to_string(&json!({
+            "source": "let x = 1 +\n;"
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &syntax_body, None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["valid"], false);
+        assert_eq!(resp["result"]["passed"], false);
+        let diag = resp["result"]["diagnostics"][0].as_str().unwrap_or("");
+        assert!(
+            diag.contains("2:1"),
+            "expected line:col diagnostic (2:1), got: {diag}"
+        );
+
+        // 3. Fuel limit exhaustion produces a clean runtime diagnostic.
+        let fuel_body = serde_json::to_string(&json!({
+            "source": "while true { let x = 1; }",
+            "dry_run_ticks": 1,
+            "fuel_limit": 64
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &fuel_body, None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["valid"], false);
+        let fuel_diag = resp["result"]["diagnostics"][0].as_str().unwrap_or("");
+        assert!(
+            fuel_diag.to_ascii_lowercase().contains("fuel"),
+            "expected fuel diagnostic, got: {fuel_diag}"
+        );
+    }
+
+    #[test]
+    fn http_script_check_validates_inputs_bounds_origin_and_scene_containment() {
+        let (_dir, service) = create_test_service();
+
+        // Missing source/scene_path -> 400.
+        let (status, resp) = post_json(&service, "/api/script-check", "{}", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "invalid_arguments");
+
+        // Unknown field -> 400.
+        let (status, resp) = post_json(
+            &service,
+            "/api/script-check",
+            r#"{"source":"let a = 1;","extra":true}"#,
+            None,
+        );
+        assert_eq!(status, 400);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "invalid_request");
+
+        // Out-of-bounds dry_run_ticks -> 400.
+        let (status, resp) = post_json(
+            &service,
+            "/api/script-check",
+            r#"{"source":"let a = 1;","dry_run_ticks":999}"#,
+            None,
+        );
+        assert_eq!(status, 400);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "invalid_script_check_options");
+
+        // Oversized payload (> 64 KiB) -> 413 size_limit.
+        let huge = serde_json::to_string(&json!({
+            "source": "a".repeat((MAX_SCRIPT_CHECK_REQUEST_BYTES as usize) + 1024)
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &huge, None);
+        assert_eq!(status, 413);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "size_limit");
+
+        // Valid scene_path inside project -> 200 OK with scene script summary.
+        let scene_body = serde_json::to_string(&json!({
+            "scene_path": "scenes/sample.scene.json",
+            "dry_run_ticks": 4
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &scene_body, None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["valid"], true);
+        assert_eq!(resp["result"]["mode"], "scene");
+        assert_eq!(resp["result"]["scripts_checked"], 1);
+        assert_eq!(resp["result"]["scripts"].as_array().unwrap().len(), 1);
+
+        // Path traversal in scene_path -> 403 path_outside_project.
+        let traversal = serde_json::to_string(&json!({
+            "scene_path": "../web/index.html"
+        }))
+        .unwrap();
+        let (status, resp) = post_json(&service, "/api/script-check", &traversal, None);
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "path_outside_project");
+
+        // Cross-origin request -> 403 forbidden_origin.
+        let (status, resp) = post_json(
+            &service,
+            "/api/script-check",
+            r#"{"source":"let a = 1;"}"#,
+            Some("http://evil.example"),
+        );
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
     }
 }
