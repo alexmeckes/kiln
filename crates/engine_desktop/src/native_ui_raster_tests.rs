@@ -314,3 +314,227 @@ fn snapped_borders_paint_exactly_one_raster_pixel_per_ui_pixel() {
     let down = (0..48).filter(|y| ink(20, *y)).collect::<Vec<_>>();
     assert_eq!((across, down), (vec![8, 34], vec![5, 22]));
 }
+
+#[test]
+fn span_blender_matches_scalar_pixel_blending_bit_exact() {
+    use super::canvas::{blend_pixel_unchecked, blend_span_constant_alpha};
+
+    let colors: &[[f32; 4]] = &[
+        [0.0, 0.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+        [0.2, 0.65, 0.9, 0.55],
+        [0.85, 0.35, 0.15, 0.75],
+        [0.125, 0.5, 0.875, 0.33],
+    ];
+    let alphas: &[f32] = &[
+        -0.25, 0.0, 0.05, 0.25, 0.33, 0.5, 0.55, 0.75, 0.95, 1.0, 1.25,
+    ];
+
+    // 1) Exhaustive 0..=255 destination channels across homogeneous dst_a == 0,
+    //    homogeneous dst_a == 255, every intermediate dst_a in 1..=254, and mixed blocks.
+    let mut all_zero = vec![[0u8; 4]; 261];
+    let mut all_opaque = vec![[0u8; 4]; 261];
+    let mut all_translucent = vec![[0u8; 4]; 261];
+    let mut mixed = vec![[0u8; 4]; 261];
+    for i in 0..261usize {
+        let r = (i % 256) as u8;
+        let g = ((i * 7 + 13) % 256) as u8;
+        let b = ((255 - (i % 256)) % 256) as u8;
+        all_zero[i] = [r, g, b, 0];
+        all_opaque[i] = [r, g, b, 255];
+        all_translucent[i] = [r, g, b, (1 + (i % 254)) as u8];
+        mixed[i] = match i % 11 {
+            0 | 1 => [r, g, b, 0],
+            2..=4 => [r, g, b, 255],
+            _ => [r, g, b, (1 + (i * 19) % 254) as u8],
+        };
+    }
+
+    for &color in colors {
+        for &alpha in alphas {
+            let packed_on_zero = [
+                (color[0] * 255.).round() as u8,
+                (color[1] * 255.).round() as u8,
+                (color[2] * 255.).round() as u8,
+                (alpha.clamp(0., 1.) * 255.).round() as u8,
+            ];
+            for (kind, base) in [
+                ("dst_a=0", &all_zero),
+                ("dst_a=255", &all_opaque),
+                ("dst_a=1..=254", &all_translucent),
+                ("mixed", &mixed),
+            ] {
+                // Exercise empty, sub-block, exact-block, block+tail, and full-sweep lengths.
+                for &len in &[0usize, 1, 7, 8, 9, 15, 16, 17, 256, 261] {
+                    let mut fast = base[..len].to_vec();
+                    let mut scalar = base[..len].to_vec();
+                    blend_span_constant_alpha(&mut fast, color, alpha, packed_on_zero);
+                    for px in &mut scalar {
+                        blend_pixel_unchecked(px, color, alpha);
+                    }
+                    assert_eq!(
+                        fast, scalar,
+                        "span parity mismatch ({kind}, len={len}, color={color:?}, alpha={alpha})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rect_and_clear_early_outs_and_clipped_spans_match_scalar_reference() {
+    use super::canvas::{blend_pixel_unchecked, clear_region_band, fill_rect_band};
+
+    const W: u32 = 40;
+    const H: u32 = 24;
+    let options = RasterOptions::default();
+
+    let mut seed = vec![0u8; (W * H * 4) as usize];
+    for (idx, px) in seed.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = ((idx * 29 + 3) % 256) as u8;
+        px[1] = ((idx * 53 + 17) % 256) as u8;
+        px[2] = ((idx * 97 + 7) % 256) as u8;
+        px[3] = match idx % 4 {
+            0 => 0,
+            1 => 255,
+            2 => 128,
+            _ => ((idx * 17) % 254 + 1) as u8,
+        };
+    }
+
+    // 1) Zero-area, negative, NaN, transparent, and off-screen rects/clears must be no-ops.
+    let mut untouched = seed.clone();
+    {
+        let mut canvas = Canvas {
+            masks: &[],
+            width: W,
+            height: H,
+            pixels: &mut untouched,
+            raster: Raster {
+                scale: 1.0,
+                options: &options,
+            },
+        };
+        let full_clip = [0., 0., W as f32, H as f32];
+        // Transparent color is a no-op for rect (does not apply to clear_region).
+        canvas.rect([4., 4., 10., 10.], full_clip, [1., 0., 0., 0.]);
+        canvas.rect([4., 4., 10., 10.], full_clip, [1., 0., 0., -0.5]);
+        for &(rect, clip, color) in &[
+            ([4., 4., 0., 10.], full_clip, [1., 0., 0., 1.]),
+            ([4., 4., 10., 0.], full_clip, [1., 0., 0., 1.]),
+            ([4., 4., -5., 10.], full_clip, [1., 0., 0., 1.]),
+            ([4., 4., f32::NAN, 10.], full_clip, [1., 0., 0., 1.]),
+            ([4., 4., 10., 10.], [0., 0., 0., 10.], [1., 0., 0., 1.]),
+            ([-20., 4., 15., 10.], full_clip, [1., 0., 0., 1.]),
+            ([W as f32 + 2., 4., 10., 10.], full_clip, [1., 0., 0., 1.]),
+            ([4., -12., 10., 10.], full_clip, [1., 0., 0., 1.]),
+            ([4., H as f32 + 1., 10., 10.], full_clip, [1., 0., 0., 1.]),
+            ([2., 2., 6., 6.], [10., 10., 10., 10.], [1., 0., 0., 1.]),
+        ] {
+            canvas.rect(rect, clip, color);
+            canvas.clear_region(rect, clip);
+        }
+        // Direct band early-outs on empty/out-of-range inputs must also be no-ops.
+        fill_rect_band(
+            canvas.pixels,
+            W as usize * 4,
+            0,
+            10,
+            10,
+            10.,
+            20.,
+            0.,
+            10.,
+            [1., 1., 1., 1.],
+            &[],
+            1.0,
+        );
+        fill_rect_band(
+            canvas.pixels,
+            W as usize * 4,
+            0,
+            0,
+            W,
+            0.,
+            10.,
+            H as f32 + 2.,
+            H as f32 + 8.,
+            [1., 1., 1., 1.],
+            &[],
+            1.0,
+        );
+        clear_region_band(
+            canvas.pixels,
+            W as usize * 4,
+            0,
+            0,
+            W,
+            [2., 2., 0., 4.],
+            full_clip,
+            &[],
+            1.0,
+        );
+    }
+    assert_eq!(
+        untouched, seed,
+        "zero-area/off-screen ops must not mutate pixels"
+    );
+
+    // 2) Partially clipped integer & fractional rects (opaque + translucent) match scalar reference.
+    for &(rect, clip, color) in &[
+        (
+            [-3., 2., 25., 14.],
+            [0., 0., W as f32, H as f32],
+            [0.9, 0.2, 0.1, 1.0],
+        ),
+        (
+            [2.25, 1.5, 31.5, 19.25],
+            [4.5, 3.0, 28.0, 16.0],
+            [0.15, 0.75, 0.55, 0.6],
+        ),
+        (
+            [5., 3., 29., 18.],
+            [0., 0., W as f32, H as f32],
+            [0.4, 0.3, 0.8, 1.2],
+        ),
+    ] {
+        let mut fast = seed.clone();
+        let mut reference = seed.clone();
+        {
+            let mut canvas = Canvas {
+                masks: &[],
+                width: W,
+                height: H,
+                pixels: &mut fast,
+                raster: Raster {
+                    scale: 1.0,
+                    options: &options,
+                },
+            };
+            canvas.rect(rect, clip, color);
+        }
+        let x0 = rect[0].max(clip[0]);
+        let x1 = (rect[0] + rect[2]).min(clip[0] + clip[2]);
+        let y0 = rect[1].max(clip[1]);
+        let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+        for py in 0..H {
+            let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
+            if vertical <= 0. {
+                continue;
+            }
+            for px in 0..W {
+                let horizontal = ((px as f32 + 1.).min(x1) - (px as f32).max(x0)).clamp(0., 1.);
+                let alpha = color[3] * horizontal * vertical;
+                if alpha > 0. {
+                    let off = ((py * W + px) * 4) as usize;
+                    blend_pixel_unchecked(&mut reference[off..off + 4], color, alpha);
+                }
+            }
+        }
+        assert_eq!(
+            fast, reference,
+            "rect rasterization mismatch (rect={rect:?}, clip={clip:?}, color={color:?})"
+        );
+    }
+}

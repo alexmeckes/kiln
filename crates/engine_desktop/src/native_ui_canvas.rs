@@ -40,14 +40,55 @@ impl EmbeddedFaces {
 const INV_255: f32 = 1.0 / 255.0;
 
 #[inline(always)]
-fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
+fn pack_opaque_rgba(color: [f32; 4]) -> [u8; 4] {
+    [
+        (color[0] * 255.).round() as u8,
+        (color[1] * 255.).round() as u8,
+        (color[2] * 255.).round() as u8,
+        255,
+    ]
+}
+
+#[inline(always)]
+fn blend_pixel_translucent_precomputed(
+    dest: &mut [u8; 4],
+    src_255: [f32; 3],
+    alpha: f32,
+    inv_alpha: f32,
+    packed_on_zero: [u8; 4],
+) {
+    let dst_a = dest[3];
+    if dst_a == 0 {
+        *dest = packed_on_zero;
+    } else if dst_a == 255 {
+        dest[0] = (src_255[0] + dest[0] as f32 * inv_alpha).round() as u8;
+        dest[1] = (src_255[1] + dest[1] as f32 * inv_alpha).round() as u8;
+        dest[2] = (src_255[2] + dest[2] as f32 * inv_alpha).round() as u8;
+        dest[3] = 255;
+    } else {
+        let old = dst_a as f32 * INV_255;
+        let old_inv = old * inv_alpha;
+        let combined = alpha + old_inv;
+        if combined > 0. {
+            let inv_combined = 1. / combined;
+            dest[0] = ((src_255[0] + dest[0] as f32 * old_inv) * inv_combined).round() as u8;
+            dest[1] = ((src_255[1] + dest[1] as f32 * old_inv) * inv_combined).round() as u8;
+            dest[2] = ((src_255[2] + dest[2] as f32 * old_inv) * inv_combined).round() as u8;
+            dest[3] = (combined * 255.).round() as u8;
+        }
+    }
+}
+
+#[inline(always)]
+pub(super) fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
     if alpha <= 0. {
         return;
     }
-    if alpha == 1. {
-        dest[0] = (color[0] * 255.).round() as u8;
-        dest[1] = (color[1] * 255.).round() as u8;
-        dest[2] = (color[2] * 255.).round() as u8;
+    if alpha >= 1. {
+        let packed = pack_opaque_rgba(color);
+        dest[0] = packed[0];
+        dest[1] = packed[1];
+        dest[2] = packed[2];
         dest[3] = 255;
         return;
     }
@@ -60,14 +101,15 @@ fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
         return;
     }
     let inv_alpha = 1. - alpha;
+    let src_255 = [
+        color[0] * alpha * 255.,
+        color[1] * alpha * 255.,
+        color[2] * alpha * 255.,
+    ];
     if dst_a == 255 {
-        let src_r = color[0] * alpha;
-        let src_g = color[1] * alpha;
-        let src_b = color[2] * alpha;
-        let dst_factor = INV_255 * inv_alpha;
-        dest[0] = ((src_r + dest[0] as f32 * dst_factor) * 255.).round() as u8;
-        dest[1] = ((src_g + dest[1] as f32 * dst_factor) * 255.).round() as u8;
-        dest[2] = ((src_b + dest[2] as f32 * dst_factor) * 255.).round() as u8;
+        dest[0] = (src_255[0] + dest[0] as f32 * inv_alpha).round() as u8;
+        dest[1] = (src_255[1] + dest[1] as f32 * inv_alpha).round() as u8;
+        dest[2] = (src_255[2] + dest[2] as f32 * inv_alpha).round() as u8;
         dest[3] = 255;
         return;
     }
@@ -78,52 +120,68 @@ fn blend_pixel_unchecked(dest: &mut [u8], color: [f32; 4], alpha: f32) {
         return;
     }
     let inv_combined = 1. / combined;
-    let dst_scale = INV_255 * old_inv;
-    for channel in 0..3 {
-        dest[channel] =
-            (((color[channel] * alpha + dest[channel] as f32 * dst_scale) * inv_combined) * 255.)
-                .round() as u8;
-    }
+    dest[0] = ((src_255[0] + dest[0] as f32 * old_inv) * inv_combined).round() as u8;
+    dest[1] = ((src_255[1] + dest[1] as f32 * old_inv) * inv_combined).round() as u8;
+    dest[2] = ((src_255[2] + dest[2] as f32 * old_inv) * inv_combined).round() as u8;
     dest[3] = (combined * 255.).round() as u8;
 }
 
+/// Blends a contiguous RGBA8 horizontal span with a constant source `color` and effective `alpha`.
+///
+/// Uses a vectorized `fill` fast path for opaque spans (`alpha >= 1.0`), hoists `src_255` and
+/// `inv_alpha` for translucent spans, and specializes homogeneous 8-pixel blocks (`dst_a == 0`
+/// or `dst_a == 255`) into branchless loops for SIMD auto-vectorization with zero `unsafe`.
 #[inline(always)]
-fn blend_span_constant_alpha(
+pub(super) fn blend_span_constant_alpha(
     chunks: &mut [[u8; 4]],
     color: [f32; 4],
     alpha: f32,
     packed_on_zero: [u8; 4],
 ) {
+    if chunks.is_empty() || alpha <= 0. {
+        return;
+    }
+    if alpha >= 1. {
+        chunks.fill(pack_opaque_rgba(color));
+        return;
+    }
     let inv_alpha = 1. - alpha;
-    let src_r = color[0] * alpha;
-    let src_g = color[1] * alpha;
-    let src_b = color[2] * alpha;
-    let opaque_dst_factor = INV_255 * inv_alpha;
-    for dest in chunks {
-        let dst_a = dest[3];
-        if dst_a == 0 {
-            *dest = packed_on_zero;
-        } else if dst_a == 255 {
-            dest[0] = ((src_r + dest[0] as f32 * opaque_dst_factor) * 255.).round() as u8;
-            dest[1] = ((src_g + dest[1] as f32 * opaque_dst_factor) * 255.).round() as u8;
-            dest[2] = ((src_b + dest[2] as f32 * opaque_dst_factor) * 255.).round() as u8;
-            dest[3] = 255;
+    let src_255 = [
+        color[0] * alpha * 255.,
+        color[1] * alpha * 255.,
+        color[2] * alpha * 255.,
+    ];
+    let (blocks, tail) = chunks.as_chunks_mut::<8>();
+    for block in blocks {
+        let mut alpha_and = 255u8;
+        let mut alpha_or = 0u8;
+        for px in block.iter() {
+            alpha_and &= px[3];
+            alpha_or |= px[3];
+        }
+        if alpha_or == 0 {
+            block.fill(packed_on_zero);
+        } else if alpha_and == 255 {
+            for dest in block.iter_mut() {
+                dest[0] = (src_255[0] + dest[0] as f32 * inv_alpha).round() as u8;
+                dest[1] = (src_255[1] + dest[1] as f32 * inv_alpha).round() as u8;
+                dest[2] = (src_255[2] + dest[2] as f32 * inv_alpha).round() as u8;
+                dest[3] = 255;
+            }
         } else {
-            let old = dst_a as f32 * INV_255;
-            let old_inv = old * inv_alpha;
-            let combined = alpha + old_inv;
-            if combined > 0. {
-                let inv_combined = 1. / combined;
-                let dst_scale = INV_255 * old_inv;
-                dest[0] =
-                    (((src_r + dest[0] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
-                dest[1] =
-                    (((src_g + dest[1] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
-                dest[2] =
-                    (((src_b + dest[2] as f32 * dst_scale) * inv_combined) * 255.).round() as u8;
-                dest[3] = (combined * 255.).round() as u8;
+            for dest in block.iter_mut() {
+                blend_pixel_translucent_precomputed(
+                    dest,
+                    src_255,
+                    alpha,
+                    inv_alpha,
+                    packed_on_zero,
+                );
             }
         }
+    }
+    for dest in tail {
+        blend_pixel_translucent_precomputed(dest, src_255, alpha, inv_alpha, packed_on_zero);
     }
 }
 const PARALLEL_UI_PIXELS: usize = 65_536;
@@ -182,12 +240,30 @@ pub(super) fn clear_region_band(
     masks: &[engine_features::UiResolvedMask],
     scale: f32,
 ) {
+    if row_stride == 0
+        || band.is_empty()
+        || left >= right
+        || !(rect[2] > 0. && rect[3] > 0. && clip[2] > 0. && clip[3] > 0.)
+    {
+        return;
+    }
     let rows = band.len() / row_stride;
+    if rows == 0 {
+        return;
+    }
     if masks.is_empty() {
         let min_x = rect[0].max(clip[0]);
         let max_x = (rect[0] + rect[2]).min(clip[0] + clip[2]);
         let min_y = rect[1].max(clip[1]);
         let max_y = (rect[1] + rect[3]).min(clip[1] + clip[3]);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        let first_center_y = start_y as f32 + 0.5;
+        let last_center_y = (start_y as usize + rows - 1) as f32 + 0.5;
+        if max_y < first_center_y || min_y > last_center_y {
+            return;
+        }
         // Pixel center `x + 0.5` satisfies `min_x <= x + 0.5 <= max_x`.
         let span_left = ((min_x - 0.5).ceil().max(left as f32) as u32).min(right);
         let span_right = (((max_x - 0.5).floor() + 1.).max(0.) as u32).clamp(span_left, right);
@@ -240,7 +316,13 @@ pub(super) fn fill_rect_band(
     masks: &[engine_features::UiResolvedMask],
     scale: f32,
 ) {
+    if row_stride == 0 || band.is_empty() || x >= end_x || !(x1 > x0 && y1 > y0 && color[3] > 0.) {
+        return;
+    }
     let rows = band.len() / row_stride;
+    if rows == 0 || y1 <= start_y as f32 || y0 >= (start_y as usize + rows) as f32 {
+        return;
+    }
     if !masks.is_empty() {
         for local_y in 0..rows {
             let py = start_y + local_y as u32;
@@ -258,13 +340,16 @@ pub(super) fn fill_rect_band(
     }
     let inner_x = (x0.ceil().max(x as f32) as u32).min(end_x);
     let inner_end_x = (x1.floor().max(0.) as u32).clamp(inner_x, end_x);
-    let opaque = color[3] == 1.;
-    let packed = [
-        (color[0] * 255.).round() as u8,
-        (color[1] * 255.).round() as u8,
-        (color[2] * 255.).round() as u8,
-        255,
+    let opaque = color[3] >= 1.;
+    let packed = pack_opaque_rgba(color);
+    let packed_full_alpha = [
+        packed[0],
+        packed[1],
+        packed[2],
+        (color[3] * 255.).round() as u8,
     ];
+    let byte_start = (inner_x as usize) * 4;
+    let byte_end = (inner_end_x as usize) * 4;
     for local_y in 0..rows {
         let py = start_y + local_y as u32;
         let vertical = ((py as f32 + 1.).min(y1) - (py as f32).max(y0)).clamp(0., 1.);
@@ -277,10 +362,13 @@ pub(super) fn fill_rect_band(
             blend_row_pixel_unmasked(row, px, color, horizontal * vertical);
         }
         if inner_x < inner_end_x {
-            let start = (inner_x as usize) * 4;
-            let end = (inner_end_x as usize) * 4;
-            if opaque && vertical == 1. {
-                row[start..end].as_chunks_mut::<4>().0.fill(packed);
+            let span = row[byte_start..byte_end].as_chunks_mut::<4>().0;
+            if vertical == 1. {
+                if opaque {
+                    span.fill(packed);
+                } else {
+                    blend_span_constant_alpha(span, color, color[3], packed_full_alpha);
+                }
             } else {
                 let alpha = color[3] * vertical;
                 if alpha > 0. {
@@ -290,12 +378,7 @@ pub(super) fn fill_rect_band(
                         packed[2],
                         (alpha * 255.).round() as u8,
                     ];
-                    blend_span_constant_alpha(
-                        row[start..end].as_chunks_mut::<4>().0,
-                        color,
-                        alpha,
-                        packed_on_zero,
-                    );
+                    blend_span_constant_alpha(span, color, alpha, packed_on_zero);
                 }
             }
         }
@@ -326,7 +409,19 @@ pub(super) fn blit_quad_band(
     masks: &[engine_features::UiResolvedMask],
     scale: f32,
 ) {
+    if row_stride == 0
+        || band.is_empty()
+        || x >= ex
+        || !(x1 > x0 && y1 > y0 && rect[2] > 0. && rect[3] > 0. && tint[3] > 0.)
+        || image.width == 0
+        || image.height == 0
+    {
+        return;
+    }
     let rows = band.len() / row_stride;
+    if rows == 0 || y1 <= start_y as f32 || y0 >= (start_y as usize + rows) as f32 {
+        return;
+    }
     let (w, h) = (rect[2], rect[3]);
     let inv_w = 1. / w;
     let inv_h = 1. / h;
@@ -469,6 +564,12 @@ pub(super) fn blit_quad_band(
 
 impl Canvas<'_> {
     pub(super) fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
+        if self.width == 0
+            || self.height == 0
+            || !(rect[2] > 0. && rect[3] > 0. && clip[2] > 0. && clip[3] > 0.)
+        {
+            return;
+        }
         let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
         let left = rect[0].max(clip[0]).max(0.).floor() as u32;
         let top = rect[1].max(clip[1]).max(0.).floor() as u32;
@@ -558,19 +659,22 @@ impl Canvas<'_> {
     }
 
     pub(super) fn rect(&mut self, rect: [f32; 4], clip: [f32; 4], color: [f32; 4]) {
-        if color[3] <= 0. {
+        if !(color[3] > 0. && rect[2] > 0. && rect[3] > 0. && clip[2] > 0. && clip[3] > 0.)
+            || self.width == 0
+            || self.height == 0
+        {
             return;
         }
         let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
-        let [x, y, end_x, end_y] = self.bounds(rect, clip);
-        if x >= end_x || y >= end_y {
-            return;
-        }
         let x0 = rect[0].max(clip[0]);
         let x1 = (rect[0] + rect[2]).min(clip[0] + clip[2]);
         let y0 = rect[1].max(clip[1]);
         let y1 = (rect[1] + rect[3]).min(clip[1] + clip[3]);
-        if x1 <= x0 || y1 <= y0 {
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let [x, y, end_x, end_y] = self.bounds(rect, clip);
+        if x >= end_x || y >= end_y {
             return;
         }
         let rows = (end_y - y) as usize;
@@ -669,23 +773,32 @@ impl Canvas<'_> {
         linear: bool,
         solid: bool,
     ) {
-        if tint[3] <= 0. {
+        if !(tint[3] > 0.
+            && rect[2] > 0.
+            && rect[3] > 0.
+            && clip_raster[2] > 0.
+            && clip_raster[3] > 0.)
+            || self.width == 0
+            || self.height == 0
+            || image.width == 0
+            || image.height == 0
+        {
             return;
         }
         let rect = self.raster.rect(rect);
         let (w, h) = (rect[2], rect[3]);
-        if w <= 0. || h <= 0. {
-            return;
-        }
-        let [x, y, ex, ey] = self.bounds(rect, clip_raster);
-        if x >= ex || y >= ey {
+        if !(w > 0. && h > 0.) {
             return;
         }
         let x0 = rect[0].max(clip_raster[0]);
         let x1 = (rect[0] + w).min(clip_raster[0] + clip_raster[2]);
         let y0 = rect[1].max(clip_raster[1]);
         let y1 = (rect[1] + h).min(clip_raster[1] + clip_raster[3]);
-        if x1 <= x0 || y1 <= y0 {
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let [x, y, ex, ey] = self.bounds(rect, clip_raster);
+        if x >= ex || y >= ey {
             return;
         }
         let rows = (ey - y) as usize;
