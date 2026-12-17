@@ -19,6 +19,7 @@ pub mod character;
 pub mod cloud_progress;
 pub mod collider;
 pub mod content;
+pub mod context;
 pub mod debug;
 pub mod discovery;
 pub mod doctor;
@@ -495,6 +496,18 @@ pub enum Command {
         /// Optional per-tick fuel limit override (`64..=16384`).
         #[arg(long)]
         fuel_limit: Option<u32>,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Return a zero-compile, one-shot project onboarding snapshot for AI agents.
+    Context {
+        /// Project directory containing `engine.toml` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Maximum number of entry-scene entities to return (`1..=256`, default `64`).
+        #[arg(long, default_value_t = context::DEFAULT_MAX_ENTITIES)]
+        max_entities: usize,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1259,6 +1272,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             fuel_limit,
             params: std::collections::BTreeMap::new(),
         }),
+        Command::Context {
+            project,
+            max_entities,
+            compact: _,
+        } => context::build_project_context_with_limit(&project, max_entities),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

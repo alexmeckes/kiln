@@ -1537,3 +1537,102 @@ fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
     assert_eq!(opt_res["status"], "ok");
     assert_eq!(opt_res["advisory_count"], 0);
 }
+
+#[test]
+fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"Context Demo\"\nentry_scene = \"scenes/main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\ntests = [\"tests/smoke.scenario.json\"]\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+    )
+    .unwrap();
+    let mut entities = sample_entities();
+    entities["00000000-0000-4000-8000-000000000003"] = json!({
+        "label": "sentinel",
+        "components": {
+            "engine.transform3d@1": {"translation": [0.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+            "engine.script@1": {"source": "let t = tick();"}
+        }
+    });
+    write_scene(dir.path(), "scenes/main.scene.json", entities);
+
+    // Appears in both full and compact definitions.
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_project_context")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_project_context")
+    );
+
+    // Live compact MCP adapter lists and calls engine_project_context.
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+    let listed = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "engine_project_context")
+    );
+
+    let called = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_project_context",
+                "arguments": { "max_entities": 2 }
+            }
+        }))
+        .unwrap();
+    assert_ne!(called["result"]["isError"], true, "{called}");
+    let res = &called["result"]["structuredContent"]["result"];
+    assert_eq!(res["project"]["name"], "Context Demo");
+    assert_eq!(res["project"]["build"]["physics2d"], false);
+    assert_eq!(res["entry_scene"]["entity_count"], 3);
+    assert_eq!(res["entry_scene"]["script_entity_count"], 1);
+    assert_eq!(res["entry_scene"]["truncated"], true);
+    assert_eq!(res["entry_scene"]["entities"].as_array().unwrap().len(), 2);
+    assert_eq!(res["performance_readiness"]["status"], "ok");
+    assert_eq!(res["performance_readiness"]["advisory_count"], 0);
+    assert!(res["commands"]["doctor_perf"].is_string());
+
+    // `kiln context --compact` CLI binary emits single-line compact JSON.
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["context", "--project"])
+        .arg(dir.path())
+        .args(["--max-entities", "2", "--compact"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["project"]["name"], "Context Demo");
+    assert_eq!(parsed["result"]["entry_scene"]["entity_count"], 3);
+    assert_eq!(parsed["result"]["entry_scene"]["truncated"], true);
+}

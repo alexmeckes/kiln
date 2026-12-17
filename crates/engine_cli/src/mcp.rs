@@ -898,6 +898,14 @@ impl McpAdapter {
                 let audit = crate::doctor::performance::audit(self.project.root());
                 serde_json::to_value(audit).map_err(crate::serialization_error)
             }
+            "engine_project_context" => {
+                let max_entities = take_field(&mut args, "max_entities")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::context::DEFAULT_MAX_ENTITIES);
+                crate::context::build_project_context_with_limit(self.project.root(), max_entities)
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1152,7 +1160,8 @@ fn compact_tool_definition(tool: &Value) -> Value {
         compact["description"] = Value::String(compact_description(desc));
     }
     if let Some(op) = discover_operation_name(name)
-        && let Some(request_schema) = tool["inputSchema"]["properties"].get("request")
+        && let Some(properties) = tool["inputSchema"]["properties"].as_object()
+        && let Some(request_schema) = properties.get("request")
     {
         let hint = format!("Schema: engine_discover get operation '{op}'");
         let compact_request = if let Some((key, values)) = extract_discriminators(request_schema) {
@@ -1170,15 +1179,25 @@ fn compact_tool_definition(tool: &Value) -> Value {
                 "description": hint
             })
         };
-        compact["inputSchema"]["properties"]["request"] = compact_request;
+        let mut slim = slim_property_map(properties);
+        slim.insert("request".into(), compact_request);
+        compact["inputSchema"]["properties"] = Value::Object(slim);
         return compact;
     }
     if let Some(prefab_op) = name.strip_prefix("engine_prefab_") {
-        compact["inputSchema"] = json!({
-            "type": "object",
-            "required": tool["inputSchema"]["required"].clone(),
-            "description": format!("Schema: engine_discover get operation 'prefab.{prefab_op}'")
-        });
+        let required = tool["inputSchema"]["required"].clone();
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), json!("object"));
+        if required.as_array().is_some_and(|arr| !arr.is_empty()) {
+            schema.insert("required".into(), required);
+        }
+        schema.insert(
+            "description".into(),
+            json!(format!(
+                "Schema: engine_discover get operation 'prefab.{prefab_op}'"
+            )),
+        );
+        compact["inputSchema"] = Value::Object(schema);
         return compact;
     }
     if let Some(properties) = tool["inputSchema"]["properties"].as_object() {
@@ -1338,6 +1357,15 @@ fn build_tool_definitions() -> Vec<Value> {
             "engine_perf_audit",
             "Static performance readiness audit. Inspects Cargo.toml ([profile.release], [profile.wasm-release]) and engine.toml ([build] physics2d/physics3d) without compiling.",
             json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_project_context",
+            "One-shot zero-compile project context snapshot. Returns engine.toml metadata, bounded entry-scene entity/script summary, static performance readiness, and next-step CLI commands.",
+            json!({
+                "max_entities": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum entry-scene entities to include"}
+            }),
             vec![],
             true,
         ),

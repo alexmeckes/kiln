@@ -197,6 +197,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                     &parsed.command,
                     Command::ImageDiff { compact: true, .. }
                         | Command::ScriptCheck { compact: true, .. }
+                        | Command::Context { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -317,6 +318,7 @@ pub(crate) fn execute_with_application(
             | Command::SceneDiff { .. }
             | Command::ImageDiff { .. }
             | Command::ScriptCheck { .. }
+            | Command::Context { .. }
     ) {
         return execute(cli);
     }
@@ -580,6 +582,25 @@ mod tests {
             panic!("expected doctor");
         };
         assert!(options.perf_only);
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "context",
+            "--project",
+            ".",
+            "--max-entities",
+            "32",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(
+            parsed.command,
+            Command::Context {
+                max_entities: 32,
+                ..
+            }
+        ));
 
         let parsed = EntryCli::try_parse_from([
             "engine",
