@@ -687,6 +687,7 @@ struct ViewContainers {
     group_keys: Vec<GroupKey>,
     group_lists: Vec<Vec<Instance>>,
     group_order: Vec<usize>,
+    opaque_order: Vec<usize>,
     batches: Vec<Batch>,
     sprite_materials: Vec<MaterialKey>,
     sprite_material_used: Vec<bool>,
@@ -735,6 +736,10 @@ impl ViewContainers {
             self.group_lists.truncate(256);
         }
         self.group_order.clear();
+        self.opaque_order.clear();
+        if self.opaque_order.capacity() * std::mem::size_of::<usize>() > staging::PER_BUFFER_LIMIT {
+            self.opaque_order = Vec::new();
+        }
         self.batches.clear();
         self.sprite_materials.clear();
         self.sprite_material_used.clear();
@@ -1092,6 +1097,7 @@ pub struct SceneRenderer {
     local_shadow_faces: usize,
     main_culled_draws: u32,
     main_culled_instances: u32,
+    opaque_front_to_back_draws: u32,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
     local_shadow_culled_draws: u32,
@@ -1304,6 +1310,11 @@ impl SceneRenderer {
     /// 3D instances culled by main-camera frustum culling on the last primary frame.
     pub fn main_culled_instances(&self) -> u32 {
         self.main_culled_instances
+    }
+
+    /// Opaque 3D batches drawn in front-to-back Early-Z order on the last primary frame.
+    pub fn opaque_front_to_back_draws(&self) -> u32 {
+        self.opaque_front_to_back_draws
     }
 
     /// Shadow-casting instances culled by directional cascade frustum culling on the last primary frame.
@@ -1548,6 +1559,8 @@ impl SceneRenderer {
             "shadow_culled_instances": self.shadow_culled_instances,
             "local_shadow_culled_draws": self.local_shadow_culled_draws,
             "local_shadow_culled_instances": self.local_shadow_culled_instances,
+            "opaque_front_to_back": true,
+            "opaque_sorted_draws": self.opaque_front_to_back_draws,
         });
         value["shadow_enabled"] = self.shadows.into();
         value["shadow_culled_draws"] = self.shadow_culled_draws.into();

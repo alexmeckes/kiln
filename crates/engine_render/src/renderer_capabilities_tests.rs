@@ -3724,3 +3724,136 @@ fn wave28_main_camera_3d_frustum_culling_and_anisotropy_render_on_gpu() {
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave29_front_to_back_opaque_early_z_draw_order_renders_stacked_3d_meshes_on_gpu() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, -6.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 8.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8290000-0000-4000-8000-000000000001",
+        "label": "EarlyZPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.0, 0.3, 0.95],
+                "light_color": [3.5, 3.5, 3.5],
+                "ambient": [0.25, 0.25, 0.25],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+    let make_shape =
+        |id: &str, kind: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "label": id,
+                "kind": kind,
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": scale,
+                "color": color,
+                "roughness": 0.85,
+                "metallic": 0.0,
+                "role": "object",
+                "active": true
+            }))
+            .unwrap()
+        };
+
+    // Stacked overlapping opaque 3D shapes submitted in reverse (far -> mid -> near) order.
+    let far_red_box = make_shape(
+        "e8290000-0000-4000-8000-000000000002",
+        "box",
+        [0.0, 0.0, -12.0],
+        [8.0, 8.0, 0.5],
+        [0.95, 0.1, 0.1],
+    );
+    let mid_green_cylinder = make_shape(
+        "e8290000-0000-4000-8000-000000000003",
+        "cylinder",
+        [0.0, 0.0, -8.0],
+        [3.2, 3.2, 0.5],
+        [0.1, 0.9, 0.15],
+    );
+    let near_blue_sphere = make_shape(
+        "e8290000-0000-4000-8000-000000000004",
+        "sphere",
+        [0.0, 0.0, -4.0],
+        [1.4, 1.4, 1.4],
+        [0.1, 0.25, 0.95],
+    );
+
+    let entities = [pipe, far_red_box, mid_green_cylinder, near_blue_sphere];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame = renderer.capture_rgba().unwrap();
+
+    assert!(
+        renderer.opaque_front_to_back_draws() >= 3,
+        "expected >= 3 front-to-back sorted opaque draws, got {}",
+        renderer.opaque_front_to_back_draws()
+    );
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(caps["culling"]["opaque_front_to_back"], true);
+    assert_eq!(
+        caps["culling"]["opaque_sorted_draws"].as_u64(),
+        Some(u64::from(renderer.opaque_front_to_back_draws()))
+    );
+
+    // Center pixel shows the near blue sphere cleanly occluding mid green and far red;
+    // outer pixel shows the far red box where near and mid do not cover it.
+    let center = sample_avg_rgb(&frame, 64, 64, 2);
+    let outer = sample_avg_rgb(&frame, 34, 64, 2);
+    assert!(
+        center[2] > center[0] + 60.0 && center[2] > center[1] + 40.0,
+        "near blue sphere must cleanly occlude deeper opaque geometry: {center:?}"
+    );
+    assert!(
+        outer[0] > outer[1] + 60.0 && outer[0] > outer[2] + 60.0,
+        "far red box must remain visible around nearer occluders: {outer:?}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
