@@ -3,7 +3,7 @@
 @group(0) @binding(1) var bloom_image: texture_2d<f32>;
 struct ToneSettings {
     tone: vec4<f32>, // exposure, contrast, saturation, mode (0 aces, 1 none, 2 agx, 3 reinhard)
-    tint: vec4<f32>,
+    tint: vec4<f32>, // rgb tint, post.bloom.knee (0..1)
     bloom: vec4<f32>, // threshold, strength, radius, enabled
     lut: vec4<f32>, // size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend
     view: vec4<f32>, // overscan in internal pixels, grain time seconds, ssao px/m scale, ssao perspective flag
@@ -182,6 +182,19 @@ fn reinhard(color: vec3<f32>) -> vec3<f32> {
     return finite / (vec3<f32>(1.0) + finite);
 }
 @fragment fn bloom_extract(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    let knee = settings.tint.w;
+    if knee > 0.0 {
+        let c = max(finite_texel(vec4(source(input.uv), 1.0)).rgb, vec3<f32>(0.0));
+        let threshold = settings.bloom.x;
+        let k = threshold * clamp(knee, 0.0, 1.0);
+        if k > 0.0 {
+            let br = max(c.r, max(c.g, c.b));
+            let soft = clamp(br - threshold + k, 0.0, 2.0 * k);
+            let contrib = max((soft * soft) / (4.0 * k + 1e-5), br - threshold) / max(br, 1e-5);
+            return vec4(c * contrib, 1.0);
+        }
+        return vec4(max(c - vec3<f32>(threshold), vec3<f32>(0.0)), 1.0);
+    }
     return vec4(max(source(input.uv)-vec3(settings.bloom.x),vec3(0.)),1.);
 }
 fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
