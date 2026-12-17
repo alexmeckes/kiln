@@ -1,7 +1,7 @@
 use super::{
     DesktopHostStats, HotReloadStats, Options, PageLoader, PlayerRuntime, PresentModeOption,
     SceneHotReloader, TraceMode, WindowMode, count_events_at_tick, data_dir,
-    dispatch_desktop_host_requests, hot_reload::format_hot_reload_hud_line, resources::Resources,
+    dispatch_desktop_host_requests, hot_reload::write_hot_reload_hud_line, resources::Resources,
     sprite_batch_texture_ids, ui_upload::DesktopUiUpload,
 };
 use crate::{
@@ -31,6 +31,8 @@ use tao::{
 mod hud;
 #[path = "window_script.rs"]
 mod script;
+#[cfg(test)]
+use super::hot_reload::format_hot_reload_hud_line;
 #[cfg(test)]
 use hud::{
     FrameTimePercentiles, PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_LEN,
@@ -306,6 +308,7 @@ struct Player {
     present_mode: PresentModeOption,
     game_owns_escape_flag: bool,
     perf_overlay: PerfOverlay,
+    perf_hud: PreparedPerfHud,
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
     cached_particles_key: Option<u64>,
@@ -1495,7 +1498,7 @@ impl Player {
         self.perf_overlay.observe_presented_frame(Instant::now());
         if self.perf_overlay.enabled {
             let stats = self.renderer.frame_stats();
-            let prepared = PreparedPerfHud::prepare(
+            let ready = self.perf_hud.prepare_into(
                 overlay.size,
                 &self.perf_overlay,
                 engine.presentation_ref().len(),
@@ -1504,8 +1507,9 @@ impl Player {
                 self.runtime.udp_coop_stats(),
                 self.hot_reloader.as_ref().map(SceneHotReloader::stats),
             );
-            let hud_rect = prepared.as_ref().and_then(PreparedPerfHud::rect);
+            let hud_rect = ready.then(|| self.perf_hud.rect()).flatten();
             let perf_ref = &self.perf_overlay;
+            let hud_ref = &self.perf_hud;
             self.ui_upload.upload_with_hud(
                 &mut self.renderer,
                 overlay.size,
@@ -1514,8 +1518,8 @@ impl Player {
                 hud_rect,
                 &mut self.perf_overlay_scratch,
                 |buf, rect| {
-                    if let Some(hud) = prepared.as_ref() {
-                        hud.stamp_into_region(buf, rect, overlay.size, perf_ref);
+                    if ready {
+                        hud_ref.stamp_into_region(buf, rect, overlay.size, perf_ref);
                     }
                 },
             )?;
@@ -2489,6 +2493,7 @@ pub(super) fn run(
             enabled: options.fps_overlay,
             ..Default::default()
         },
+        perf_hud: PreparedPerfHud::default(),
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
         cached_particles_key: None,

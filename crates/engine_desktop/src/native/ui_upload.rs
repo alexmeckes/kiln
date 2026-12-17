@@ -10,8 +10,121 @@ use engine_render::SceneRenderer;
 /// Tile edge length (in pixels) for dirty-rectangle bounding scans.
 pub(crate) const TILE: u32 = 64;
 
+/// Minimum buffer size (256 KiB, e.g. 256x256 RGBA8) to parallelize strip scans.
+const PARALLEL_DIRTY_RECT_BYTES: usize = 262_144;
+/// Minimum horizontal strip count (`height.div_ceil(TILE)`) for parallel strip scanning.
+const PARALLEL_DIRTY_RECT_MIN_STRIPS: u32 = 4;
+/// Stack-allocated strip-bounds capacity covering up to 4096px surface height with zero heap allocs.
+const STACK_STRIP_SLOTS: usize = 64;
+
+/// Scan a single `TILE`-tall horizontal strip `ty`, returning `Some((x0, x1))`
+/// containing the updated horizontal tile bounds if any pixel in the strip differs,
+/// or `None` when every row in the strip matches.
+///
+/// Unchanged rows skip immediately via contiguous slice `memcmp`. When `known_x` is
+/// supplied, tiles already covered by `[kx0..=kx1]` are pruned and once `[0..=tiles_x - 1]`
+/// is covered the strip exits on the first differing row.
+#[allow(clippy::too_many_arguments)]
+fn scan_tile_strip(
+    previous: &[u8],
+    current: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    tiles_x: u32,
+    ty: u32,
+    known_x: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let y_start = ty * TILE;
+    let y_end = ((ty + 1) * TILE).min(height);
+    let mut strip_differs = false;
+    let mut x_bounds = known_x;
+
+    for y in y_start..y_end {
+        let row = y as usize * stride;
+        let prev_row = &previous[row..row + stride];
+        let curr_row = &current[row..row + stride];
+        if prev_row == curr_row {
+            continue;
+        }
+        strip_differs = true;
+
+        match x_bounds {
+            None => {
+                let mut left = 0u32;
+                for tx in 0..tiles_x {
+                    let c0 = (tx * TILE) as usize * 4;
+                    let c1 = (((tx + 1) * TILE).min(width)) as usize * 4;
+                    if prev_row[c0..c1] != curr_row[c0..c1] {
+                        left = tx;
+                        break;
+                    }
+                }
+                let mut right = left;
+                for tx in (left + 1..tiles_x).rev() {
+                    let c0 = (tx * TILE) as usize * 4;
+                    let c1 = (((tx + 1) * TILE).min(width)) as usize * 4;
+                    if prev_row[c0..c1] != curr_row[c0..c1] {
+                        right = tx;
+                        break;
+                    }
+                }
+                x_bounds = Some((left, right));
+                if left == 0 && right + 1 == tiles_x {
+                    break;
+                }
+            }
+            Some((mut x0, mut x1)) => {
+                if x0 == 0 && x1 + 1 == tiles_x {
+                    break;
+                }
+                for tx in 0..x0 {
+                    let c0 = (tx * TILE) as usize * 4;
+                    let c1 = (((tx + 1) * TILE).min(width)) as usize * 4;
+                    if prev_row[c0..c1] != curr_row[c0..c1] {
+                        x0 = tx;
+                        break;
+                    }
+                }
+                for tx in (x1 + 1..tiles_x).rev() {
+                    let c0 = (tx * TILE) as usize * 4;
+                    let c1 = (((tx + 1) * TILE).min(width)) as usize * 4;
+                    if prev_row[c0..c1] != curr_row[c0..c1] {
+                        x1 = tx;
+                        break;
+                    }
+                }
+                x_bounds = Some((x0, x1));
+                if x0 == 0 && x1 + 1 == tiles_x {
+                    break;
+                }
+            }
+        }
+    }
+
+    strip_differs.then(|| x_bounds.expect("differing row yields tile bounds"))
+}
+
+fn merge_strip_bounds(strip_bounds: &[Option<(u32, u32)>]) -> Option<[u32; 4]> {
+    let mut bounds: Option<[u32; 4]> = None;
+    for (ty_idx, &slot) in strip_bounds.iter().enumerate() {
+        if let Some((sx0, sx1)) = slot {
+            let ty = ty_idx as u32;
+            bounds = Some(match bounds {
+                Some([x0, x1, y0, y1]) => [x0.min(sx0), x1.max(sx1), y0.min(ty), y1.max(ty)],
+                None => [sx0, sx1, ty, ty],
+            });
+        }
+    }
+    bounds
+}
+
 /// Compute the bounding rectangle `[x, y, w, h]` of 64x64 tiles that differ between
 /// `previous` and `current`, or `None` when both `size[0] x size[1]` RGBA8 buffers match.
+///
+/// Uses a single-pass row-skipping + horizontal bound-pruning scan (parallelized across
+/// `TILE`-tall strips on surfaces >= 256 KiB) with 100% bit-exact parity against an
+/// exhaustive 64x64 tile scan.
 pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Option<[u32; 4]> {
     let [width, height] = size;
     let expected = (width as usize)
@@ -20,26 +133,54 @@ pub(crate) fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Opt
     if previous.len() != expected || current.len() != expected || width == 0 || height == 0 {
         return Some([0, 0, width, height]);
     }
-    if previous == current {
-        return None;
-    }
     let stride = width as usize * 4;
-    let mut bounds: Option<[u32; 4]> = None; // min/max tile x, min/max tile y
-    for ty in 0..height.div_ceil(TILE) {
-        let rows = ty * TILE..((ty + 1) * TILE).min(height);
-        for tx in 0..width.div_ceil(TILE) {
-            let columns = (tx * TILE) as usize * 4..(((tx + 1) * TILE).min(width)) as usize * 4;
-            let differs = rows.clone().any(|y| {
-                let row = y as usize * stride;
-                previous[row + columns.start..row + columns.end]
-                    != current[row + columns.start..row + columns.end]
+    let tiles_x = width.div_ceil(TILE);
+    let tiles_y = height.div_ceil(TILE);
+
+    let bounds = if expected >= PARALLEL_DIRTY_RECT_BYTES
+        && tiles_y >= PARALLEL_DIRTY_RECT_MIN_STRIPS
+    {
+        let strip_count = tiles_y as usize;
+        if strip_count <= STACK_STRIP_SLOTS {
+            let mut stack_slots = [None; STACK_STRIP_SLOTS];
+            let slots = &mut stack_slots[..strip_count];
+            engine_model::parallel::for_each_chunk_mut(slots, 1, |start_ty, chunk| {
+                for (offset, slot) in chunk.iter_mut().enumerate() {
+                    let ty = (start_ty + offset) as u32;
+                    *slot = scan_tile_strip(
+                        previous, current, width, height, stride, tiles_x, ty, None,
+                    );
+                }
             });
-            if differs {
-                let [x0, x1, y0, y1] = bounds.unwrap_or([tx, tx, ty, ty]);
-                bounds = Some([x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)]);
+            merge_strip_bounds(slots)
+        } else {
+            let mut heap_slots = vec![None; strip_count];
+            engine_model::parallel::for_each_chunk_mut(&mut heap_slots, 1, |start_ty, chunk| {
+                for (offset, slot) in chunk.iter_mut().enumerate() {
+                    let ty = (start_ty + offset) as u32;
+                    *slot = scan_tile_strip(
+                        previous, current, width, height, stride, tiles_x, ty, None,
+                    );
+                }
+            });
+            merge_strip_bounds(&heap_slots)
+        }
+    } else {
+        let mut bounds: Option<[u32; 4]> = None;
+        for ty in 0..tiles_y {
+            let known_x = bounds.map(|[x0, x1, _, _]| (x0, x1));
+            if let Some((sx0, sx1)) = scan_tile_strip(
+                previous, current, width, height, stride, tiles_x, ty, known_x,
+            ) {
+                bounds = Some(match bounds {
+                    Some([x0, x1, y0, y1]) => [x0.min(sx0), x1.max(sx1), y0.min(ty), y1.max(ty)],
+                    None => [sx0, sx1, ty, ty],
+                });
             }
         }
-    }
+        bounds
+    };
+
     bounds.map(|[x0, x1, y0, y1]| {
         let (x, y) = (x0 * TILE, y0 * TILE);
         [
@@ -387,6 +528,129 @@ mod tests {
             dirty_rect(&previous, &current, size),
             Some([64, 128, 64, 64])
         );
+    }
+
+    fn brute_force_dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Option<[u32; 4]> {
+        let [width, height] = size;
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))?;
+        if previous.len() != expected || current.len() != expected || width == 0 || height == 0 {
+            return Some([0, 0, width, height]);
+        }
+        let stride = width as usize * 4;
+        let mut bounds: Option<[u32; 4]> = None;
+        for ty in 0..height.div_ceil(TILE) {
+            let rows = ty * TILE..((ty + 1) * TILE).min(height);
+            for tx in 0..width.div_ceil(TILE) {
+                let c0 = (tx * TILE) as usize * 4;
+                let c1 = (((tx + 1) * TILE).min(width)) as usize * 4;
+                let differs = rows.clone().any(|y| {
+                    let row = y as usize * stride;
+                    previous[row + c0..row + c1] != current[row + c0..row + c1]
+                });
+                if differs {
+                    let [x0, x1, y0, y1] = bounds.unwrap_or([tx, tx, ty, ty]);
+                    bounds = Some([x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)]);
+                }
+            }
+        }
+        bounds.map(|[x0, x1, y0, y1]| {
+            let (x, y) = (x0 * TILE, y0 * TILE);
+            [
+                x,
+                y,
+                ((x1 + 1) * TILE).min(width) - x,
+                ((y1 + 1) * TILE).min(height) - y,
+            ]
+        })
+    }
+
+    #[test]
+    fn dirty_rect_matches_brute_force_tile_scanner_across_dimensions_and_patterns() {
+        // Edge cases: zero dimensions and mismatched lengths.
+        for size in [[0, 0], [100, 0], [0, 100]] {
+            assert_eq!(
+                dirty_rect(&[], &[], size),
+                brute_force_dirty_rect(&[], &[], size)
+            );
+        }
+        assert_eq!(
+            dirty_rect(&[0u8; 4], &[0u8; 8], [1, 1]),
+            brute_force_dirty_rect(&[0u8; 4], &[0u8; 8], [1, 1])
+        );
+
+        let set_pixel = |buf: &mut [u8], w: u32, x: u32, y: u32, val: u8| {
+            let idx = ((y * w + x) * 4) as usize;
+            buf[idx] ^= val;
+        };
+
+        // Cover sequential (<256 KiB / <4 strips) and parallel (>=256 KiB & >=4 strips)
+        // including non-multiple-of-64 dimensions like 137x99 and 1920x1080.
+        for size in [[64, 64], [137, 99], [320, 260], [1920, 1080]] {
+            let [w, h] = size;
+            let base = vec![17u8; (w as usize) * (h as usize) * 4];
+
+            // 1) Identical buffers -> None.
+            assert_eq!(dirty_rect(&base, &base, size), None);
+            assert_eq!(
+                dirty_rect(&base, &base, size),
+                brute_force_dirty_rect(&base, &base, size)
+            );
+
+            // 2) Single-pixel mutations at corners, edges, tile seams, and center.
+            let probes = [
+                (0, 0),
+                (w - 1, 0),
+                (0, h - 1),
+                (w - 1, h - 1),
+                (w / 2, h / 2),
+                (63.min(w - 1), 63.min(h - 1)),
+                (64.min(w - 1), 64.min(h - 1)),
+                (w - 1, h / 2),
+                (w / 2, h - 1),
+            ];
+            for &(px, py) in &probes {
+                let mut cur = base.clone();
+                set_pixel(&mut cur, w, px, py, 0xFF);
+                let fast = dirty_rect(&base, &cur, size);
+                let expected = brute_force_dirty_rect(&base, &cur, size);
+                assert_eq!(
+                    fast, expected,
+                    "single-pixel mismatch size={size:?} pixel=({px},{py})"
+                );
+            }
+
+            // 3) Scattered multi-tile / multi-row patterns (tests left & right bound pruning
+            //    as well as interior-tile skipping and full-width early strip exit).
+            let mut scattered = base.clone();
+            set_pixel(&mut scattered, w, w / 2, 1, 1);
+            set_pixel(&mut scattered, w, (w / 3).min(w - 1), h / 2, 2);
+            set_pixel(&mut scattered, w, (w * 3 / 4).min(w - 1), h / 2, 3);
+            set_pixel(&mut scattered, w, 0, h - 1, 4);
+            assert_eq!(
+                dirty_rect(&base, &scattered, size),
+                brute_force_dirty_rect(&base, &scattered, size),
+                "scattered mismatch size={size:?}"
+            );
+
+            // 4) Opposite corners + full-surface diff.
+            let mut opposite = base.clone();
+            set_pixel(&mut opposite, w, 0, 0, 9);
+            set_pixel(&mut opposite, w, w - 1, h - 1, 9);
+            assert_eq!(
+                dirty_rect(&base, &opposite, size),
+                brute_force_dirty_rect(&base, &opposite, size),
+                "opposite-corners mismatch size={size:?}"
+            );
+
+            let full_diff = vec![99u8; base.len()];
+            assert_eq!(
+                dirty_rect(&base, &full_diff, size),
+                Some([0, 0, w, h]),
+                "full diff size={size:?}"
+            );
+        }
     }
 
     #[cfg(feature = "native")]

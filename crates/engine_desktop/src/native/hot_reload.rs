@@ -83,12 +83,24 @@ pub struct HotReloadStats {
     pub last_error: Option<String>,
 }
 
-/// Format compact hot-reload telemetry for the host F3 diagnostics HUD.
-pub fn format_hot_reload_hud_line(stats: &HotReloadStats) -> String {
-    format!(
+/// Write compact hot-reload telemetry for the host F3 diagnostics HUD into `out`
+/// without allocating once `out` has sufficient capacity.
+pub fn write_hot_reload_hud_line(out: &mut String, stats: &HotReloadStats) {
+    use std::fmt::Write as _;
+    out.clear();
+    let _ = write!(
+        out,
         "HOTRELOAD OK:{} ERR:{}",
         stats.reloads_succeeded, stats.reloads_failed
-    )
+    );
+}
+
+/// Format compact hot-reload telemetry for the host F3 diagnostics HUD.
+#[allow(dead_code)]
+pub fn format_hot_reload_hud_line(stats: &HotReloadStats) -> String {
+    let mut out = String::with_capacity(32);
+    write_hot_reload_hud_line(&mut out, stats);
+    out
 }
 
 /// Tracks `(modified_time, byte_len, content_hash)` of a watched authored scene
