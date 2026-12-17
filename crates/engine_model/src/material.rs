@@ -272,7 +272,14 @@ pub struct MaterialFeatures {
     pub double_sided: bool,
     pub occlusion_texture: Option<String>,
     pub occlusion_strength: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub clearcoat: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub clearcoat_roughness: f32,
     pub texture_transforms: MaterialTextureTransforms,
+}
+fn is_zero_f32(value: &f32) -> bool {
+    *value == 0.
 }
 impl Default for MaterialFeatures {
     fn default() -> Self {
@@ -291,6 +298,8 @@ impl Default for MaterialFeatures {
             double_sided: false,
             occlusion_texture: None,
             occlusion_strength: 1.,
+            clearcoat: 0.,
+            clearcoat_roughness: 0.,
             texture_transforms: MaterialTextureTransforms::default(),
         }
     }
@@ -406,6 +415,8 @@ fn is_known_material_field(name: &str) -> bool {
             | "double_sided"
             | "occlusion_texture"
             | "occlusion_strength"
+            | "clearcoat"
+            | "clearcoat_roughness"
             | "texture_transforms"
     )
 }
@@ -455,6 +466,8 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         ("alpha_cutoff", 1., false),
         ("normal_scale", 16., false),
         ("occlusion_strength", 1., false),
+        ("clearcoat", 1., false),
+        ("clearcoat_roughness", 1., false),
     ] {
         if !required && !object.contains_key(name) {
             continue;
@@ -665,6 +678,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "double_sided":{"type":"boolean","default":false},
             "occlusion_texture":{"type":"string_or_null","format":"sha256","optional":true},
             "occlusion_strength":{"type":"number","minimum":0,"maximum":1,"default":1},
+            "clearcoat":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Dielectric clearcoat layer strength (F0=0.04) over PBR base layer; 0 disables."},
+            "clearcoat_roughness":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Clearcoat GGX specular roughness in [0,1] (clamped to 0.04..1 in shader)."},
             "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
     }"#,
@@ -807,6 +822,51 @@ mod tests {
             bad.shadow_bias = bias;
             bad.shadow_normal_bias = normal_bias;
             assert!(bad.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn wave35_material_clearcoat_defaults_roundtrip_and_bounds() {
+        let legacy: MaterialFeatures = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy.clearcoat, 0.0);
+        assert_eq!(legacy.clearcoat_roughness, 0.0);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("clearcoat").is_none());
+        assert!(serialized.get("clearcoat_roughness").is_none());
+
+        let coated: MaterialFeatures = serde_json::from_value(json!({
+            "clearcoat": 1.0,
+            "clearcoat_roughness": 0.25
+        }))
+        .unwrap();
+        assert_eq!(coated.clearcoat, 1.0);
+        assert_eq!(coated.clearcoat_roughness, 0.25);
+        let coated_json = serde_json::to_value(&coated).unwrap();
+        assert_eq!(coated_json["clearcoat"], json!(1.0));
+        assert_eq!(coated_json["clearcoat_roughness"], json!(0.25));
+        let roundtrip: MaterialFeatures = serde_json::from_value(coated_json).unwrap();
+        assert_eq!(roundtrip, coated);
+
+        // Schema validator accepts valid clearcoat fields and rejects out-of-range/non-numeric.
+        let valid_doc = json!({
+            "color": [0.2, 0.2, 0.25],
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "clearcoat": 0.75,
+            "clearcoat_roughness": 0.05
+        });
+        assert!(validate_material(&valid_doc, "/material").is_empty());
+
+        for field in ["clearcoat", "clearcoat_roughness"] {
+            for bad in [json!(-0.01), json!(1.01), json!("glossy")] {
+                let mut doc = valid_doc.clone();
+                doc[field] = bad;
+                let diags = validate_material(&doc, "/material");
+                assert!(
+                    diags.iter().any(|d| d.path == format!("/material/{field}")),
+                    "expected diagnostic on /material/{field}, got {diags:?}"
+                );
+            }
         }
     }
 }

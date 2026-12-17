@@ -42,8 +42,8 @@ struct _engine_UvTransform { offset_scale: vec4<f32>, rotation_set: vec4<f32> };
 struct _engine_MaterialParameters {
     emissive_normal: vec4<f32>,
     alpha: vec4<f32>, // mode; cutoff; has normal map; use authored tangent
-    occlusion: vec4<f32>, // occlusion strength; unlit flag; reserved; reserved
-    transforms: array<_engine_UvTransform, 5>,
+    occlusion: vec4<f32>, // occlusion strength; shading mode; outline owner; outline base
+    transforms: array<_engine_UvTransform, 5>, // transforms[0].rotation_set.w = clearcoat, [1].w = clearcoat_roughness
 };
 @group(2) @binding(10) var<uniform> _engine_surface: _engine_MaterialParameters;
 struct _engine_ImageLighting {
@@ -457,6 +457,29 @@ fn _engine_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, rough
     let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * base * 0.31830988618;
     return (diffuse + specular) * nl;
 }
+fn _engine_clearcoat_fresnel(cos_theta: f32) -> f32 {
+    let omt = 1.0 - clamp(cos_theta, 0.0, 1.0);
+    let omt2 = omt * omt;
+    return 0.04 + 0.96 * (omt2 * omt2 * omt);
+}
+fn _engine_clearcoat_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, cc_roughness: f32) -> f32 {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return 0.0; }
+    let sum = l + v;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-10));
+    let nv = max(dot(n, v), 0.001);
+    let nh = max(dot(n, h), 0.0);
+    let vh = max(dot(v, h), 0.0);
+    let fresnel = _engine_clearcoat_fresnel(vh);
+    let r2 = cc_roughness * cc_roughness;
+    let a2 = r2 * r2;
+    let denominator = nh * nh * (a2 - 1.0) + 1.0;
+    let distribution = a2 / max(3.14159265 * denominator * denominator, 1e-12);
+    let k = (cc_roughness + 1.0) * (cc_roughness + 1.0) * 0.125;
+    let one_minus_k = 1.0 - k;
+    let geometry = (nv / (nv * one_minus_k + k)) * (nl / (nl * one_minus_k + k));
+    return (distribution * geometry * fresnel / max(4.0 * nv * nl, 0.001)) * nl;
+}
 
 fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texel: vec3<f32>, facing: bool) -> vec3<f32> {
     let geometric = normalize(input.normal);
@@ -662,6 +685,9 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         if nl > 0.0 {
             color += _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
         }
+        let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);
+        let cc_roughness = clamp(_engine_surface.transforms[1].rotation_set.w, 0.045, 1.0);
+        var cc_local = vec3<f32>(0.0);
         let light_count = u32(_engine_camera.lights_info.x);
         for (var index = 0u; index < 16u; index += 1u) {
             if index >= light_count { break; }
@@ -698,7 +724,25 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                     attenuation*=cone*cone;
                 }
                 let local_shadow=select(_engine_local_shadow_visibility(emitter,input.world,ndotl),1.,input.no_shadows > 0.5);
-                color+=_engine_brdf(n,v,direction,base,roughness,metallic)*light.color_intensity.rgb*(light.color_intensity.w*attenuation*local_shadow);
+                let local_rad=light.color_intensity.rgb*(light.color_intensity.w*attenuation*local_shadow);
+                color+=_engine_brdf(n,v,direction,base,roughness,metallic)*local_rad;
+                if clearcoat > 0.0 {
+                    cc_local+=local_rad*(_engine_clearcoat_spec(n,v,direction,cc_roughness)*clearcoat);
+                }
+            }
+        }
+        if clearcoat > 0.0 {
+            let fc = _engine_clearcoat_fresnel(max(dot(n, v), 0.0)) * clearcoat;
+            color = color * (1.0 - fc) + cc_local;
+            if nl > 0.0 {
+                color += _engine_camera.light_color.rgb * (_engine_clearcoat_spec(n, v, l, cc_roughness) * clearcoat * shadow);
+            }
+            if _engine_image_lighting.sh[0].w > 0.5 {
+                color += _engine_environment_specular(reflect(-v, n), cc_roughness) * (fc * occlusion);
+            }
+            if _engine_camera.lights_info.y > 0.0 {
+                let cc_spec_att = (1.0 - cc_roughness * 0.65) * _engine_camera.lights_info.y;
+                color += _engine_analytic_ibl_specular(reflect(-v, n), cc_roughness) * (fc * cc_spec_att * occlusion);
             }
         }
     }
