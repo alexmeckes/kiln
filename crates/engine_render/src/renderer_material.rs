@@ -10,6 +10,8 @@ pub(super) struct Values {
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub occlusion_strength: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
     pub shading: engine_model::MaterialShading,
     pub transforms: [engine_model::TextureTransform; 5],
 }
@@ -23,6 +25,8 @@ impl Default for Values {
             alpha_cutoff: 0.5,
             double_sided: false,
             occlusion_strength: 1.,
+            clearcoat: 0.,
+            clearcoat_roughness: 0.,
             shading: engine_model::MaterialShading::Pbr,
             transforms: [engine_model::TextureTransform::default(); 5],
         }
@@ -42,6 +46,8 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             occlusion_strength: value.occlusion_strength,
+            clearcoat: value.clearcoat,
+            clearcoat_roughness: value.clearcoat_roughness,
             shading: value.shading,
             transforms: value.texture_transforms.maps(),
         }
@@ -60,6 +66,8 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             occlusion_strength: value.occlusion_strength,
+            clearcoat: 0.,
+            clearcoat_roughness: 0.,
             // Shared GLB import preserves its existing PBR contract.
             shading: engine_model::MaterialShading::Pbr,
             transforms: value
@@ -100,6 +108,14 @@ impl Values {
         ]);
         for (index, map) in self.transforms.iter().enumerate() {
             let start = 12 + index * 8;
+            // Pack clearcoat (slot 0) and clearcoat_roughness (slot 1) into the spare
+            // `rotation_set.w` padding lanes (values[19], values[27]) to avoid colliding with
+            // outline identity / 2D sprite lighting in occlusion.zw (values[10..12]).
+            let extra = match index {
+                0 => self.clearcoat,
+                1 => self.clearcoat_roughness,
+                _ => 0.,
+            };
             values[start..start + 8].copy_from_slice(&[
                 map.offset[0],
                 map.offset[1],
@@ -108,7 +124,7 @@ impl Values {
                 map.rotation.cos(),
                 map.rotation.sin(),
                 map.tex_coord as f32,
-                0.,
+                extra,
             ]);
         }
         values.map(f32::to_bits)

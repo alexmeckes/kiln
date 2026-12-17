@@ -2488,3 +2488,39 @@ fn wave34_tone_wgsl_with_bloom_soft_knee_translates_to_wgsl_and_webgl2_glsl_es_3
     assert!(program_shader::TONE.contains("let soft = clamp(br - threshold + k, 0.0, 2.0 * k);"));
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn wave35_clearcoat_packs_into_uniform_lanes_splits_batches_and_validates_glsl() {
+    let default = material::Values::default().parameters(false);
+    assert_eq!(default[19], 0f32.to_bits());
+    assert_eq!(default[27], 0f32.to_bits());
+
+    let coated = engine_core::RenderMaterialFeatures {
+        clearcoat: 0.75,
+        clearcoat_roughness: 0.125,
+        ..Default::default()
+    };
+    let params = material::Values::authored(&coated).parameters(false);
+    assert_eq!(f32::from_bits(params[19]), 0.75);
+    assert_eq!(f32::from_bits(params[27]), 0.125);
+    // Outline / 2D sprite lanes (10, 11) must remain untouched.
+    assert_eq!(params[10], 0f32.to_bits());
+    assert_eq!(params[11], 0f32.to_bits());
+    #[cfg(feature = "native")]
+    {
+        let textures = [super::TextureKey::White; 5];
+        let base_key = super::MaterialKey::new(textures, default);
+        let coat_key = super::MaterialKey::new(textures, params);
+        assert!(
+            base_key != coat_key,
+            "clearcoat materials cannot share a material batch with non-clearcoat materials"
+        );
+    }
+
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("fn _engine_clearcoat_spec("));
+    assert!(shader.contains(
+        "let clearcoat = clamp(_engine_surface.transforms[0].rotation_set.w, 0.0, 1.0);"
+    ));
+    validate_shader(&shader);
+}

@@ -44,6 +44,8 @@ struct BorrowedBufferFeatures<'a> {
     double_sided: bool,
     occlusion_texture: &'a Option<String>,
     occlusion_strength: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
     texture_transforms: &'a engine_model::MaterialTextureTransforms,
 }
 impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a> {
@@ -63,6 +65,8 @@ impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a>
             double_sided,
             occlusion_texture,
             occlusion_strength,
+            clearcoat,
+            clearcoat_roughness,
             texture_transforms,
         } = features;
         Self {
@@ -78,6 +82,8 @@ impl<'a> From<&'a engine_model::MaterialFeatures> for BorrowedBufferFeatures<'a>
             double_sided: *double_sided,
             occlusion_texture,
             occlusion_strength: *occlusion_strength,
+            clearcoat: *clearcoat,
+            clearcoat_roughness: *clearcoat_roughness,
             texture_transforms,
         }
     }

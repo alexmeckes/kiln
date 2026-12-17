@@ -42,8 +42,15 @@ pub struct Material {
     pub occlusion_texture: Option<String>,
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub occlusion_strength: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clearcoat: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clearcoat_roughness: f32,
     #[serde(default, skip_serializing_if = "is_default_transforms")]
     pub texture_transforms: engine_model::MaterialTextureTransforms,
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.
 }
 fn is_default_transforms(v: &engine_model::MaterialTextureTransforms) -> bool {
     *v == engine_model::MaterialTextureTransforms::default()
@@ -87,6 +94,8 @@ impl Material {
             double_sided: self.double_sided,
             occlusion_texture: self.occlusion_texture.clone(),
             occlusion_strength: self.occlusion_strength,
+            clearcoat: self.clearcoat,
+            clearcoat_roughness: self.clearcoat_roughness,
             texture_transforms: self.texture_transforms,
         };
         (features != RenderMaterialFeatures::default()).then_some(features)
@@ -97,3 +106,40 @@ impl Material {
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct Light(pub RenderLight);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wave35_material_clearcoat_defaults_and_features_propagation() {
+        let legacy: Material = serde_json::from_value(json!({
+            "color": [0.2, 0.2, 0.2],
+            "roughness": 0.85,
+            "metallic": 0.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.clearcoat, 0.0);
+        assert_eq!(legacy.clearcoat_roughness, 0.0);
+        assert!(legacy.features().is_none());
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("clearcoat").is_none());
+        assert!(legacy_json.get("clearcoat_roughness").is_none());
+
+        let coated: Material = serde_json::from_value(json!({
+            "color": [0.2, 0.2, 0.2],
+            "roughness": 0.85,
+            "metallic": 0.0,
+            "clearcoat": 0.75,
+            "clearcoat_roughness": 0.125
+        }))
+        .unwrap();
+        let features = coated.features().expect("clearcoat must emit features");
+        assert_eq!(features.clearcoat, 0.75);
+        assert_eq!(features.clearcoat_roughness, 0.125);
+        let roundtrip: Material =
+            serde_json::from_value(serde_json::to_value(&coated).unwrap()).unwrap();
+        assert_eq!(roundtrip, coated);
+    }
+}
