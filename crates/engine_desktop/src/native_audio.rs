@@ -44,14 +44,25 @@ pub struct NativeAudioAssets {
     reserved_bytes: usize,
 }
 
+/// Pre-validated audio clip metadata prepared off the main thread during
+/// multi-core package startup without retaining dormant PCM.
+#[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
+pub(crate) struct PreparedMetadataClip {
+    clip: Arc<Clip>,
+}
+
 impl NativeAudioAssets {
     pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
         insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
     }
 
-    /// Complete codec validation without retaining dormant PCM after export
-    /// admission. Device workers later decode only owned scene resources.
-    pub fn insert_metadata_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+    /// Validate an audio payload's SHA-256 and codec headers without mutating
+    /// `NativeAudioAssets`, enabling deterministic parallel startup preparation.
+    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
+    pub(crate) fn prepare_metadata_clip(
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<PreparedMetadataClip, String> {
         if format!("{:x}", Sha256::digest(bytes)) != id {
             return Err("Native audio asset SHA256 does not match its immutable ID".into());
         }
@@ -74,9 +85,20 @@ impl NativeAudioAssets {
             reserved_bytes: stream.as_ref().map_or(0, |_| bytes.len()),
             stream,
         };
+        Ok(PreparedMetadataClip {
+            clip: Arc::new(clip),
+        })
+    }
+
+    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
+    pub(crate) fn insert_prepared_metadata(
+        &mut self,
+        id: &str,
+        prepared: PreparedMetadataClip,
+    ) -> Result<(), String> {
         if !self.clips.contains_key(id)
             && (self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS
-                || (clip.stream.is_some()
+                || (prepared.clip.stream.is_some()
                     && self
                         .clips
                         .values()
@@ -86,8 +108,15 @@ impl NativeAudioAssets {
         {
             return Err("Native audio metadata exceeds asset/stream count bounds".into());
         }
-        self.clips.insert(id.into(), Arc::new(clip));
+        self.clips.insert(id.into(), prepared.clip);
         Ok(())
+    }
+
+    /// Complete codec validation without retaining dormant PCM after export
+    /// admission. Device workers later decode only owned scene resources.
+    pub fn insert_metadata_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        let prepared = Self::prepare_metadata_clip(id, bytes)?;
+        self.insert_prepared_metadata(id, prepared)
     }
 
     pub fn validate_scene(&self, scene: &engine_model::Scene, fixed_dt: f64) -> Result<(), String> {

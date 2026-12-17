@@ -187,8 +187,230 @@ pub(super) fn format_udp_coop_hud_lines(stats: &crate::native::UdpCoopStats) -> 
     [line_a, line_b]
 }
 
+/// Pre-computed F3 diagnostics HUD layout and lines so callers can stamp either
+/// a full RGBA8 surface or a tight sub-rectangle without copying the full frame.
+pub(super) struct PreparedPerfHud {
+    lines: Vec<String>,
+    scale: u32,
+    box_x: u32,
+    box_y: u32,
+    box_w: u32,
+    box_h: u32,
+    clipped_rect: Option<[u32; 4]>,
+}
+
+impl PreparedPerfHud {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare(
+        size: [u32; 2],
+        perf: &PerfOverlay,
+        entities: usize,
+        frame_stats: Option<engine_render::RenderFrameStats>,
+        coop_stats: Option<&crate::native::CoopStats>,
+        udp_coop_stats: Option<&crate::native::UdpCoopStats>,
+        hot_reload_stats: Option<&HotReloadStats>,
+    ) -> Option<Self> {
+        let [width, height] = size;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(6);
+        lines.push(format!(
+            "FPS {:5.1}  FRAME {:5.2}MS",
+            perf.fps(),
+            perf.frame_ms
+        ));
+        lines.push(format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities));
+        if let Some(stats) = frame_stats {
+            let mode = match stats.ui_upload_mode {
+                engine_render::UiUploadMode::None => "NONE",
+                engine_render::UiUploadMode::Skipped => "SKIP",
+                engine_render::UiUploadMode::Partial => "PART",
+                engine_render::UiUploadMode::Full => "FULL",
+            };
+            lines.push(format!(
+                "Q {:5} B {:3} UI {} {:4}K",
+                stats.sprite_quads,
+                stats.sprite_batches,
+                mode,
+                stats.ui_upload_bytes / 1024
+            ));
+        }
+        if let Some(coop) = coop_stats {
+            lines.push(format_coop_hud_line(coop));
+        }
+        if let Some(udp) = udp_coop_stats {
+            let [line_a, line_b] = format_udp_coop_hud_lines(udp);
+            lines.push(line_a);
+            lines.push(line_b);
+        }
+        if let Some(reload) = hot_reload_stats {
+            lines.push(format_hot_reload_hud_line(reload));
+        }
+        let scale: u32 = if width >= 1200 { 2 } else { 1 };
+        let pad = 6 * scale;
+        let char_w = 6 * scale;
+        let line_h = 9 * scale;
+        let bar_w = 2 * scale;
+        let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+        let graph_h = 24 * scale;
+        let graph_gap = 4 * scale;
+        let max_chars = lines.iter().map(String::len).max().unwrap_or(0) as u32;
+        let text_h = line_h * lines.len() as u32;
+        let box_x = 8 * scale;
+        let box_y = 8 * scale;
+        let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
+        let box_h = pad * 2 + text_h + graph_gap + graph_h;
+        let x1 = box_x.saturating_add(box_w).min(width);
+        let y1 = box_y.saturating_add(box_h).min(height);
+        let clipped_rect = if box_x < x1 && box_y < y1 {
+            Some([box_x, box_y, x1 - box_x, y1 - box_y])
+        } else {
+            None
+        };
+        Some(Self {
+            lines,
+            scale,
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            clipped_rect,
+        })
+    }
+
+    pub(super) fn rect(&self) -> Option<[u32; 4]> {
+        self.clipped_rect
+    }
+
+    /// Stamp this HUD into a packed RGBA8 buffer covering `region_rect` (`[rx, ry, rw, rh]`)
+    /// inside a `full_size` overlay surface.
+    pub(super) fn stamp_into_region(
+        &self,
+        region: &mut [u8],
+        region_rect: [u32; 4],
+        full_size: [u32; 2],
+        perf: &PerfOverlay,
+    ) {
+        let [width, height] = full_size;
+        let [rx, ry, rw, rh] = region_rect;
+        if rw == 0
+            || rh == 0
+            || (rw as usize)
+                .checked_mul(rh as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                != Some(region.len())
+        {
+            return;
+        }
+        let rx_end = rx.saturating_add(rw).min(width);
+        let ry_end = ry.saturating_add(rh).min(height);
+        let scale = self.scale;
+        let pad = 6 * scale;
+        let char_w = 6 * scale;
+        let line_h = 9 * scale;
+        let bar_w = 2 * scale;
+        let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
+        let graph_h = 24 * scale;
+        let graph_gap = 4 * scale;
+        let text_h = line_h * self.lines.len() as u32;
+        let box_x = self.box_x;
+        let box_y = self.box_y;
+        let box_w = self.box_w;
+        let box_h = self.box_h;
+
+        let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
+            if x >= rx && x < rx_end && y >= ry && y < ry_end {
+                let lx = (x - rx) as usize;
+                let ly = (y - ry) as usize;
+                let offset = (ly * (rw as usize) + lx) * 4;
+                buf[offset..offset + 4].copy_from_slice(&color);
+            }
+        };
+
+        for y in box_y.max(ry)..box_y.saturating_add(box_h).min(ry_end) {
+            for x in box_x.max(rx)..box_x.saturating_add(box_w).min(rx_end) {
+                let border =
+                    x == box_x || y == box_y || x + 1 == box_x + box_w || y + 1 == box_y + box_h;
+                let color = if border {
+                    [90, 110, 130, 230]
+                } else {
+                    [12, 16, 22, 210]
+                };
+                put(region, x, y, color);
+            }
+        }
+        for (row_index, text) in self.lines.iter().enumerate() {
+            let base_y = box_y + pad + (row_index as u32) * line_h;
+            for (col_index, &ch) in text.as_bytes().iter().enumerate() {
+                let glyph = glyph_5x7(ch);
+                let base_x = box_x + pad + (col_index as u32) * char_w;
+                for (gy, bits) in glyph.iter().enumerate() {
+                    for gx in 0..5u32 {
+                        if (bits & (1 << (4 - gx))) != 0 {
+                            for sy in 0..scale {
+                                for sx in 0..scale {
+                                    put(
+                                        region,
+                                        base_x + gx * scale + sx,
+                                        base_y + (gy as u32) * scale + sy,
+                                        [235, 248, 255, 255],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 60-frame color-coded frame-time sparkline (green <= 16.7ms, yellow <= 33.3ms, red > 33.3ms)
+        // with a 16.7ms (60 Hz) horizontal reference line.
+        let graph_x = box_x + pad;
+        let graph_y = box_y + pad + text_h + graph_gap;
+        let graph_bottom = graph_y + graph_h;
+        for y in graph_y.max(ry)..graph_bottom.min(ry_end) {
+            for x in graph_x.max(rx)..graph_x.saturating_add(graph_w).min(rx_end) {
+                put(region, x, y, [6, 9, 14, 220]);
+            }
+        }
+        let ref_offset = ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32))
+            .round() as u32;
+        let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
+        for sy in 0..scale {
+            let line_y = ref_y.saturating_sub(sy);
+            if line_y >= graph_y && line_y < graph_bottom {
+                for x in graph_x.max(rx)..graph_x.saturating_add(graph_w).min(rx_end) {
+                    put(region, x, line_y, PERF_SPARKLINE_REF_LINE);
+                }
+            }
+        }
+        let slot_offset = PERF_HISTORY_LEN - perf.history_len;
+        for (index, ms) in perf.history_samples().enumerate() {
+            let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
+            let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
+                .round()
+                .max(1.0) as u32;
+            let color = if ms <= 16.7 {
+                PERF_SPARKLINE_GREEN
+            } else if ms <= 33.3 {
+                PERF_SPARKLINE_YELLOW
+            } else {
+                PERF_SPARKLINE_RED
+            };
+            let bar_top = graph_bottom.saturating_sub(bar_h.min(graph_h));
+            for y in bar_top.max(ry)..graph_bottom.min(ry_end) {
+                for x in bar_x.max(rx)..bar_x.saturating_add(bar_w).min(rx_end) {
+                    put(region, x, y, color);
+                }
+            }
+        }
+    }
+}
+
 /// Draw the opt-in host performance HUD directly into the RGBA8 UI overlay buffer.
 /// Strictly presentation-only; safely clips to any surface size without panicking.
+/// Returns the exact clipped bounding rectangle `[x, y, w, h]` stamped, if any.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stamp_perf_overlay(
     rgba: &mut [u8],
@@ -199,7 +421,7 @@ pub(super) fn stamp_perf_overlay(
     coop_stats: Option<&crate::native::CoopStats>,
     udp_coop_stats: Option<&crate::native::UdpCoopStats>,
     hot_reload_stats: Option<&HotReloadStats>,
-) {
+) -> Option<[u32; 4]> {
     let [width, height] = size;
     if width == 0
         || height == 0
@@ -208,136 +430,17 @@ pub(super) fn stamp_perf_overlay(
             .and_then(|pixels| pixels.checked_mul(4))
             != Some(rgba.len())
     {
-        return;
+        return None;
     }
-    let line1 = format!("FPS {:5.1}  FRAME {:5.2}MS", perf.fps(), perf.frame_ms);
-    let line2 = format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities);
-    let line3 = frame_stats.map(|stats| {
-        let mode = match stats.ui_upload_mode {
-            engine_render::UiUploadMode::None => "NONE",
-            engine_render::UiUploadMode::Skipped => "SKIP",
-            engine_render::UiUploadMode::Partial => "PART",
-            engine_render::UiUploadMode::Full => "FULL",
-        };
-        format!(
-            "Q {:5} B {:3} UI {} {:4}K",
-            stats.sprite_quads,
-            stats.sprite_batches,
-            mode,
-            stats.ui_upload_bytes / 1024
-        )
-    });
-    let line4 = coop_stats.map(format_coop_hud_line);
-    let udp_lines = udp_coop_stats.map(format_udp_coop_hud_lines);
-    let line5 = hot_reload_stats.map(format_hot_reload_hud_line);
-    let mut lines: Vec<&[u8]> = vec![line1.as_bytes(), line2.as_bytes()];
-    if let Some(ref extra) = line3 {
-        lines.push(extra.as_bytes());
-    }
-    if let Some(ref coop_line) = line4 {
-        lines.push(coop_line.as_bytes());
-    }
-    if let Some(ref pair) = udp_lines {
-        lines.push(pair[0].as_bytes());
-        lines.push(pair[1].as_bytes());
-    }
-    if let Some(ref reload_line) = line5 {
-        lines.push(reload_line.as_bytes());
-    }
-    let scale: u32 = if width >= 1200 { 2 } else { 1 };
-    let pad = 6 * scale;
-    let char_w = 6 * scale;
-    let line_h = 9 * scale;
-    let bar_w = 2 * scale;
-    let graph_w = (PERF_HISTORY_LEN as u32) * bar_w;
-    let graph_h = 24 * scale;
-    let graph_gap = 4 * scale;
-    let max_chars = lines.iter().map(|line| line.len()).max().unwrap_or(0) as u32;
-    let text_h = line_h * lines.len() as u32;
-    let box_x = 8 * scale;
-    let box_y = 8 * scale;
-    let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
-    let box_h = pad * 2 + text_h + graph_gap + graph_h;
-    let put = |buf: &mut [u8], x: u32, y: u32, color: [u8; 4]| {
-        if x < width && y < height {
-            let offset = ((y as usize) * (width as usize) + (x as usize)) * 4;
-            buf[offset..offset + 4].copy_from_slice(&color);
-        }
-    };
-    for y in box_y..box_y.saturating_add(box_h).min(height) {
-        for x in box_x..box_x.saturating_add(box_w).min(width) {
-            let border =
-                x == box_x || y == box_y || x + 1 == box_x + box_w || y + 1 == box_y + box_h;
-            let color = if border {
-                [90, 110, 130, 230]
-            } else {
-                [12, 16, 22, 210]
-            };
-            put(rgba, x, y, color);
-        }
-    }
-    for (row_index, text) in lines.into_iter().enumerate() {
-        let base_y = box_y + pad + (row_index as u32) * line_h;
-        for (col_index, &ch) in text.iter().enumerate() {
-            let glyph = glyph_5x7(ch);
-            let base_x = box_x + pad + (col_index as u32) * char_w;
-            for (gy, bits) in glyph.iter().enumerate() {
-                for gx in 0..5u32 {
-                    if (bits & (1 << (4 - gx))) != 0 {
-                        for sy in 0..scale {
-                            for sx in 0..scale {
-                                put(
-                                    rgba,
-                                    base_x + gx * scale + sx,
-                                    base_y + (gy as u32) * scale + sy,
-                                    [235, 248, 255, 255],
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // 60-frame color-coded frame-time sparkline (green <= 16.7ms, yellow <= 33.3ms, red > 33.3ms)
-    // with a 16.7ms (60 Hz) horizontal reference line.
-    let graph_x = box_x + pad;
-    let graph_y = box_y + pad + text_h + graph_gap;
-    let graph_bottom = graph_y + graph_h;
-    for y in graph_y..graph_bottom.min(height) {
-        for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
-            put(rgba, x, y, [6, 9, 14, 220]);
-        }
-    }
-    let ref_offset =
-        ((16.7_f32 / PERF_SPARKLINE_MAX_MS) * (graph_h.saturating_sub(1) as f32)).round() as u32;
-    let ref_y = graph_bottom.saturating_sub(1 + ref_offset);
-    for sy in 0..scale {
-        let line_y = ref_y.saturating_sub(sy);
-        if line_y >= graph_y && line_y < graph_bottom {
-            for x in graph_x..graph_x.saturating_add(graph_w).min(width) {
-                put(rgba, x, line_y, PERF_SPARKLINE_REF_LINE);
-            }
-        }
-    }
-    let slot_offset = PERF_HISTORY_LEN - perf.history_len;
-    for (index, ms) in perf.history_samples().enumerate() {
-        let bar_x = graph_x + ((slot_offset + index) as u32) * bar_w;
-        let bar_h = ((ms / PERF_SPARKLINE_MAX_MS).clamp(0.0, 1.0) * (graph_h as f32))
-            .round()
-            .max(1.0) as u32;
-        let color = if ms <= 16.7 {
-            PERF_SPARKLINE_GREEN
-        } else if ms <= 33.3 {
-            PERF_SPARKLINE_YELLOW
-        } else {
-            PERF_SPARKLINE_RED
-        };
-        let bar_top = graph_bottom.saturating_sub(bar_h.min(graph_h));
-        for y in bar_top..graph_bottom.min(height) {
-            for x in bar_x..bar_x.saturating_add(bar_w).min(width) {
-                put(rgba, x, y, color);
-            }
-        }
-    }
+    let hud = PreparedPerfHud::prepare(
+        size,
+        perf,
+        entities,
+        frame_stats,
+        coop_stats,
+        udp_coop_stats,
+        hot_reload_stats,
+    )?;
+    hud.stamp_into_region(rgba, [0, 0, width, height], size, perf);
+    hud.rect()
 }
