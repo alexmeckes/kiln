@@ -948,6 +948,14 @@ impl McpAdapter {
                     },
                 )
             }
+            "engine_asset_audit" => {
+                let top_largest = take_field(&mut args, "top_largest")
+                    .map(serde_json::from_value::<usize>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(crate::asset_audit::DEFAULT_TOP_LARGEST);
+                crate::asset_audit::audit_project_assets(self.project.root(), top_largest)
+            }
             "engine_apply" => {
                 let path = text(&args, "path")?;
                 let request = take_field(&mut args, "request").ok_or_else(|| {
@@ -1428,6 +1436,15 @@ fn build_tool_definitions() -> Vec<Value> {
                 "component": {"type": "string", "description": "Optional exact component kind (e.g. engine.script@1)"},
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum matches to return"}
+            }),
+            vec![],
+            true,
+        ),
+        (
+            "engine_asset_audit",
+            "Audit project asset integrity and sizes. Reports missing references, orphans, extension totals, and largest files without compiling.",
+            json!({
+                "top_largest": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "Maximum largest asset entries to return"}
             }),
             vec![],
             true,

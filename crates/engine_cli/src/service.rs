@@ -302,6 +302,12 @@ impl ProjectService {
                 )?;
                 Ok(Reply::Json(value))
             }
+            ("GET", "/api/asset-audit") => {
+                let top = query_optional_usize(query, "top")?
+                    .unwrap_or(crate::asset_audit::DEFAULT_TOP_LARGEST);
+                let value = crate::asset_audit::audit_project_assets(self.project.root(), top)?;
+                Ok(Reply::Json(value))
+            }
             ("POST", "/api/debug/frame") => {
                 let body: DebugFrameBody = read_json(request)?;
                 Ok(Reply::Json(crate::debug::browser_frame(
@@ -1507,6 +1513,79 @@ mod tests {
 
         // 6. Cross-origin Origin header -> 403 forbidden_origin.
         let (status, resp) = get_json(&service, "/api/find", Some("http://evil.example"));
+        assert_eq!(status, 403);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"]["code"], "forbidden_origin");
+    }
+
+    #[test]
+    fn http_asset_audit_reports_sizes_missing_orphans_and_rejects_bad_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+
+        let id_used = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let id_orphan = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let id_missing = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+        std::fs::write(
+            dir.path().join(format!("assets/{id_used}.glb")),
+            vec![0u8; 300],
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!("assets/{id_orphan}.wav")),
+            vec![1u8; 100],
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("scenes/main.scene.json"),
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "entities": {
+                    "e1": { "label": "Mesh", "components": { "engine.mesh@1": { "asset": id_used } } },
+                    "e2": { "label": "Missing", "components": { "engine.mesh@1": { "asset": id_missing } } }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = ProjectService::bind(dir.path(), &web, 0).unwrap();
+
+        // 1. Default GET /api/asset-audit.
+        let (status, resp) = get_json(&service, "/api/asset-audit", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["status"], "missing_assets");
+        assert_eq!(resp["result"]["assets_scanned"], 2);
+        assert_eq!(resp["result"]["total_asset_bytes"], 400);
+        assert_eq!(resp["result"]["missing_count"], 1);
+        assert_eq!(resp["result"]["orphan_count"], 1);
+        assert_eq!(resp["result"]["orphan_bytes"], 100);
+
+        // 2. Bounded via ?top=1.
+        let (status, resp) = get_json(&service, "/api/asset-audit?top=1", None);
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(
+            resp["result"]["largest_assets"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(resp["result"]["largest_assets"][0]["bytes"], 300);
+
+        // 3. Invalid ?top=0 and non-integer ?top=abc -> 400.
+        let (status, resp) = get_json(&service, "/api/asset-audit?top=0", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_asset_audit_options");
+
+        let (status, resp) = get_json(&service, "/api/asset-audit?top=abc", None);
+        assert_eq!(status, 400);
+        assert_eq!(resp["error"]["code"], "invalid_query");
+
+        // 4. Cross-origin Origin header -> 403 forbidden_origin.
+        let (status, resp) = get_json(&service, "/api/asset-audit", Some("http://evil.example"));
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
