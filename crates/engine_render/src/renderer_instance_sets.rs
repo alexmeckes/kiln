@@ -412,7 +412,7 @@ impl SceneRenderer {
                             .vertex
                             .is_some()
                     });
-                    let shadow_bounds = (!has_vertex_program).then(|| {
+                    let world_bounds = (!has_vertex_program).then(|| {
                         gpu_bounds::transform_aabb(cached.bounds.0, cached.bounds.1, entity_mat)
                     });
                     batches.push(Batch {
@@ -425,7 +425,7 @@ impl SceneRenderer {
                         end,
                         static_instances: Some(part.buffer.clone()),
                         casts_shadow: set.shadows == InstanceShadows::Cast,
-                        shadow_bounds,
+                        world_bounds,
                     });
                 }
             }

@@ -181,6 +181,7 @@ impl PendingUpload {
                                 sampler: texture_gpu::create_sampler(
                                     &renderer.device,
                                     descriptor.sampler,
+                                    renderer.anisotropy_clamp,
                                 ),
                             },
                         )
@@ -208,6 +209,7 @@ impl PendingUpload {
                         sampler: texture_gpu::create_sampler(
                             &renderer.device,
                             texture::Sampler::default(),
+                            renderer.anisotropy_clamp,
                         ),
                     },
                     sprite_nearest: texture_gpu::bind(

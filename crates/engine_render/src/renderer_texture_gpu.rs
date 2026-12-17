@@ -87,7 +87,8 @@ pub(super) fn bind(
     view: &wgpu::TextureView,
     sampler: Sampler,
 ) -> wgpu::BindGroup {
-    let sampler = create_sampler(device, sampler);
+    // 2D sprite bindings stay at anisotropy 1 so pixel-art and atlas UV bounds stay bit-exact.
+    let sampler = create_sampler(device, sampler, 1);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Base color material binding"),
         layout,
@@ -104,7 +105,11 @@ pub(super) fn bind(
     })
 }
 
-pub(super) fn create_sampler(device: &wgpu::Device, sampler: Sampler) -> wgpu::Sampler {
+pub(super) fn create_sampler(
+    device: &wgpu::Device,
+    sampler: Sampler,
+    anisotropy_clamp: u16,
+) -> wgpu::Sampler {
     let wrap = |v| match v {
         Wrap::Repeat => wgpu::AddressMode::Repeat,
         Wrap::Mirror => wgpu::AddressMode::MirrorRepeat,
@@ -117,6 +122,14 @@ pub(super) fn create_sampler(device: &wgpu::Device, sampler: Sampler) -> wgpu::S
             wgpu::FilterMode::Nearest
         }
     };
+    // WebGPU requires mag/min/mipmap filters all linear whenever anisotropy_clamp > 1.
+    // Nearest/non-mipmapped samplers always stay at 1 so pixel art and LUTs remain bit-exact.
+    let anisotropy_clamp =
+        if sampler.mag_linear && sampler.min_linear && sampler.mip_linear && sampler.mipmaps {
+            anisotropy_clamp.max(1)
+        } else {
+            1
+        };
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("Material texture sampler"),
         address_mode_u: wrap(sampler.u),
@@ -129,6 +142,7 @@ pub(super) fn create_sampler(device: &wgpu::Device, sampler: Sampler) -> wgpu::S
             wgpu::MipmapFilterMode::Nearest
         },
         lod_max_clamp: if sampler.mipmaps { 32. } else { 0. },
+        anisotropy_clamp,
         ..Default::default()
     })
 }

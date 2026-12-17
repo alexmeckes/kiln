@@ -105,7 +105,7 @@ impl SceneRenderer {
                             .vertex
                             .is_some()
                     });
-                    let shadow_bounds = if has_vertex_program || start == instances.len() as u32 {
+                    let world_bounds = if has_vertex_program || start == instances.len() as u32 {
                         None
                     } else {
                         let (lmin, lmax) = part.local_bounds;
@@ -125,7 +125,7 @@ impl SceneRenderer {
                     batches.push(Batch {
                         static_instances: None,
                         casts_shadow: true,
-                        shadow_bounds,
+                        world_bounds,
                         skin: None,
                         material,
                         material_slot: 0,

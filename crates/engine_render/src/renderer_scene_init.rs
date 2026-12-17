@@ -251,6 +251,12 @@ impl SceneRenderer {
         }
     }
 
+    /// Select anisotropic filtering level for linear mipmapped 3D material samplers:
+    /// `8` on WebGPU/Vulkan/DX12/Metal, and `1` on WebGL2 (`Backend::Gl`) for downlevel safety.
+    pub fn select_anisotropy_clamp(backend: wgpu::Backend) -> u16 {
+        if backend == wgpu::Backend::Gl { 1 } else { 8 }
+    }
+
     async fn create_for_surface(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
@@ -298,6 +304,7 @@ impl SceneRenderer {
         };
         let info = adapter.get_info();
         let backend_name = backend_label(info.backend);
+        let anisotropy_clamp = Self::select_anisotropy_clamp(info.backend);
         let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let hdr_supported = hdr_features.allowed_usages.contains(
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -532,7 +539,11 @@ impl SceneRenderer {
         let white_texture = GpuTexture {
             srgb: texture_gpu::upload(&device, &queue, &white_image),
             linear: texture_gpu::upload_encoded(&device, &queue, &white_image, false),
-            sampler: texture_gpu::create_sampler(&device, texture::Sampler::default()),
+            sampler: texture_gpu::create_sampler(
+                &device,
+                texture::Sampler::default(),
+                anisotropy_clamp,
+            ),
         };
         let material_layout = material_gpu::layout(&device);
         let default_program = program_shader::default_program();
@@ -699,6 +710,7 @@ impl SceneRenderer {
             "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
             "power_preference":power_preference_label,
             "desired_maximum_frame_latency":config.desired_maximum_frame_latency,
+            "anisotropy_clamp":anisotropy_clamp,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
             "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
@@ -723,6 +735,7 @@ impl SceneRenderer {
                 v: texture::Wrap::Clamp,
                 ..Default::default()
             },
+            1,
         );
         let ui_views = ui_views::Views::new(&device, config.format);
         #[cfg(not(target_arch = "wasm32"))]
@@ -738,6 +751,7 @@ impl SceneRenderer {
                 v: texture::Wrap::Clamp,
                 ..Default::default()
             },
+            1,
         );
         let sky_pass = sky::Sky::new(&device, hdr_supported);
         let pipeline_failure = pipeline_validation.pop().await;
@@ -849,10 +863,13 @@ impl SceneRenderer {
             pixel_sprite_receipt: pixel_sprites::Receipt::default(),
             dither_skipped: 0,
             local_shadow_faces: 0,
+            main_culled_draws: 0,
+            main_culled_instances: 0,
             shadow_culled_draws: 0,
             shadow_culled_instances: 0,
             local_shadow_culled_draws: 0,
             local_shadow_culled_instances: 0,
+            anisotropy_clamp,
             mesh_instance_count: 0,
             mesh_batch_count: 0,
             lod_culled: 0,

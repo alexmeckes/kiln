@@ -3508,3 +3508,219 @@ fn wave27_local_shadow_atlas_perspective_frustum_culling_culls_off_face_casters_
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave28_select_anisotropy_clamp_enables_8x_on_non_gl_and_1x_on_webgl2() {
+    for backend in [
+        wgpu::Backend::Vulkan,
+        wgpu::Backend::Dx12,
+        wgpu::Backend::Metal,
+        wgpu::Backend::BrowserWebGpu,
+    ] {
+        assert_eq!(SceneRenderer::select_anisotropy_clamp(backend), 8);
+    }
+    assert_eq!(SceneRenderer::select_anisotropy_clamp(wgpu::Backend::Gl), 1);
+}
+
+#[test]
+fn wave28_main_camera_3d_frustum_culling_and_anisotropy_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 6.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.85,
+                "near": 0.5,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8280000-0000-4000-8000-000000000001",
+        "label": "MainCullPipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.2, 0.5, 0.8],
+                "light_color": [3.5, 3.5, 3.5],
+                "ambient": [0.25, 0.25, 0.25],
+                "fog_density": 0.0,
+                "shadows": false
+            }
+        }
+    }))
+    .unwrap();
+    let make_shape =
+        |id: &str, kind: &str, pos: [f32; 3], color: [f32; 3], opacity: f32| -> RenderEntity {
+            let mut val = serde_json::json!({
+                "id": id,
+                "label": id,
+                "kind": kind,
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.6, 1.6, 1.6],
+                "color": color,
+                "roughness": 0.7,
+                "metallic": 0.0,
+                "role": "object",
+                "active": true
+            });
+            if opacity < 1.0 {
+                val["material_features"] = serde_json::json!({
+                    "alpha_mode": "blend",
+                    "opacity": opacity
+                });
+            }
+            serde_json::from_value(val).unwrap()
+        };
+
+    // Visible foreground box in front of camera at [0, 0, 0].
+    let visible_box = make_shape(
+        "e8280000-0000-4000-8000-000000000002",
+        "box",
+        [0.0, 0.0, 0.0],
+        [0.1, 0.8, 0.95],
+        1.0,
+    );
+    // 5 off-frustum meshes: opaque behind camera, opaque far left, opaque far right,
+    // transparent behind camera, and an extra off-frustum box sharing Geometry::Cube batch.
+    let behind_sphere = make_shape(
+        "e8280000-0000-4000-8000-000000000003",
+        "sphere",
+        [0.0, 0.0, 20.0],
+        [0.9, 0.1, 0.1],
+        1.0,
+    );
+    let far_left_capsule = make_shape(
+        "e8280000-0000-4000-8000-000000000004",
+        "capsule",
+        [-30.0, 0.0, 0.0],
+        [0.9, 0.8, 0.1],
+        1.0,
+    );
+    let far_right_cylinder = make_shape(
+        "e8280000-0000-4000-8000-000000000005",
+        "cylinder",
+        [30.0, 0.0, 0.0],
+        [0.2, 0.9, 0.2],
+        1.0,
+    );
+    let behind_transparent_ring = make_shape(
+        "e8280000-0000-4000-8000-000000000006",
+        "ring",
+        [0.0, 0.0, 25.0],
+        [0.9, 0.2, 0.9],
+        0.5,
+    );
+    let offscreen_shared_box = make_shape(
+        "e8280000-0000-4000-8000-000000000007",
+        "box",
+        [-40.0, 0.0, 0.0],
+        [0.9, 0.4, 0.1],
+        1.0,
+    );
+
+    let full_scene = [
+        pipe.clone(),
+        visible_box.clone(),
+        behind_sphere,
+        far_left_capsule,
+        far_right_cylinder,
+        behind_transparent_ring,
+        offscreen_shared_box,
+    ];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&full_scene).unwrap()).unwrap();
+    renderer.draw_entities(&full_scene, &[]).unwrap();
+    let f_full = renderer.capture_rgba().unwrap();
+
+    // Verify 4 whole batches culled (sphere, capsule, cylinder, transparent ring) and 5 instances
+    // culled (including offscreen_shared_box sub-run in the Geometry::Cube batch).
+    assert!(
+        renderer.main_culled_draws() >= 4,
+        "expected >= 4 culled main-camera draws, got {}",
+        renderer.main_culled_draws()
+    );
+    assert!(
+        renderer.main_culled_instances() >= 5,
+        "expected >= 5 culled main-camera instances, got {}",
+        renderer.main_culled_instances()
+    );
+
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    if caps["backend"].as_str() != Some("Gl") {
+        assert_eq!(caps["anisotropy_clamp"], 8);
+    } else {
+        assert_eq!(caps["anisotropy_clamp"], 1);
+    }
+    assert_eq!(
+        caps["culling"]["main_culled_draws"].as_u64(),
+        Some(u64::from(renderer.main_culled_draws()))
+    );
+    assert_eq!(
+        caps["culling"]["main_culled_instances"].as_u64(),
+        Some(u64::from(renderer.main_culled_instances()))
+    );
+    assert!(caps["culling"]["shadow_culled_draws"].is_u64());
+    assert!(caps["culling"]["shadow_culled_instances"].is_u64());
+    assert!(caps["culling"]["local_shadow_culled_draws"].is_u64());
+    assert!(caps["culling"]["local_shadow_culled_instances"].is_u64());
+
+    // Foreground cyan box renders crisply at center and matches a scene with ONLY visible_box bit-for-bit.
+    let center = sample_avg_rgb(&f_full, 64, 64, 2);
+    assert!(
+        center[2] > center[0] + 60.0 && center[1] > center[0] + 40.0,
+        "foreground cyan box must remain visible: {center:?}"
+    );
+    let only_visible = [pipe, visible_box];
+    pollster::block_on(
+        renderer
+            .prepare_scene_render_pipeline(&only_visible)
+            .unwrap(),
+    )
+    .unwrap();
+    renderer.draw_entities(&only_visible, &[]).unwrap();
+    let f_only_visible = renderer.capture_rgba().unwrap();
+    assert_eq!(renderer.main_culled_draws(), 0);
+    assert_eq!(renderer.main_culled_instances(), 0);
+    assert_eq!(
+        sha(&f_full),
+        sha(&f_only_visible),
+        "main-camera culling of off-frustum meshes must be pixel-identical to omitting them"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

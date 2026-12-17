@@ -470,9 +470,9 @@ struct ViewReceipt {
 struct Batch {
     static_instances: Option<wgpu::Buffer>,
     casts_shadow: bool,
-    /// Conservative world AABB `(min, max)` for shadow cascade frustum culling.
+    /// Conservative world AABB `(min, max)` for main-camera and shadow frustum culling.
     /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
-    shadow_bounds: Option<(Vec3, Vec3)>,
+    world_bounds: Option<(Vec3, Vec3)>,
     skin: Option<usize>,
     material: MaterialKey,
     material_slot: usize,
@@ -1090,10 +1090,13 @@ pub struct SceneRenderer {
     pixel_sprite_receipt: pixel_sprites::Receipt,
     dither_skipped: usize,
     local_shadow_faces: usize,
+    main_culled_draws: u32,
+    main_culled_instances: u32,
     shadow_culled_draws: u32,
     shadow_culled_instances: u32,
     local_shadow_culled_draws: u32,
     local_shadow_culled_instances: u32,
+    anisotropy_clamp: u16,
     mesh_instance_count: usize,
     mesh_batch_count: usize,
     lod_culled: usize,
@@ -1291,6 +1294,16 @@ impl SceneRenderer {
     /// Shadow-casting draws culled by directional cascade frustum culling on the last primary frame.
     pub fn shadow_culled_draws(&self) -> u32 {
         self.shadow_culled_draws
+    }
+
+    /// 3D draws culled by main-camera frustum culling on the last primary frame.
+    pub fn main_culled_draws(&self) -> u32 {
+        self.main_culled_draws
+    }
+
+    /// 3D instances culled by main-camera frustum culling on the last primary frame.
+    pub fn main_culled_instances(&self) -> u32 {
+        self.main_culled_instances
     }
 
     /// Shadow-casting instances culled by directional cascade frustum culling on the last primary frame.
@@ -1527,6 +1540,15 @@ impl SceneRenderer {
             .sum::<usize>()
             .into();
         value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
+        value["anisotropy_clamp"] = self.anisotropy_clamp.into();
+        value["culling"] = serde_json::json!({
+            "main_culled_draws": self.main_culled_draws,
+            "main_culled_instances": self.main_culled_instances,
+            "shadow_culled_draws": self.shadow_culled_draws,
+            "shadow_culled_instances": self.shadow_culled_instances,
+            "local_shadow_culled_draws": self.local_shadow_culled_draws,
+            "local_shadow_culled_instances": self.local_shadow_culled_instances,
+        });
         value["shadow_enabled"] = self.shadows.into();
         value["shadow_culled_draws"] = self.shadow_culled_draws.into();
         value["shadows"] = {
