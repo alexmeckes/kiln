@@ -64,8 +64,10 @@ frame time.
 - `occlusion_strength`: `[0,1]`, default `1`; zero disables the map's effect.
 - `clearcoat` & `clearcoat_roughness` (Wave 35): optional `f32` fields in
   `0.0..=1.0` (`0.0` default, omitted on serialization when `0.0`) packed into
-  the two reserved `.z`/`.w` lanes of `_engine_MaterialParameters.occlusion`
-  (zero extra uniform bytes, separate material batch keys). When
+  the two unused padding lanes `transforms[0].rotation_set.w` (`values[19]`) and
+  `transforms[1].rotation_set.w` (`values[27]`) of `_engine_MaterialParameters`
+  (zero extra uniform bytes, zero collision with outline/2D sprite lanes,
+  separate material batch keys). When
   `clearcoat > 0.0`, `arena.wgsl` evaluates an energy-conserving dielectric
   clearcoat GGX lobe (`F0 = 0.04`) across directional, local, and analytic
   sky/IBL lighting (WebGPU + WebGL2 GLSL ES 300 portable), staying 100%
