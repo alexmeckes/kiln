@@ -4,9 +4,9 @@ struct SkyUniforms {
     inv_view_projection: mat4x4<f32>,
     eye_sun_cos: vec4<f32>,       // eye.xyz, cos(radians(sun_disc_size))
     sun_dir_intensity: vec4<f32>, // normalize(light_direction).xyz, sun_disc_intensity
-    zenith: vec4<f32>,            // linear zenith_color.rgb, 0
-    horizon: vec4<f32>,           // linear horizon_color.rgb, 0
-    ground: vec4<f32>,            // linear ground_color.rgb, 0
+    zenith: vec4<f32>,            // linear zenith_color.rgb, sun_scatter_rgb.r
+    horizon: vec4<f32>,           // linear horizon_color.rgb, sun_scatter_rgb.g
+    ground: vec4<f32>,            // linear ground_color.rgb, sun_scatter_rgb.b
 };
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 
@@ -51,6 +51,14 @@ struct SkyVertexOutput {
         let halo = pow(max(cos_angle, 0.0), 64.0) * 0.25;
         let sun_color = sky.horizon.rgb * 0.25 + vec3<f32>(0.75, 0.72, 0.65);
         color += sun_color * ((disc + halo) * sun_intensity);
+    }
+
+    let scatter_rgb = vec3<f32>(sky.zenith.w, sky.horizon.w, sky.ground.w);
+    if scatter_rgb.r + scatter_rgb.g + scatter_rgb.b > 0.0 {
+        let sun_align = max(dot(ray, sky.sun_dir_intensity.xyz), 0.0);
+        let s2 = sun_align * sun_align;
+        let s4 = s2 * s2;
+        color += scatter_rgb * (s4 * s4);
     }
 
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);

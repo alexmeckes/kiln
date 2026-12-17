@@ -681,11 +681,92 @@ type SpriteMaterialCacheKey = (
     sprites::SpriteReceiverMaterial,
 );
 
+#[derive(Clone, Copy)]
+struct GroupSpan {
+    head: u32,
+    tail: u32,
+    len: u32,
+}
+
+impl GroupSpan {
+    const EMPTY: Self = Self {
+        head: u32::MAX,
+        tail: u32::MAX,
+        len: 0,
+    };
+}
+
+/// Flat zero-alloc-in-steady-state scratch pool for grouping opaque 3D mesh instances by batch key.
+/// Replaces per-group `Vec<Instance>` heap allocations with three contiguous reusable buffers
+/// bounded by `staging::PER_BUFFER_LIMIT`, eliminating both cold per-group allocations and any
+/// fixed group-count truncation cliff on scenes with >256 distinct material/mesh groups.
+#[derive(Default)]
+struct GroupListPool {
+    instances: Vec<Instance>,
+    next: Vec<u32>,
+    spans: Vec<GroupSpan>,
+}
+
+impl GroupListPool {
+    fn push(&mut self, slot: usize, instance: Instance) {
+        if slot >= self.spans.len() {
+            self.spans.resize(slot + 1, GroupSpan::EMPTY);
+        }
+        let idx = self.instances.len() as u32;
+        self.instances.push(instance);
+        self.next.push(u32::MAX);
+        let span = &mut self.spans[slot];
+        if span.len == 0 {
+            span.head = idx;
+            span.tail = idx;
+            span.len = 1;
+        } else {
+            self.next[span.tail as usize] = idx;
+            span.tail = idx;
+            span.len += 1;
+        }
+    }
+
+    fn extend_into(&self, slot: usize, out: &mut Vec<Instance>) {
+        let Some(&span) = self.spans.get(slot) else {
+            return;
+        };
+        if span.len == 0 {
+            return;
+        }
+        if span.tail - span.head + 1 == span.len {
+            out.extend_from_slice(&self.instances[span.head as usize..=span.tail as usize]);
+        } else {
+            out.reserve(span.len as usize);
+            let mut cur = span.head;
+            while cur != u32::MAX {
+                out.push(self.instances[cur as usize]);
+                cur = self.next[cur as usize];
+            }
+        }
+    }
+
+    fn recycle(&mut self, limit_bytes: usize) {
+        self.instances.clear();
+        if self.instances.capacity() * std::mem::size_of::<Instance>() > limit_bytes {
+            self.instances = Vec::new();
+        }
+        self.next.clear();
+        if self.next.capacity() * std::mem::size_of::<u32>() > limit_bytes {
+            self.next = Vec::new();
+        }
+        self.spans.clear();
+        if self.spans.capacity() * std::mem::size_of::<GroupSpan>() > limit_bytes {
+            self.spans = Vec::new();
+        }
+    }
+}
+
 #[derive(Default)]
 struct ViewContainers {
     group_map: FastMap<GroupKey, usize>,
     group_keys: Vec<GroupKey>,
-    group_lists: Vec<Vec<Instance>>,
+    group_lists: GroupListPool,
     group_order: Vec<usize>,
     opaque_order: Vec<usize>,
     batches: Vec<Batch>,
@@ -722,19 +803,7 @@ impl ViewContainers {
     fn recycle(&mut self) {
         self.group_map.clear();
         self.group_keys.clear();
-        let mut retained_instances = 0usize;
-        for list in &mut self.group_lists {
-            list.clear();
-            let bytes = list.capacity() * std::mem::size_of::<Instance>();
-            if retained_instances + bytes > staging::PER_BUFFER_LIMIT {
-                *list = Vec::new();
-            } else {
-                retained_instances += bytes;
-            }
-        }
-        if self.group_lists.len() > 256 {
-            self.group_lists.truncate(256);
-        }
+        self.group_lists.recycle(staging::PER_BUFFER_LIMIT);
         self.group_order.clear();
         self.opaque_order.clear();
         if self.opaque_order.capacity() * std::mem::size_of::<usize>() > staging::PER_BUFFER_LIMIT {
