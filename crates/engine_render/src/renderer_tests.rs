@@ -2396,3 +2396,11 @@ fn sprite_domain_shaders_and_stdlib_prelude_translate_to_webgl_glsl() {
 fn sky_wgsl_translates_to_wgsl_and_webgl2_glsl_es_300() {
     validate_shader(include_str!("sky.wgsl"));
 }
+
+#[test]
+fn arena_wgsl_with_two_cascade_shadows_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("light_projection_far"));
+    assert!(shader.contains("_engine_shadow_atlas_sample"));
+    validate_shader(&shader);
+}

@@ -93,6 +93,24 @@ pub struct ShadowSettings {
         skip_serializing_if = "is_default_pcf_radius"
     )]
     pub pcf_radius: f32,
+    /// Number of directional shadow cascades (`1..=2`, default `1`).
+    #[serde(
+        default = "default_cascades",
+        skip_serializing_if = "is_default_cascades"
+    )]
+    pub cascades: u32,
+    /// Fraction of the shadow radius covered by the high-density near cascade (`0.1..=0.9`, default `0.35`).
+    #[serde(
+        default = "default_cascade_split",
+        skip_serializing_if = "is_default_cascade_split"
+    )]
+    pub cascade_split: f32,
+    /// Smooth transition band near the near-cascade boundary (`0.0..=0.5`, default `0.1`).
+    #[serde(
+        default = "default_cascade_blend",
+        skip_serializing_if = "is_default_cascade_blend"
+    )]
+    pub cascade_blend: f32,
 }
 fn default_snap() -> bool {
     true
@@ -102,6 +120,24 @@ fn default_pcf_radius() -> f32 {
 }
 fn is_default_pcf_radius(value: &f32) -> bool {
     *value == 1.0
+}
+fn default_cascades() -> u32 {
+    1
+}
+fn is_default_cascades(value: &u32) -> bool {
+    *value == 1
+}
+fn default_cascade_split() -> f32 {
+    0.35
+}
+fn is_default_cascade_split(value: &f32) -> bool {
+    *value == 0.35
+}
+fn default_cascade_blend() -> f32 {
+    0.1
+}
+fn is_default_cascade_blend(value: &f32) -> bool {
+    *value == 0.1
 }
 impl ShadowSettings {
     pub fn validate(&self) -> Result<(), String> {
@@ -116,9 +152,14 @@ impl ShadowSettings {
             || !SHADOW_MAP_SIZES.contains(&self.map_size)
             || !self.pcf_radius.is_finite()
             || !(0.0..=4.0).contains(&self.pcf_radius)
+            || !(1..=2).contains(&self.cascades)
+            || !self.cascade_split.is_finite()
+            || !(0.1..=0.9).contains(&self.cascade_split)
+            || !self.cascade_blend.is_finite()
+            || !(0.0..=0.5).contains(&self.cascade_blend)
         {
             return Err(format!(
-                "Shadow requires bounds.center within +-{SHADOW_CENTER_LIMIT}, bounds.radius {low}..{high}, map_size 512, 1024 or 2048, and pcf_radius 0..4"
+                "Shadow requires bounds.center within +-{SHADOW_CENTER_LIMIT}, bounds.radius {low}..{high}, map_size 512, 1024 or 2048, pcf_radius 0..4, cascades 1..=2, cascade_split 0.1..0.9, and cascade_blend 0..0.5"
             ));
         }
         Ok(())
@@ -220,13 +261,37 @@ mod tests {
         let parse = |value| serde_json::from_value::<ShadowSettings>(value).unwrap();
         let shadow = parse(json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024}));
         assert!(shadow.snap && shadow.validate().is_ok());
+        assert_eq!(shadow.cascades, 1);
+        assert_eq!(shadow.cascade_split, 0.35);
+        assert_eq!(shadow.cascade_blend, 0.1);
         assert_eq!(shadow.texel(), 18. / 1024.);
+        let serialized = serde_json::to_value(shadow).unwrap();
+        assert!(serialized.get("cascades").is_none());
+        assert!(serialized.get("cascade_split").is_none());
+        assert!(serialized.get("cascade_blend").is_none());
+        let two_cascade = parse(json!({
+            "bounds":{"center":[0,0,0],"radius":20},
+            "map_size":1024,
+            "cascades":2,
+            "cascade_split":0.4,
+            "cascade_blend":0.15
+        }));
+        assert!(two_cascade.validate().is_ok());
+        assert_eq!(two_cascade.cascades, 2);
+        assert_eq!(two_cascade.cascade_split, 0.4);
+        assert_eq!(two_cascade.cascade_blend, 0.15);
         for bad in [
             json!({"bounds":{"center":[0,0,0],"radius":0.05},"map_size":1024}),
             json!({"bounds":{"center":[0,0,0],"radius":1000.5},"map_size":1024}),
             json!({"bounds":{"center":[10001,0,0],"radius":9},"map_size":1024}),
             json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":4096}),
             json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1000}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascades":0}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascades":3}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascade_split":0.05}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascade_split":0.95}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascade_blend":-0.01}),
+            json!({"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"cascade_blend":0.6}),
         ] {
             assert!(parse(bad).validate().is_err());
         }

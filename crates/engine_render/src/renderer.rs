@@ -309,6 +309,9 @@ struct Uniforms {
     sky_zenith: [f32; 4],
     sky_horizon: [f32; 4],
     sky_ground: [f32; 4],
+    light_projection_far: [[f32; 4]; 4],
+    /// `(cascades, cascade_blend, atlas_texel_u, atlas_texel_v)`
+    shadow_cascade: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1072,6 +1075,8 @@ pub struct SceneRenderer {
     local_shadow_depth_dirty: bool,
     /// Persistent per-face uniform buffers and bind groups for local shadow atlas faces.
     local_shadow_uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Persistent uniform buffer & bind group for directional shadow cascade 1 (far), allocated lazily when `cascades == 2`.
+    far_shadow_uniforms: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     shadow_sampler: wgpu::Sampler,
     shadow_alloc: stability::ShadowAlloc,
     /// The authored shadow box of the draw in progress; None is today's refit.

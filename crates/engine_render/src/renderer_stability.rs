@@ -170,30 +170,92 @@ pub(super) fn lane(entity: &RenderEntity) -> Lane {
     }
 }
 
-/// The authored directional light box: centred on `bounds.center`, spanning
-/// `radius`, with its light-space (right, up) translation snapped to whole shadow
-/// texels when `snap` is set, so a moving light box shifts the map by texels only.
-pub(super) fn authored_projection(settings: &ShadowSettings, light_direction: Vec3) -> Mat4 {
-    let radius = settings.bounds.radius;
-    let mut center = DVec3::from_array(settings.bounds.center);
+fn shadow_box_projection(
+    mut center: DVec3,
+    xy_radius: f64,
+    depth_radius: f64,
+    map_size: u32,
+    snap: bool,
+    light_direction: Vec3,
+) -> Mat4 {
     let direction = light_direction.as_dvec3().normalize();
     let up = if direction.y.abs() > 0.98 {
         DVec3::Z
     } else {
         DVec3::Y
     };
-    if settings.snap {
+    if snap {
         let right = (-direction).cross(up).normalize();
         let up = right.cross(-direction).normalize();
-        let texel = settings.texel();
+        let texel = 2. * xy_radius / f64::from(map_size.max(1));
         let (a, b) = (center.dot(right) / texel, center.dot(up) / texel);
         center += right * ((a.round() - a) * texel) + up * ((b.round() - b) * texel);
     }
-    let eye = center + direction * (radius * 2. + 10.);
+    let eye = center + direction * (depth_radius * 2. + 10.);
     let view = DMat4::look_at_rh(eye, center, up);
-    let projection =
-        DMat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.);
+    let projection = DMat4::orthographic_rh(
+        -xy_radius,
+        xy_radius,
+        -xy_radius,
+        xy_radius,
+        0.1,
+        depth_radius * 4. + 20.,
+    );
     Mat4::from_cols_array(&(projection * view).to_cols_array().map(|v| v as f32))
+}
+
+/// The authored directional light box: centred on `bounds.center`, spanning
+/// `radius`, with its light-space (right, up) translation snapped to whole shadow
+/// texels when `snap` is set, so a moving light box shifts the map by texels only.
+pub(super) fn authored_projection(settings: &ShadowSettings, light_direction: Vec3) -> Mat4 {
+    shadow_box_projection(
+        DVec3::from_array(settings.bounds.center),
+        settings.bounds.radius,
+        settings.bounds.radius,
+        settings.map_size,
+        settings.snap,
+        light_direction,
+    )
+}
+
+/// Two-cascade authored directional projections `(near, far)` sharing the same
+/// far depth span so distant casters still shadow receivers inside the near box.
+/// The near cascade centres on `focus` clamped within the authored bounds so it
+/// never drifts outside the far cascade, and snaps to its own finer texel grid.
+pub(super) fn authored_cascade_projections(
+    settings: &ShadowSettings,
+    light_direction: Vec3,
+    focus: Vec3,
+    tile_size: u32,
+) -> (Mat4, Mat4) {
+    let bounds_center = DVec3::from_array(settings.bounds.center);
+    let far_radius = settings.bounds.radius;
+    let near_radius = (far_radius * f64::from(settings.cascade_split)).max(0.1);
+    let max_offset = (far_radius - near_radius).max(0.0);
+    let delta = focus.as_dvec3() - bounds_center;
+    let near_center = bounds_center
+        + DVec3::new(
+            delta.x.clamp(-max_offset, max_offset),
+            delta.y.clamp(-max_offset, max_offset),
+            delta.z.clamp(-max_offset, max_offset),
+        );
+    let near = shadow_box_projection(
+        near_center,
+        near_radius,
+        far_radius,
+        tile_size,
+        settings.snap,
+        light_direction,
+    );
+    let far = shadow_box_projection(
+        bounds_center,
+        far_radius,
+        far_radius,
+        tile_size,
+        settings.snap,
+        light_direction,
+    );
+    (near, far)
 }
 
 /// Lazily allocated shadow targets. Until a frame needs one, a 1x1 depth texture
@@ -202,20 +264,25 @@ pub(super) fn authored_projection(settings: &ShadowSettings, light_direction: Ve
 /// plan has faces (atlas).
 #[derive(Debug, Default)]
 pub(super) struct ShadowAlloc {
-    pub directional: Option<u32>,
+    pub directional: Option<(u32, u32)>,
     pub local: Option<u32>,
     total_bytes: u64,
     authored: bool,
-    /// The directional size the last frame asked for.
+    /// The directional tile size the last frame asked for.
     wanted: u32,
+    /// Number of directional shadow cascades active on the last frame (`1` or `2`).
+    cascades: u32,
 }
 impl ShadowAlloc {
-    fn bytes(size: Option<u32>) -> u64 {
+    fn bytes_square(size: Option<u32>) -> u64 {
         size.map_or(0, |size| u64::from(size) * u64::from(size) * 4)
+    }
+    fn bytes_2d(dims: Option<(u32, u32)>) -> u64 {
+        dims.map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 4)
     }
     /// Resident bytes of the allocated maps.
     pub fn resident_bytes(&self) -> u64 {
-        Self::bytes(self.directional) + Self::bytes(self.local)
+        Self::bytes_2d(self.directional) + Self::bytes_square(self.local)
     }
     /// Bytes ever allocated, for `render_targets.allocation_bytes`.
     pub fn total_bytes(&self) -> u64 {
@@ -227,6 +294,23 @@ impl SceneRenderer {
     /// The directional map size a frame with `settings` uses.
     pub(super) fn directional_shadow_size(&self, settings: Option<&ShadowSettings>) -> u32 {
         settings.map_or(self.shadow_size, |s| s.map_size.min(self.max_dimension))
+    }
+
+    /// `(cascades, tile_size, texture_width, texture_height)` for directional shadows.
+    /// Single-cascade stays square (`tile x tile`); 2-cascade packs side-by-side (`2*tile x tile`)
+    /// while respecting `max_dimension` on every WebGPU and WebGL2 adapter.
+    pub(super) fn directional_shadow_layout(
+        &self,
+        settings: Option<&ShadowSettings>,
+    ) -> (u32, u32, u32, u32) {
+        let cascades = settings.map_or(1, |s| s.cascades.clamp(1, 2));
+        let base = self.directional_shadow_size(settings);
+        if cascades == 2 {
+            let tile = base.min((self.max_dimension / 2).max(1));
+            (2, tile, tile * 2, tile)
+        } else {
+            (1, base, base, base)
+        }
     }
 
     /// The pixel lattice of the primary view, when snapping applies to it.
@@ -251,23 +335,23 @@ impl SceneRenderer {
     }
 
     /// Allocate what this frame needs and rebind. Sizes only ever grow a texture
-    /// from a placeholder or change it when the authored `map_size` changed.
-    pub(super) fn ensure_shadow_targets(&mut self, directional: Option<u32>, local: bool) {
+    /// from a placeholder or change it when the authored `map_size` or cascade layout changed.
+    pub(super) fn ensure_shadow_targets(&mut self, directional: Option<(u32, u32)>, local: bool) {
         let mut changed = false;
-        if let Some(size) = directional
-            && self.shadow_alloc.directional != Some(size)
+        if let Some((width, height)) = directional
+            && self.shadow_alloc.directional != Some((width, height))
         {
             self.shadow_depth = texture_view(
                 &self.device,
-                size,
-                size,
+                width,
+                height,
                 wgpu::TextureFormat::Depth32Float,
                 true,
                 "Directional shadow map",
             );
             self.shadow_depth_dirty = true;
-            self.shadow_alloc.directional = Some(size);
-            self.shadow_alloc.total_bytes += ShadowAlloc::bytes(Some(size));
+            self.shadow_alloc.directional = Some((width, height));
+            self.shadow_alloc.total_bytes += ShadowAlloc::bytes_2d(Some((width, height)));
             changed = true;
         }
         if local && self.shadow_alloc.local.is_none() {
@@ -282,7 +366,7 @@ impl SceneRenderer {
             );
             self.local_shadow_depth_dirty = true;
             self.shadow_alloc.local = Some(size);
-            self.shadow_alloc.total_bytes += ShadowAlloc::bytes(Some(size));
+            self.shadow_alloc.total_bytes += ShadowAlloc::bytes_square(Some(size));
             changed = true;
         }
         if changed {
@@ -312,9 +396,10 @@ impl SceneRenderer {
     }
 
     /// Record the sizes a frame asked for, for the receipt.
-    pub(super) fn note_shadow_frame(&mut self, authored: bool, wanted: u32) {
+    pub(super) fn note_shadow_frame(&mut self, authored: bool, wanted: u32, cascades: u32) {
         self.shadow_alloc.authored = authored;
         self.shadow_alloc.wanted = wanted;
+        self.shadow_alloc.cascades = cascades.clamp(1, 2);
     }
 
     /// `capabilities_json()["shadows"]`.
@@ -328,6 +413,7 @@ impl SceneRenderer {
         serde_json::json!({
             "mode": if alloc.authored { "authored" } else { "refit" },
             "map_size": wanted,
+            "cascades": alloc.cascades.max(1),
             "local_atlas_size": self.shadow_size,
             "directional_allocated": alloc.directional.is_some(),
             "local_atlas_allocated": alloc.local.is_some(),
@@ -470,6 +556,9 @@ mod tests {
             map_size: 1024,
             snap: true,
             pcf_radius: 1.0,
+            cascades: 1,
+            cascade_split: 0.35,
+            cascade_blend: 0.1,
         };
         let direction = Vec3::new(-0.5, 0.8, 0.35).normalize();
         let snapped = authored_projection(&settings, direction);
@@ -489,5 +578,45 @@ mod tests {
             direction,
         );
         assert!(texels(unsnapped).iter().any(|t| fraction(*t) > 2e-2));
+    }
+
+    #[test]
+    fn cascade_projections_snap_near_box_and_clamp_focus_within_far_bounds() {
+        let settings = ShadowSettings {
+            bounds: engine_model::ShadowBounds {
+                center: [0.0, 0.0, 0.0],
+                radius: 20.0,
+            },
+            map_size: 1024,
+            snap: true,
+            pcf_radius: 1.0,
+            cascades: 2,
+            cascade_split: 0.35,
+            cascade_blend: 0.1,
+        };
+        let direction = Vec3::new(-0.5, 0.8, 0.35).normalize();
+        let (near, far) =
+            authored_cascade_projections(&settings, direction, Vec3::new(1.37, 0.0, -2.19), 1024);
+        let texels = |m: Mat4| {
+            let origin = m.project_point3(Vec3::ZERO);
+            [origin.x, origin.y].map(|v| f64::from(v) * 512.)
+        };
+        let fraction = |t: f64| (t - t.round()).abs();
+        assert!(texels(near).iter().all(|t| fraction(*t) < 2e-3));
+        assert!(texels(far).iter().all(|t| fraction(*t) < 2e-3));
+        // A point near the clamped focus stays inside both near and far NDC boxes, while a point
+        // at distance 15 falls outside the near cascade (radius 7) yet remains inside the far cascade.
+        let near_pt = near.project_point3(Vec3::new(1.37, 0.0, -2.19));
+        assert!(near_pt.x.abs() < 0.25 && near_pt.y.abs() < 0.25);
+        let far_only = Vec3::new(15.0, 0.0, 0.0);
+        let in_near = near.project_point3(far_only);
+        let in_far = far.project_point3(far_only);
+        assert!(in_near.x.abs() > 1.0 || in_near.y.abs() > 1.0);
+        assert!(in_far.x.abs() < 1.0 && in_far.y.abs() < 1.0);
+        // Far-out focus clamps inside the authored bounds so near never leaves far.
+        let (clamped_near, _) =
+            authored_cascade_projections(&settings, direction, Vec3::new(500.0, 0.0, 0.0), 1024);
+        let edge_pt = clamped_near.project_point3(Vec3::new(13.0, 0.0, 0.0));
+        assert!(edge_pt.x.abs() < 0.25 && edge_pt.y.abs() < 0.25);
     }
 }
