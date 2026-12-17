@@ -9,6 +9,7 @@ pub use entry::{
     authoring_entry_with_application, feedback_entry_with_application, main_entry,
     main_entry_with_application,
 };
+pub mod asset_audit;
 pub mod asset_pipeline;
 mod asset_references;
 pub mod audio;
@@ -536,6 +537,18 @@ pub enum Command {
         /// Maximum number of matches to return (`1..=256`, default `64`).
         #[arg(long, default_value_t = find::DEFAULT_FIND_LIMIT)]
         limit: usize,
+        /// Emit single-line compact JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Audit project asset integrity, missing references, orphans, and sizes without compiling.
+    AssetAudit {
+        /// Project directory containing `assets/` and `scenes/` (defaults to `.`).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Number of largest assets to report (`1..=50`, default `10`).
+        #[arg(long, default_value_t = asset_audit::DEFAULT_TOP_LARGEST)]
+        top: usize,
         /// Emit single-line compact JSON output.
         #[arg(long)]
         compact: bool,
@@ -1324,6 +1337,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 limit,
             },
         ),
+        Command::AssetAudit {
+            project,
+            top,
+            compact: _,
+        } => asset_audit::audit_project_assets(&project, top),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
         Command::Test {

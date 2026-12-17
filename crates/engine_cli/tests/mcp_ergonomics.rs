@@ -1951,3 +1951,94 @@ fn mcp_and_cli_engine_find_entities_searches_across_scenes_and_enforces_confinem
     assert_eq!(parsed["result"]["total_matches"], 1);
     assert_eq!(parsed["result"]["matches"][0]["label"], "Gate Sentinel");
 }
+
+#[test]
+fn mcp_and_cli_engine_asset_audit_reports_integrity_orphans_and_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("scenes")).unwrap();
+    fs::create_dir_all(dir.path().join("assets")).unwrap();
+
+    let id_used = "1212121212121212121212121212121212121212121212121212121212121212";
+    let id_orphan = "3434343434343434343434343434343434343434343434343434343434343434";
+    let id_missing = "5656565656565656565656565656565656565656565656565656565656565656";
+
+    fs::write(
+        dir.path().join(format!("assets/{id_used}.glb")),
+        vec![0u8; 512],
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(format!("assets/{id_orphan}.png")),
+        vec![1u8; 128],
+    )
+    .unwrap();
+
+    let mut entities = sample_entities();
+    entities["00000000-0000-4000-8000-000000000003"] = json!({
+        "label": "Prop",
+        "components": {
+            "engine.mesh@1": { "asset": id_used },
+            "engine.audio@1": { "asset": id_missing }
+        }
+    });
+    write_scene(dir.path(), "scenes/main.scene.json", entities);
+
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_asset_audit")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_asset_audit")
+    );
+
+    let mut adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut adapter);
+
+    let audited = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 70,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_asset_audit",
+                "arguments": { "top_largest": 1 }
+            }
+        }))
+        .unwrap();
+    assert_ne!(audited["result"]["isError"], true, "{audited}");
+    let res = &audited["result"]["structuredContent"]["result"];
+    assert_eq!(res["status"], "missing_assets");
+    assert_eq!(res["assets_scanned"], 2);
+    assert_eq!(res["total_asset_bytes"], 640);
+    assert_eq!(res["missing_count"], 1);
+    assert_eq!(res["missing_references"][0]["asset_id"], id_missing);
+    assert_eq!(res["orphan_count"], 1);
+    assert_eq!(res["orphan_bytes"], 128);
+    assert_eq!(res["largest_assets"].as_array().unwrap().len(), 1);
+    assert_eq!(res["largest_assets"][0]["bytes"], 512);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--compact", "asset-audit", "--project"])
+        .arg(dir.path())
+        .args(["--top", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout_text.trim_end().lines().count(), 1);
+    let parsed: Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["result"]["status"], "missing_assets");
+    assert_eq!(parsed["result"]["total_asset_bytes"], 640);
+    assert_eq!(
+        parsed["result"]["largest_assets"].as_array().unwrap().len(),
+        2
+    );
+}

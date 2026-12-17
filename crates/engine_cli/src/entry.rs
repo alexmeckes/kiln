@@ -199,6 +199,7 @@ fn run_main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
                         | Command::ScriptCheck { compact: true, .. }
                         | Command::Context { compact: true, .. }
                         | Command::Find { compact: true, .. }
+                        | Command::AssetAudit { compact: true, .. }
                 );
             let cli = Cli {
                 command: parsed.command,
@@ -321,6 +322,7 @@ pub(crate) fn execute_with_application(
             | Command::ScriptCheck { .. }
             | Command::Context { .. }
             | Command::Find { .. }
+            | Command::AssetAudit { .. }
     ) {
         return execute(cli);
     }
@@ -661,6 +663,19 @@ mod tests {
         assert_eq!(component.as_deref(), Some("engine.script@1"));
         assert_eq!(scene.as_deref(), Some("scenes/citadel.scene.json"));
         assert_eq!(limit, 16);
+
+        let parsed = EntryCli::try_parse_from([
+            "kiln",
+            "--compact",
+            "asset-audit",
+            "--project",
+            ".",
+            "--top",
+            "5",
+        ])
+        .unwrap();
+        assert!(parsed.compact);
+        assert!(matches!(parsed.command, Command::AssetAudit { top: 5, .. }));
 
         let parsed = EntryCli::try_parse_from([
             "engine",
