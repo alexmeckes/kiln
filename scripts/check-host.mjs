@@ -56,6 +56,7 @@ const hostChecks = [
   'check-studio-ui-overlay-scrubber.mjs',
   'check-studio-schedule-diff.mjs',
   'check-studio-script-fx.mjs',
+  'check-script-panel.mjs',
   'check-audio-host.mjs',
   'check-audio-effects-host.mjs',
   'check-audio-reverb-host.mjs',

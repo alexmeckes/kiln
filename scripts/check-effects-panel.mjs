@@ -1,5 +1,20 @@
 import assert from 'node:assert/strict';
-import { EffectsPanel, matchesEffectObservation } from '../web/effects-panel.js';
+import {
+  EffectsPanel,
+  SHADOW_CASCADE_DEFAULTS,
+  SKY_BOUNDS,
+  SKY_DEFAULTS,
+  SKY_PRESETS,
+  applySkyPreset,
+  buildPostFxPatch,
+  hexToLinearRgb,
+  linearRgbToHex,
+  matchesEffectObservation,
+  patchShadowCascadeSettings,
+  patchSkySettings,
+  readShadowCascadeSettings,
+  readSkySettings,
+} from '../web/effects-panel.js';
 
 const guard = {
   path: 'scene.json',
@@ -126,6 +141,198 @@ function fixture() {
   await assert.rejects(() => f.panel.apply(), /stale/);
   assert.equal(f.writes(), 0);
 }
+
+// ---------------------------------------------------------------------------
+// Wave 23: Studio 3D Sky Dome & Shadow Cascade Inspector helpers + DOM wiring
+// ---------------------------------------------------------------------------
+assert.deepEqual(Object.keys(SKY_PRESETS), ['daylight', 'golden_hour', 'twilight', 'overcast']);
+assert.deepEqual(SKY_BOUNDS.sun_disc_size, [0, 15]);
+assert.deepEqual(SKY_BOUNDS.sun_disc_intensity, [0, 20]);
+assert.deepEqual(SKY_BOUNDS.shadow_cascades, [1, 2]);
+assert.deepEqual(SKY_BOUNDS.cascade_split, [0.1, 0.9]);
+assert.deepEqual(SKY_BOUNDS.cascade_blend, [0, 0.5]);
+assert.equal(SKY_DEFAULTS.enabled, false);
+assert.equal(SHADOW_CASCADE_DEFAULTS.cascades, 1);
+
+// Default read & default omission on patch
+assert.deepEqual(readSkySettings({}), {
+  enabled: false,
+  zenith_color: [0.12, 0.3, 0.68],
+  horizon_color: [0.58, 0.76, 0.94],
+  ground_color: [0.18, 0.16, 0.14],
+  sun_disc_size: 1.5,
+  sun_disc_intensity: 4.0,
+});
+assert.deepEqual(patchSkySettings({}, SKY_DEFAULTS), {});
+assert.deepEqual(
+  patchSkySettings({ environment: { fog_density: 0.02, sky: SKY_PRESETS.twilight } }, SKY_DEFAULTS),
+  { environment: { fog_density: 0.02 } },
+);
+
+// Clamping & preset application preserve sibling environment fields
+const clampedSky = patchSkySettings(
+  { environment: { ibl_specular: 1.2 } },
+  {
+    enabled: true,
+    zenith_color: [-0.5, 0.5, 2.0],
+    horizon_color: [0.2, 0.4, 0.6],
+    ground_color: [0.1, 0.1, 0.1],
+    sun_disc_size: 99,
+    sun_disc_intensity: -5,
+  },
+);
+assert.equal(clampedSky.environment.ibl_specular, 1.2);
+assert.deepEqual(clampedSky.environment.sky.zenith_color, [0, 0.5, 1]);
+assert.equal(clampedSky.environment.sky.sun_disc_size, 15);
+assert.equal(clampedSky.environment.sky.sun_disc_intensity, 0);
+
+for (const presetId of Object.keys(SKY_PRESETS)) {
+  const patched = applySkyPreset({ hdr: 'auto' }, presetId);
+  assert.equal(patched.hdr, 'auto');
+  assert.equal(patched.environment.sky.enabled, true);
+  assert.deepEqual(readSkySettings(patched), {
+    enabled: true,
+    zenith_color: [...SKY_PRESETS[presetId].zenith_color],
+    horizon_color: [...SKY_PRESETS[presetId].horizon_color],
+    ground_color: [...SKY_PRESETS[presetId].ground_color],
+    sun_disc_size: SKY_PRESETS[presetId].sun_disc_size,
+    sun_disc_intensity: SKY_PRESETS[presetId].sun_disc_intensity,
+  });
+}
+assert.throws(() => applySkyPreset({}, 'mars_storm'), /Unknown sky preset/);
+
+// Linear RGB <-> Hex round-trip
+assert.equal(linearRgbToHex([0, 0.5, 1]), '#0080ff');
+assert.deepEqual(hexToLinearRgb('#0080ff'), [0, 0.502, 1]);
+
+// Shadow cascades: default omission, clamping, sibling pcf_radius preservation
+assert.deepEqual(readShadowCascadeSettings({}), {
+  cascades: 1,
+  cascade_split: 0.35,
+  cascade_blend: 0.1,
+});
+assert.deepEqual(patchShadowCascadeSettings({}, SHADOW_CASCADE_DEFAULTS), {});
+const csmPatched = patchShadowCascadeSettings(
+  { environment: { shadow: { pcf_radius: 2.0 } } },
+  { cascades: 9, cascade_split: 0.01, cascade_blend: 0.9 },
+);
+assert.equal(csmPatched.environment.shadow.pcf_radius, 2.0);
+assert.equal(csmPatched.environment.shadow.cascades, 2);
+assert.equal(csmPatched.environment.shadow.cascade_split, 0.1);
+assert.equal(csmPatched.environment.shadow.cascade_blend, 0.5);
+const csmReset = patchShadowCascadeSettings(csmPatched, SHADOW_CASCADE_DEFAULTS);
+assert.deepEqual(csmReset, { environment: { shadow: { pcf_radius: 2.0 } } });
+
+// buildPostFxPatch composes sky & shadow_cascades cleanly
+const combinedPatch = buildPostFxPatch(
+  {},
+  {
+    ibl_specular: 1.2,
+    sky: SKY_PRESETS.golden_hour,
+    shadow_cascades: { cascades: 2, cascade_split: 0.4, cascade_blend: 0.15 },
+  },
+);
+assert.equal(combinedPatch.environment.ibl_specular, 1.2);
+assert.equal(combinedPatch.environment.sky.enabled, true);
+assert.equal(combinedPatch.environment.sky.sun_disc_intensity, 7.5);
+assert.equal(combinedPatch.environment.shadow.cascades, 2);
+assert.equal(combinedPatch.environment.shadow.cascade_split, 0.4);
+assert.equal(combinedPatch.environment.shadow.cascade_blend, 0.15);
+
+// EffectsPanel Sky Dome preset + Shadow Cascade DOM wiring
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+    'skyEnabled',
+    'skyZenith',
+    'skyHorizon',
+    'skyGround',
+    'skySunSize',
+    'skySunIntensity',
+    'skyPresetDaylight',
+    'skyPresetGoldenHour',
+    'skyPresetTwilight',
+    'skyPresetOvercast',
+    'shadowCascades',
+    'shadowCascadeSplit',
+    'shadowCascadeBlend',
+    'skyStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.skyEnabled.checked, false);
+  assert.equal(controls.shadowCascades.value, '1');
+
+  await controls.skyPresetGoldenHour.emit('click');
+  assert.equal(controls.skyEnabled.checked, true);
+  assert.equal(controls.skySunSize.value, '2.8');
+  assert.match(controls.skyStatus.textContent, /Golden Hour/);
+
+  controls.shadowCascades.value = '2';
+  controls.shadowCascadeSplit.value = '0.45';
+  controls.shadowCascadeBlend.value = '0.2';
+  await controls.shadowCascades.emit('change');
+  assert.match(controls.skyStatus.textContent, /CSM 2x/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.sky.enabled, true);
+  assert.equal(committed.sky.sun_disc_intensity, 7.5);
+  assert.equal(committed.shadow_cascades.cascades, 2);
+  assert.equal(committed.shadow_cascades.cascade_split, 0.45);
+  assert.equal(panel.observation().sky_preset, 'golden_hour');
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.skyEnabled.checked, false);
+  assert.equal(controls.shadowCascades.value, '1');
+}
+
 console.log(
-  JSON.stringify({ ok: true, checks: 12, scope: 'effect-preview-guards-and-delayed-responses' }),
+  JSON.stringify({
+    ok: true,
+    checks: 24,
+    scope: 'effect-preview-guards-sky-dome-and-shadow-cascades',
+  }),
 );
