@@ -1192,28 +1192,166 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                         Some(span),
                     ));
                 }
-                const PI: f64 = std::f64::consts::PI;
-                const TAU: f64 = std::f64::consts::TAU;
-                let raw = target - current;
-                if !raw.is_finite() {
-                    return Err(EvalError::non_finite(
-                        "move_toward_angle() angle difference overflowed finite f64",
-                        Some(span),
-                    ));
-                }
-                let mut diff = raw - libm::floor((raw + PI) / TAU) * TAU;
-                if diff <= -PI {
-                    diff += TAU;
-                }
-                if diff > PI {
-                    diff -= TAU;
-                }
+                let diff = shortest_angle_delta(current, target, name, span)?;
                 let next = if libm::fabs(diff) <= max_delta {
                     current + diff
                 } else {
                     current + libm::copysign(max_delta, diff)
                 };
                 Ok(ScriptValue::Float(Self::checked_f64(next, Some(span))?))
+            }
+            "inverse_lerp" => {
+                let (a, b, x) = expect_3_nums(name, &args, span)?;
+                if !a.is_finite() || !b.is_finite() || !x.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "inverse_lerp() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if a == b {
+                    return Err(EvalError::type_error(
+                        "inverse_lerp() requires a != b",
+                        Some(span),
+                    ));
+                }
+                let span_len = b - a;
+                if !span_len.is_finite() || span_len == 0.0 {
+                    return Err(EvalError::non_finite(
+                        "inverse_lerp() range span overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    (x - a) / span_len,
+                    Some(span),
+                )?))
+            }
+            "remap" => {
+                let (x, in_lo, in_hi, out_lo, out_hi) = expect_5_nums(name, &args, span)?;
+                if !x.is_finite()
+                    || !in_lo.is_finite()
+                    || !in_hi.is_finite()
+                    || !out_lo.is_finite()
+                    || !out_hi.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "remap() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if in_lo == in_hi {
+                    return Err(EvalError::type_error(
+                        "remap() requires in_lo != in_hi",
+                        Some(span),
+                    ));
+                }
+                let in_span = in_hi - in_lo;
+                let out_span = out_hi - out_lo;
+                if !in_span.is_finite() || in_span == 0.0 || !out_span.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "remap() range span overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                let t = (x - in_lo) / in_span;
+                let result = out_lo + t * out_span;
+                Ok(ScriptValue::Float(Self::checked_f64(result, Some(span))?))
+            }
+            "damp" => {
+                let (current, target, rate, dt) = expect_4_nums(name, &args, span)?;
+                if !current.is_finite()
+                    || !target.is_finite()
+                    || !rate.is_finite()
+                    || !dt.is_finite()
+                {
+                    return Err(EvalError::non_finite(
+                        "damp() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if rate < 0.0 || dt < 0.0 {
+                    return Err(EvalError::type_error(
+                        "damp() requires rate >= 0 and dt >= 0",
+                        Some(span),
+                    ));
+                }
+                if rate == 0.0 || dt == 0.0 {
+                    return Ok(ScriptValue::Float(Self::checked_f64(current, Some(span))?));
+                }
+                let exponent = -rate * dt;
+                let next = if !exponent.is_finite() || exponent <= -700.0 {
+                    target
+                } else {
+                    let factor = 1.0 - libm::exp(exponent);
+                    current + (target - current) * factor
+                };
+                Ok(ScriptValue::Float(Self::checked_f64(next, Some(span))?))
+            }
+            "lerp_angle" => {
+                let (a, b, t) = expect_3_nums(name, &args, span)?;
+                if !a.is_finite() || !b.is_finite() || !t.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "lerp_angle() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                let diff = shortest_angle_delta(a, b, name, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    a + diff * t,
+                    Some(span),
+                )?))
+            }
+            "ping_pong" => {
+                let (t, length) = expect_2_nums(name, &args, span)?;
+                if !t.is_finite() || !length.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ping_pong() requires finite numeric arguments",
+                        Some(span),
+                    ));
+                }
+                if length <= 0.0 {
+                    return Err(EvalError::type_error(
+                        "ping_pong() requires length > 0",
+                        Some(span),
+                    ));
+                }
+                let period = 2.0 * length;
+                if !period.is_finite() || period <= 0.0 {
+                    return Err(EvalError::non_finite(
+                        "ping_pong() period overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                let quotient = t / period;
+                if !quotient.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ping_pong() quotient overflowed finite f64",
+                        Some(span),
+                    ));
+                }
+                let m = t - libm::floor(quotient) * period;
+                if !m.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "ping_pong() produced non-finite intermediate",
+                        Some(span),
+                    ));
+                }
+                let value = (length - libm::fabs(m - length)).clamp(0.0, length);
+                Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
+            }
+            "fract" => {
+                let x = expect_1_num(name, &args, span)?;
+                if !x.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "fract() requires finite numeric argument",
+                        Some(span),
+                    ));
+                }
+                let mut r = x - libm::floor(x);
+                if r >= 1.0 || r < 0.0 {
+                    r = 0.0;
+                }
+                Ok(ScriptValue::Float(Self::checked_f64(r, Some(span))?))
             }
             "move_toward" => {
                 if args.len() != 3 {
@@ -2436,6 +2574,79 @@ fn expect_3_nums(
         )
     })?;
     Ok((a, b, c))
+}
+
+fn expect_4_nums(
+    name: &str,
+    args: &[ScriptValue],
+    span: Span,
+) -> Result<(f64, f64, f64, f64), EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::arity_error(name, "4", args.len(), Some(span)));
+    }
+    let mut out = [0.0; 4];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        *slot = args[idx].as_f64().ok_or_else(|| {
+            EvalError::type_error(
+                format!(
+                    "{name}() arg {} must be numeric, got {}",
+                    idx + 1,
+                    args[idx].type_name()
+                ),
+                Some(span),
+            )
+        })?;
+    }
+    Ok((out[0], out[1], out[2], out[3]))
+}
+
+fn expect_5_nums(
+    name: &str,
+    args: &[ScriptValue],
+    span: Span,
+) -> Result<(f64, f64, f64, f64, f64), EvalError> {
+    if args.len() != 5 {
+        return Err(EvalError::arity_error(name, "5", args.len(), Some(span)));
+    }
+    let mut out = [0.0; 5];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        *slot = args[idx].as_f64().ok_or_else(|| {
+            EvalError::type_error(
+                format!(
+                    "{name}() arg {} must be numeric, got {}",
+                    idx + 1,
+                    args[idx].type_name()
+                ),
+                Some(span),
+            )
+        })?;
+    }
+    Ok((out[0], out[1], out[2], out[3], out[4]))
+}
+
+fn shortest_angle_delta(
+    current: f64,
+    target: f64,
+    name: &str,
+    span: Span,
+) -> Result<f64, EvalError> {
+    const PI: f64 = std::f64::consts::PI;
+    const TAU: f64 = std::f64::consts::TAU;
+    let raw = target - current;
+    if !raw.is_finite() {
+        return Err(EvalError::non_finite(
+            format!("{name}() angle difference overflowed finite f64"),
+            Some(span),
+        ));
+    }
+    let mut diff = raw - libm::floor((raw + PI) / TAU) * TAU;
+    if diff <= -PI {
+        diff += TAU;
+    }
+    if diff > PI {
+        diff -= TAU;
+    }
+    Ok(diff)
 }
 
 fn expect_vec3_or_3_nums(
