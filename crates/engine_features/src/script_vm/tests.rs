@@ -2382,3 +2382,236 @@ fn wave33_damping_remap_inverse_lerp_lerp_angle_ping_pong_and_fract_builtins() {
     assert_eq!(err.code, "script_fuel_exhausted");
     assert_eq!(used, 2);
 }
+
+#[test]
+fn wave35_hierarchy_component_rotation_scale_and_active_builtins() {
+    const ROOT: &str = "e9350000-0000-4000-8000-000000000001";
+    const CHILD_A: &str = "e9350000-0000-4000-8000-000000000002";
+    const CHILD_B: &str = "e9350000-0000-4000-8000-000000000003";
+    const GRANDCHILD: &str = "e9350000-0000-4000-8000-000000000004";
+    const CHILD_B_SUB: &str = "e9350000-0000-4000-8000-000000000005";
+
+    let yaw = 0.75_f64;
+    let qy = libm::sin(yaw * 0.5) as f32;
+    let qw = libm::cos(yaw * 0.5) as f32;
+
+    let script_src = format!(
+        r#"
+        let root = "{ROOT}";
+        let self_id = "{CHILD_A}";
+        let disabled = "{CHILD_B}";
+        let grandchild = "{GRANDCHILD}";
+        let disabled_sub = "{CHILD_B_SUB}";
+        let missing = "e9350000-0000-4000-8000-999999999999";
+
+        set_var("p_self", get_parent());
+        set_var("p_root", get_parent(root));
+        set_var("p_grand", get_parent(grandchild));
+        set_var("p_missing", get_parent(missing));
+
+        set_var("c_self", get_children_count());
+        set_var("c_root", get_children_count(root));
+        set_var("c_grand", get_children_count(grandchild));
+        set_var("c_missing", get_children_count(missing));
+
+        set_var("hc_self_t", has_component("engine.transform3d@1"));
+        set_var("hc_self_s", has_component("engine.script@1"));
+        set_var("hc_self_bad", has_component("engine.unknown@1"));
+        set_var("hc_dis_t", has_component(disabled, "engine.transform3d@1"));
+        set_var("hc_dis_a", has_component(disabled, "engine.activation@1"));
+        set_var("hc_missing", has_component(missing, "engine.transform3d@1"));
+
+        set_var("rot_root", get_entity_rotation(root));
+        set_var("rot_self_eq", get_entity_rotation(self_id) == get_rotation());
+        set_var("rot_dis", get_entity_rotation(disabled));
+        set_var("rot_missing", get_entity_rotation(missing));
+
+        set_var("scl_root", get_entity_scale(root));
+        set_var("scl_self_eq", get_entity_scale(self_id) == get_scale());
+        set_var("scl_dis", get_entity_scale(disabled));
+        set_var("scl_missing", get_entity_scale(missing));
+
+        set_var("act_self", is_active());
+        set_var("act_root", is_active(root));
+        set_var("act_dis", is_active(disabled));
+        set_var("act_dis_sub", is_active(disabled_sub));
+        set_var("act_missing", is_active(missing));
+    "#
+    );
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9350000-0000-4000-8000-000000000000",
+        "label": "Wave 35 Hierarchy Inspection",
+        "entities": {
+            ROOT: {
+                "label": "Root",
+                "parent": null,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, qy, 0.0, qw],
+                        "scale": [2.0, 3.0, 4.0]
+                    }
+                }
+            },
+            CHILD_A: {
+                "label": "ChildA",
+                "parent": ROOT,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [1.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.5, 1.5, 1.5]
+                    },
+                    SCRIPT: { "source": script_src }
+                }
+            },
+            CHILD_B: {
+                "label": "ChildB",
+                "parent": ROOT,
+                "components": {
+                    "engine.activation@1": { "enabled": false }
+                }
+            },
+            GRANDCHILD: {
+                "label": "Grandchild",
+                "parent": CHILD_A,
+                "components": {
+                    engine_model::TRANSFORM: {
+                        "translation": [0.0, 2.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0]
+                    }
+                }
+            },
+            CHILD_B_SUB: {
+                "label": "ChildBSub",
+                "parent": CHILD_B,
+                "components": {
+                    "engine.activation@1": { "enabled": true }
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    // 1) Live Engine + ScriptPlugin run + checkpoint/restore bit-exact parity.
+    let mut eng = builder.build(scene, 35).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    eng.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    let state = restored.world().resource::<ScriptState>().unwrap();
+    assert!(
+        state.last_errors.is_empty(),
+        "unexpected script errors: {:?}",
+        state.last_errors
+    );
+    let vars = &state.entity_vars[CHILD_A];
+
+    assert_eq!(vars["p_self"], ScriptValue::Str(ROOT.into()));
+    assert_eq!(vars["p_root"], ScriptValue::Null);
+    assert_eq!(vars["p_grand"], ScriptValue::Str(CHILD_A.into()));
+    assert_eq!(vars["p_missing"], ScriptValue::Null);
+
+    assert_eq!(vars["c_self"], ScriptValue::Int(1));
+    assert_eq!(vars["c_root"], ScriptValue::Int(2));
+    assert_eq!(vars["c_grand"], ScriptValue::Int(0));
+    assert_eq!(vars["c_missing"], ScriptValue::Int(0));
+
+    assert_eq!(vars["hc_self_t"], ScriptValue::Bool(true));
+    assert_eq!(vars["hc_self_s"], ScriptValue::Bool(true));
+    assert_eq!(vars["hc_self_bad"], ScriptValue::Bool(false));
+    assert_eq!(vars["hc_dis_t"], ScriptValue::Bool(false));
+    assert_eq!(vars["hc_dis_a"], ScriptValue::Bool(true));
+    assert_eq!(vars["hc_missing"], ScriptValue::Bool(false));
+
+    let ScriptValue::Float(rot_root) = vars["rot_root"] else {
+        panic!("expected Float for rot_root, got {:?}", vars["rot_root"]);
+    };
+    assert!((rot_root - yaw).abs() < 1e-5, "got rot_root={rot_root}");
+    assert_eq!(vars["rot_self_eq"], ScriptValue::Bool(true));
+    assert_eq!(vars["rot_dis"], ScriptValue::Null);
+    assert_eq!(vars["rot_missing"], ScriptValue::Null);
+
+    assert_eq!(vars["scl_root"], ScriptValue::Vec3([2.0, 3.0, 4.0]));
+    assert_eq!(vars["scl_self_eq"], ScriptValue::Bool(true));
+    assert_eq!(vars["scl_dis"], ScriptValue::Null);
+    assert_eq!(vars["scl_missing"], ScriptValue::Null);
+
+    assert_eq!(vars["act_self"], ScriptValue::Bool(true));
+    assert_eq!(vars["act_root"], ScriptValue::Bool(true));
+    assert_eq!(vars["act_dis"], ScriptValue::Bool(false));
+    assert_eq!(vars["act_dis_sub"], ScriptValue::Bool(false));
+    assert_eq!(vars["act_missing"], ScriptValue::Bool(false));
+
+    // 2) dry_run_script smoke covering all 6 builtins in isolated dry-run world.
+    let dry_src = r#"
+        let me = find_entity_by_label("DryRunScript");
+        set_var("parent", get_parent());
+        set_var("children", get_children_count());
+        set_var("has_t", has_component("engine.transform3d@1"));
+        set_var("has_t2", has_component(me, "engine.transform3d@1"));
+        set_var("rot", get_entity_rotation(me));
+        set_var("scl", get_entity_scale(me));
+        set_var("act", is_active());
+    "#;
+    let dry = dry_run_script(dry_src, BTreeMap::new(), DEFAULT_SCRIPT_FUEL, 2);
+    assert!(dry.valid, "dry_run diagnostics: {:?}", dry.diagnostics);
+    assert_eq!(dry.vars["parent"], ScriptValue::Null);
+    assert_eq!(dry.vars["children"], ScriptValue::Int(0));
+    assert_eq!(dry.vars["has_t"], ScriptValue::Bool(true));
+    assert_eq!(dry.vars["has_t2"], ScriptValue::Bool(true));
+    assert_eq!(dry.vars["rot"], ScriptValue::Float(0.0));
+    assert_eq!(dry.vars["scl"], ScriptValue::Vec3([1.0, 1.0, 1.0]));
+    assert_eq!(dry.vars["act"], ScriptValue::Bool(true));
+
+    // 3) Arity, type, and fuel exhaustion validation.
+    let mut err_host = MockHost::default();
+    for bad in [
+        "let x = get_parent(\"a\", \"b\");",
+        "let x = get_children_count(\"a\", \"b\");",
+        "let x = has_component();",
+        "let x = has_component(\"a\", \"b\", \"c\");",
+        "let x = get_entity_rotation();",
+        "let x = get_entity_rotation(\"a\", \"b\");",
+        "let x = get_entity_scale();",
+        "let x = get_entity_scale(\"a\", \"b\");",
+        "let x = is_active(\"a\", \"b\");",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = get_parent(123);",
+        "let x = get_children_count(true);",
+        "let x = has_component(123);",
+        "let x = has_component(123, \"engine.transform@1\");",
+        "let x = has_component(\"id\", 456);",
+        "let x = get_entity_rotation(1.0);",
+        "let x = get_entity_scale(false);",
+        "let x = is_active(0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    let tight = parse_program("let a = get_parent(); let b = is_active();").unwrap();
+    let (err, used) = evaluate_program(&tight, &mut err_host, 2).unwrap_err();
+    assert_eq!(err.code, "script_fuel_exhausted");
+    assert_eq!(used, 2);
+}
