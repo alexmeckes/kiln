@@ -20,6 +20,7 @@ import {
 } from './effects-panel.js';
 import { ScriptPanel } from './script-panel.js';
 import { checkScript as apiCheckScript } from './project-api.js';
+import { createPerfAuditController } from './perf-audit-ui.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
 import { MixerPreviewAudio } from './game-host-audio.js';
@@ -544,6 +545,13 @@ const effectsPanel = new EffectsPanel({
     return { entityId: targetId, operations, pipeline: nextPipeline };
   },
   onError: fail,
+});
+const perfAudit = createPerfAuditController({
+  button: $('perf-audit-pill'),
+  popover: $('perf-audit-popover'),
+  list: $('perf-audit-list'),
+  summary: $('perf-audit-summary'),
+  refreshButton: $('perf-audit-refresh'),
 });
 const scriptPanel = new ScriptPanel({
   root: $('script-panel'),
@@ -3420,6 +3428,7 @@ if (!playMode)
     uiOverlay: () => uiBoundsOverlay.observation(),
     effects: () => effectsPanel.observation(),
     script: () => scriptPanel.observation(),
+    perfAudit: () => perfAudit.observation(),
     sprites: () => spritesPanel.observation(),
     tiles: () => tilesPanel.observation(),
     audio: () => ({ ...audioPanel.observation(), device: audioPreview.observation() }),
@@ -4011,6 +4020,7 @@ async function boot() {
     await activateScene(loadedScene, state.revision);
     if (!Object.keys(state.schema).length) state.schema = JSON.parse(state.editor.catalog_json());
     if (state.connected) {
+      void perfAudit.refresh();
       try {
         const pending = JSON.parse(
           (pendingKey() ? sessionStorage.getItem(pendingKey()) : null) || 'null',

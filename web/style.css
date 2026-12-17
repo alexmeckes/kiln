@@ -2261,3 +2261,113 @@ button[data-tile='viewportBrush'].active {
   color: #8096b5;
   line-height: 1.4;
 }
+.perf-audit-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.perf-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid #2c3747;
+  cursor: pointer;
+}
+.perf-pill-ok {
+  background: #143628;
+  border-color: #2b6f52;
+  color: #7ee2b8;
+}
+.perf-pill-advisory {
+  background: #3d2e11;
+  border-color: #826220;
+  color: #f3c969;
+}
+.perf-pill-offline {
+  background: #19202c;
+  border-color: #2c3747;
+  color: #8b9bb4;
+}
+.perf-audit-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 340px;
+  max-width: 90vw;
+  padding: 10px;
+  border: 1px solid #2f3b4d;
+  border-radius: 7px;
+  background: #101620;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color: #d6e3f5;
+  font-size: 11px;
+}
+.perf-audit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.perf-audit-summary {
+  margin: 0 0 8px;
+  font-size: 10px;
+  color: #9bb0cc;
+  line-height: 1.4;
+}
+.perf-audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.perf-audit-item {
+  padding: 6px 8px;
+  border: 1px solid #243040;
+  border-radius: 5px;
+  background: #0b1018;
+}
+.perf-audit-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.perf-check-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+}
+.perf-check-badge-ok {
+  background: #143628;
+  color: #7ee2b8;
+}
+.perf-check-badge-advisory {
+  background: #3d2e11;
+  color: #f3c969;
+}
+.perf-check-id {
+  font-size: 10px;
+  color: #cfe0f5;
+}
+.perf-check-summary {
+  margin: 0;
+  font-size: 10px;
+  color: #b1c3dc;
+  line-height: 1.35;
+}
+.perf-check-rec {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: #e9c97b;
+  line-height: 1.35;
+}
+.perf-audit-empty {
+  font-size: 10px;
+  color: #8b9bb4;
+}

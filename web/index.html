@@ -17,6 +17,34 @@
         ><span id="project-name">Opening project</span>
       </div>
       <div class="menu-actions">
+        <div class="perf-audit-wrap">
+          <button
+            id="perf-audit-pill"
+            type="button"
+            class="perf-pill perf-pill-offline"
+            aria-expanded="false"
+            aria-controls="perf-audit-popover"
+            title="Static performance readiness audit (GET /api/perf-audit)"
+          >
+            Perf: offline
+          </button>
+          <div
+            id="perf-audit-popover"
+            class="perf-audit-popover"
+            role="region"
+            aria-label="Performance readiness audit"
+            hidden
+          >
+            <div class="perf-audit-header">
+              <strong>Performance Readiness</strong>
+              <button id="perf-audit-refresh" type="button">Re-check</button>
+            </div>
+            <p id="perf-audit-summary" class="mono perf-audit-summary">
+              Static performance readiness audit unavailable (service offline).
+            </p>
+            <ul id="perf-audit-list" class="perf-audit-list"></ul>
+          </div>
+        </div>
         <button id="new-scene">New scene</button><button id="download-scene">Download JSON</button
         ><button id="export-button">Export game ↗</button
         ><button id="agent-button" class="accent-outline">Agent contract</button>
