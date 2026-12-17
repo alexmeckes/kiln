@@ -382,18 +382,19 @@ fn stamp_perf_overlay_renders_within_bounds_and_handles_tiny_surfaces() {
     assert!(yellow_pixels > 0, "expected yellow sparkline bar pixels");
     assert!(red_pixels > 0, "expected red sparkline bar pixels");
 
-    // Ring buffer wraps cleanly after >60 frames, keeping the newest 60 in order.
+    // Ring buffer wraps cleanly after >PERF_HISTORY_LEN frames, keeping the newest in order.
     let mut ring = PerfOverlay {
         enabled: true,
         ..Default::default()
     };
-    for i in 1..=65 {
+    let total = PERF_HISTORY_LEN + 5;
+    for i in 1..=total {
         ring.record_frame_ms(i as f64);
     }
     let samples: Vec<f32> = ring.history_samples().collect();
     assert_eq!(samples.len(), PERF_HISTORY_LEN);
     assert_eq!(samples[0], 6.0);
-    assert_eq!(samples[PERF_HISTORY_LEN - 1], 65.0);
+    assert_eq!(samples[PERF_HISTORY_LEN - 1], total as f32);
 }
 
 #[test]
@@ -630,4 +631,130 @@ fn prepared_perf_hud_subrect_matches_full_surface_stamp_bit_for_bit() {
             assert_eq!(&full[off..off + 4], &base[off..off + 4]);
         }
     }
+}
+
+#[test]
+fn perf_overlay_percentiles_and_one_percent_low_cover_empty_steady_hitch_and_wrap() {
+    // 1. Empty history produces zeroed finite stats.
+    let empty = PerfOverlay::default();
+    assert_eq!(empty.percentiles(), FrameTimePercentiles::default());
+    assert_eq!(PERF_HISTORY_LEN, 120);
+    assert_eq!(PERF_SPARKLINE_LEN, 60);
+
+    // 2. Steady 120 FPS (8.3333 ms).
+    let mut steady = PerfOverlay::default();
+    for _ in 0..100 {
+        steady.record_frame_ms(1000.0 / 120.0);
+    }
+    let s = steady.percentiles();
+    assert_eq!(s.samples, 100);
+    assert!((s.avg_ms - 8.333_333).abs() < 0.01);
+    assert!((s.p50_ms - 8.333_333).abs() < 0.01);
+    assert!((s.p95_ms - 8.333_333).abs() < 0.01);
+    assert!((s.p99_ms - 8.333_333).abs() < 0.01);
+    assert!((s.fps_avg - 120.0).abs() < 0.1);
+    assert!((s.fps_1pct_low - 120.0).abs() < 0.1);
+
+    // 3. Single 50 ms hitch in 100 frames (99 x 8 ms + 1 x 50 ms).
+    let mut one_hitch = PerfOverlay::default();
+    for _ in 0..99 {
+        one_hitch.record_frame_ms(8.0);
+    }
+    one_hitch.record_frame_ms(50.0);
+    let h1 = one_hitch.percentiles();
+    assert_eq!(h1.samples, 100);
+    assert_eq!(h1.p50_ms, 8.0);
+    assert_eq!(h1.p95_ms, 8.0);
+    assert!((h1.fps_1pct_low - 20.0).abs() < 0.01);
+
+    // 4. Dual 50 ms hitches in full 120-frame window (118 x 8 ms + 2 x 50 ms).
+    let mut dual_hitch = PerfOverlay::default();
+    for _ in 0..118 {
+        dual_hitch.record_frame_ms(8.0);
+    }
+    dual_hitch.record_frame_ms(50.0);
+    dual_hitch.record_frame_ms(50.0);
+    let h2 = dual_hitch.percentiles();
+    assert_eq!(h2.samples, 120);
+    assert_eq!(h2.p50_ms, 8.0);
+    assert_eq!(h2.p95_ms, 8.0);
+    assert_eq!(h2.p99_ms, 50.0);
+    assert!((h2.fps_1pct_low - 20.0).abs() < 0.01);
+
+    // 5. Ring wraparound (>120 samples) completely evicts stale hitches.
+    for _ in 0..120 {
+        dual_hitch.record_frame_ms(8.0);
+    }
+    let wrapped = dual_hitch.percentiles();
+    assert_eq!(wrapped.samples, 120);
+    assert_eq!(wrapped.p99_ms, 8.0);
+    assert!((wrapped.fps_1pct_low - 125.0).abs() < 0.01);
+
+    // 6. observe_presented_frame records frame-to-frame deltas even when HUD is disabled.
+    let mut hidden = PerfOverlay::default();
+    assert!(!hidden.enabled);
+    let t0 = Instant::now();
+    hidden.observe_presented_frame(t0);
+    hidden.observe_presented_frame(t0 + Duration::from_millis(10));
+    hidden.observe_presented_frame(t0 + Duration::from_millis(20));
+    let hp = hidden.percentiles();
+    assert_eq!(hp.samples, 2);
+    assert!((hp.p50_ms - 10.0).abs() < 0.05);
+    assert!((hp.fps_avg - 100.0).abs() < 0.5);
+}
+
+#[test]
+fn frame_time_stats_json_and_hud_percentile_line_with_present_mode_tags() {
+    assert_eq!(present_mode_short_tag("mailbox"), "MBX");
+    assert_eq!(present_mode_short_tag("immediate"), "IMM");
+    assert_eq!(present_mode_short_tag("fifo"), "FIFO");
+    assert_eq!(present_mode_short_tag("fifo_relaxed"), "FIFR");
+    assert_eq!(present_mode_short_tag("auto"), "AUTO");
+
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    for _ in 0..118 {
+        perf.record_frame_ms(8.0);
+    }
+    perf.record_frame_ms(25.0);
+    perf.record_frame_ms(40.0);
+
+    let report_stats = frame_time_stats_json(&perf, Some("mailbox"));
+    assert_eq!(report_stats["samples"], 120);
+    assert_eq!(report_stats["present_mode"], "mailbox");
+    assert_eq!(report_stats["p50_ms"].as_f64().unwrap(), 8.0);
+    assert_eq!(report_stats["p95_ms"].as_f64().unwrap(), 8.0);
+    assert_eq!(report_stats["p99_ms"].as_f64().unwrap(), 25.0);
+    assert!(report_stats["avg_ms"].as_f64().unwrap() > 8.0);
+    assert!(report_stats["fps_avg"].as_f64().unwrap() > 100.0);
+    assert!(report_stats["fps_1pct_low"].as_f64().unwrap() < 40.0);
+
+    // Sub-rect PreparedPerfHud with RenderFrameStats (MBX tag) matches full-surface stamp bit-exact.
+    let size = [1280u32, 720u32];
+    let base = vec![0u8; (size[0] * size[1] * 4) as usize];
+    let stats = engine_render::RenderFrameStats {
+        sprite_quads: 1200,
+        culled_sprites: 64,
+        sprite_batches: 4,
+        ui_upload_mode: engine_render::UiUploadMode::Partial,
+        ui_upload_bytes: 8192,
+        ui_overlay_uploads: 3,
+        present_mode: "mailbox",
+        backend: "Dx12",
+    };
+    let mut full = base.clone();
+    let full_rect =
+        stamp_perf_overlay(&mut full, size, &perf, 32, Some(stats), None, None, None).unwrap();
+    let prepared =
+        PreparedPerfHud::prepare(size, &perf, 32, Some(stats), None, None, None).unwrap();
+    assert_eq!(prepared.rect(), Some(full_rect));
+
+    let mut sub = Vec::new();
+    crate::native::ui_upload::extract_subrect(&base, size, full_rect, &mut sub);
+    prepared.stamp_into_region(&mut sub, full_rect, size, &perf);
+    let mut expected_sub = Vec::new();
+    crate::native::ui_upload::extract_subrect(&full, size, full_rect, &mut expected_sub);
+    assert_eq!(sub, expected_sub);
 }
