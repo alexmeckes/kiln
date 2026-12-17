@@ -291,6 +291,7 @@ mod tests {
         assert_eq!(pipeline.post.tone_mapping, engine_model::ToneMapping::Agx);
         let env = pipeline.environment.expect("environment settings");
         assert!(env.fog.height_falloff > 0.0);
+        assert!((env.fog.sun_scatter - 0.65).abs() < 1e-6);
         assert!(env.sky.enabled);
         assert!((env.ibl_specular - 1.2).abs() < 1e-6);
         let shadow = env.shadow.expect("shadow settings");

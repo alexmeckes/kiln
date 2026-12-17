@@ -312,6 +312,15 @@ parity across WebGPU and WebGL2 GLSL ES 300:
     order, alpha-blended/transparent passes, and shadow passes untouched.
     `capabilities_json()["culling"]` reports `"opaque_front_to_back": true` and
     `"opaque_sorted_draws"`.
+  - **Smooth 10% directional shadow box edge fade & zero-alloc `group_lists` scratch pool (Wave 31)**:
+    `arena.wgsl` smoothly fades directional shadow occlusion toward `1.0` across
+    the outermost 10% border of the active directional shadow box (`edge = max(abs(ndc.x), abs(ndc.y))`
+    in `0.9..=1.0`, or far cascade border in 2-cascade mode) so distant ground
+    avoids hard square shadow cutoffs while keeping everything inside
+    `edge <= 0.9` bit-exact. `renderer_view_pass.rs` recycles dynamic batch
+    `group_lists` buffers inside `ViewContainers` (bounded by
+    `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero `group_lists`
+    heap allocations.
 - **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
   `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
   `snake_case` modes — `aces` (default, omitted on serialization), `agx`
@@ -334,7 +343,10 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   `arena.wgsl` synchronizes its analytic hemisphere reflection colors directly
   with the authored `zenith_color`, `horizon_color`, and `ground_color` so
   glossy metallic 3D surfaces reflect the active sky dome alongside
-  `height_falloff` fog.
+  `height_falloff` fog. In Wave 31, when `environment.fog.sun_scatter > 0.0`,
+  `sky.wgsl` also renders a WebGL2-safe (`s^8`) Mie-like atmospheric solar halo
+  around the sun disc matching `arena.wgsl`'s directional fog in-scattering
+  while staying bit-exact at `sun_scatter == 0.0`.
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
