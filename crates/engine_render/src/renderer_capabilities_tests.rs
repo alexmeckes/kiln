@@ -2263,3 +2263,246 @@ fn wave22_procedural_sky_dome_occluders_sun_and_ibl_sync_render_on_gpu() {
         "metallic sphere must reflect authored sky colors: red_sky={sphere_red:?}, cyan_sky={sphere_cyan:?}"
     );
 }
+
+#[test]
+fn wave23_two_cascade_directional_shadows_render_crisp_near_and_far_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let make_pipeline = |environment: serde_json::Value| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8230000-0000-4000-8000-000000000001",
+            "label": "CascadePipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": environment
+            }
+        }))
+        .unwrap()
+    };
+    let make_box = |id: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.9,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+    let luma = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let rgb = sample_avg_rgb(frame, x, y, 2);
+        0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    };
+
+    // High-angle camera centered on [0, 0, 0] viewing both near (cascade 0) and far (cascade 1) shadows.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.35,
+                "distance": 26.0,
+                "ortho_height": 20.0,
+                "fov_y": 1.1,
+                "near": 0.1,
+                "far": 200.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // Sun at (+0.6, +0.8, 0.0) casts shadows along -X onto the y = 0 ground plane.
+    let ground = make_box(
+        "e8230000-0000-4000-8000-000000000002",
+        [0.0, -0.5, 0.0],
+        [80.0, 1.0, 80.0],
+        [0.85, 0.85, 0.85],
+    );
+    // Near pillar inside cascade 0 (radius 30 * 0.25 = 7.5): shadow on y = 0 covers x in [-1.25, 0.8].
+    let near_pillar = make_box(
+        "e8230000-0000-4000-8000-000000000003",
+        [1.0, 1.5, 0.0],
+        [0.4, 3.0, 1.6],
+        [0.7, 0.3, 0.2],
+    );
+    // Far pillar outside cascade 0 yet inside cascade 1 (radius 30): shadow on y = 0 covers x in [9.0, 12.75].
+    let far_pillar = make_box(
+        "e8230000-0000-4000-8000-000000000004",
+        [14.0, 2.5, 0.0],
+        [2.5, 5.0, 4.0],
+        [0.2, 0.4, 0.7],
+    );
+
+    let env_for = |shadows: bool, shadow_cfg: serde_json::Value| {
+        serde_json::json!({
+            "light_direction": [0.6, 0.8, 0.0],
+            "light_color": [4.5, 4.5, 4.5],
+            "ambient": [0.15, 0.15, 0.18],
+            "fog_density": 0.0,
+            "shadows": shadows,
+            "shadow": shadow_cfg
+        })
+    };
+
+    // 1) Explicit cascades: 1 matches omitted cascades bit-for-bit and allocates 512x512.
+    let c1_implicit = make_pipeline(env_for(
+        true,
+        serde_json::json!({
+            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+            "map_size": 512,
+            "snap": true
+        }),
+    ));
+    let c1_explicit = make_pipeline(env_for(
+        true,
+        serde_json::json!({
+            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+            "map_size": 512,
+            "snap": true,
+            "cascades": 1
+        }),
+    ));
+    let f_c1_implicit = render(
+        &mut renderer,
+        &[
+            c1_implicit,
+            ground.clone(),
+            near_pillar.clone(),
+            far_pillar.clone(),
+        ],
+    );
+    let receipt_c1: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(receipt_c1["shadows"]["cascades"], 1);
+    assert_eq!(receipt_c1["shadows"]["shadow_bytes"], 512 * 512 * 4);
+    let f_c1_explicit = render(
+        &mut renderer,
+        &[
+            c1_explicit,
+            ground.clone(),
+            near_pillar.clone(),
+            far_pillar.clone(),
+        ],
+    );
+    assert_eq!(
+        sha(&f_c1_implicit),
+        sha(&f_c1_explicit),
+        "cascades: 1 must match omitted cascades bit-for-bit"
+    );
+
+    // 2) cascades: 2 renders both high-density near cascade (left half) and far cascade (right half).
+    let c2 = make_pipeline(env_for(
+        true,
+        serde_json::json!({
+            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+            "map_size": 512,
+            "snap": true,
+            "cascades": 2,
+            "cascade_split": 0.25,
+            "cascade_blend": 0.1
+        }),
+    ));
+    let f_c2 = render(
+        &mut renderer,
+        &[c2, ground.clone(), near_pillar.clone(), far_pillar.clone()],
+    );
+    let receipt_c2: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(receipt_c2["shadows"]["cascades"], 2);
+    assert_eq!(receipt_c2["shadows"]["shadow_bytes"], 1024 * 512 * 4);
+    assert_ne!(
+        sha(&f_c1_implicit),
+        sha(&f_c2),
+        "2-cascade near density should render distinct crisp shadows compared to single cascade"
+    );
+
+    // Reference unshadowed frame for ground brightness comparison.
+    let no_shadows = make_pipeline(env_for(
+        false,
+        serde_json::json!({
+            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+            "map_size": 512,
+            "cascades": 2
+        }),
+    ));
+    let f_unshadowed = render(
+        &mut renderer,
+        &[
+            no_shadows,
+            ground.clone(),
+            near_pillar.clone(),
+            far_pillar.clone(),
+        ],
+    );
+    assert_ne!(sha(&f_c2), sha(&f_unshadowed));
+
+    // Verify both near-cascade (x ≈ -0.4 -> px 62, 64) and far-cascade (x ≈ 11.0 -> px 106, 64)
+    // shadows darken the ground significantly compared to unshadowed lit ground (x ≈ -8 -> px 32, 64).
+    let lit_luma = luma(&f_c2, 32, 64);
+    let near_shadow_luma = luma(&f_c2, 62, 64);
+    let far_shadow_luma = luma(&f_c2, 106, 64);
+    assert!(
+        lit_luma > near_shadow_luma + 60.0,
+        "cascade 0 near shadow must clearly darken ground: lit={lit_luma:.1}, near={near_shadow_luma:.1}"
+    );
+    assert!(
+        lit_luma > far_shadow_luma + 60.0,
+        "cascade 1 far shadow must clearly darken ground outside cascade 0: lit={lit_luma:.1}, far={far_shadow_luma:.1}"
+    );
+
+    // 3) 9-tap soft PCF works cleanly with 2 cascades as well.
+    let c2_soft = make_pipeline(env_for(
+        true,
+        serde_json::json!({
+            "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+            "map_size": 512,
+            "snap": true,
+            "pcf_radius": 2.5,
+            "cascades": 2,
+            "cascade_split": 0.25,
+            "cascade_blend": 0.15
+        }),
+    ));
+    let f_c2_soft = render(&mut renderer, &[c2_soft, ground, near_pillar, far_pillar]);
+    assert_ne!(sha(&f_c2), sha(&f_c2_soft));
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

@@ -1706,16 +1706,29 @@ impl SceneRenderer {
         };
         self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
         // The shadow maps exist from the first frame that samples them.
-        let directional_size = self.directional_shadow_size(self.shadow_settings.as_ref());
+        let (cascade_count, directional_size, directional_w, directional_h) =
+            self.directional_shadow_layout(self.shadow_settings.as_ref());
         let casters = batches
             .iter()
             .any(|batch| !batch.blended && batch.casts_shadow);
         // An authored box is fixed in the world; without one the box refits to the
         // scene every frame. Skip scene_bounds entirely when no directional shadows cast.
-        let light_projection = if !(self.shadows && casters) {
-            Mat4::IDENTITY
+        let (light_projection, light_projection_far) = if !(self.shadows && casters) {
+            (Mat4::IDENTITY, Mat4::IDENTITY)
         } else if let Some(shadow) = &self.shadow_settings {
-            stability::authored_projection(shadow, self.light_direction)
+            if cascade_count == 2 {
+                stability::authored_cascade_projections(
+                    shadow,
+                    self.light_direction,
+                    self.effective_camera().target,
+                    directional_size,
+                )
+            } else {
+                (
+                    stability::authored_projection(shadow, self.light_direction),
+                    Mat4::IDENTITY,
+                )
+            }
         } else {
             let (min, max) = self.scene_bounds_iter(
                 entities
@@ -1731,14 +1744,21 @@ impl SceneRenderer {
             } else {
                 Vec3::Y
             };
-            Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
-                * Mat4::look_at_rh(light_eye, center, light_up)
+            (
+                Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
+                    * Mat4::look_at_rh(light_eye, center, light_up),
+                Mat4::IDENTITY,
+            )
         };
         self.ensure_shadow_targets(
-            (self.shadows && casters).then_some(directional_size),
+            (self.shadows && casters).then_some((directional_w, directional_h)),
             self.local_shadow_faces > 0,
         );
-        self.note_shadow_frame(self.shadow_settings.is_some(), directional_size);
+        self.note_shadow_frame(
+            self.shadow_settings.is_some(),
+            directional_size,
+            cascade_count,
+        );
         self.light_count = light_count;
         let uniforms = Uniforms {
             lights_info: [
@@ -1766,6 +1786,13 @@ impl SceneRenderer {
                 self.sky_settings.ground_color[1],
                 self.sky_settings.ground_color[2],
                 0.0,
+            ],
+            light_projection_far: light_projection_far.to_cols_array_2d(),
+            shadow_cascade: [
+                cascade_count as f32,
+                self.shadow_settings.map_or(0.1, |s| s.cascade_blend),
+                1. / directional_w as f32,
+                1. / directional_h as f32,
             ],
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
@@ -1866,6 +1893,35 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Scene frame"),
             });
+        if self.shadows && casters && cascade_count == 2 {
+            let (far_buffer, _) = self.far_shadow_uniforms.get_or_insert_with(|| {
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Directional far cascade camera"),
+                    size: std::mem::size_of::<Uniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Directional far cascade binding"),
+                    layout: &self.camera_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.lighting2d_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                (buffer, group)
+            });
+            let mut far_uniforms = uniforms;
+            far_uniforms.light_projection = light_projection_far.to_cols_array_2d();
+            self.queue
+                .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
+        }
         if self.shadows && (casters || self.shadow_depth_dirty) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
@@ -1882,12 +1938,43 @@ impl SceneRenderer {
             });
             if casters {
                 let mut state = BatchPassState::default();
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                for batch in batches
-                    .iter()
-                    .filter(|batch| !batch.blended && batch.casts_shadow)
-                {
-                    self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
+                if cascade_count == 2 {
+                    let tile = directional_size as f32;
+                    // Cascade 0 (near high-density) in left atlas half.
+                    pass.set_viewport(0., 0., tile, tile, 0., 1.);
+                    pass.set_scissor_rect(0, 0, directional_size, directional_size);
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    for batch in batches
+                        .iter()
+                        .filter(|batch| !batch.blended && batch.casts_shadow)
+                    {
+                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
+                    }
+                    // Cascade 1 (far full-range) in right atlas half.
+                    if let Some((_, far_group)) = &self.far_shadow_uniforms {
+                        pass.set_viewport(tile, 0., tile, tile, 0., 1.);
+                        pass.set_scissor_rect(
+                            directional_size,
+                            0,
+                            directional_size,
+                            directional_size,
+                        );
+                        pass.set_bind_group(0, far_group, &[]);
+                        for batch in batches
+                            .iter()
+                            .filter(|batch| !batch.blended && batch.casts_shadow)
+                        {
+                            self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
+                        }
+                    }
+                } else {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                    for batch in batches
+                        .iter()
+                        .filter(|batch| !batch.blended && batch.casts_shadow)
+                    {
+                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
+                    }
                 }
                 self.shadow_depth_dirty = true;
             } else {

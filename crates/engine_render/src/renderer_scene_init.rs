@@ -780,6 +780,7 @@ impl SceneRenderer {
             shadow_depth_dirty: true,
             local_shadow_depth_dirty: true,
             local_shadow_uniforms: Vec::new(),
+            far_shadow_uniforms: None,
             shadow_sampler,
             shadow_alloc: stability::ShadowAlloc::default(),
             shadow_settings: None,

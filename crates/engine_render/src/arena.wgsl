@@ -21,6 +21,8 @@ struct _engine_Camera {
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     sky_ground: vec4<f32>,
+    light_projection_far: mat4x4<f32>,
+    shadow_cascade: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> _engine_camera: _engine_Camera;
 @group(1) @binding(0) var _engine_shadow_map: texture_depth_2d;
@@ -284,7 +286,50 @@ fn _engine_lod_discard(pixel:vec2<f32>, fade:f32)->bool {
         discard;
     }
 }
-fn _engine_shadow_visibility(position: vec4<f32>, ndotl: f32) -> f32 {
+fn _engine_shadow_atlas_sample(clip: vec4<f32>, ndotl: f32, u_offset: f32, u_scale: f32) -> f32 {
+    let p = clip.xyz / clip.w;
+    let tile_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let outside = any(tile_uv < vec2<f32>(0.0)) || any(tile_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
+    let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    let texel = _engine_camera.shadow_cascade.zw;
+    let pcf = _engine_camera.lights_info.w;
+    let low = vec2<f32>(u_offset + texel.x * 0.5, texel.y * 0.5);
+    let high = vec2<f32>(u_offset + u_scale - texel.x * 0.5, 1.0 - texel.y * 0.5);
+    let uv = vec2<f32>(u_offset + tile_uv.x * u_scale, tile_uv.y);
+    if abs(pcf - 1.0) < 0.0001 {
+        var visible = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, -0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(-0.5, 0.5) * texel, low, high), depth);
+        visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(0.5, 0.5) * texel, low, high), depth);
+        return select(visible * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+    }
+    let step = texel * pcf;
+    var visible = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            visible += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, clamp(uv + vec2<f32>(f32(dx), f32(dy)) * step, low, high), depth);
+        }
+    }
+    return select(visible * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+}
+fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) -> f32 {
+    if _engine_camera.shadow_cascade.x > 1.5 {
+        let p0 = position.xyz / position.w;
+        let edge = max(abs(p0.x), abs(p0.y));
+        let c0_valid = p0.z > 0.0 && p0.z < 1.0 && edge < 1.0;
+        let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
+        if !c0_valid {
+            return _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+        }
+        let near_vis = _engine_shadow_atlas_sample(position, ndotl, 0.0, 0.5);
+        let blend = clamp(_engine_camera.shadow_cascade.y, 0.0, 0.5);
+        if blend <= 0.0001 || edge <= 1.0 - blend {
+            return near_vis;
+        }
+        let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+        let t = smoothstep(1.0 - blend, 1.0, edge);
+        return mix(near_vis, far_vis, t);
+    }
     let p = position.xyz / position.w;
     let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     // Sampling occurs uniformly; outside the light frustum is explicitly unshadowed.
@@ -552,7 +597,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     let nl = max(dot(n, l), 0.0);
     var shadow = 1.0;
     if _engine_camera.settings.z >= 0.5 && (lit_pbr || lit_toon) {
-        shadow = select(_engine_shadow_visibility(input.shadow_position, nl), 1., input.no_shadows > 0.5);
+        shadow = select(_engine_shadow_visibility(input.shadow_position, input.world, nl), 1., input.no_shadows > 0.5);
     }
     var baked = vec3<f32>(0.0);
     if lit_pbr && _engine_image_lighting.lightmap.x > 0.5 {
