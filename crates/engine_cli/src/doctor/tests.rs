@@ -399,3 +399,67 @@ opt-level = "s"
     assert_eq!(perf["checks"].as_array().unwrap().len(), 3);
     assert_eq!(doc_report["coverage"]["performance_readiness"], "passed");
 }
+
+#[test]
+fn doctor_perf_only_cli_mode_runs_instant_static_audit_without_scenes_or_probes() {
+    use clap::Parser;
+
+    // 1. Default doctor keeps perf_only == false.
+    let default_cli = crate::Cli::try_parse_from(["kiln", "doctor"]).unwrap();
+    let crate::Command::Doctor {
+        options: default_opts,
+        ..
+    } = default_cli.command
+    else {
+        panic!("expected doctor command");
+    };
+    assert!(!default_opts.perf_only);
+
+    // 2. Suboptimal fixture with ZERO scenes succeeds instantly with mode="perf_only".
+    let subopt = tempfile::tempdir().unwrap();
+    std::fs::write(
+        subopt.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = \"s\"\n",
+    )
+    .unwrap();
+    let cli = crate::Cli::try_parse_from([
+        "kiln",
+        "doctor",
+        "--project",
+        subopt.path().to_str().unwrap(),
+        "--perf-only",
+    ])
+    .unwrap();
+    let result = crate::execute(cli).unwrap();
+    assert_eq!(result["mode"], "perf_only");
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["performance_readiness"]["status"], "advisory");
+    assert_eq!(result["performance_readiness"]["advisory_count"], 3);
+    assert!(result.get("coverage").is_none());
+
+    // 3. Optimal fixture yields status == "ok" and advisory_count == 0.
+    let optimal = tempfile::tempdir().unwrap();
+    std::fs::write(
+        optimal.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        optimal.path().join("engine.toml"),
+        "format_version = 1\nname = \"Optimal\"\nentry_scene = \"main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+    )
+    .unwrap();
+    let cli = crate::Cli::try_parse_from([
+        "kiln",
+        "doctor",
+        "--project",
+        optimal.path().to_str().unwrap(),
+        "--perf-only",
+    ])
+    .unwrap();
+    let result = crate::execute(cli).unwrap();
+    assert_eq!(result["mode"], "perf_only");
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["performance_readiness"]["status"], "ok");
+    assert_eq!(result["performance_readiness"]["advisory_count"], 0);
+}

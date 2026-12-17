@@ -43,6 +43,10 @@ pub struct DoctorRequest {
     #[arg(long)]
     #[serde(default)]
     pub compact: bool,
+    /// Run only the instant zero-compile static performance readiness audit (skips toolchain/SDK/browser/scene probes).
+    #[arg(long)]
+    #[serde(default)]
+    pub perf_only: bool,
 }
 impl DoctorRequest {
     fn backend(&self) -> DesktopBackend {
@@ -88,12 +92,21 @@ pub fn request_schema() -> Value {
         "backend":{"enum":["auto","webgl","webgpu","native"]},
         "ios_platform":{"enum":["simulator","device"],"default":"simulator"},
         "scenes":{"type":"array","maxItems":MAX_SCENES,"items":{"type":"string"},"description":"Optional project-relative scene paths to check instead of scanning all authored scenes"},
-        "compact":{"type":"boolean","default":false,"description":"Deduplicate per-stage remediations into remediations_by_stage and omit static not_checked prose when passed"}
+        "compact":{"type":"boolean","default":false,"description":"Deduplicate per-stage remediations into remediations_by_stage and omit static not_checked prose when passed"},
+        "perf_only":{"type":"boolean","default":false,"description":"Run only the instant zero-compile static performance readiness audit, skipping toolchain, SDK, browser, and scene probes"}
     }})
 }
 impl Project {
     pub fn doctor(&self, request: DoctorRequest) -> Result<Value, CliError> {
         request.validate()?;
+        if request.perf_only {
+            let readiness = performance::audit(self.root());
+            return Ok(json!({
+                "mode": "perf_only",
+                "passed": true,
+                "performance_readiness": readiness,
+            }));
+        }
         let mut report = Report::new(&request);
         prerequisites::check(self.root(), &request, &mut report);
         performance::check(self.root(), &mut report);
