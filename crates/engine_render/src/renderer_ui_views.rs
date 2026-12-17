@@ -204,7 +204,7 @@ impl SceneRenderer {
     /// Host-owned sampled geometry. Validate the full candidate before replacing
     /// it; drawing checks named sources against the selected prepared pipeline.
     pub fn set_ui_views(&mut self, surfaces: Vec<UiViewSurface>) -> Result<(), crate::RenderError> {
-        if surfaces.is_empty() && self.ui_view_surfaces.is_empty() {
+        if surfaces == self.ui_view_surfaces {
             return Ok(());
         }
         if surfaces.len() > 4 {
@@ -220,6 +220,10 @@ impl SceneRenderer {
             surface.validate().map_err(crate::error)?;
         }
         self.ui_view_surfaces = surfaces;
+        #[cfg(test)]
+        {
+            self.ui_view_updates += 1;
+        }
         Ok(())
     }
 }
