@@ -899,12 +899,20 @@ impl McpAdapter {
                 serde_json::to_value(audit).map_err(crate::serialization_error)
             }
             "engine_project_context" => {
+                let scene_path = take_field(&mut args, "scene_path")
+                    .map(serde_json::from_value::<String>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?;
                 let max_entities = take_field(&mut args, "max_entities")
                     .map(serde_json::from_value::<usize>)
                     .transpose()
                     .map_err(crate::serialization_error)?
                     .unwrap_or(crate::context::DEFAULT_MAX_ENTITIES);
-                crate::context::build_project_context_with_limit(self.project.root(), max_entities)
+                crate::context::build_project_context_with_options(
+                    self.project.root(),
+                    scene_path.as_deref(),
+                    max_entities,
+                )
             }
             "engine_apply" => {
                 let path = text(&args, "path")?;
@@ -1156,6 +1164,13 @@ fn compact_tool_definition(tool: &Value) -> Value {
         return tool.clone();
     }
     let mut compact = tool.clone();
+    if let Some(annotations) = compact
+        .get_mut("annotations")
+        .and_then(Value::as_object_mut)
+        && annotations.get("openWorldHint") == Some(&Value::Bool(false))
+    {
+        annotations.remove("openWorldHint");
+    }
     if let Some(desc) = tool["description"].as_str() {
         compact["description"] = Value::String(compact_description(desc));
     }
@@ -1362,8 +1377,9 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_project_context",
-            "One-shot zero-compile project context snapshot. Returns engine.toml metadata, bounded entry-scene entity/script summary, static performance readiness, and next-step CLI commands.",
+            "One-shot zero-compile project context snapshot. Returns engine.toml metadata, bounded entry-scene (or scene_path) entity/script summary, static performance readiness, and next-step CLI commands.",
             json!({
+                "scene_path": {"type": "string", "description": "Optional project-relative scene path to inspect instead of engine.toml entry_scene"},
                 "max_entities": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum entry-scene entities to include"}
             }),
             vec![],

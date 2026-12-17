@@ -589,18 +589,23 @@ mod tests {
             "context",
             "--project",
             ".",
+            "--scene",
+            "scenes/boss.scene.json",
             "--max-entities",
             "32",
         ])
         .unwrap();
         assert!(parsed.compact);
-        assert!(matches!(
-            parsed.command,
-            Command::Context {
-                max_entities: 32,
-                ..
-            }
-        ));
+        let Command::Context {
+            scene,
+            max_entities,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected context");
+        };
+        assert_eq!(scene.as_deref(), Some("scenes/boss.scene.json"));
+        assert_eq!(max_entities, 32);
 
         let parsed = EntryCli::try_parse_from([
             "engine",
