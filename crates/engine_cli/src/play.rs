@@ -28,6 +28,30 @@ pub enum PlayTarget {
     Web,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum PlayPresentMode {
+    /// Automatic lowest-latency VSync (prefers Mailbox when supported, falling back to Fifo).
+    #[default]
+    Auto,
+    /// Tear-free vertical sync.
+    Fifo,
+    /// Low-latency triple-buffered VSync.
+    Mailbox,
+    /// Uncapped minimum-latency presentation (may tear).
+    Immediate,
+}
+
+impl PlayPresentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Fifo => "fifo",
+            Self::Mailbox => "mailbox",
+            Self::Immediate => "immediate",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct PlayOptions {
     #[arg(long, default_value = ".")]
@@ -93,6 +117,12 @@ pub struct PlayOptions {
     /// Watch the authored scene file and hot-reload valid edits in the native player (dev-only; incompatible with --target web, --coop-join, and --udp-join).
     #[arg(long)]
     pub hot_reload: bool,
+    /// Native desktop swapchain presentation mode (`auto` prefers `mailbox` -> `fifo`, default `auto`).
+    #[arg(long, value_enum)]
+    pub present_mode: Option<PlayPresentMode>,
+    /// Show the native desktop F3 FPS / frame-time diagnostics HUD overlay on launch.
+    #[arg(long)]
+    pub fps_overlay: bool,
 }
 
 fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliError> {
@@ -403,10 +433,12 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         || options.coop_ticket_file.is_some()
         || options.coop_lead.is_some()
         || options.hot_reload
+        || options.present_mode.is_some()
+        || options.fps_overlay
     {
         return Err(CliError::new(
             "invalid_play_options",
-            "Native app, save, script, hot-reload and co-op options require --target native",
+            "Native app, save, script, display, hot-reload and co-op options require --target native",
             json!({}),
         ));
     }

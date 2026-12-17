@@ -307,6 +307,15 @@ fn native_application_manifest(project: &Path) -> Result<PathBuf, CliError> {
     })
 }
 
+fn default_desktop_release_profile() -> toml::Value {
+    let mut release = toml::map::Map::new();
+    release.insert("opt-level".into(), toml::Value::Integer(3));
+    release.insert("lto".into(), toml::Value::String("thin".into()));
+    release.insert("codegen-units".into(), toml::Value::Integer(1));
+    release.insert("strip".into(), toml::Value::String("debuginfo".into()));
+    toml::Value::Table(release)
+}
+
 pub(super) fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, CliError> {
     let root = manifest_value(&project.join("Cargo.toml"))?;
     let original = native_application_manifest(project)?;
@@ -440,6 +449,14 @@ pub(super) fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<Stri
             wrapper.insert(key.into(), value);
         }
     }
+    let profiles = wrapper
+        .entry("profile")
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| native_contract("Invalid Cargo profile table"))?;
+    profiles
+        .entry("release")
+        .or_insert_with(default_desktop_release_profile);
     toml::to_string(&wrapper).map_err(|e| native_contract(e.to_string()))
 }
 
@@ -1107,6 +1124,8 @@ other = { path = "../helper", package = "helper" }
             Some(2)
         );
         assert_eq!(value["profile"]["release"]["panic"].as_str(), Some("abort"));
+        assert!(value["profile"]["release"].get("lto").is_none());
+        assert!(value["profile"]["release"].get("strip").is_none());
         assert_eq!(
             value["patch"]["crates-io"]["patched"]["path"].as_str(),
             root.join("patch").to_str()
@@ -1116,6 +1135,63 @@ other = { path = "../helper", package = "helper" }
             root.join("helper").to_str()
         );
         assert_eq!(value["package"]["build"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn native_wrapper_injects_high_perf_release_profile_when_workspace_omits_it() {
+        let project = native_project();
+        let root = fs::canonicalize(project.path()).unwrap();
+
+        // Case 1: workspace has no [profile] table at all.
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"
+[workspace]
+members = ["game", "app_native"]
+resolver = "3"
+[workspace.dependencies]
+game = { path = "game", default-features = false, features = ["shared"] }
+"#,
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        let release = &value["profile"]["release"];
+        assert_eq!(release["opt-level"].as_integer(), Some(3));
+        assert_eq!(release["lto"].as_str(), Some("thin"));
+        assert_eq!(release["codegen-units"].as_integer(), Some(1));
+        assert_eq!(release["strip"].as_str(), Some("debuginfo"));
+
+        // Case 2: workspace defines [profile.dev] only; inject [profile.release] without losing dev.
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"
+[workspace]
+members = ["game", "app_native"]
+resolver = "3"
+[workspace.dependencies]
+game = { path = "game", default-features = false, features = ["shared"] }
+[profile.dev]
+opt-level = 1
+"#,
+        )
+        .unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(value["profile"]["dev"]["opt-level"].as_integer(), Some(1));
+        assert_eq!(
+            value["profile"]["release"]["opt-level"].as_integer(),
+            Some(3)
+        );
+        assert_eq!(value["profile"]["release"]["lto"].as_str(), Some("thin"));
+        assert_eq!(
+            value["profile"]["release"]["codegen-units"].as_integer(),
+            Some(1)
+        );
+        assert_eq!(
+            value["profile"]["release"]["strip"].as_str(),
+            Some("debuginfo")
+        );
     }
 
     #[test]

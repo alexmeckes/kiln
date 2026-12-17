@@ -263,6 +263,15 @@ pub(super) fn resolve_hot_reload_scene(
     project.scene_path(scene)
 }
 
+pub(super) fn append_performance_args(command: &mut Command, options: &PlayOptions) {
+    command
+        .arg("--present-mode")
+        .arg(options.present_mode.unwrap_or_default().as_str());
+    if options.fps_overlay {
+        command.arg("--fps-overlay");
+    }
+}
+
 pub(super) fn run(
     root: &Path,
     scene: &str,
@@ -386,8 +395,9 @@ pub(super) fn run(
     if let Some(path) = &hot_reload_scene {
         command.arg("--hot-reload").arg(path);
     }
+    append_performance_args(&mut command, options);
     let mut child = cache.spawn(&mut command)?;
-    let mut started = json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."});
+    let mut started = json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"present_mode":options.present_mode.unwrap_or_default().as_str(),"fps_overlay":options.fps_overlay,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."});
     if let Some(spec) = coop {
         started["coop"] = spec.redacted_summary();
     }
