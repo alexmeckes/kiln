@@ -15,11 +15,13 @@ import {
   validateScriptSourceClient,
 } from '../web/script-panel.js';
 import {
+  CONTEXT_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
   SCRIPT_CHECK_ENDPOINT,
   checkScript,
   fetchPerfAudit,
+  fetchProjectContext,
 } from '../web/project-api.js';
 
 function makeMockElement(attrs = {}) {
@@ -733,6 +735,118 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5c. Wave 31: ProjectApi.context / fetchProjectContext (`GET /api/context`)
+{
+  assert.equal(CONTEXT_ENDPOINT, '/api/context');
+
+  const recordedContextCalls = [];
+  const contextApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      recordedContextCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            project: { name: 'Sky Citadel', entry_scene: 'scenes/citadel.scene.json' },
+            entry_scene: {
+              path: 'scenes/citadel.scene.json',
+              entity_count: 9,
+              script_entity_count: 2,
+              truncated: false,
+              entities: [],
+            },
+            performance_readiness: { status: 'ok', advisory_count: 0, checks: [] },
+          },
+        }),
+      };
+    },
+  });
+
+  // Default GET /api/context with no query parameters
+  const defaultCtx = await contextApi.context();
+  assert.equal(recordedContextCalls.length, 1);
+  assert.equal(recordedContextCalls[0].url, 'http://127.0.0.1:4199/api/context');
+  assert.equal(recordedContextCalls[0].init.method, 'GET');
+  assert.equal(recordedContextCalls[0].init.cache, 'no-store');
+  assert.equal(defaultCtx.project.name, 'Sky Citadel');
+  assert.equal(defaultCtx.entry_scene.script_entity_count, 2);
+
+  // Query param encoding for scene + maxEntities
+  await contextApi.context({ scene: 'scenes/alt level.scene.json', maxEntities: 12 });
+  assert.equal(
+    recordedContextCalls[1].url,
+    'http://127.0.0.1:4199/api/context?scene=scenes%2Falt+level.scene.json&max_entities=12',
+  );
+
+  // Standalone fetchProjectContext with only maxEntities
+  await fetchProjectContext({
+    baseUrl: 'http://127.0.0.1:4199',
+    maxEntities: 32,
+    fetchImpl: async (url, init) => {
+      recordedContextCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { ok: true } }),
+      };
+    },
+  });
+  assert.equal(recordedContextCalls[2].url, 'http://127.0.0.1:4199/api/context?max_entities=32');
+
+  // HTTP 404 structured error preserves status & code
+  await assert.rejects(
+    () =>
+      fetchProjectContext({
+        scene: 'scenes/missing.scene.json',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({
+            ok: false,
+            error: { code: 'scene_not_found', message: 'Scene not found' },
+          }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'scene_not_found',
+  );
+
+  // Non-JSON HTTP 500 preserves status
+  await assert.rejects(
+    () =>
+      fetchProjectContext({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 500,
+          json: async () => {
+            throw new SyntaxError('invalid json');
+          },
+        }),
+      }),
+    (err) => err.status === 500,
+  );
+
+  // Network offline sets error.offline = true
+  await assert.rejects(
+    () =>
+      fetchProjectContext({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+
+  // Missing fetchImpl sets error.offline = true
+  await assert.rejects(
+    () => fetchProjectContext({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of ["from './project-api.js'", 'checkScript:']) {
@@ -784,6 +898,7 @@ console.log(
       'script panel check & dry-run dom wiring',
       'project-api post /api/script-check & 404/offline fallback',
       'project-api get /api/perf-audit ok/advisory/error/offline handling',
+      'project-api get /api/context query encoding & error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),

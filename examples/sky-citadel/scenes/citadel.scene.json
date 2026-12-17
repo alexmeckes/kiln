@@ -16,7 +16,8 @@
             "exposure": 1.1,
             "fog": {
               "base_height": -0.5,
-              "height_falloff": 0.22
+              "height_falloff": 0.22,
+              "sun_scatter": 0.65
             },
             "fog_color": [0.28, 0.4, 0.58],
             "fog_density": 0.025,

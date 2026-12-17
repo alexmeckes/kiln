@@ -4098,3 +4098,11 @@ budgets:
   1 FMA instead of 3 multiplications, and adds early-out zero-area/off-screen
   rect & span bounds checks verified against scalar `blend_pixel_unchecked`
   across all `0..=255` channel and alpha values.
+- **Zero-alloc desktop focus/gamepad polling & renderer `group_lists` scratch reuse (Wave 31)**:
+  `crates/engine_desktop/src/native/window.rs` and `native_input.rs` eliminate
+  per-frame focus `String` clones and idle zero-gamepad `Vec` allocations in
+  `HostLoop::advance` (fast-skipping redundant `NativeUi::set_device` updates
+  when unchanged), while `crates/engine_render/src/renderer_view_pass.rs`
+  recycles dynamic batch `group_lists` scratch vectors inside `ViewContainers`
+  (bounded by `staging::PER_BUFFER_LIMIT`) so steady-state frames incur zero
+  heap allocations for dynamic draw grouping.

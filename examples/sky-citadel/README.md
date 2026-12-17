@@ -14,8 +14,9 @@ and fuel-bounded deterministic scripting VM together:
   - 2-cascade directional shadow maps (`environment.shadow.cascades: 2`,
     `cascade_split: 0.35`, `cascade_blend: 0.1`) with soft 9-tap PCF
     (`pcf_radius: 2.0`).
-  - Exponential height fog (`environment.fog.height_falloff: 0.22`,
-    `base_height: -0.5`).
+  - Exponential height fog & aerial-perspective sun-scatter
+    (`environment.fog.height_falloff: 0.22`, `base_height: -0.5`,
+    `sun_scatter: 0.65`).
   - Analytic sky/ground hemisphere IBL specular
     (`environment.ibl_specular: 1.2`).
   - HDR bloom (`hdr: "auto"`), cinema `AgX` tone mapping
