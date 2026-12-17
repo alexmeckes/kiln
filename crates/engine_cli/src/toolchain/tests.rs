@@ -900,3 +900,21 @@ fn release_profile_is_tuned_for_multicore_native_while_wasm_release_keeps_size_t
     // engine play / engine build --release / cargo build --release share cache cleanly.
     assert!(BuildProfile::Release.environment().is_empty());
 }
+
+#[test]
+fn scaffold_workspace_template_uses_opt3_desktop_release_and_size_tuned_wasm_release() {
+    let workspace: toml::Value =
+        toml::from_str(include_str!("../../templates/workspace.toml")).unwrap();
+    let release = &workspace["profile"]["release"];
+    assert_eq!(release["opt-level"].as_integer(), Some(3));
+    assert_eq!(release["lto"].as_str(), Some("thin"));
+    assert_eq!(release["codegen-units"].as_integer(), Some(1));
+    assert_eq!(release["strip"].as_str(), Some("debuginfo"));
+
+    let wasm_release = &workspace["profile"]["wasm-release"];
+    assert_eq!(wasm_release["inherits"].as_str(), Some("release"));
+    assert_eq!(wasm_release["opt-level"].as_str(), Some("s"));
+    assert_eq!(wasm_release["lto"].as_bool(), Some(true));
+    assert_eq!(wasm_release["codegen-units"].as_integer(), Some(1));
+    assert_eq!(wasm_release["strip"].as_str(), Some("symbols"));
+}

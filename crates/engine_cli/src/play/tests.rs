@@ -19,12 +19,40 @@ fn command_defaults_and_explicit_project_entry_selection() {
         options.profile.unwrap_or_default(),
         toolchain::BuildProfile::Release
     );
-    let cli = Cli::try_parse_from(["engine", "play", "--profile", "dev"]).unwrap();
+    assert_eq!(options.present_mode, None);
+    assert_eq!(
+        options.present_mode.unwrap_or_default(),
+        PlayPresentMode::Auto
+    );
+    assert!(!options.fps_overlay);
+    let cli = Cli::try_parse_from([
+        "engine",
+        "play",
+        "--profile",
+        "dev",
+        "--present-mode",
+        "mailbox",
+        "--fps-overlay",
+    ])
+    .unwrap();
     let crate::Command::Play(options) = cli.command else {
         panic!("Play command")
     };
     assert_eq!(options.profile, Some(toolchain::BuildProfile::Dev));
+    assert_eq!(options.present_mode, Some(PlayPresentMode::Mailbox));
+    assert!(options.fps_overlay);
+    let mut cmd = Command::new("engine-native");
+    native::append_performance_args(&mut cmd, &options);
+    let forwarded: Vec<&str> = cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf-8 arg"))
+        .collect();
+    assert_eq!(
+        forwarded,
+        vec!["--present-mode", "mailbox", "--fps-overlay"]
+    );
     assert!(Cli::try_parse_from(["engine", "play", "--profile", "fast"]).is_err());
+    assert!(Cli::try_parse_from(["engine", "play", "--present-mode", "bogus"]).is_err());
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = sdk.join("examples/workshop-game");
     let (_, manifest) = toolchain::manifest(&project).unwrap();
@@ -50,6 +78,8 @@ fn command_defaults_and_explicit_project_entry_selection() {
         coop_ticket_file: None,
         coop_lead: None,
         hot_reload: false,
+        present_mode: None,
+        fps_overlay: false,
     };
     let (root, scene, web) = selection(&options).unwrap();
     assert_eq!(root, fs::canonicalize(&options.project).unwrap());
@@ -83,6 +113,8 @@ fn scene_only_selection_requires_explicit_confined_scene() {
         coop_ticket_file: None,
         coop_lead: None,
         hot_reload: false,
+        present_mode: None,
+        fps_overlay: false,
     };
     assert_eq!(selection(&options).unwrap_err().code, "play_scene_required");
     options.scene = Some("main.scene.json".into());
@@ -217,6 +249,8 @@ fn target_specific_options_reject_before_export() {
         // Scene-only web projects supply prebuilt Wasm and cannot choose its profile.
         vec!["--target", "web", "--profile", "release"],
         vec!["--target", "web", "--profile", "dev"],
+        vec!["--target", "web", "--present-mode", "mailbox"],
+        vec!["--target", "web", "--fps-overlay"],
     ] {
         let mut args = vec![
             "engine",
