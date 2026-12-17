@@ -3857,3 +3857,156 @@ fn wave29_front_to_back_opaque_early_z_draw_order_renders_stacked_3d_meshes_on_g
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave30_aerial_perspective_fog_sun_scatter_renders_warm_toward_sun_and_cool_away_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, -25.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 25.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    let distant_wall: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8300000-0000-4000-8000-000000000002",
+        "label": "DistantWall",
+        "kind": "box",
+        "translation": [0.0, 0.0, -25.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [40.0, 30.0, 1.0],
+        "color": [0.08, 0.08, 0.08],
+        "roughness": 0.95,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |light_dir: [f64; 3], fog_block: Option<serde_json::Value>| -> RenderEntity {
+        let mut env = serde_json::json!({
+            "light_direction": light_dir,
+            "light_color": [6.0, 2.4, 0.6],
+            "ambient": [0.04, 0.04, 0.04],
+            "fog_color": [0.08, 0.14, 0.28],
+            "fog_density": 0.08,
+            "shadows": false
+        });
+        if let Some(fog) = fog_block {
+            env["fog"] = fog;
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8300000-0000-4000-8000-000000000001",
+            "label": "FogScatterPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": env
+            }
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, pipe: RenderEntity| -> CapturedFrame {
+        let entities = [pipe, distant_wall.clone()];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    // 1) sun_scatter = 0.0 matches omitted fog block bit-for-bit.
+    let f_legacy = render(&mut renderer, make_pipe([0.0, 0.05, -0.998], None));
+    let f_zero = render(
+        &mut renderer,
+        make_pipe(
+            [0.0, 0.05, -0.998],
+            Some(serde_json::json!({ "sun_scatter": 0.0 })),
+        ),
+    );
+    assert_eq!(
+        sha(&f_legacy),
+        sha(&f_zero),
+        "sun_scatter=0.0 must match omitted fog bit-for-bit"
+    );
+
+    // 2) Looking toward the sun (-Z) with sun_scatter = 1.5 adds a warm golden-orange aerial glow.
+    let f_toward_sun = render(
+        &mut renderer,
+        make_pipe(
+            [0.0, 0.05, -0.998],
+            Some(serde_json::json!({ "sun_scatter": 1.5 })),
+        ),
+    );
+    assert_ne!(sha(&f_zero), sha(&f_toward_sun));
+
+    // 3) Looking away from the sun (+Z behind camera) with sun_scatter = 1.5 keeps the cool base
+    // fog color untouched (exact parity with sun_scatter = 0.0 in the anti-solar direction).
+    let f_away_zero = render(
+        &mut renderer,
+        make_pipe(
+            [0.0, 0.05, 0.998],
+            Some(serde_json::json!({ "sun_scatter": 0.0 })),
+        ),
+    );
+    let f_away_scatter = render(
+        &mut renderer,
+        make_pipe(
+            [0.0, 0.05, 0.998],
+            Some(serde_json::json!({ "sun_scatter": 1.5 })),
+        ),
+    );
+    assert_eq!(
+        sha(&f_away_zero),
+        sha(&f_away_scatter),
+        "anti-solar view rays must receive zero sun_scatter glow"
+    );
+
+    let base_cool = sample_avg_rgb(&f_zero, 64, 64, 4);
+    let warm_toward = sample_avg_rgb(&f_toward_sun, 64, 64, 4);
+    let cool_away = sample_avg_rgb(&f_away_scatter, 64, 64, 4);
+    assert!(
+        warm_toward[0] > base_cool[0] + 100.0 && warm_toward[0] > warm_toward[2] + 35.0,
+        "toward-sun fog must glow warm orange compared to base cool fog: warm={warm_toward:?}, base={base_cool:?}"
+    );
+    assert!(
+        warm_toward[0] > cool_away[0] + 80.0 && cool_away[2] > cool_away[0] + 20.0,
+        "toward-sun fog must be distinctly warmer/brighter than away-from-sun cool fog: warm={warm_toward:?}, away={cool_away:?}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

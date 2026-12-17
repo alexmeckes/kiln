@@ -700,7 +700,23 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
         );
         let eff_density = fog_density * height_factor;
         let fog = 1.0 - exp(-eff_density * eff_density * eye_dist_sq);
-        color = mix(color, _engine_camera.fog_color_density.rgb, clamp(fog, 0.0, 1.0));
+        var fog_rgb = _engine_camera.fog_color_density.rgb;
+        let sun_scatter = _engine_camera.sky_ground.w;
+        if sun_scatter > 0.0 {
+            let sun_align = max(dot(-v, l), 0.0);
+            let s2 = sun_align * sun_align;
+            let s4 = s2 * s2;
+            let scatter = (s4 * s4) * sun_scatter;
+            let sun_rgb = max(_engine_camera.light_color.rgb, vec3<f32>(0.0));
+            let sun_peak = max(max(sun_rgb.r, sun_rgb.g), sun_rgb.b);
+            let sun_tint = select(
+                vec3<f32>(1.0, 0.92, 0.78),
+                sun_rgb / max(sun_peak, 1e-5),
+                sun_peak > 1e-5,
+            );
+            fog_rgb += sun_tint * scatter;
+        }
+        color = mix(color, fog_rgb, clamp(fog, 0.0, 1.0));
     }
     // Accumulate radiance before blending. Exposure and tone mapping belong to
     // the final view pass; LDR fallback explicitly clamps at its target format.

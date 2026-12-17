@@ -2444,3 +2444,11 @@ fn wave26_tone_wgsl_with_agx_and_reinhard_translates_to_wgsl_and_webgl2_glsl_es_
     assert!(program_shader::TONE.contains("fn reinhard("));
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn wave30_arena_wgsl_with_fog_sun_scatter_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    let shader = program_shader::mesh(&program_shader::default_program());
+    assert!(shader.contains("let sun_scatter = _engine_camera.sky_ground.w;"));
+    assert!(shader.contains("let sun_align = max(dot(-v, l), 0.0);"));
+    validate_shader(&shader);
+}

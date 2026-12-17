@@ -2095,7 +2095,7 @@ impl SceneRenderer {
                 self.sky_settings.ground_color[0],
                 self.sky_settings.ground_color[1],
                 self.sky_settings.ground_color[2],
-                0.0,
+                self.fog_sun_scatter,
             ],
             light_projection_far: light_projection_far.to_cols_array_2d(),
             shadow_cascade: [
