@@ -18,7 +18,9 @@ and fuel-bounded deterministic scripting VM together:
     `base_height: -0.5`).
   - Analytic sky/ground hemisphere IBL specular
     (`environment.ibl_specular: 1.2`).
-  - HDR bloom (`hdr: "auto"`) + packed-depth 8-direction SSAO (`post.ssao`).
+  - HDR bloom (`hdr: "auto"`), cinema `AgX` tone mapping
+    (`post.tone_mapping: "agx"` preserving sun disc & bloom highlights without
+    hue skew), and packed-depth 8-direction SSAO (`post.ssao`).
 - **Two Live `engine.script@1` Entities (`ScriptPlugin`)**:
   1. **Orbiting Sentinel Crystal**: orbits the central spire using
      deterministic `libm` `sin`/`cos`/`set_pos`/`tick`/`dt`, continuously
