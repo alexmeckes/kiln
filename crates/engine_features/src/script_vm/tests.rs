@@ -2137,3 +2137,248 @@ fn wave32_easing_sign_wrap_and_move_toward_angle_builtins() {
     assert_eq!(err.code, "script_fuel_exhausted");
     assert_eq!(used, 2);
 }
+
+#[test]
+fn wave33_damping_remap_inverse_lerp_lerp_angle_ping_pong_and_fract_builtins() {
+    // 1) Core values for inverse_lerp, remap, damp, lerp_angle, ping_pong, and fract.
+    let src = r#"
+        // inverse_lerp()
+        set_var("il_mid", inverse_lerp(10.0, 20.0, 15.0));
+        set_var("il_lo", inverse_lerp(10.0, 20.0, 10.0));
+        set_var("il_hi", inverse_lerp(10.0, 20.0, 20.0));
+        set_var("il_extrap_lo", inverse_lerp(10.0, 20.0, 5.0));
+        set_var("il_extrap_hi", inverse_lerp(10.0, 20.0, 30.0));
+        set_var("il_rev", inverse_lerp(20.0, 10.0, 17.5));
+
+        // remap()
+        set_var("rm_asc", remap(5.0, 0.0, 10.0, 100.0, 200.0));
+        set_var("rm_inv_out", remap(2.5, 0.0, 10.0, 100.0, 0.0));
+        set_var("rm_inv_in", remap(7.5, 10.0, 0.0, 0.0, 100.0));
+        set_var("rm_extrap", remap(15.0, 0.0, 10.0, -1.0, 1.0));
+
+        // damp(): frame-rate independence + edge cases
+        let one_step = damp(2.0, 10.0, 6.0, 0.1);
+        let half_a = damp(2.0, 10.0, 6.0, 0.05);
+        let two_steps = damp(half_a, 10.0, 6.0, 0.05);
+        set_var("d_one", one_step);
+        set_var("d_two", two_steps);
+        set_var("d_zero_rate", damp(3.5, 10.0, 0.0, 0.1));
+        set_var("d_zero_dt", damp(3.5, 10.0, 6.0, 0.0));
+        set_var("d_huge", damp(3.5, 10.0, 1000.0, 1.0));
+
+        // lerp_angle(): crossing +PI -> -PI and -PI -> +PI seam with exact symmetry
+        set_var("la_pos_0", lerp_angle(3.0, -3.0, 0.0));
+        set_var("la_pos_25", lerp_angle(3.0, -3.0, 0.25));
+        set_var("la_pos_50", lerp_angle(3.0, -3.0, 0.5));
+        set_var("la_pos_100", lerp_angle(3.0, -3.0, 1.0));
+        set_var("la_neg_0", lerp_angle(-3.0, 3.0, 0.0));
+        set_var("la_neg_25", lerp_angle(-3.0, 3.0, 0.25));
+        set_var("la_neg_50", lerp_angle(-3.0, 3.0, 0.5));
+        set_var("la_neg_100", lerp_angle(-3.0, 3.0, 1.0));
+
+        // ping_pong(): positive, negative, period symmetry, bounds [0, length]
+        set_var("pp_0", ping_pong(0.0, 3.0));
+        set_var("pp_15", ping_pong(1.5, 3.0));
+        set_var("pp_3", ping_pong(3.0, 3.0));
+        set_var("pp_45", ping_pong(4.5, 3.0));
+        set_var("pp_6", ping_pong(6.0, 3.0));
+        set_var("pp_75", ping_pong(7.5, 3.0));
+        set_var("pp_neg_15", ping_pong(-1.5, 3.0));
+        set_var("pp_neg_3", ping_pong(-3.0, 3.0));
+        set_var("pp_neg_45", ping_pong(-4.5, 3.0));
+
+        // fract(): positive, negative, integers, -0.0, tiny negative edge fold
+        set_var("fr_pos", fract(3.25));
+        set_var("fr_neg", fract(-0.25));
+        set_var("fr_neg_big", fract(-2.75));
+        set_var("fr_int", fract(5));
+        set_var("fr_neg_int", fract(-5));
+        set_var("fr_neg_zero", fract(-0.0));
+        set_var("fr_tiny_neg", fract(-0.00000000000000001));
+    "#;
+    let parsed = parse_program(src).unwrap();
+    let mut mock = MockHost::default();
+    let outcome = evaluate_program(&parsed, &mut mock, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(outcome.fuel_used > 0);
+
+    let get_f = |k: &str| -> f64 {
+        match mock.vars.get(k) {
+            Some(ScriptValue::Float(v)) => *v,
+            other => panic!("expected Float for '{k}', got {other:?}"),
+        }
+    };
+
+    assert_eq!(get_f("il_mid"), 0.5);
+    assert_eq!(get_f("il_lo"), 0.0);
+    assert_eq!(get_f("il_hi"), 1.0);
+    assert_eq!(get_f("il_extrap_lo"), -0.5);
+    assert_eq!(get_f("il_extrap_hi"), 2.0);
+    assert_eq!(get_f("il_rev"), 0.25);
+
+    assert_eq!(get_f("rm_asc"), 150.0);
+    assert_eq!(get_f("rm_inv_out"), 75.0);
+    assert_eq!(get_f("rm_inv_in"), 25.0);
+    assert_eq!(get_f("rm_extrap"), 2.0);
+
+    assert!(
+        (get_f("d_one") - get_f("d_two")).abs() < 1e-12,
+        "damp must be frame-rate independent: one={} two={}",
+        get_f("d_one"),
+        get_f("d_two")
+    );
+    assert_eq!(get_f("d_zero_rate"), 3.5);
+    assert_eq!(get_f("d_zero_dt"), 3.5);
+    assert_eq!(get_f("d_huge"), 10.0);
+
+    assert_eq!(get_f("la_pos_0"), 3.0);
+    assert_eq!(get_f("la_neg_0"), -3.0);
+    assert_eq!(get_f("la_pos_25"), -get_f("la_neg_25"));
+    assert!((get_f("la_pos_50") - std::f64::consts::PI).abs() < 1e-12);
+    assert!((get_f("la_neg_50") + std::f64::consts::PI).abs() < 1e-12);
+    assert_eq!(get_f("la_pos_50"), -get_f("la_neg_50"));
+    assert!((get_f("la_pos_100") - (-3.0 + std::f64::consts::TAU)).abs() < 1e-12);
+    assert!((get_f("la_neg_100") - (3.0 - std::f64::consts::TAU)).abs() < 1e-12);
+    assert_eq!(get_f("la_pos_100"), -get_f("la_neg_100"));
+
+    assert_eq!(get_f("pp_0"), 0.0);
+    assert_eq!(get_f("pp_15"), 1.5);
+    assert_eq!(get_f("pp_3"), 3.0);
+    assert_eq!(get_f("pp_45"), 1.5);
+    assert_eq!(get_f("pp_6"), 0.0);
+    assert_eq!(get_f("pp_75"), 1.5);
+    assert_eq!(get_f("pp_neg_15"), 1.5);
+    assert_eq!(get_f("pp_neg_3"), 3.0);
+    assert_eq!(get_f("pp_neg_45"), 1.5);
+
+    assert_eq!(get_f("fr_pos"), 0.25);
+    assert_eq!(get_f("fr_neg"), 0.75);
+    assert_eq!(get_f("fr_neg_big"), 0.25);
+    assert_eq!(get_f("fr_int"), 0.0);
+    assert_eq!(get_f("fr_neg_int"), 0.0);
+    assert_eq!(get_f("fr_neg_zero").to_bits(), 0.0_f64.to_bits());
+    let fr_tiny = get_f("fr_tiny_neg");
+    assert!(
+        (0.0..1.0).contains(&fr_tiny),
+        "fract must stay in [0, 1), got {fr_tiny}"
+    );
+    assert_eq!(fr_tiny, 0.0);
+
+    // 2) Multi-tick Engine + ScriptPlugin checkpoint/restore determinism.
+    const FOLLOWER: &str = "e9330000-0000-4000-8000-000000000001";
+    let sim_src = r#"
+        let v = get_var("v", 0.0);
+        let next_v = damp(v, 10.0, 5.0, dt());
+        let phase = ping_pong(tick() * 0.25, 2.0);
+        let remapped = remap(inverse_lerp(0.0, 2.0, phase), 0.0, 1.0, -5.0, 5.0);
+        let yaw = lerp_angle(get_var("yaw", 3.0), -3.0, 0.2);
+        set_var("v", next_v);
+        set_var("remapped", remapped);
+        set_var("yaw", yaw);
+        set_var("frac_phase", fract(phase));
+    "#;
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9330000-0000-4000-8000-000000000000",
+        "label": "Wave 33 Damping Determinism",
+        "entities": {
+            FOLLOWER: {
+                "label": "Follower",
+                "parent": null,
+                "components": {
+                    SCRIPT: { "source": sim_src }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut eng = builder.build(scene, 11).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    for _ in 0..8 {
+        eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+    let final_state = restored.world().resource::<ScriptState>().unwrap();
+    let ScriptValue::Float(damped_v) = final_state.entity_vars[FOLLOWER]["v"] else {
+        panic!("expected damped float");
+    };
+    assert!(damped_v > 0.0 && damped_v < 10.0);
+
+    // 3) Non-finite rejection across all 6 builtins.
+    let mut nf_host = MockHost::default();
+    nf_host
+        .vars
+        .insert("nan".into(), ScriptValue::Float(f64::NAN));
+    nf_host
+        .vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    for bad in [
+        "let x = inverse_lerp(get_var(\"nan\"), 1.0, 0.5);",
+        "let x = inverse_lerp(0.0, get_var(\"inf\"), 0.5);",
+        "let x = inverse_lerp(0.0, 1.0, get_var(\"nan\"));",
+        "let x = remap(get_var(\"nan\"), 0.0, 1.0, 0.0, 1.0);",
+        "let x = remap(0.5, 0.0, get_var(\"inf\"), 0.0, 1.0);",
+        "let x = remap(0.5, 0.0, 1.0, 0.0, get_var(\"inf\"));",
+        "let x = damp(get_var(\"nan\"), 1.0, 2.0, 0.1);",
+        "let x = damp(0.0, get_var(\"inf\"), 2.0, 0.1);",
+        "let x = damp(0.0, 1.0, get_var(\"nan\"), 0.1);",
+        "let x = damp(0.0, 1.0, 2.0, get_var(\"inf\"));",
+        "let x = lerp_angle(get_var(\"nan\"), 1.0, 0.5);",
+        "let x = lerp_angle(0.0, get_var(\"inf\"), 0.5);",
+        "let x = lerp_angle(0.0, 1.0, get_var(\"nan\"));",
+        "let x = ping_pong(get_var(\"nan\"), 1.0);",
+        "let x = ping_pong(0.5, get_var(\"inf\"));",
+        "let x = fract(get_var(\"nan\"));",
+        "let x = fract(get_var(\"inf\"));",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut nf_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_non_finite", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // 4) Invalid bounds / type errors and arity errors.
+    let mut err_host = MockHost::default();
+    for bad in [
+        "let x = inverse_lerp(2.0, 2.0, 2.0);",
+        "let x = remap(0.5, 1.0, 1.0, 0.0, 10.0);",
+        "let x = damp(0.0, 1.0, -1.0, 0.1);",
+        "let x = damp(0.0, 1.0, 1.0, -0.1);",
+        "let x = ping_pong(0.5, 0.0);",
+        "let x = ping_pong(0.5, -2.0);",
+        "let x = fract(\"nope\");",
+        "let x = lerp_angle(0.0, 1.0, true);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = inverse_lerp(0.0, 1.0);",
+        "let x = remap(0.5, 0.0, 1.0, 0.0);",
+        "let x = damp(0.0, 1.0, 5.0);",
+        "let x = lerp_angle(0.0, 1.0);",
+        "let x = ping_pong(0.5);",
+        "let x = fract();",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // 5) Tight fuel budget halts deterministically.
+    let tight = parse_program("let x = damp(0.0, 10.0, 5.0, 0.1); let y = fract(x);").unwrap();
+    let (err, used) = evaluate_program(&tight, &mut err_host, 2).unwrap_err();
+    assert_eq!(err.code, "script_fuel_exhausted");
+    assert_eq!(used, 2);
+}
