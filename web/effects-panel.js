@@ -36,6 +36,73 @@ export const POST_FX_DEFAULTS = Object.freeze({
   pcf_radius: 1.0,
 });
 
+export const SKY_BOUNDS = Object.freeze({
+  color: Object.freeze([0, 1]),
+  sun_disc_size: Object.freeze([0, 15]),
+  sun_disc_intensity: Object.freeze([0, 20]),
+  shadow_cascades: Object.freeze([1, 2]),
+  cascade_split: Object.freeze([0.1, 0.9]),
+  cascade_blend: Object.freeze([0, 0.5]),
+});
+
+export const SKY_DEFAULTS = Object.freeze({
+  enabled: false,
+  zenith_color: Object.freeze([0.12, 0.3, 0.68]),
+  horizon_color: Object.freeze([0.58, 0.76, 0.94]),
+  ground_color: Object.freeze([0.18, 0.16, 0.14]),
+  sun_disc_size: 1.5,
+  sun_disc_intensity: 4.0,
+});
+
+export const SHADOW_CASCADE_DEFAULTS = Object.freeze({
+  cascades: 1,
+  cascade_split: 0.35,
+  cascade_blend: 0.1,
+});
+
+export const SKY_PRESETS = Object.freeze({
+  daylight: Object.freeze({
+    id: 'daylight',
+    label: 'Daylight',
+    enabled: true,
+    zenith_color: Object.freeze([0.12, 0.3, 0.68]),
+    horizon_color: Object.freeze([0.58, 0.76, 0.94]),
+    ground_color: Object.freeze([0.18, 0.16, 0.14]),
+    sun_disc_size: 1.5,
+    sun_disc_intensity: 4.0,
+  }),
+  golden_hour: Object.freeze({
+    id: 'golden_hour',
+    label: 'Golden Hour',
+    enabled: true,
+    zenith_color: Object.freeze([0.16, 0.22, 0.48]),
+    horizon_color: Object.freeze([0.95, 0.54, 0.24]),
+    ground_color: Object.freeze([0.22, 0.14, 0.1]),
+    sun_disc_size: 2.8,
+    sun_disc_intensity: 7.5,
+  }),
+  twilight: Object.freeze({
+    id: 'twilight',
+    label: 'Twilight',
+    enabled: true,
+    zenith_color: Object.freeze([0.03, 0.05, 0.16]),
+    horizon_color: Object.freeze([0.28, 0.18, 0.38]),
+    ground_color: Object.freeze([0.05, 0.05, 0.08]),
+    sun_disc_size: 1.1,
+    sun_disc_intensity: 1.8,
+  }),
+  overcast: Object.freeze({
+    id: 'overcast',
+    label: 'Overcast',
+    enabled: true,
+    zenith_color: Object.freeze([0.36, 0.4, 0.46]),
+    horizon_color: Object.freeze([0.64, 0.67, 0.71]),
+    ground_color: Object.freeze([0.22, 0.23, 0.24]),
+    sun_disc_size: 4.5,
+    sun_disc_intensity: 0.8,
+  }),
+});
+
 export const CURVE_PRESETS = Object.freeze({
   linear: Object.freeze({
     id: 'linear',
@@ -212,6 +279,240 @@ function isDefaultSsao(ssao) {
   );
 }
 
+function clampRange(value, [min, max], fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function clampColorTriplet(value, fallback) {
+  if (!Array.isArray(value) || value.length !== 3) return [...fallback];
+  return [
+    clampRange(value[0], SKY_BOUNDS.color, fallback[0]),
+    clampRange(value[1], SKY_BOUNDS.color, fallback[1]),
+    clampRange(value[2], SKY_BOUNDS.color, fallback[2]),
+  ];
+}
+
+function colorsEqual(a, b) {
+  return (
+    Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6 && Math.abs(a[2] - b[2]) < 1e-6
+  );
+}
+
+function isDefaultSky(sky) {
+  return (
+    sky.enabled === SKY_DEFAULTS.enabled &&
+    colorsEqual(sky.zenith_color, SKY_DEFAULTS.zenith_color) &&
+    colorsEqual(sky.horizon_color, SKY_DEFAULTS.horizon_color) &&
+    colorsEqual(sky.ground_color, SKY_DEFAULTS.ground_color) &&
+    Math.abs(sky.sun_disc_size - SKY_DEFAULTS.sun_disc_size) < 1e-6 &&
+    Math.abs(sky.sun_disc_intensity - SKY_DEFAULTS.sun_disc_intensity) < 1e-6
+  );
+}
+
+export function linearRgbToHex(rgb) {
+  const safe = clampColorTriplet(rgb, [0, 0, 0]);
+  return (
+    '#' +
+    safe
+      .map((channel) =>
+        Math.round(channel * 255)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')
+  );
+}
+
+export function hexToLinearRgb(hex, fallback = [0, 0, 0]) {
+  if (typeof hex !== 'string') return [...fallback];
+  const match = hex.trim().match(/^#?([0-9a-fA-F]{6})$/);
+  if (!match) return [...fallback];
+  const raw = match[1];
+  return [
+    Number((parseInt(raw.slice(0, 2), 16) / 255).toFixed(4)),
+    Number((parseInt(raw.slice(2, 4), 16) / 255).toFixed(4)),
+    Number((parseInt(raw.slice(4, 6), 16) / 255).toFixed(4)),
+  ];
+}
+
+export function readSkySettings(pipelineComponent) {
+  const sky = pipelineComponent?.environment?.sky ?? {};
+  return {
+    enabled: Boolean(sky.enabled ?? SKY_DEFAULTS.enabled),
+    zenith_color: clampColorTriplet(sky.zenith_color, SKY_DEFAULTS.zenith_color),
+    horizon_color: clampColorTriplet(sky.horizon_color, SKY_DEFAULTS.horizon_color),
+    ground_color: clampColorTriplet(sky.ground_color, SKY_DEFAULTS.ground_color),
+    sun_disc_size: clampRange(
+      sky.sun_disc_size ?? SKY_DEFAULTS.sun_disc_size,
+      SKY_BOUNDS.sun_disc_size,
+      SKY_DEFAULTS.sun_disc_size,
+    ),
+    sun_disc_intensity: clampRange(
+      sky.sun_disc_intensity ?? SKY_DEFAULTS.sun_disc_intensity,
+      SKY_BOUNDS.sun_disc_intensity,
+      SKY_DEFAULTS.sun_disc_intensity,
+    ),
+  };
+}
+
+export function patchSkySettings(existingPipeline = {}, skyPatch = {}) {
+  const next = cloneJson(
+    existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
+  );
+  const current = readSkySettings(next);
+  const merged = {
+    enabled: skyPatch.enabled !== undefined ? Boolean(skyPatch.enabled) : current.enabled,
+    zenith_color:
+      skyPatch.zenith_color !== undefined
+        ? clampColorTriplet(skyPatch.zenith_color, current.zenith_color)
+        : [...current.zenith_color],
+    horizon_color:
+      skyPatch.horizon_color !== undefined
+        ? clampColorTriplet(skyPatch.horizon_color, current.horizon_color)
+        : [...current.horizon_color],
+    ground_color:
+      skyPatch.ground_color !== undefined
+        ? clampColorTriplet(skyPatch.ground_color, current.ground_color)
+        : [...current.ground_color],
+    sun_disc_size:
+      skyPatch.sun_disc_size !== undefined
+        ? clampRange(skyPatch.sun_disc_size, SKY_BOUNDS.sun_disc_size, current.sun_disc_size)
+        : current.sun_disc_size,
+    sun_disc_intensity:
+      skyPatch.sun_disc_intensity !== undefined
+        ? clampRange(
+            skyPatch.sun_disc_intensity,
+            SKY_BOUNDS.sun_disc_intensity,
+            current.sun_disc_intensity,
+          )
+        : current.sun_disc_intensity,
+  };
+
+  if (isDefaultSky(merged)) {
+    if (next.environment && 'sky' in next.environment) {
+      const environment = { ...next.environment };
+      delete environment.sky;
+      if (Object.keys(environment).length === 0) {
+        delete next.environment;
+      } else {
+        next.environment = environment;
+      }
+    }
+    return next;
+  }
+
+  next.environment = {
+    ...(next.environment ?? {}),
+    sky: merged,
+  };
+  return next;
+}
+
+export function applySkyPreset(existingPipeline = {}, presetId) {
+  const preset = SKY_PRESETS[presetId];
+  if (!preset) {
+    throw new Error(`Unknown sky preset "${presetId}".`);
+  }
+  return patchSkySettings(existingPipeline, {
+    enabled: preset.enabled,
+    zenith_color: [...preset.zenith_color],
+    horizon_color: [...preset.horizon_color],
+    ground_color: [...preset.ground_color],
+    sun_disc_size: preset.sun_disc_size,
+    sun_disc_intensity: preset.sun_disc_intensity,
+  });
+}
+
+export function readShadowCascadeSettings(pipelineComponent) {
+  const shadow = pipelineComponent?.environment?.shadow ?? {};
+  const rawCascades = Number(shadow.cascades ?? SHADOW_CASCADE_DEFAULTS.cascades);
+  const cascades = Number.isFinite(rawCascades)
+    ? Math.min(
+        SKY_BOUNDS.shadow_cascades[1],
+        Math.max(SKY_BOUNDS.shadow_cascades[0], Math.round(rawCascades)),
+      )
+    : SHADOW_CASCADE_DEFAULTS.cascades;
+  return {
+    cascades,
+    cascade_split: clampRange(
+      shadow.cascade_split ?? SHADOW_CASCADE_DEFAULTS.cascade_split,
+      SKY_BOUNDS.cascade_split,
+      SHADOW_CASCADE_DEFAULTS.cascade_split,
+    ),
+    cascade_blend: clampRange(
+      shadow.cascade_blend ?? SHADOW_CASCADE_DEFAULTS.cascade_blend,
+      SKY_BOUNDS.cascade_blend,
+      SHADOW_CASCADE_DEFAULTS.cascade_blend,
+    ),
+  };
+}
+
+export function patchShadowCascadeSettings(existingPipeline = {}, cascadePatch = {}) {
+  const next = cloneJson(
+    existingPipeline && typeof existingPipeline === 'object' ? existingPipeline : {},
+  );
+  const current = readShadowCascadeSettings(next);
+  const rawCascades =
+    cascadePatch.cascades !== undefined ? Number(cascadePatch.cascades) : current.cascades;
+  const cascades = Number.isFinite(rawCascades)
+    ? Math.min(
+        SKY_BOUNDS.shadow_cascades[1],
+        Math.max(SKY_BOUNDS.shadow_cascades[0], Math.round(rawCascades)),
+      )
+    : current.cascades;
+  const cascade_split =
+    cascadePatch.cascade_split !== undefined
+      ? clampRange(cascadePatch.cascade_split, SKY_BOUNDS.cascade_split, current.cascade_split)
+      : current.cascade_split;
+  const cascade_blend =
+    cascadePatch.cascade_blend !== undefined
+      ? clampRange(cascadePatch.cascade_blend, SKY_BOUNDS.cascade_blend, current.cascade_blend)
+      : current.cascade_blend;
+
+  const hasNonDefault =
+    cascades !== SHADOW_CASCADE_DEFAULTS.cascades ||
+    Math.abs(cascade_split - SHADOW_CASCADE_DEFAULTS.cascade_split) >= 1e-6 ||
+    Math.abs(cascade_blend - SHADOW_CASCADE_DEFAULTS.cascade_blend) >= 1e-6;
+
+  if (!hasNonDefault && !next.environment?.shadow) {
+    return next;
+  }
+
+  const environment = { ...(next.environment ?? {}) };
+  const shadow = { ...(environment.shadow ?? {}) };
+
+  if (cascades === SHADOW_CASCADE_DEFAULTS.cascades) {
+    delete shadow.cascades;
+  } else {
+    shadow.cascades = cascades;
+  }
+  if (Math.abs(cascade_split - SHADOW_CASCADE_DEFAULTS.cascade_split) < 1e-6) {
+    delete shadow.cascade_split;
+  } else {
+    shadow.cascade_split = cascade_split;
+  }
+  if (Math.abs(cascade_blend - SHADOW_CASCADE_DEFAULTS.cascade_blend) < 1e-6) {
+    delete shadow.cascade_blend;
+  } else {
+    shadow.cascade_blend = cascade_blend;
+  }
+
+  if (Object.keys(shadow).length === 0) {
+    delete environment.shadow;
+  } else {
+    environment.shadow = shadow;
+  }
+
+  if (Object.keys(environment).length === 0) {
+    delete next.environment;
+  } else {
+    next.environment = environment;
+  }
+  return next;
+}
+
 export function buildPostFxPatch(existingPipeline = {}, values = {}) {
   const validation = validatePostFxValues(values);
   if (!validation.ok) {
@@ -285,7 +586,14 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     next.environment = environment;
   }
 
-  return next;
+  let patched = next;
+  if (values.sky !== undefined) {
+    patched = patchSkySettings(patched, values.sky);
+  }
+  if (values.shadow_cascades !== undefined) {
+    patched = patchShadowCascadeSettings(patched, values.shadow_cascades);
+  }
+  return patched;
 }
 
 export function buildRenderPipelineApplyOperations(scene, entityId, nextPipeline) {
@@ -408,6 +716,9 @@ export class EffectsPanel {
     this.sourceObservation = null;
     this.importedTexture = null;
     this.lastPostFx = null;
+    this.lastSky = null;
+    this.lastShadowCascades = null;
+    this.activeSkyPreset = null;
     this.activeCurvePreset = 'ease_in_out';
     this.controls.refresh.addEventListener('click', () => this.refresh().catch(onError));
     this.controls.emitter.addEventListener('change', () => this.select());
@@ -444,9 +755,37 @@ export class EffectsPanel {
       this.controls[key]?.addEventListener?.('input', () => this.updatePostFxReadout());
       this.controls[key]?.addEventListener?.('change', () => this.updatePostFxReadout());
     }
-    this.controls.fxReset?.addEventListener?.('click', () =>
-      this.writePostFxControls(POST_FX_DEFAULTS),
-    );
+    const skyKeys = [
+      'skyEnabled',
+      'skyZenith',
+      'skyHorizon',
+      'skyGround',
+      'skySunSize',
+      'skySunIntensity',
+      'shadowCascades',
+      'shadowCascadeSplit',
+      'shadowCascadeBlend',
+    ];
+    for (const key of skyKeys) {
+      this.controls[key]?.addEventListener?.('input', () => this.updateSkyReadout());
+      this.controls[key]?.addEventListener?.('change', () => this.updateSkyReadout());
+    }
+    const presetBindings = [
+      ['skyPresetDaylight', 'daylight'],
+      ['skyPresetGoldenHour', 'golden_hour'],
+      ['skyPresetTwilight', 'twilight'],
+      ['skyPresetOvercast', 'overcast'],
+    ];
+    for (const [controlKey, presetId] of presetBindings) {
+      this.controls[controlKey]?.addEventListener?.('click', () =>
+        this.applySkyPresetControl(presetId),
+      );
+    }
+    this.controls.fxReset?.addEventListener?.('click', () => {
+      this.writePostFxControls(POST_FX_DEFAULTS);
+      this.writeSkyControls(SKY_DEFAULTS, SHADOW_CASCADE_DEFAULTS);
+      this.activeSkyPreset = null;
+    });
     this.controls.fxApply?.addEventListener?.('click', () =>
       this.commitPostFx().catch((error) => this.onError?.(error)),
     );
@@ -468,7 +807,117 @@ export class EffectsPanel {
       });
     }
     this.writePostFxControls(POST_FX_DEFAULTS);
+    this.writeSkyControls(SKY_DEFAULTS, SHADOW_CASCADE_DEFAULTS);
     this.renderCurvePreview();
+  }
+
+  hasSkyControls() {
+    return Boolean(
+      this.controls.skyEnabled ||
+      this.controls.skyZenith ||
+      this.controls.skySunSize ||
+      this.controls.shadowCascades,
+    );
+  }
+
+  writeSkyControls(skyValues = SKY_DEFAULTS, cascadeValues = SHADOW_CASCADE_DEFAULTS) {
+    const sky = readSkySettings({ environment: { sky: skyValues } });
+    const cascades = readShadowCascadeSettings({ environment: { shadow: cascadeValues } });
+    if (this.controls.skyEnabled) this.controls.skyEnabled.checked = Boolean(sky.enabled);
+    if (this.controls.skyZenith) {
+      this.controls.skyZenith.value = linearRgbToHex(sky.zenith_color);
+    }
+    if (this.controls.skyHorizon) {
+      this.controls.skyHorizon.value = linearRgbToHex(sky.horizon_color);
+    }
+    if (this.controls.skyGround) {
+      this.controls.skyGround.value = linearRgbToHex(sky.ground_color);
+    }
+    if (this.controls.skySunSize) {
+      this.controls.skySunSize.value = String(sky.sun_disc_size);
+    }
+    if (this.controls.skySunIntensity) {
+      this.controls.skySunIntensity.value = String(sky.sun_disc_intensity);
+    }
+    if (this.controls.shadowCascades) {
+      this.controls.shadowCascades.value = String(cascades.cascades);
+    }
+    if (this.controls.shadowCascadeSplit) {
+      this.controls.shadowCascadeSplit.value = String(cascades.cascade_split);
+    }
+    if (this.controls.shadowCascadeBlend) {
+      this.controls.shadowCascadeBlend.value = String(cascades.cascade_blend);
+    }
+    this.updateSkyReadout();
+  }
+
+  readSkyControls() {
+    return {
+      sky: readSkySettings({
+        environment: {
+          sky: {
+            enabled: Boolean(this.controls.skyEnabled?.checked ?? SKY_DEFAULTS.enabled),
+            zenith_color: this.controls.skyZenith?.value
+              ? hexToLinearRgb(this.controls.skyZenith.value, SKY_DEFAULTS.zenith_color)
+              : [...SKY_DEFAULTS.zenith_color],
+            horizon_color: this.controls.skyHorizon?.value
+              ? hexToLinearRgb(this.controls.skyHorizon.value, SKY_DEFAULTS.horizon_color)
+              : [...SKY_DEFAULTS.horizon_color],
+            ground_color: this.controls.skyGround?.value
+              ? hexToLinearRgb(this.controls.skyGround.value, SKY_DEFAULTS.ground_color)
+              : [...SKY_DEFAULTS.ground_color],
+            sun_disc_size: Number(this.controls.skySunSize?.value ?? SKY_DEFAULTS.sun_disc_size),
+            sun_disc_intensity: Number(
+              this.controls.skySunIntensity?.value ?? SKY_DEFAULTS.sun_disc_intensity,
+            ),
+          },
+        },
+      }),
+      shadow_cascades: readShadowCascadeSettings({
+        environment: {
+          shadow: {
+            cascades: Number(
+              this.controls.shadowCascades?.value ?? SHADOW_CASCADE_DEFAULTS.cascades,
+            ),
+            cascade_split: Number(
+              this.controls.shadowCascadeSplit?.value ?? SHADOW_CASCADE_DEFAULTS.cascade_split,
+            ),
+            cascade_blend: Number(
+              this.controls.shadowCascadeBlend?.value ?? SHADOW_CASCADE_DEFAULTS.cascade_blend,
+            ),
+          },
+        },
+      }),
+    };
+  }
+
+  applySkyPresetControl(presetId) {
+    const preset = SKY_PRESETS[presetId];
+    if (!preset) {
+      throw new Error(`Unknown sky preset "${presetId}".`);
+    }
+    this.activeSkyPreset = preset.id;
+    const { shadow_cascades } = this.readSkyControls();
+    this.writeSkyControls(preset, shadow_cascades);
+    if (this.controls.skyStatus) {
+      this.controls.skyStatus.textContent = `Sky preset: ${preset.label} · sun ${preset.sun_disc_size.toFixed(1)}° (${preset.sun_disc_intensity.toFixed(1)}x) · ${shadow_cascades.cascades}x shadow cascade`;
+    }
+    return preset;
+  }
+
+  updateSkyReadout() {
+    const { sky, shadow_cascades } = this.readSkyControls();
+    if (this.controls.skyStatus) {
+      const skyLabel = sky.enabled
+        ? `Sky ON (${linearRgbToHex(sky.zenith_color)} → ${linearRgbToHex(sky.horizon_color)}) · sun ${sky.sun_disc_size.toFixed(1)}° @ ${sky.sun_disc_intensity.toFixed(1)}x`
+        : 'Sky OFF';
+      const csmLabel =
+        shadow_cascades.cascades > 1
+          ? `CSM 2x (split ${shadow_cascades.cascade_split.toFixed(2)}, blend ${shadow_cascades.cascade_blend.toFixed(2)})`
+          : 'Shadow 1x';
+      this.controls.skyStatus.textContent = `${skyLabel} · ${csmLabel}`;
+    }
+    return { sky, shadow_cascades };
   }
 
   writePostFxControls(values) {
@@ -549,7 +998,9 @@ export class EffectsPanel {
       entities.find(([, entity]) => entity?.components?.[RENDER_PIPELINE_COMPONENT]) ??
       null;
     if (match) {
-      this.writePostFxControls(extractPostFxValues(match[1].components[RENDER_PIPELINE_COMPONENT]));
+      const pipeline = match[1].components[RENDER_PIPELINE_COMPONENT];
+      this.writePostFxControls(extractPostFxValues(pipeline));
+      this.writeSkyControls(readSkySettings(pipeline), readShadowCascadeSettings(pipeline));
     }
   }
 
@@ -562,10 +1013,18 @@ export class EffectsPanel {
     if (!validation.ok) {
       throw new Error(validation.errors[0]);
     }
-    const result = await this.applyPostFx(validation.normalized);
-    this.lastPostFx = validation.normalized;
+    const payload = { ...validation.normalized };
+    if (this.hasSkyControls()) {
+      const { sky, shadow_cascades } = this.readSkyControls();
+      payload.sky = sky;
+      payload.shadow_cascades = shadow_cascades;
+      this.lastSky = sky;
+      this.lastShadowCascades = shadow_cascades;
+    }
+    const result = await this.applyPostFx(payload);
+    this.lastPostFx = payload;
     if (this.controls.fxStatus) {
-      this.controls.fxStatus.textContent = `Applied ${RENDER_PIPELINE_COMPONENT} Post-FX & 3D Atmosphere.`;
+      this.controls.fxStatus.textContent = `Applied ${RENDER_PIPELINE_COMPONENT} Post-FX, Sky & 3D Atmosphere.`;
     }
     return result;
   }
@@ -739,6 +1198,9 @@ export class EffectsPanel {
       can_apply: Boolean(this.report && matchesEffectObservation(this.report, this.context())),
       renderer: this.renderer ? JSON.parse(this.renderer.capabilities_json()) : null,
       post_fx: this.lastPostFx,
+      sky: this.lastSky,
+      shadow_cascades: this.lastShadowCascades,
+      sky_preset: this.activeSkyPreset,
       curve: this.activeCurvePreset,
     };
   }

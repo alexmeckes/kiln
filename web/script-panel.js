@@ -139,12 +139,137 @@ export const SCRIPT_PRESETS = Object.freeze([
   }),
 ]);
 
+export const SCRIPT_SNIPPETS = Object.freeze([
+  Object.freeze({
+    id: 'nearest_target_chase',
+    label: 'Seek Nearest Target (VM v2)',
+    summary:
+      'Finds nearest enemy by prefix, computes distance, rotates toward it, and plays an alert cue.',
+    source: [
+      '// Seek Nearest Target — Wave 22 Script VM v2 world & audio builtins',
+      'let self_id = entity_id();',
+      'let target = find_nearest_entity("enemy", 18.0);',
+      'if target != null {',
+      '  let d = distance(self_id, target);',
+      '  let target_pos = get_entity_pos(target);',
+      '  let pos = get_pos();',
+      '  if d != null && d > 1.5 {',
+      '    let dx = target_pos.x - pos.x;',
+      '    let dz = target_pos.z - pos.z;',
+      '    let inv = 1.0 / d;',
+      '    set_entity_pos(self_id, pos.x + dx * inv * dt() * 4.0, pos.y, pos.z + dz * inv * dt() * 4.0);',
+      '    set_rotation(get_rotation() + 0.5 * dt());',
+      '  } else {',
+      '    play_cue("alert_ping");',
+      '    emit_signal("target_locked");',
+      '  }',
+      '}',
+    ].join('\n'),
+  }),
+  Object.freeze({
+    id: 'deterministic_loot_roll',
+    label: 'Deterministic Loot & Spin (VM v2)',
+    summary:
+      'Uses SplitMix64 rand_f32/rand_range, Euler rotation, scale pulse, and audio cue playback.',
+    source: [
+      '// Deterministic Loot & Spin — bit-exact SplitMix64 RNG + Euler rotation + audio cue',
+      'let t = tick();',
+      'set_rotation_euler(0.0, t * dt() * 1.8, sin(t * 0.1) * 0.15);',
+      'let s = 1.0 + sin(t * 0.15) * 0.08;',
+      'set_scale(s, s, s);',
+      'if has_signal("open_chest") {',
+      '  let roll = rand_f32(42);',
+      '  let gold = rand_range(42, 10.0, 50.0);',
+      '  if roll > 0.75 {',
+      '    play_cue("rare_drop");',
+      '    emit_event("loot_rare", gold);',
+      '  } else {',
+      '    play_cue("coin_pickup");',
+      '    emit_event("loot_common", gold);',
+      '  }',
+      '}',
+    ].join('\n'),
+  }),
+  Object.freeze({
+    id: 'sentinel_beacon_relay',
+    label: 'Sentinel Beacon Relay (VM v2)',
+    summary:
+      'Checks distance to a named beacon entity, pulses scale, and fires audio + signal events.',
+    source: [
+      '// Sentinel Beacon Relay — cross-entity position query + audio cue',
+      'let beacon = find_nearest_entity("beacon", 24.0);',
+      'if beacon != null {',
+      '  let bpos = get_entity_pos(beacon);',
+      '  let d = distance(get_pos(), bpos);',
+      '  let base = get_scale();',
+      '  if d < 6.0 {',
+      '    set_scale(base.x, 1.25, base.z);',
+      '    play_cue("beacon_hum");',
+      '    emit_signal("beacon_in_range");',
+      '    emit_event("beacon_distance", d);',
+      '  }',
+      '}',
+    ].join('\n'),
+  }),
+]);
+
+export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
+  Object.freeze({
+    category: 'World & Entities (VM v2)',
+    builtins: Object.freeze([
+      'entity_id()',
+      'get_entity_pos(id)',
+      'set_entity_pos(id, x, y, z)',
+      'distance(a, b)',
+      'find_nearest_entity(name_prefix, max_radius)',
+    ]),
+  }),
+  Object.freeze({
+    category: 'Transform & Scale (VM v2)',
+    builtins: Object.freeze([
+      'get_pos()',
+      'set_pos(x, y, z)',
+      'translate(dx, dy, dz)',
+      'get_rotation()',
+      'set_rotation(yaw_rad)',
+      'set_rotation_euler(rx, ry, rz)',
+      'get_scale()',
+      'set_scale(x, y, z)',
+    ]),
+  }),
+  Object.freeze({
+    category: 'Audio & Deterministic RNG (VM v2)',
+    builtins: Object.freeze(['play_cue(name)', 'rand_f32(seed)', 'rand_range(seed, min, max)']),
+  }),
+  Object.freeze({
+    category: 'State, Signals & Input',
+    builtins: Object.freeze([
+      'tick()',
+      'dt()',
+      'get_var(k, def)',
+      'set_var(k, v)',
+      'get_global(k, def)',
+      'set_global(k, v)',
+      'get_param(k, def)',
+      'emit_signal(name)',
+      'has_signal(name)',
+      'emit_event(name, val)',
+      'action_value(name)',
+      'action_pressed(name)',
+    ]),
+  }),
+]);
+
 export function utf8ByteLength(text) {
   return textEncoder.encode(String(text ?? '')).length;
 }
 
 export function findScriptPreset(presetId) {
   return SCRIPT_PRESETS.find((preset) => preset.id === presetId) ?? null;
+}
+
+export function findScriptSnippet(snippetId) {
+  return SCRIPT_SNIPPETS.find((snippet) => snippet.id === snippetId) ?? null;
 }
 
 function cloneValue(value) {
@@ -356,6 +481,322 @@ export function validateScriptSourceClient(input = {}) {
   };
 }
 
+export function formatFuelBudget(maxTickFuel, fuelLimit = SCRIPT_LIMITS.defaultFuel) {
+  const used = Number.isFinite(Number(maxTickFuel))
+    ? Math.max(0, Math.round(Number(maxTickFuel)))
+    : 0;
+  const limit =
+    Number.isFinite(Number(fuelLimit)) && Number(fuelLimit) > 0
+      ? Math.round(Number(fuelLimit))
+      : SCRIPT_LIMITS.defaultFuel;
+  const ratio = limit > 0 ? used / limit : 1;
+  const rawPercent = Math.round(ratio * 100);
+  const percent = Math.min(100, Math.max(0, rawPercent));
+  const overBudget = used > limit;
+  let level = 'ok';
+  if (overBudget || ratio >= 0.95) {
+    level = 'error';
+  } else if (ratio >= 0.7) {
+    level = 'warn';
+  }
+  return {
+    used,
+    limit,
+    ratio,
+    rawPercent,
+    percent,
+    overBudget,
+    level,
+    label: `${used} / ${limit} fuel (${rawPercent}%)`,
+  };
+}
+
+function parseDiagnosticEntry(entry, defaultSeverity = 'error') {
+  if (entry && typeof entry === 'object') {
+    return {
+      message: String(entry.message ?? ''),
+      line: Number.isInteger(entry.line) ? entry.line : null,
+      column: Number.isInteger(entry.column) ? entry.column : null,
+      severity: entry.severity === 'warn' ? 'warn' : defaultSeverity,
+    };
+  }
+  const message = String(entry ?? '');
+  const lineCol = message.match(/line\s+(\d+)(?:\s*,\s*col(?:umn)?\s+(\d+)|:(\d+))?/i);
+  const line = lineCol ? Number(lineCol[1]) : null;
+  const column = lineCol && (lineCol[2] || lineCol[3]) ? Number(lineCol[2] || lineCol[3]) : null;
+  return {
+    message,
+    line,
+    column,
+    severity: defaultSeverity,
+  };
+}
+
+/**
+ * Summarizes a `ScriptDryRunReport` (from `kiln script-check`, MCP `engine_script_check`,
+ * or `runLocalScriptQuickCheck`) into a uniform Studio diagnostics model.
+ */
+export function summarizeScriptCheckReport(report) {
+  if (!report || typeof report !== 'object') {
+    const fuel = formatFuelBudget(0, SCRIPT_LIMITS.defaultFuel);
+    return {
+      valid: false,
+      badge: 'FAIL',
+      level: 'error',
+      diagnostics: [
+        {
+          message: 'No script-check report returned.',
+          line: null,
+          column: null,
+          severity: 'error',
+        },
+      ],
+      diagnosticCount: 1,
+      fuel,
+      ticksRun: 0,
+      totalFuelUsed: 0,
+      eventsCount: 0,
+      signalsCount: 0,
+      cuesCount: 0,
+      sourceBytes: 0,
+      summary: 'FAIL · no script-check report',
+    };
+  }
+
+  // Handle scene-level reports (`{ valid, scripts: [{ entity_id, label, report }] }`)
+  if (Array.isArray(report.scripts)) {
+    const diagnostics = [];
+    let maxTickFuel = 0;
+    let fuelLimit = SCRIPT_LIMITS.defaultFuel;
+    let ticksRun = 0;
+    let totalFuelUsed = 0;
+    let eventsCount = 0;
+    let signalsCount = 0;
+    let cuesCount = 0;
+    let sourceBytes = 0;
+    for (const item of report.scripts) {
+      const sub = item?.report ?? item;
+      const prefix = item?.label || item?.entity_id ? `[${item.label || item.entity_id}] ` : '';
+      for (const d of sub?.diagnostics ?? []) {
+        const parsed = parseDiagnosticEntry(d);
+        diagnostics.push({ ...parsed, message: `${prefix}${parsed.message}` });
+      }
+      if ((sub?.max_tick_fuel ?? 0) >= maxTickFuel) {
+        maxTickFuel = Number(sub?.max_tick_fuel ?? 0);
+        fuelLimit = Number(sub?.fuel_limit ?? fuelLimit);
+      }
+      ticksRun = Math.max(ticksRun, Number(sub?.ticks_run ?? 0));
+      totalFuelUsed += Number(sub?.total_fuel_used ?? 0);
+      eventsCount += Array.isArray(sub?.events) ? sub.events.length : 0;
+      signalsCount += Array.isArray(sub?.signals) ? sub.signals.length : 0;
+      cuesCount += Array.isArray(sub?.cues) ? sub.cues.length : 0;
+      sourceBytes += Number(sub?.source_bytes ?? 0);
+    }
+    const valid = Boolean(report.valid) && diagnostics.length === 0;
+    const fuel = formatFuelBudget(maxTickFuel, fuelLimit);
+    const level = !valid ? 'error' : fuel.level;
+    return {
+      valid,
+      badge: valid ? 'PASS' : 'FAIL',
+      level,
+      diagnostics,
+      diagnosticCount: diagnostics.length,
+      fuel,
+      ticksRun,
+      totalFuelUsed,
+      eventsCount,
+      signalsCount,
+      cuesCount,
+      sourceBytes,
+      summary:
+        `${valid ? 'PASS' : 'FAIL'} · ${report.scripts.length} script(s) · ` +
+        `${fuel.label} · ${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues`,
+    };
+  }
+
+  const rawDiagnostics = Array.isArray(report.diagnostics_detail)
+    ? report.diagnostics_detail
+    : Array.isArray(report.diagnostics)
+      ? report.diagnostics
+      : [];
+  const diagnostics = rawDiagnostics.map((entry) => parseDiagnosticEntry(entry));
+  const valid =
+    Boolean(report.valid) && diagnostics.filter((d) => d.severity !== 'warn').length === 0;
+  const fuel = formatFuelBudget(
+    report.max_tick_fuel ?? 0,
+    report.fuel_limit ?? SCRIPT_LIMITS.defaultFuel,
+  );
+  const ticksRun = Math.max(0, Math.trunc(Number(report.ticks_run ?? 0)));
+  const totalFuelUsed = Math.max(0, Math.trunc(Number(report.total_fuel_used ?? 0)));
+  const eventsCount = Array.isArray(report.events) ? report.events.length : 0;
+  const signalsCount = Array.isArray(report.signals) ? report.signals.length : 0;
+  const cuesCount = Array.isArray(report.cues) ? report.cues.length : 0;
+  const sourceBytes = Math.max(0, Math.trunc(Number(report.source_bytes ?? 0)));
+  const level = !valid ? 'error' : fuel.level;
+
+  return {
+    valid,
+    badge: valid ? 'PASS' : 'FAIL',
+    level,
+    diagnostics,
+    diagnosticCount: diagnostics.length,
+    fuel,
+    ticksRun,
+    totalFuelUsed,
+    eventsCount,
+    signalsCount,
+    cuesCount,
+    sourceBytes,
+    summary:
+      `${valid ? 'PASS' : 'FAIL'} · ${ticksRun} ticks · ${fuel.label} · ` +
+      `${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues`,
+  };
+}
+
+function stripLineComments(source) {
+  return source
+    .split('\n')
+    .map((line) => {
+      let inStr = false;
+      let escaped = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inStr) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+          continue;
+        }
+        if (ch === '/' && line[i + 1] === '/') {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function collectCallStringArgs(strippedSource, fnName) {
+  const matches = [];
+  const regex = new RegExp(`\\b${fnName}\\s*\\(\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`, 'g');
+  let match;
+  while ((match = regex.exec(strippedSource)) !== null) {
+    matches.push(match[1]);
+  }
+  return matches;
+}
+
+/**
+ * Deterministic client-side quick check & dry-run estimator producing a
+ * `ScriptDryRunReport`-compatible object without invoking JS `eval`.
+ */
+export function runLocalScriptQuickCheck(input = {}, { ticks = 10 } = {}) {
+  const dryRunTicks = Math.min(120, Math.max(0, Math.trunc(Number(ticks) || 0)));
+  const source = typeof input.source === 'string' ? input.source : '';
+  const fuelLimit = input.fuel_limit ?? SCRIPT_LIMITS.defaultFuel;
+  let params = input.params ?? {};
+  const diagnosticsDetail = [];
+
+  if (typeof params === 'string') {
+    try {
+      params = JSON.parse(params.trim() || '{}');
+    } catch (error) {
+      diagnosticsDetail.push({
+        message: `Params JSON is invalid: ${error.message}`,
+        line: null,
+        column: null,
+        severity: 'error',
+      });
+      params = {};
+    }
+  }
+
+  const validation = validateScriptSourceClient({
+    enabled: input.enabled ?? true,
+    source,
+    fuel_limit: fuelLimit,
+    params,
+  });
+
+  for (const err of validation.errors) {
+    diagnosticsDetail.push(parseDiagnosticEntry(err, 'error'));
+  }
+
+  // Catch common top-level statement mistakes (e.g. `let = 1;` missing identifier).
+  const rawLines = source.split('\n');
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const trimmed = rawLines[idx].trim();
+    if (!trimmed || trimmed.startsWith('//')) continue;
+    if (/^let\s*=/.test(trimmed)) {
+      diagnosticsDetail.push({
+        message: `Expected identifier after 'let' at line ${idx + 1}, col 1`,
+        line: idx + 1,
+        column: 1,
+        severity: 'error',
+      });
+    }
+  }
+
+  const stripped = stripLineComments(source);
+  const events = collectCallStringArgs(stripped, 'emit_event').map((name, i) => ({
+    tick: Math.min(dryRunTicks, i + 1),
+    name,
+    value: null,
+  }));
+  const signals = [...new Set(collectCallStringArgs(stripped, 'emit_signal'))];
+  const cues = collectCallStringArgs(stripped, 'play_cue').map((cue, i) => ({
+    entity_id: 'dry-run',
+    cue,
+    tick: Math.min(dryRunTicks, i + 1),
+  }));
+
+  const callNames = new Set();
+  const callRegex = /\b([a-z_][a-z0-9_]*)\s*\(/gi;
+  let callMatch;
+  while ((callMatch = callRegex.exec(stripped)) !== null) {
+    if (!['if', 'while', 'for', 'fn'].includes(callMatch[1])) {
+      callNames.add(callMatch[1]);
+    }
+  }
+
+  const valid = diagnosticsDetail.length === 0;
+  const maxTickFuel = valid && dryRunTicks > 0 ? validation.budget.estimatedFuelPerTick : 0;
+  const effectiveTicks = valid ? dryRunTicks : 0;
+  const totalFuelUsed = maxTickFuel * effectiveTicks;
+
+  if (valid && dryRunTicks > 0 && maxTickFuel > validation.budget.fuelLimit) {
+    diagnosticsDetail.push({
+      message: `Estimated per-tick fuel (${maxTickFuel}) exceeds fuel_limit (${validation.budget.fuelLimit}).`,
+      line: null,
+      column: null,
+      severity: 'error',
+    });
+  }
+
+  const finalValid = diagnosticsDetail.length === 0;
+  return {
+    valid: finalValid,
+    diagnostics: diagnosticsDetail.map((d) => d.message),
+    diagnostics_detail: diagnosticsDetail,
+    source_bytes: validation.budget.bytes,
+    fuel_limit: validation.budget.fuelLimit,
+    ticks_run: effectiveTicks,
+    total_fuel_used: totalFuelUsed,
+    max_tick_fuel: maxTickFuel,
+    events: finalValid ? events : [],
+    signals: finalValid ? signals : [],
+    cues: finalValid ? cues : [],
+    vars: {},
+    final_pos: [0, 0, 0],
+    builtins_used: [...callNames].sort(),
+    local_only: true,
+  };
+}
+
 export function buildScriptComponent(presetOrConfig, overrides = {}) {
   let base;
   if (typeof presetOrConfig === 'string') {
@@ -442,22 +883,33 @@ export function buildScriptApplyOperations(scene, entityId, component) {
 }
 
 export class ScriptPanel {
-  constructor({ root, context, apply, onError }) {
+  constructor({ root, context, apply, checkScript = null, onError }) {
     this.root = root;
     this.context = context;
     this.apply = apply;
+    this.checkScript = checkScript;
     this.onError = onError;
     this.lastValidation = null;
     this.lastApplied = null;
+    this.lastCheck = null;
     this.el = {
       entity: root?.querySelector?.('[data-script="entity"]') ?? null,
       preset: root?.querySelector?.('[data-script="preset"]') ?? null,
       loadPreset: root?.querySelector?.('[data-script="loadPreset"]') ?? null,
+      snippet: root?.querySelector?.('[data-script="snippet"]') ?? null,
+      insertSnippet: root?.querySelector?.('[data-script="insertSnippet"]') ?? null,
       enabled: root?.querySelector?.('[data-script="enabled"]') ?? null,
       fuel: root?.querySelector?.('[data-script="fuel"]') ?? null,
       source: root?.querySelector?.('[data-script="source"]') ?? null,
       params: root?.querySelector?.('[data-script="params"]') ?? null,
       budget: root?.querySelector?.('[data-script="budget"]') ?? null,
+      check: root?.querySelector?.('[data-script="check"]') ?? null,
+      checkBadge: root?.querySelector?.('[data-script="checkBadge"]') ?? null,
+      fuelBar: root?.querySelector?.('[data-script="fuelBar"]') ?? null,
+      fuelText: root?.querySelector?.('[data-script="fuelText"]') ?? null,
+      checkCounts: root?.querySelector?.('[data-script="checkCounts"]') ?? null,
+      diagnostics: root?.querySelector?.('[data-script="diagnostics"]') ?? null,
+      cheatsheet: root?.querySelector?.('[data-script="cheatsheet"]') ?? null,
       apply: root?.querySelector?.('[data-script="apply"]') ?? null,
       status: root?.querySelector?.('[data-script="status"]') ?? null,
     };
@@ -476,11 +928,37 @@ export class ScriptPanel {
       this.el.preset.value = SCRIPT_PRESETS[0].id;
     }
 
+    if (this.el.snippet) {
+      this.el.snippet.innerHTML = '';
+      for (const snippet of SCRIPT_SNIPPETS) {
+        const option = this.el.snippet.ownerDocument?.createElement?.('option') ?? {
+          value: snippet.id,
+          textContent: snippet.label,
+        };
+        option.value = snippet.id;
+        option.textContent = snippet.label;
+        this.el.snippet.append?.(option);
+      }
+      this.el.snippet.value = SCRIPT_SNIPPETS[0].id;
+    }
+
+    if (this.el.cheatsheet) {
+      this.el.cheatsheet.textContent = SCRIPT_BUILTIN_REFERENCE.map(
+        (group) => `${group.category}: ${group.builtins.join(' · ')}`,
+      ).join(' | ');
+    }
+
     this.el.loadPreset?.addEventListener?.('click', () => {
       this.loadPreset(this.el.preset?.value || SCRIPT_PRESETS[0].id);
     });
     this.el.preset?.addEventListener?.('change', () => {
       this.loadPreset(this.el.preset?.value || SCRIPT_PRESETS[0].id);
+    });
+    this.el.insertSnippet?.addEventListener?.('click', () => {
+      this.insertSnippet(this.el.snippet?.value || SCRIPT_SNIPPETS[0].id);
+    });
+    this.el.check?.addEventListener?.('click', () => {
+      this.runCheck().catch((error) => this.handleError(error));
     });
     for (const control of [this.el.enabled, this.el.fuel, this.el.source, this.el.params]) {
       control?.addEventListener?.('input', () => this.updateBudget());
@@ -513,6 +991,87 @@ export class ScriptPanel {
     if (announce) {
       this.setStatus(`Loaded "${preset.label}" preset (${preset.summary})`);
     }
+  }
+
+  insertSnippet(snippetId) {
+    const snippet = findScriptSnippet(snippetId) ?? SCRIPT_SNIPPETS[0];
+    if (this.el.snippet) this.el.snippet.value = snippet.id;
+    if (this.el.source) {
+      const existing = this.el.source.value || '';
+      this.el.source.value = existing.trim()
+        ? `${existing.trimEnd()}\n\n${snippet.source}`
+        : snippet.source;
+    }
+    this.updateBudget();
+    this.setStatus(`Inserted "${snippet.label}" snippet (${snippet.summary})`);
+    return snippet;
+  }
+
+  renderCheckSummary(summary) {
+    if (this.el.checkBadge) {
+      this.el.checkBadge.textContent = summary.badge;
+      if (this.el.checkBadge.dataset) {
+        this.el.checkBadge.dataset.state = summary.valid ? 'pass' : 'fail';
+      }
+    }
+    if (this.el.fuelBar) {
+      if (this.el.fuelBar.style) {
+        this.el.fuelBar.style.width = `${summary.fuel.percent}%`;
+      }
+      if (this.el.fuelBar.dataset) {
+        this.el.fuelBar.dataset.level = summary.fuel.level;
+      }
+      this.el.fuelBar.setAttribute?.('aria-valuenow', String(summary.fuel.rawPercent));
+    }
+    if (this.el.fuelText) {
+      this.el.fuelText.textContent = summary.fuel.label;
+    }
+    if (this.el.checkCounts) {
+      this.el.checkCounts.textContent =
+        `${summary.ticksRun} ticks · ${summary.eventsCount} events · ` +
+        `${summary.signalsCount} signals · ${summary.cuesCount} cues`;
+    }
+    if (this.el.diagnostics) {
+      this.el.diagnostics.textContent =
+        summary.diagnostics.length === 0
+          ? 'No diagnostics — script passed dry-run.'
+          : summary.diagnostics
+              .map((d) => {
+                const loc =
+                  d.line !== null
+                    ? d.column !== null
+                      ? `L${d.line}:${d.column} `
+                      : `L${d.line} `
+                    : '';
+                return `${loc}${d.message}`;
+              })
+              .join('\n');
+    }
+  }
+
+  async runCheck({ ticks = 10 } = {}) {
+    const enabled = this.el.enabled ? Boolean(this.el.enabled.checked) : true;
+    const fuelLimit = Number(this.el.fuel?.value ?? SCRIPT_LIMITS.defaultFuel);
+    const source = this.el.source?.value ?? '';
+    const paramsText = this.el.params?.value ?? '{}';
+    const rawReport =
+      typeof this.checkScript === 'function'
+        ? await this.checkScript({
+            enabled,
+            source,
+            fuel_limit: fuelLimit,
+            params: paramsText,
+            ticks,
+          })
+        : runLocalScriptQuickCheck(
+            { enabled, source, fuel_limit: fuelLimit, params: paramsText },
+            { ticks },
+          );
+    const summary = summarizeScriptCheckReport(rawReport);
+    this.lastCheck = { report: rawReport, summary };
+    this.renderCheckSummary(summary);
+    this.setStatus(summary.summary);
+    return summary;
   }
 
   syncFromScene() {
@@ -622,6 +1181,7 @@ export class ScriptPanel {
       preset: this.el.preset?.value ?? SCRIPT_PRESETS[0].id,
       validation: this.lastValidation,
       lastApplied: this.lastApplied,
+      lastCheck: this.lastCheck,
     };
   }
 }

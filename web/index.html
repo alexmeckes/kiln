@@ -492,8 +492,76 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                       value="0"
                   /></label>
                 </div>
+                <div class="effect-sky-section" id="effects-sky-section">
+                  <div class="effect-subcard-header">
+                    <strong>3D Sky Dome &amp; Shadow Cascades</strong>
+                    <div class="effect-sky-presets">
+                      <button data-effect="skyPresetDaylight" type="button">Daylight</button>
+                      <button data-effect="skyPresetGoldenHour" type="button">Golden Hour</button>
+                      <button data-effect="skyPresetTwilight" type="button">Twilight</button>
+                      <button data-effect="skyPresetOvercast" type="button">Overcast</button>
+                    </div>
+                  </div>
+                  <div class="effect-postfx-grid">
+                    <label class="effect-checkbox"
+                      ><input data-effect="skyEnabled" type="checkbox" />Sky dome</label
+                    >
+                    <label
+                      >Zenith<input data-effect="skyZenith" type="color" value="#1f4dad"
+                    /></label>
+                    <label
+                      >Horizon<input data-effect="skyHorizon" type="color" value="#94c2f0"
+                    /></label>
+                    <label
+                      >Ground<input data-effect="skyGround" type="color" value="#2e2924"
+                    /></label>
+                    <label
+                      >Sun size°<input
+                        data-effect="skySunSize"
+                        type="range"
+                        min="0"
+                        max="15"
+                        step="0.1"
+                        value="1.5"
+                    /></label>
+                    <label
+                      >Sun HDR<input
+                        data-effect="skySunIntensity"
+                        type="range"
+                        min="0"
+                        max="20"
+                        step="0.2"
+                        value="4"
+                    /></label>
+                    <label
+                      >Cascades<select data-effect="shadowCascades" aria-label="Shadow cascades">
+                        <option value="1">1 (Single)</option>
+                        <option value="2">2 (CSM)</option>
+                      </select></label
+                    >
+                    <label
+                      >CSM split<input
+                        data-effect="shadowCascadeSplit"
+                        type="range"
+                        min="0.1"
+                        max="0.9"
+                        step="0.05"
+                        value="0.35"
+                    /></label>
+                    <label
+                      >CSM blend<input
+                        data-effect="shadowCascadeBlend"
+                        type="range"
+                        min="0"
+                        max="0.5"
+                        step="0.02"
+                        value="0.1"
+                    /></label>
+                  </div>
+                  <p data-effect="skyStatus" class="mono effect-mini-status">Sky OFF · Shadow 1x</p>
+                </div>
                 <p data-effect="fxStatus" class="mono effect-mini-status">
-                  Adjust Wave 19–21 Post-FX &amp; 3D atmosphere sliders and apply to
+                  Adjust Wave 19–23 Post-FX, Sky Dome &amp; 3D atmosphere controls and apply to
                   engine.render_pipeline@1.
                 </p>
               </div>
@@ -522,6 +590,13 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
               <span data-script="entity" class="mono script-entity-pill">No entity selected</span>
               <label>Preset<select data-script="preset" aria-label="Script preset"></select></label>
               <button data-script="loadPreset" type="button">Load preset</button>
+              <label
+                >VM v2 Snippet<select
+                  data-script="snippet"
+                  aria-label="Script VM v2 snippet"
+                ></select
+              ></label>
+              <button data-script="insertSnippet" type="button">Insert snippet</button>
               <label class="script-checkbox"
                 ><input data-script="enabled" type="checkbox" checked />Enabled</label
               >
@@ -534,6 +609,7 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                   step="64"
                   value="2048"
               /></label>
+              <button data-script="check" type="button">Check &amp; Dry-Run</button>
               <button data-script="apply" type="button" class="primary" disabled>
                 Apply to entity
               </button>
@@ -553,6 +629,36 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                   aria-label="Script params JSON"
                 ></textarea>
               </label>
+            </div>
+            <div class="script-check-card" id="script-check-card">
+              <div class="script-check-header">
+                <span data-script="checkBadge" data-state="idle" class="mono script-check-badge"
+                  >IDLE</span
+                >
+                <div class="script-fuel-meter" aria-label="Script fuel utilization">
+                  <div
+                    data-script="fuelBar"
+                    data-level="ok"
+                    class="script-fuel-bar"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow="0"
+                  ></div>
+                </div>
+                <span data-script="fuelText" class="mono script-fuel-text">0 / 2048 fuel (0%)</span>
+                <span data-script="checkCounts" class="mono script-check-counts"
+                  >0 ticks · 0 events · 0 signals · 0 cues</span
+                >
+              </div>
+              <pre data-script="diagnostics" class="mono script-diagnostics">
+Click Check &amp; Dry-Run to validate syntax and estimate fuel budget.
+              </pre>
+              <p data-script="cheatsheet" class="mono script-cheatsheet">
+                VM v2 builtins: entity_id() · get_entity_pos(id) · set_entity_pos(id, x, y, z) ·
+                distance(a, b) · find_nearest_entity(prefix, r) · set_rotation_euler(rx, ry, rz) ·
+                play_cue(name) · rand_f32(seed) · rand_range(seed, min, max)
+              </p>
             </div>
             <div class="script-footer">
               <span data-script="budget" class="mono script-budget">0/16384 B · 0 lines</span>
