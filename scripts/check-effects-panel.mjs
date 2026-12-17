@@ -20,6 +20,7 @@ import {
   patchToneMapping,
   readFogSunScatter,
   readPostFx,
+  readPostSharpen,
   readShadowCascadeSettings,
   readSkySettings,
   readToneMapping,
@@ -640,10 +641,142 @@ assert.ok(
   'web/index.html missing Wave 30 fxFogSunScatter control',
 );
 
+// ---------------------------------------------------------------------------
+// Wave 32: Studio CAS-Lite Post Sharpen Slider (#fxSharpen / #fxSharpenVal)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.sharpen, [0, 1]);
+assert.equal(POST_FX_DEFAULTS.sharpen, 0);
+
+// readPostSharpen / readPostFx defaults & clamping to [0, 1]
+assert.equal(readPostSharpen({}), 0);
+assert.equal(readPostSharpen({ post: { sharpen: 0.65 } }), 0.65);
+assert.equal(readPostSharpen({ post: { sharpen: -0.4 } }), 0);
+assert.equal(readPostSharpen({ post: { sharpen: 3.5 } }), 1);
+assert.equal(readPostSharpen({ post: { sharpen: Number.NaN } }), 0);
+assert.equal(readPostFx({ post: { sharpen: 2.2 } }).sharpen, 1);
+assert.equal(readPostFx({}).sharpen, 0);
+
+// Validation bounds enforcement
+assert.equal(validatePostFxValues({ sharpen: 0 }).ok, true);
+assert.equal(validatePostFxValues({ sharpen: 0.65 }).ok, true);
+assert.equal(validatePostFxValues({ sharpen: 1 }).ok, true);
+assert.equal(validatePostFxValues({ sharpen: -0.05 }).ok, false);
+assert.equal(validatePostFxValues({ sharpen: 1.05 }).ok, false);
+assert.equal(validatePostFxValues({ sharpen: Number.NaN }).ok, false);
+
+// Default 0 omission & non-zero patch serialization
+const sharpenZeroPatch = buildPostFxPatch({ post: { exposure: 1.05 } }, { sharpen: 0 });
+assert.equal(
+  'sharpen' in sharpenZeroPatch.post,
+  false,
+  'sharpen == 0 must be omitted on serialization',
+);
+assert.equal(sharpenZeroPatch.post.exposure, 1.05);
+
+const sharpenActivePatch = buildPostFxPatch({ post: { exposure: 1.05 } }, { sharpen: 0.65 });
+assert.equal(sharpenActivePatch.post.sharpen, 0.65);
+assert.equal(sharpenActivePatch.post.exposure, 1.05);
+
+const sharpenResetPatch = buildPostFxPatch(sharpenActivePatch, POST_FX_DEFAULTS);
+assert.equal('sharpen' in sharpenResetPatch.post, false);
+
+// EffectsPanel DOM sync, input, apply & reset for fxSharpen / fxSharpenVal
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxSharpen',
+    'fxSharpenVal',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxSharpen.value, '0');
+  assert.equal(controls.fxSharpenVal.textContent, '0.00');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              post: { sharpen: 0.65 },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxSharpen.value, '0.65');
+  assert.equal(controls.fxSharpenVal.textContent, '0.65');
+  assert.match(controls.fxStatus.textContent, /Sharpen 0\.65/);
+
+  controls.fxSharpen.value = '0.8';
+  await controls.fxSharpen.emit('input');
+  assert.equal(controls.fxSharpenVal.textContent, '0.80');
+  assert.match(controls.fxStatus.textContent, /Sharpen 0\.80/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.sharpen, 0.8);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxSharpen.value, '0');
+  assert.equal(controls.fxSharpenVal.textContent, '0.00');
+  assert.match(controls.fxStatus.textContent, /Sharpen 0\.00/);
+}
+
+// Verify web/index.html Wave 32 #fxSharpen & #fxSharpenVal slider markup
+for (const marker of ['id="fxSharpen"', 'data-effect="fxSharpen"', 'id="fxSharpenVal"']) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 32 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 50,
-    scope: 'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-and-fog-sun-scatter',
+    checks: 66,
+    scope:
+      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-and-sharpen',
   }),
 );
