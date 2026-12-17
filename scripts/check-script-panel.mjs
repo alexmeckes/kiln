@@ -15,11 +15,13 @@ import {
   validateScriptSourceClient,
 } from '../web/script-panel.js';
 import {
+  ASSET_AUDIT_ENDPOINT,
   CONTEXT_ENDPOINT,
   FIND_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
   SCRIPT_CHECK_ENDPOINT,
+  assetAudit,
   checkScript,
   fetchPerfAudit,
   fetchProjectContext,
@@ -635,10 +637,16 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
     'lerp_angle(a, b, t)',
     'ping_pong(t, length)',
     'fract(x)',
+    'get_parent([entity_id])',
+    'get_children_count([entity_id])',
+    'has_component([entity_id,] kind)',
+    'get_entity_rotation(entity_id)',
+    'get_entity_scale(entity_id)',
+    'is_active([entity_id])',
   ]) {
     assert.ok(
       allRefBuiltins.includes(expected),
-      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32/33 VM v6/v7/v8 builtin: ${expected}`,
+      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32/33/35 VM v6/v7/v8/v9 builtin: ${expected}`,
     );
   }
 
@@ -1026,6 +1034,77 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5e. Wave 35: ProjectApi.assetAudit / assetAudit (`GET /api/asset-audit`)
+{
+  assert.equal(ASSET_AUDIT_ENDPOINT, '/api/asset-audit');
+
+  const auditCalls = [];
+  const abortController = new AbortController();
+  const auditApi = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      auditCalls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            status: 'ok',
+            scenes_scanned: 2,
+            assets_scanned: 5,
+            total_asset_bytes: 12345,
+            missing_count: 0,
+            orphan_count: 1,
+            largest_assets: [],
+          },
+        }),
+      };
+    },
+  });
+
+  const defaultAudit = await auditApi.assetAudit();
+  assert.equal(auditCalls[0].url, 'http://127.0.0.1:4199/api/asset-audit');
+  assert.equal(auditCalls[0].init.method, 'GET');
+  assert.equal(auditCalls[0].init.cache, 'no-store');
+  assert.equal(defaultAudit.status, 'ok');
+  assert.equal(defaultAudit.total_asset_bytes, 12345);
+
+  await auditApi.assetAudit({ top: 5, signal: abortController.signal });
+  assert.equal(auditCalls[1].url, 'http://127.0.0.1:4199/api/asset-audit?top=5');
+  assert.equal(auditCalls[1].init.signal, abortController.signal);
+
+  await assert.rejects(
+    () =>
+      assetAudit({
+        top: 0,
+        fetchImpl: async () => ({
+          ok: false,
+          status: 400,
+          statusText: 'Bad Request',
+          json: async () => ({
+            ok: false,
+            error: { code: 'invalid_asset_audit_options', message: 'top must be 1..=50' },
+          }),
+        }),
+      }),
+    (err) => err.status === 400 && err.code === 'invalid_asset_audit_options',
+  );
+  await assert.rejects(
+    () =>
+      assetAudit({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => assetAudit({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of ["from './project-api.js'", 'checkScript:']) {
@@ -1070,7 +1149,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8/v9 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',
@@ -1079,6 +1158,7 @@ console.log(
       'project-api get /api/perf-audit ok/advisory/error/offline handling',
       'project-api get /api/context query encoding & error/offline handling',
       'project-api scriptCheckAllScenes & findEntities query/error/offline handling',
+      'project-api get /api/asset-audit query & error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),

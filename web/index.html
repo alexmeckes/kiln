@@ -17,6 +17,51 @@
         ><span id="project-name">Opening project</span>
       </div>
       <div class="menu-actions">
+        <div class="entity-search-wrap">
+          <button
+            id="entity-search-btn"
+            type="button"
+            class="entity-search-btn"
+            aria-expanded="false"
+            aria-controls="entity-search-popover"
+            title="Cross-scene entity search (Ctrl+K)"
+          >
+            Find (Ctrl+K)
+          </button>
+          <div
+            id="entity-search-popover"
+            class="entity-search-popover"
+            role="dialog"
+            aria-label="Cross-scene entity quick search"
+            hidden
+          >
+            <div class="entity-search-header">
+              <strong>Find Across Scenes</strong>
+              <button id="entity-search-close" type="button" aria-label="Close quick search">
+                ×
+              </button>
+            </div>
+            <form id="entity-search-form" class="entity-search-inputs">
+              <input
+                id="entity-search-label"
+                type="text"
+                placeholder="Label or entity ID…"
+                aria-label="Search entity label"
+              />
+              <input
+                id="entity-search-component"
+                type="text"
+                placeholder="Component (e.g. engine.script@1)"
+                aria-label="Filter by component kind"
+              />
+              <button type="submit" class="primary">Search</button>
+            </form>
+            <p id="entity-search-status" class="mono entity-search-status" role="status">
+              Search entities by label or component across all scenes.
+            </p>
+            <ul id="entity-search-results" class="entity-search-results"></ul>
+          </div>
+        </div>
         <div class="perf-audit-wrap">
           <button
             id="perf-audit-pill"

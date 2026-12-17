@@ -2371,3 +2371,105 @@ button[data-tile='viewportBrush'].active {
   font-size: 10px;
   color: #8b9bb4;
 }
+.entity-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.entity-search-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid #2c3747;
+  background: #19202c;
+  color: #c5d5ff;
+}
+.entity-search-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 42;
+  width: 380px;
+  max-width: 92vw;
+  padding: 10px;
+  border: 1px solid #2f3b4d;
+  border-radius: 7px;
+  background: #101620;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  color: #d6e3f5;
+  font-size: 11px;
+}
+.entity-search-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.entity-search-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.entity-search-status {
+  margin: 0 0 8px;
+  font-size: 10px;
+  color: #9bb0cc;
+  line-height: 1.4;
+}
+.entity-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.entity-search-item {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid #243040;
+  border-radius: 5px;
+  background: #0b1018;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.entity-search-item:hover {
+  border-color: #4d6080;
+  background: #151f2e;
+}
+.entity-search-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.entity-search-title {
+  font-weight: 600;
+  color: #e6eefc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entity-search-meta {
+  font-size: 10px;
+  color: #8ea3c1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entity-search-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  background: #1e2a3d;
+  color: #9dc0ff;
+}
+.entity-search-empty {
+  font-size: 10px;
+  color: #8b9bb4;
+}

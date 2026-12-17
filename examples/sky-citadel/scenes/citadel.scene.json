@@ -50,6 +50,7 @@
           "post": {
             "bloom": {
               "enabled": true,
+              "knee": 0.35,
               "radius": 3.0,
               "strength": 0.35,
               "threshold": 1.0
