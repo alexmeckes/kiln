@@ -312,6 +312,13 @@ fn _engine_shadow_atlas_sample(clip: vec4<f32>, ndotl: f32, u_offset: f32, u_sca
     }
     return select(visible * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
 }
+fn _engine_shadow_edge_fade(shadow: f32, p: vec3<f32>) -> f32 {
+    let edge = max(abs(p.x), abs(p.y));
+    if edge <= 0.9 {
+        return shadow;
+    }
+    return mix(shadow, 1.0, smoothstep(0.9, 1.0, edge));
+}
 fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) -> f32 {
     if _engine_camera.shadow_cascade.x > 1.5 {
         let p0 = position.xyz / position.w;
@@ -319,14 +326,18 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
         let c0_valid = p0.z > 0.0 && p0.z < 1.0 && edge < 1.0;
         let far_clip = _engine_camera.light_projection_far * vec4<f32>(world, 1.0);
         if !c0_valid {
-            return _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+            let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+            return _engine_shadow_edge_fade(far_vis, far_clip.xyz / far_clip.w);
         }
         let near_vis = _engine_shadow_atlas_sample(position, ndotl, 0.0, 0.5);
         let blend = clamp(_engine_camera.shadow_cascade.y, 0.0, 0.5);
         if blend <= 0.0001 || edge <= 1.0 - blend {
             return near_vis;
         }
-        let far_vis = _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5);
+        let far_vis = _engine_shadow_edge_fade(
+            _engine_shadow_atlas_sample(far_clip, ndotl, 0.5, 0.5),
+            far_clip.xyz / far_clip.w,
+        );
         let t = smoothstep(1.0 - blend, 1.0, edge);
         return mix(near_vis, far_vis, t);
     }
@@ -342,7 +353,8 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
         visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
         visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
         visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
-        return select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+        let shadow = select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
+        return _engine_shadow_edge_fade(shadow, p);
     }
     let step = texel * pcf;
     var visibility = 0.0;
@@ -351,7 +363,8 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
             visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
         }
     }
-    return select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+    let shadow = select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
+    return _engine_shadow_edge_fade(shadow, p);
 }
 // Cube-face order matches the CPU atlas planner: +X,-X,+Y,-Y,+Z,-Z.
 fn _engine_point_shadow_face(delta: vec3<f32>) -> u32 {

@@ -18,35 +18,60 @@ struct SkyUniforms {
 }
 const SKY_UNIFORM_WORDS: usize = std::mem::size_of::<SkyUniforms>() / 4;
 
+pub(super) struct SkyParams<'a> {
+    pub sky: &'a SkySettings,
+    pub light_direction: Vec3,
+    pub light_color: Vec3,
+    pub fog_sun_scatter: f32,
+    pub view_projection: Mat4,
+    pub eye: Vec3,
+}
+
 impl SkyUniforms {
-    fn new(sky: &SkySettings, light_direction: Vec3, view_projection: Mat4, eye: Vec3) -> Self {
-        let sun_dir = light_direction.normalize_or(Vec3::Y);
+    fn new(params: &SkyParams<'_>) -> Self {
+        let sky = params.sky;
+        let sun_dir = params.light_direction.normalize_or(Vec3::Y);
         let sun_cos = if sky.sun_disc_size > 0.0 {
             sky.sun_disc_size.to_radians().cos()
         } else {
             1.0
         };
+        let scatter = params.fog_sun_scatter.max(0.0);
+        let scatter_rgb = if scatter > 0.0 {
+            let r = params.light_color.x.max(0.0);
+            let g = params.light_color.y.max(0.0);
+            let b = params.light_color.z.max(0.0);
+            let peak = r.max(g).max(b);
+            let tint = if peak > 1e-5 {
+                [r / peak, g / peak, b / peak]
+            } else {
+                [1.0, 0.92, 0.78]
+            };
+            [tint[0] * scatter, tint[1] * scatter, tint[2] * scatter]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
         Self {
-            inv_view_projection: view_projection.inverse().to_cols_array_2d(),
-            eye_sun_cos: [eye.x, eye.y, eye.z, sun_cos],
+            inv_view_projection: params.view_projection.inverse().to_cols_array_2d(),
+            eye_sun_cos: [params.eye.x, params.eye.y, params.eye.z, sun_cos],
             sun_dir_intensity: [sun_dir.x, sun_dir.y, sun_dir.z, sky.sun_disc_intensity],
             zenith: [
                 sky.zenith_color[0],
                 sky.zenith_color[1],
                 sky.zenith_color[2],
-                0.0,
+                scatter_rgb[0],
             ],
             horizon: [
                 sky.horizon_color[0],
                 sky.horizon_color[1],
                 sky.horizon_color[2],
-                0.0,
+                scatter_rgb[1],
             ],
             ground: [
                 sky.ground_color[0],
                 sky.ground_color[1],
                 sky.ground_color[2],
-                0.0,
+                scatter_rgb[2],
             ],
         }
     }
@@ -144,15 +169,8 @@ impl Sky {
         }
     }
 
-    pub fn upload(
-        &self,
-        queue: &wgpu::Queue,
-        sky: &SkySettings,
-        light_direction: Vec3,
-        view_projection: Mat4,
-        eye: Vec3,
-    ) {
-        let uniforms = SkyUniforms::new(sky, light_direction, view_projection, eye);
+    pub fn upload(&self, queue: &wgpu::Queue, params: &SkyParams<'_>) {
+        let uniforms = SkyUniforms::new(params);
         let bits: [u32; SKY_UNIFORM_WORDS] = bytemuck::cast(uniforms);
         if self.last_uniforms.get() != Some(bits) {
             self.last_uniforms.set(Some(bits));

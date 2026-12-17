@@ -2452,3 +2452,18 @@ fn wave30_arena_wgsl_with_fog_sun_scatter_translates_to_wgsl_and_webgl2_glsl_es_
     assert!(shader.contains("let sun_align = max(dot(-v, l), 0.0);"));
     validate_shader(&shader);
 }
+
+#[test]
+fn wave31_sky_and_arena_wgsl_halo_and_shadow_edge_fade_translate_to_wgsl_and_webgl2_glsl_es_300() {
+    let sky = include_str!("sky.wgsl");
+    assert!(
+        sky.contains("let scatter_rgb = vec3<f32>(sky.zenith.w, sky.horizon.w, sky.ground.w);")
+    );
+    assert!(sky.contains("let sun_align = max(dot(ray, sky.sun_dir_intensity.xyz), 0.0);"));
+    validate_shader(sky);
+
+    let mesh = program_shader::mesh(&program_shader::default_program());
+    assert!(mesh.contains("fn _engine_shadow_edge_fade("));
+    assert!(mesh.contains("smoothstep(0.9, 1.0, edge)"));
+    validate_shader(&mesh);
+}

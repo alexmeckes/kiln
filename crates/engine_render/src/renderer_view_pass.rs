@@ -1484,16 +1484,13 @@ impl SceneRenderer {
                             } else {
                                 let slot = group_keys.len();
                                 group_keys.push(group_key);
-                                if slot >= group_lists.len() {
-                                    group_lists.push(Vec::new());
-                                }
                                 group_map.insert(group_key, slot);
                                 slot
                             };
                             last_group = Some((group_key, slot));
                             slot
                         };
-                        group_lists[slot].push(instance);
+                        group_lists.push(slot, instance);
                     }
                 }
             } else {
@@ -1569,16 +1566,13 @@ impl SceneRenderer {
                         } else {
                             let slot = group_keys.len();
                             group_keys.push(group_key);
-                            if slot >= group_lists.len() {
-                                group_lists.push(Vec::new());
-                            }
                             group_map.insert(group_key, slot);
                             slot
                         };
                         last_group = Some((group_key, slot));
                         slot
                     };
-                    group_lists[slot].push(instance);
+                    group_lists.push(slot, instance);
                 }
             }
         }
@@ -1611,7 +1605,8 @@ impl SceneRenderer {
         for &slot in group_order.iter() {
             let (geometry, material, skin) = group_keys[slot];
             let start = instances.len() as u32;
-            instances.extend_from_slice(&group_lists[slot]);
+            group_lists.extend_into(slot, instances);
+            let end = instances.len() as u32;
             let has_vertex_program = material.program.is_some_and(|id| {
                 self.programs
                     .borrow()
@@ -1621,17 +1616,18 @@ impl SceneRenderer {
                     .vertex
                     .is_some()
             });
+            let slice = &instances[start as usize..end as usize];
             let world_bounds = if skin.is_some()
                 || matches!(geometry, Geometry::Morphed(..))
                 || has_vertex_program
-                || group_lists[slot].is_empty()
+                || slice.is_empty()
             {
                 None
             } else {
                 let (lmin, lmax) = self.geometry(&geometry).local_bounds;
                 let mut bmin = Vec3::splat(f32::INFINITY);
                 let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-                for inst in &group_lists[slot] {
+                for inst in slice {
                     let (imin, imax) = gpu_bounds::transform_aabb(
                         lmin,
                         lmax,
@@ -1652,7 +1648,7 @@ impl SceneRenderer {
                 blended: false,
                 geometry,
                 start,
-                end: instances.len() as u32,
+                end,
             });
         }
         let static_count = if presence.instance_set || !self.instance_sets.is_empty() {
@@ -2548,10 +2544,14 @@ impl SceneRenderer {
         if self.sky_settings.enabled {
             self.sky_pass.upload(
                 &self.queue,
-                &self.sky_settings,
-                self.light_direction,
-                self.view_projection,
-                self.effective_camera().eye(),
+                &sky::SkyParams {
+                    sky: &self.sky_settings,
+                    light_direction: self.light_direction,
+                    light_color: self.light_color,
+                    fog_sun_scatter: self.fog_sun_scatter,
+                    view_projection: self.view_projection,
+                    eye: self.effective_camera().eye(),
+                },
             );
         }
         {

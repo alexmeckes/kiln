@@ -4010,3 +4010,313 @@ fn wave30_aerial_perspective_fog_sun_scatter_renders_warm_toward_sun_and_cool_aw
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave31_sky_sun_scatter_halo_and_directional_shadow_edge_fade_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    // Part A: Sky dome Mie-like atmospheric solar halo driven by environment.fog.sun_scatter.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, -20.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 20.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let make_sky_pipe =
+        |light_dir: [f64; 3], fog_block: Option<serde_json::Value>| -> RenderEntity {
+            let mut env = serde_json::json!({
+                "light_direction": light_dir,
+                "light_color": [6.0, 2.4, 0.6],
+                "ambient": [0.04, 0.04, 0.04],
+                "fog_density": 0.0,
+                "shadows": false,
+                "sky": {
+                    "enabled": true,
+                    "zenith_color": [0.04, 0.08, 0.22],
+                    "horizon_color": [0.10, 0.16, 0.28],
+                    "ground_color": [0.03, 0.04, 0.06],
+                    "sun_disc_size": 2.0,
+                    "sun_disc_intensity": 1.0
+                }
+            });
+            if let Some(fog) = fog_block {
+                env["fog"] = fog;
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": "e8310000-0000-4000-8000-000000000001",
+                "label": "SkyHaloPipeline",
+                "kind": "none",
+                "translation": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0],
+                "role": "object",
+                "active": true,
+                "render_pipeline": {
+                    "hdr": "auto",
+                    "environment": env
+                }
+            }))
+            .unwrap()
+        };
+
+    let render_entities =
+        |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+            pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+            renderer.draw_entities(entities, &[]).unwrap();
+            renderer.capture_rgba().unwrap()
+        };
+
+    let f_sky_omitted = render_entities(&mut renderer, &[make_sky_pipe([0.0, 0.0, -1.0], None)]);
+    let f_sky_zero = render_entities(
+        &mut renderer,
+        &[make_sky_pipe(
+            [0.0, 0.0, -1.0],
+            Some(serde_json::json!({ "sun_scatter": 0.0 })),
+        )],
+    );
+    assert_eq!(
+        sha(&f_sky_omitted),
+        sha(&f_sky_zero),
+        "sky dome with fog.sun_scatter=0.0 must be bit-exact with omitted fog"
+    );
+
+    let f_sky_halo = render_entities(
+        &mut renderer,
+        &[make_sky_pipe(
+            [0.0, 0.0, -1.0],
+            Some(serde_json::json!({ "sun_scatter": 1.5 })),
+        )],
+    );
+    assert_ne!(sha(&f_sky_zero), sha(&f_sky_halo));
+
+    // Sample ~13 degrees off the sun disc center where disc == 0 but Mie s^8 halo is strong.
+    let zero_halo = sample_avg_rgb(&f_sky_zero, 82, 64, 2);
+    let warm_halo = sample_avg_rgb(&f_sky_halo, 82, 64, 2);
+    assert!(
+        warm_halo[0] > zero_halo[0] + 50.0 && warm_halo[0] > warm_halo[2] + 30.0,
+        "sky dome near sun must render a warm atmospheric halo with sun_scatter>0: warm={warm_halo:?}, zero={zero_halo:?}"
+    );
+
+    // Anti-solar sky view must stay bit-exact between sun_scatter=0.0 and sun_scatter=1.5.
+    let f_sky_away_zero = render_entities(
+        &mut renderer,
+        &[make_sky_pipe(
+            [0.0, 0.0, 1.0],
+            Some(serde_json::json!({ "sun_scatter": 0.0 })),
+        )],
+    );
+    let f_sky_away_halo = render_entities(
+        &mut renderer,
+        &[make_sky_pipe(
+            [0.0, 0.0, 1.0],
+            Some(serde_json::json!({ "sun_scatter": 1.5 })),
+        )],
+    );
+    assert_eq!(
+        sha(&f_sky_away_zero),
+        sha(&f_sky_away_halo),
+        "anti-solar sky hemisphere must remain untouched by sun_scatter halo"
+    );
+
+    // Part B: Smooth directional shadow box edge fade in 0.9..=1.0 (both 1-cascade and 2-cascade).
+    // Orthographic camera centered at x=8.0 with ortho_height=8.0 maps x in [4.0, 12.0] to px [0..128].
+    // Authored shadow box radius=10.0 centered at origin puts edge=0.60 at x=6.0 (px 32),
+    // edge=0.85 at x=8.5 (px 72), edge=0.95 at x=9.5 (px 88), and outside at x=10.75 (px 108).
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [8.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.2,
+                "distance": 20.0,
+                "ortho_height": 8.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let ground: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8310000-0000-4000-8000-000000000002",
+        "label": "ShadowGround",
+        "kind": "box",
+        "translation": [8.0, -0.5, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [30.0, 1.0, 20.0],
+        "color": [0.85, 0.85, 0.85],
+        "roughness": 0.95,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    // Light arrives from (0, 0.8, -0.6); bar at (0, 4.0, -3.0) casts a continuous shadow strip
+    // along z=0 across x in [-13, 13] while staying behind the +Z camera ray.
+    let blocker: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8310000-0000-4000-8000-000000000003",
+        "label": "ShadowBlocker",
+        "kind": "box",
+        "translation": [0.0, 4.0, -3.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [26.0, 0.5, 3.0],
+        "color": [0.2, 0.2, 0.2],
+        "roughness": 0.95,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    for cascades in [1u32, 2u32] {
+        let shadow_pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "e8310000-0000-4000-8000-000000000004",
+            "label": "ShadowEdgeFadePipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 0.8, -0.6],
+                    "light_color": [3.0, 3.0, 3.0],
+                    "ambient": [0.06, 0.06, 0.06],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "map_size": 1024,
+                        "snap": false,
+                        "cascades": cascades,
+                        "cascade_split": 0.4,
+                        "cascade_blend": 0.15,
+                        "bounds": {
+                            "center": [0.0, 0.0, 0.0],
+                            "radius": 10.0
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let frame = render_entities(
+            &mut renderer,
+            &[shadow_pipe, ground.clone(), blocker.clone()],
+        );
+        let inner_60 = sample_avg_rgb(&frame, 32, 64, 1)[0];
+        let inner_85 = sample_avg_rgb(&frame, 72, 64, 1)[0];
+        let fade_95 = sample_avg_rgb(&frame, 88, 64, 1)[0];
+        let outside_107 = sample_avg_rgb(&frame, 108, 64, 1)[0];
+
+        assert!(
+            (inner_60 - inner_85).abs() < 3.0,
+            "cascades={cascades}: shadow inside <=0.9 must remain crisp and uniform: inner_60={inner_60}, inner_85={inner_85}"
+        );
+        assert!(
+            fade_95 > inner_85 + 25.0 && fade_95 < outside_107 - 25.0,
+            "cascades={cascades}: shadow at edge=0.95 must smoothly fade between shadowed ({inner_85}) and lit ({outside_107}), got {fade_95}"
+        );
+    }
+
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn wave31_group_list_pool_preserves_order_and_reuses_buffers_zero_alloc_past_256_groups() {
+    let mut pool = GroupListPool::default();
+    let mut out = Vec::new();
+    let tag_instance = |tag: f32| Instance::with_model(Mat4::IDENTITY, [tag, 0.0, 0.0], 0.5, 0.0);
+
+    // Frame 1: populate 384 distinct groups (well past the former 256-slot truncation cap)
+    // with a mix of contiguous runs and interleaved pushes.
+    let group_count = 384usize;
+    let fill = |pool: &mut GroupListPool| {
+        for i in 0..8 {
+            pool.push(0, tag_instance(1000.0 + i as f32));
+        }
+        for pass in 0..3 {
+            for slot in 1..group_count {
+                pool.push(slot, tag_instance((slot * 10 + pass) as f32));
+            }
+        }
+    };
+
+    fill(&mut pool);
+    out.clear();
+    pool.extend_into(0, &mut out);
+    assert_eq!(out.len(), 8);
+    for (i, inst) in out.iter().enumerate() {
+        assert_eq!(inst.color[0], 1000.0 + i as f32);
+    }
+    out.clear();
+    pool.extend_into(350, &mut out);
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[0].color[0], 3500.0);
+    assert_eq!(out[1].color[0], 3501.0);
+    assert_eq!(out[2].color[0], 3502.0);
+
+    let inst_ptr = pool.instances.as_ptr();
+    let next_ptr = pool.next.as_ptr();
+    let spans_ptr = pool.spans.as_ptr();
+    let inst_cap = pool.instances.capacity();
+    let next_cap = pool.next.capacity();
+    let spans_cap = pool.spans.capacity();
+
+    for _ in 0..3 {
+        pool.recycle(staging::PER_BUFFER_LIMIT);
+        assert!(pool.instances.is_empty());
+        assert!(pool.next.is_empty());
+        assert!(pool.spans.is_empty());
+        fill(&mut pool);
+        assert_eq!(pool.instances.as_ptr(), inst_ptr);
+        assert_eq!(pool.next.as_ptr(), next_ptr);
+        assert_eq!(pool.spans.as_ptr(), spans_ptr);
+        assert_eq!(pool.instances.capacity(), inst_cap);
+        assert_eq!(pool.next.capacity(), next_cap);
+        assert_eq!(pool.spans.capacity(), spans_cap);
+    }
+
+    pool.recycle(64);
+    assert_eq!(pool.instances.capacity(), 0);
+    assert_eq!(pool.next.capacity(), 0);
+    assert_eq!(pool.spans.capacity(), 0);
+}
