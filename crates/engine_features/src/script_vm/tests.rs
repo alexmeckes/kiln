@@ -17,6 +17,7 @@ struct MockHost {
     pos: [f64; 3],
     rot_yaw: f64,
     scale: [f64; 3],
+    labels: BTreeMap<String, String>,
     vars: BTreeMap<String, ScriptValue>,
     globals: BTreeMap<String, ScriptValue>,
     params: BTreeMap<String, ScriptValue>,
@@ -83,6 +84,21 @@ impl ScriptHost for MockHost {
         _index: usize,
     ) -> Option<String> {
         None
+    }
+    fn find_entity_by_label(&self, label: &str) -> Option<String> {
+        if label.is_empty() {
+            return None;
+        }
+        self.labels
+            .iter()
+            .find(|(_, lbl)| lbl.as_str() == label)
+            .map(|(id, _)| id.clone())
+    }
+    fn get_label(&self, entity_id: &str) -> Option<String> {
+        self.labels
+            .get(entity_id)
+            .filter(|lbl| !lbl.is_empty())
+            .cloned()
     }
     fn get_rotation(&self) -> f64 {
         self.rot_yaw
@@ -1375,4 +1391,200 @@ fn wave24_vector_angle_distance2d_and_input_axis_builtins_with_edge_cases() {
         );
         assert!(used > 0);
     }
+}
+
+#[test]
+fn wave27_label_lookup_distance_to_pursuit_and_get_var_or_builtins() {
+    const PURSUER: &str = "e1000000-0000-4000-8000-000000000010";
+    const TARGET_LOW: &str = "e1000000-0000-4000-8000-000000000020";
+    const TARGET_HIGH: &str = "e1000000-0000-4000-8000-000000000030";
+    const NO_TRANSFORM: &str = "e1000000-0000-4000-8000-000000000050";
+
+    let script = r#"
+        let found = find_entity_by_label("Beacon");
+        let missing = find_entity_by_label("NoSuchLabel");
+        let lbl_found = get_label(found);
+        let lbl_self = get_label(entity_id());
+        let lbl_unknown = get_label("e1000000-0000-4000-8000-000000000099");
+
+        set_var("found", found);
+        set_var("missing_is_null", missing == null);
+        set_var("lbl_found", lbl_found);
+        set_var("lbl_self", lbl_self);
+        set_var("lbl_unknown_is_null", lbl_unknown == null);
+
+        let d_missing = distance_to("e1000000-0000-4000-8000-000000000099");
+        let d_no_xform = distance_to("e1000000-0000-4000-8000-000000000050");
+        let d_before = distance_to(found);
+        set_var("d_missing", d_missing);
+        set_var("d_no_xform", d_no_xform);
+        set_var("d_before", d_before);
+
+        // Zero-step no-op does not move and returns false while away from target.
+        let noop_res = move_toward_entity(found, 0.0);
+        let miss_res = move_toward_entity("e1000000-0000-4000-8000-000000000099", 2.0);
+        set_var("noop_res", noop_res);
+        set_var("miss_res", miss_res);
+
+        // get_var_or returns default when unset without mutating globals, then reads set global.
+        let step_speed = get_var_or("pursuit_speed", 4.0);
+        set_var("step_speed", step_speed);
+        let arrived = move_toward_entity(found, step_speed);
+        set_var("arrived", arrived);
+    "#;
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        PURSUER.into(),
+        EntityDef {
+            label: "Pursuer".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                (
+                    SCRIPT.into(),
+                    json!({
+                        "enabled": true,
+                        "source": script,
+                        "fuel_limit": 4096
+                    }),
+                ),
+            ]),
+        },
+    );
+    // Two entities share the label "Beacon"; lowest UUID (TARGET_LOW) must win deterministically.
+    entities.insert(
+        TARGET_LOW.into(),
+        EntityDef {
+            label: "Beacon".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [6.0, 8.0, 0.0],
+                    ..Transform::default()
+                }),
+            )]),
+        },
+    );
+    entities.insert(
+        TARGET_HIGH.into(),
+        EntityDef {
+            label: "Beacon".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                engine_model::TRANSFORM.into(),
+                json!(Transform {
+                    translation: [100.0, 0.0, 0.0],
+                    ..Transform::default()
+                }),
+            )]),
+        },
+    );
+    entities.insert(
+        NO_TRANSFORM.into(),
+        EntityDef {
+            label: "NoTransform".into(),
+            parent: None,
+            components: BTreeMap::new(),
+        },
+    );
+
+    let scene = Scene {
+        schema_version: 1,
+        id: SCENE_ID.into(),
+        label: "Wave 27 VM v5 test".into(),
+        entities,
+    };
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let mut engine = builder.build(scene, 1).unwrap();
+
+    // Tick 1: starts at (0,0,0), distance to (6,8,0) is 10.0, moves 4.0 -> (2.4, 3.2, 0.0), not arrived.
+    engine.step(InputState::default()).unwrap();
+    let state1 = engine.world().resource::<ScriptState>().unwrap().clone();
+    assert!(state1.last_errors.is_empty(), "{:?}", state1.last_errors);
+    assert!(
+        !state1.globals.contains_key("pursuit_speed"),
+        "get_var_or must not mutate globals"
+    );
+    let vars1 = &state1.entity_vars[PURSUER];
+    assert_eq!(vars1["found"], ScriptValue::Str(TARGET_LOW.into()));
+    assert_eq!(vars1["missing_is_null"], ScriptValue::Bool(true));
+    assert_eq!(vars1["lbl_found"], ScriptValue::Str("Beacon".into()));
+    assert_eq!(vars1["lbl_self"], ScriptValue::Str("Pursuer".into()));
+    assert_eq!(vars1["lbl_unknown_is_null"], ScriptValue::Bool(true));
+    assert_eq!(vars1["d_missing"], ScriptValue::Float(-1.0));
+    assert_eq!(vars1["d_no_xform"], ScriptValue::Float(-1.0));
+    assert_eq!(vars1["d_before"], ScriptValue::Float(10.0));
+    assert_eq!(vars1["noop_res"], ScriptValue::Bool(false));
+    assert_eq!(vars1["miss_res"], ScriptValue::Bool(false));
+    assert_eq!(vars1["step_speed"], ScriptValue::Float(4.0));
+    assert_eq!(vars1["arrived"], ScriptValue::Bool(false));
+    let pos1 = engine
+        .world()
+        .get::<Transform>(PURSUER)
+        .unwrap()
+        .translation;
+    assert!((pos1[0] - 2.4).abs() < 1e-4 && (pos1[1] - 3.2).abs() < 1e-4);
+
+    // Set global "pursuit_speed" = 6.0 so get_var_or reads stored global and arrives on Tick 2!
+    engine = engine
+        .edited_candidate(|world| {
+            set_script_global(world, "pursuit_speed", ScriptValue::Float(6.0))
+        })
+        .unwrap();
+    engine.step(InputState::default()).unwrap();
+    let state2 = engine.world().resource::<ScriptState>().unwrap().clone();
+    assert!(state2.last_errors.is_empty(), "{:?}", state2.last_errors);
+    let vars2 = &state2.entity_vars[PURSUER];
+    assert_eq!(vars2["step_speed"], ScriptValue::Float(6.0));
+    assert_eq!(vars2["arrived"], ScriptValue::Bool(true));
+    let pos2 = engine
+        .world()
+        .get::<Transform>(PURSUER)
+        .unwrap()
+        .translation;
+    assert!((pos2[0] - 6.0).abs() < 1e-4 && (pos2[1] - 8.0).abs() < 1e-4);
+
+    // Tick 3: already at target (within 1e-5) -> returns true immediately.
+    engine.step(InputState::default()).unwrap();
+    let state3 = engine.world().resource::<ScriptState>().unwrap().clone();
+    assert_eq!(
+        state3.entity_vars[PURSUER]["arrived"],
+        ScriptValue::Bool(true)
+    );
+
+    // Unlabeled entity returns Null for get_label, and negative max_step fails cleanly.
+    let mut mock = MockHost {
+        labels: BTreeMap::from([
+            (ENTITY_A.into(), "Guard".into()),
+            (ENTITY_B.into(), "".into()),
+        ]),
+        ..Default::default()
+    };
+    let label_prog = parse_program(
+        r#"
+        set_var("a", get_label("e1000000-0000-4000-8000-000000000001"));
+        set_var("b_null", get_label("e1000000-0000-4000-8000-000000000002") == null);
+        set_var("empty_find_null", find_entity_by_label("") == null);
+        "#,
+    )
+    .unwrap();
+    evaluate_program(&label_prog, &mut mock, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(mock.vars.get("a"), Some(&ScriptValue::Str("Guard".into())));
+    assert_eq!(mock.vars.get("b_null"), Some(&ScriptValue::Bool(true)));
+    assert_eq!(
+        mock.vars.get("empty_find_null"),
+        Some(&ScriptValue::Bool(true))
+    );
+
+    let neg_prog = parse_program(
+        "let x = move_toward_entity(\"e1000000-0000-4000-8000-000000000001\", -1.0);",
+    )
+    .unwrap();
+    let (err, used) = evaluate_program(&neg_prog, &mut mock, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert!(used > 0);
 }

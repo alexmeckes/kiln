@@ -422,6 +422,7 @@ struct WorldScriptHost<'a> {
     entity_id: &'a str,
     params: &'a BTreeMap<String, ScriptValue>,
     active_signals: &'a [String],
+    entity_labels: &'a BTreeMap<String, String>,
     state: &'a mut ScriptState,
     despawn_requested: bool,
 }
@@ -624,6 +625,25 @@ impl ScriptHost for WorldScriptHost<'_> {
         }
         matches.sort_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)));
         matches.into_iter().nth(index).map(|(_, id)| id)
+    }
+
+    fn find_entity_by_label(&self, label: &str) -> Option<String> {
+        if label.is_empty() {
+            return None;
+        }
+        // `entity_labels` is a BTreeMap keyed by UUID, guaranteeing deterministic
+        // lowest-UUID tie-breaking without allocating per lookup.
+        self.entity_labels
+            .iter()
+            .find(|(id, lbl)| lbl.as_str() == label && self.world.contains(id))
+            .map(|(id, _)| id.clone())
+    }
+
+    fn get_label(&self, entity_id: &str) -> Option<String> {
+        if !self.world.contains(entity_id) {
+            return None;
+        }
+        self.entity_labels.get(entity_id).cloned()
     }
 
     fn get_rotation(&self) -> f64 {
@@ -1020,6 +1040,14 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
     }
     state.signals.extend(promoted);
     let active_signals = state.signals.clone();
+    let mut entity_labels = BTreeMap::new();
+    for id in world.ids() {
+        if let Some(label) = world.label(&id)
+            && !label.is_empty()
+        {
+            entity_labels.insert(id, label.to_owned());
+        }
+    }
 
     for entity_id in entity_ids {
         if !world.contains(&entity_id) || !world.is_entity_active(&entity_id) {
@@ -1041,6 +1069,7 @@ fn step_scripts(world: &mut EngineWorld, tick: &TickContext) -> Result<(), Strin
             entity_id: &entity_id,
             params: &component.params,
             active_signals: &active_signals,
+            entity_labels: &entity_labels,
             state: &mut state,
             despawn_requested: false,
         };

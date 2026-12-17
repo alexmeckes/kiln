@@ -136,6 +136,8 @@ pub trait ScriptHost {
     fn entity_count(&self) -> usize;
     fn count_entities_in_radius(&self, center: [f64; 3], radius: f64) -> usize;
     fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String>;
+    fn find_entity_by_label(&self, label: &str) -> Option<String>;
+    fn get_label(&self, entity_id: &str) -> Option<String>;
     fn get_rotation(&self) -> f64;
     fn set_rotation(&mut self, yaw_rad: f64) -> Result<(), String>;
     fn set_rotation_euler(&mut self, rx: f64, ry: f64, rz: f64) -> Result<(), String>;
@@ -1600,6 +1602,106 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     None => ScriptValue::Null,
                 })
             }
+            "find_entity_by_label" => {
+                let label = expect_1_str(name, &args, span)?;
+                Ok(match self.host.find_entity_by_label(label) {
+                    Some(found) => ScriptValue::Str(found),
+                    None => ScriptValue::Null,
+                })
+            }
+            "get_label" => {
+                let id = expect_1_str(name, &args, span)?;
+                Ok(match self.host.get_label(id) {
+                    Some(label) => ScriptValue::Str(label),
+                    None => ScriptValue::Null,
+                })
+            }
+            "distance_to" => {
+                let other_id = expect_1_str(name, &args, span)?;
+                let Some(cur) = self.host.get_entity_pos(self.host.entity_id()) else {
+                    return Ok(ScriptValue::Float(-1.0));
+                };
+                let Some(other) = self.host.get_entity_pos(other_id) else {
+                    return Ok(ScriptValue::Float(-1.0));
+                };
+                let dx = other[0] - cur[0];
+                let dy = other[1] - cur[1];
+                let dz = other[2] - cur[2];
+                let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+                Ok(ScriptValue::Float(Self::checked_f64(dist, Some(span))?))
+            }
+            "move_toward_entity" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let other_id = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "move_toward_entity() target entity_id must be str, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                let max_step = args[1].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "move_toward_entity() max_step must be numeric, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !max_step.is_finite() || max_step < 0.0 {
+                    return Err(EvalError::type_error(
+                        "move_toward_entity() max_step must be finite and >= 0.0",
+                        Some(span),
+                    ));
+                }
+                let Some(cur) = self.host.get_entity_pos(self.host.entity_id()) else {
+                    return Ok(ScriptValue::Bool(false));
+                };
+                let Some(target) = self.host.get_entity_pos(other_id) else {
+                    return Ok(ScriptValue::Bool(false));
+                };
+                let dx = target[0] - cur[0];
+                let dy = target[1] - cur[1];
+                let dz = target[2] - cur[2];
+                let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+                if !dist.is_finite() {
+                    return Err(EvalError::non_finite(
+                        "move_toward_entity() produced non-finite distance",
+                        Some(span),
+                    ));
+                }
+                const ARRIVE_EPS: f64 = 1e-5;
+                if dist <= ARRIVE_EPS {
+                    return Ok(ScriptValue::Bool(true));
+                }
+                if max_step == 0.0 {
+                    return Ok(ScriptValue::Bool(false));
+                }
+                if dist <= max_step {
+                    self.host
+                        .set_pos(target)
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    return Ok(ScriptValue::Bool(true));
+                }
+                let scale = max_step / dist;
+                let next = [
+                    Self::checked_f64(cur[0] + dx * scale, Some(span))?,
+                    Self::checked_f64(cur[1] + dy * scale, Some(span))?,
+                    Self::checked_f64(cur[2] + dz * scale, Some(span))?,
+                ];
+                self.host
+                    .set_pos(next)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                let rdx = target[0] - next[0];
+                let rdy = target[1] - next[1];
+                let rdz = target[2] - next[2];
+                let rem = libm::sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+                Ok(ScriptValue::Bool(rem <= ARRIVE_EPS))
+            }
             "get_rotation" => {
                 expect_0(name, &args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
@@ -1709,6 +1811,23 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
             "get_var" => {
                 let (key, default) = expect_key_and_opt_default(name, &args, span)?;
                 Ok(self.host.get_var(key).unwrap_or(default))
+            }
+            "get_var_or" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let key = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!("get_var_or() key must be str, got {}", args[0].type_name()),
+                        Some(span),
+                    )
+                })?;
+                let default = args[1].clone();
+                Ok(self
+                    .host
+                    .get_global(key)
+                    .or_else(|| self.host.get_var(key))
+                    .unwrap_or(default))
             }
             "set_var" => {
                 if args.len() != 2 {
