@@ -546,3 +546,88 @@ fn coop_hud_line_formats_telemetry_without_secrets_and_stamps_into_perf_overlay(
         Some(&reload_stats),
     );
 }
+
+#[test]
+fn desktop_control_flow_covers_all_five_adaptive_modes() {
+    let now = Instant::now();
+    // Active visible gameplay -> Poll (zero OS sleep).
+    assert_eq!(
+        desktop_control_flow(true, false, false, false, now),
+        ControlFlow::Poll
+    );
+    // Visible co-op -> Poll even if paused flag is true.
+    assert_eq!(
+        desktop_control_flow(true, true, true, false, now),
+        ControlFlow::Poll
+    );
+    // Scripted harness -> 8 ms deterministic pacing regardless of visibility/pause.
+    assert_eq!(
+        desktop_control_flow(true, false, false, true, now),
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    );
+    // Visible paused single-player -> 16 ms (~60 Hz responsive UI).
+    assert_eq!(
+        desktop_control_flow(true, true, false, false, now),
+        ControlFlow::WaitUntil(now + Duration::from_millis(16))
+    );
+    // Hidden/minimized co-op -> 8 ms keeps network sessions responsive.
+    assert_eq!(
+        desktop_control_flow(false, false, true, false, now),
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    );
+    // Hidden/minimized single-player -> 50 ms low-CPU idle pacing.
+    assert_eq!(
+        desktop_control_flow(false, false, false, false, now),
+        ControlFlow::WaitUntil(now + Duration::from_millis(50))
+    );
+}
+
+#[test]
+fn prepared_perf_hud_subrect_matches_full_surface_stamp_bit_for_bit() {
+    let size = [1280u32, 720u32];
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    perf.record_frame_ms(8.2);
+    perf.record_frame_ms(16.6);
+    perf.record_frame_ms(34.5);
+    perf.observe_tick(1.4);
+
+    // Non-trivial base UI pattern so sub-rect restoration + overlay blending are verified.
+    let mut base = vec![0u8; (size[0] * size[1] * 4) as usize];
+    for (i, px) in base.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = (i % 251) as u8;
+        px[1] = ((i / 7) % 251) as u8;
+        px[2] = ((i / 19) % 251) as u8;
+        px[3] = 255;
+    }
+
+    let mut full = base.clone();
+    let full_rect = stamp_perf_overlay(&mut full, size, &perf, 42, None, None, None, None)
+        .expect("HUD rect on 1280x720");
+
+    let prepared = PreparedPerfHud::prepare(size, &perf, 42, None, None, None, None).unwrap();
+    assert_eq!(prepared.rect(), Some(full_rect));
+
+    let mut sub = Vec::new();
+    crate::native::ui_upload::extract_subrect(&base, size, full_rect, &mut sub);
+    prepared.stamp_into_region(&mut sub, full_rect, size, &perf);
+
+    // Extract the exact same sub-rect from `full` and verify bit-exact equality.
+    let mut expected_sub = Vec::new();
+    crate::native::ui_upload::extract_subrect(&full, size, full_rect, &mut expected_sub);
+    assert_eq!(sub, expected_sub);
+
+    // Verify pixels outside `full_rect` in `full` were untouched.
+    let [rx, ry, rw, rh] = full_rect;
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                continue;
+            }
+            let off = ((y * size[0] + x) * 4) as usize;
+            assert_eq!(&full[off..off + 4], &base[off..off + 4]);
+        }
+    }
+}

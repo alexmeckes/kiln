@@ -70,6 +70,52 @@ pub(super) struct Resources {
     /// Incremented whenever `settle_device` settles an upload or worker result.
     settlement_epoch: u64,
 }
+enum PreparedAssetEntry {
+    Plain,
+    Audio {
+        clip: crate::native_audio::PreparedMetadataClip,
+        reserved: u64,
+    },
+    MaterialProgram {
+        dependencies: BTreeSet<String>,
+    },
+}
+
+fn prepare_asset_entry(package: &VerifiedPackage, asset: &Asset) -> Result<PreparedAssetEntry> {
+    if asset.kind == "audio" {
+        let bytes = package.read_payload(&asset.path)?;
+        crate::capabilities::audio_bytes(&bytes)?;
+        let clip = NativeAudioAssets::prepare_metadata_clip(&asset.asset_id, &bytes)?;
+        let reserved = if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+            bytes.len() as u64
+        } else {
+            engine_assets::audio::inspect_audio(&bytes)
+                .map_err(|error| error.message)?
+                .decoded_bytes
+        };
+        return Ok(PreparedAssetEntry::Audio { clip, reserved });
+    }
+    if asset.kind == "material_program" {
+        let bytes = package.read_payload(&asset.path)?;
+        let program =
+            engine_assets::MaterialProgram::parse(&bytes).map_err(|e| format!("{e:?}"))?;
+        return Ok(PreparedAssetEntry::MaterialProgram {
+            dependencies: program.texture_dependencies().into_iter().collect(),
+        });
+    }
+    Ok(PreparedAssetEntry::Plain)
+}
+
+/// Concurrent decode worker budget: multi-core desktop uses up to 8 workers
+/// (clamped to `2..=8`), while mobile and degrade-mode hosts stay at 2.
+pub(super) fn desktop_concurrent_budget(degrade: bool) -> usize {
+    if cfg!(feature = "native") && !degrade {
+        engine_model::parallel::worker_count().clamp(2, 8)
+    } else {
+        2
+    }
+}
+
 impl Resources {
     #[cfg(feature = "native")]
     pub fn new(package: VerifiedPackage) -> Result<Self> {
@@ -91,45 +137,61 @@ impl Resources {
         let mut dependencies = BTreeMap::new();
         let mut audio_metadata = NativeAudioAssets::default();
         let mut audio_reservations = BTreeMap::new();
-        for asset in entries {
-            // A payload that changed on disk after prepare fails here. In degrade mode the asset
-            // stays in `assets` (later lookups must not panic) and `own_ids` drops it.
-            let admitted = (|| -> Result<()> {
-                if asset.kind == "audio" {
-                    let bytes = package.read_payload(&asset.path)?;
-                    crate::capabilities::audio_bytes(&bytes)?;
-                    audio_metadata.insert_metadata_asset(&asset.asset_id, &bytes)?;
-                    let reserved =
-                        if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-                            bytes.len() as u64
-                        } else {
-                            engine_assets::audio::inspect_audio(&bytes)
-                                .map_err(|error| error.message)?
-                                .decoded_bytes
-                        };
-                    audio_reservations.insert(asset.asset_id.clone(), reserved);
+        if entries.len() >= 4 && degrade.is_none() {
+            // Parallel multi-core startup inspection: chunks return strictly in
+            // ascending entry order and propagate the exact first error.
+            let chunk_results =
+                engine_model::parallel::try_map_chunks(entries.len(), 2, |range| {
+                    let mut out = Vec::with_capacity(range.len());
+                    for idx in range {
+                        out.push(prepare_asset_entry(&package, &entries[idx])?);
+                    }
+                    Ok::<Vec<PreparedAssetEntry>, String>(out)
+                })?;
+            for (asset, prepared) in entries.into_iter().zip(chunk_results.into_iter().flatten()) {
+                match prepared {
+                    PreparedAssetEntry::Audio { clip, reserved } => {
+                        audio_metadata.insert_prepared_metadata(&asset.asset_id, clip)?;
+                        audio_reservations.insert(asset.asset_id.clone(), reserved);
+                    }
+                    PreparedAssetEntry::MaterialProgram { dependencies: deps } => {
+                        dependencies.insert(asset.asset_id.clone(), deps);
+                    }
+                    PreparedAssetEntry::Plain => {}
                 }
-                if asset.kind == "material_program" {
-                    let bytes = package.read_payload(&asset.path)?;
-                    let program = engine_assets::MaterialProgram::parse(&bytes)
-                        .map_err(|e| format!("{e:?}"))?;
-                    dependencies.insert(
-                        asset.asset_id.clone(),
-                        program.texture_dependencies().into_iter().collect(),
-                    );
+                if assets.insert(asset.asset_id.clone(), asset).is_some() {
+                    return Err("Duplicate resource ID".into());
                 }
-                Ok(())
-            })();
-            if let Err(error) = admitted {
-                let Some(faults) = &degrade else {
-                    return Err(error);
-                };
-                presentation_faults::lock(faults).record(&asset.asset_id, &asset.kind, &error);
             }
-            if assets.insert(asset.asset_id.clone(), asset).is_some() {
-                return Err("Duplicate resource ID".into());
+        } else {
+            for asset in entries {
+                // A payload that changed on disk after prepare fails here. In degrade mode the asset
+                // stays in `assets` (later lookups must not panic) and `own_ids` drops it.
+                let admitted = prepare_asset_entry(&package, &asset).and_then(|prepared| {
+                    match prepared {
+                        PreparedAssetEntry::Audio { clip, reserved } => {
+                            audio_metadata.insert_prepared_metadata(&asset.asset_id, clip)?;
+                            audio_reservations.insert(asset.asset_id.clone(), reserved);
+                        }
+                        PreparedAssetEntry::MaterialProgram { dependencies: deps } => {
+                            dependencies.insert(asset.asset_id.clone(), deps);
+                        }
+                        PreparedAssetEntry::Plain => {}
+                    }
+                    Ok(())
+                });
+                if let Err(error) = admitted {
+                    let Some(faults) = &degrade else {
+                        return Err(error);
+                    };
+                    presentation_faults::lock(faults).record(&asset.asset_id, &asset.kind, &error);
+                }
+                if assets.insert(asset.asset_id.clone(), asset).is_some() {
+                    return Err("Duplicate resource ID".into());
+                }
             }
         }
+        let concurrent = desktop_concurrent_budget(degrade.is_some());
         Ok(Self {
             package: Arc::new(package),
             assets,
@@ -139,7 +201,7 @@ impl Resources {
             ledger: ResourceLedger::new(Budget {
                 encoded: 64 * 1024 * 1024,
                 decoded: 512 * 1024 * 1024,
-                concurrent: 2,
+                concurrent,
             })?,
             ui_images: BTreeMap::new(),
             jobs: Vec::new(),
@@ -1195,5 +1257,101 @@ mod mobile_audio_ownership_tests {
         resources.start(&mut renderer, &mut audio).unwrap();
         settle(&mut resources, &mut renderer, &mut audio);
         audio.sync(playing.world(), 1. / 60., false).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod desktop_resource_tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    fn synth_wav(sample_value: i16) -> Vec<u8> {
+        let samples = vec![sample_value; 800];
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(8000_u32.to_le_bytes());
+        bytes.extend(16000_u32.to_le_bytes());
+        bytes.extend(2_u16.to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend((samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        bytes
+    }
+
+    fn desktop_package(root: &std::path::Path, assets: &[(&str, &[u8])]) -> VerifiedPackage {
+        let player = root.join("player");
+        std::fs::create_dir_all(player.join("assets")).unwrap();
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let mut index = Vec::new();
+        let mut files = vec![
+            ("scene.json".to_string(), b"{}".to_vec()),
+            ("export-manifest.json".to_string(), b"{}".to_vec()),
+        ];
+        for (kind, bytes) in assets {
+            let id = sha(bytes);
+            let ext = match *kind {
+                "audio" => "wav",
+                "material_program" => "material",
+                _ => "bin",
+            };
+            let path = format!("assets/{id}.{ext}");
+            index.push(json!({"asset_id":id,"kind":kind,"path":path,"bytes":bytes.len()}));
+            files.push((path, bytes.to_vec()));
+        }
+        files.push((
+            "assets.index.json".to_string(),
+            serde_json::to_vec(&index).unwrap(),
+        ));
+        let mut payloads = Vec::new();
+        for (name, bytes) in &files {
+            std::fs::write(player.join(name), bytes).unwrap();
+            payloads.push(json!({"path":name,"bytes":bytes.len(),"sha256":sha(bytes)}));
+        }
+        std::fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.desktop-perf","app_name":"Desktop Perf","app_version":"1.0.0","backend":"native","width":1280,"height":720,"payloads":payloads})).unwrap(),
+        )
+        .unwrap();
+        crate::verify_native_package(&root.join("desktop.json"), &player).unwrap()
+    }
+
+    #[test]
+    fn desktop_concurrent_budget_scales_and_parallel_build_is_deterministic() {
+        assert_eq!(desktop_concurrent_budget(true), 2);
+        let expected_concurrent = engine_model::parallel::worker_count().clamp(2, 8);
+        assert_eq!(desktop_concurrent_budget(false), expected_concurrent);
+
+        // 6 distinct audio clips trigger the parallel `entries.len() >= 4` startup path.
+        let clips: Vec<Vec<u8>> = (1..=6i16).map(|v| synth_wav(v * 100)).collect();
+        let entries: Vec<(&str, &[u8])> = clips.iter().map(|c| ("audio", c.as_slice())).collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pkg_a = desktop_package(&root.join("run_a"), &entries);
+        let pkg_b = desktop_package(&root.join("run_b"), &entries);
+
+        let res_a = Resources::new(pkg_a).unwrap();
+        let res_b = Resources::new(pkg_b).unwrap();
+        assert_eq!(res_a.ledger.status().budget.concurrent, expected_concurrent);
+        assert_eq!(res_a.assets.len(), 6);
+        assert_eq!(res_a.audio_reservations, res_b.audio_reservations);
+        assert_eq!(
+            res_a.assets.keys().collect::<Vec<_>>(),
+            res_b.assets.keys().collect::<Vec<_>>()
+        );
+
+        // Corrupt audio entry among >= 4 entries still fails closed deterministically.
+        let mut bad_entries = entries;
+        let corrupt = b"not-a-valid-wav-file".to_vec();
+        bad_entries[3] = ("audio", corrupt.as_slice());
+        let bad_pkg = desktop_package(&root.join("bad"), &bad_entries);
+        assert!(Resources::new(bad_pkg).is_err());
     }
 }

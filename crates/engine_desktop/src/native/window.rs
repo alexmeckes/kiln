@@ -31,11 +31,13 @@ mod hud;
 #[path = "window_script.rs"]
 mod script;
 #[cfg(test)]
+use hud::stamp_perf_overlay;
+#[cfg(test)]
 use hud::{
     PERF_HISTORY_LEN, PERF_SPARKLINE_GREEN, PERF_SPARKLINE_RED, PERF_SPARKLINE_REF_LINE,
     PERF_SPARKLINE_YELLOW, format_coop_hud_line, format_udp_coop_hud_lines,
 };
-use hud::{PerfOverlay, stamp_perf_overlay};
+use hud::{PerfOverlay, PreparedPerfHud};
 #[cfg(test)]
 use script::parse_script_bytes;
 use script::{Operation, build_trace_entry, measured_json_size, read_script, write_report};
@@ -306,6 +308,12 @@ struct Player {
     perf_overlay: PerfOverlay,
     perf_overlay_scratch: Vec<u8>,
     runtime_ui_generation: u64,
+    cached_particles_key: Option<u64>,
+    cached_particles: Vec<engine_features::ParticleRenderInstance>,
+    cached_trails: Vec<engine_features::TrailRenderStrip>,
+    last_validated_input_key: Option<u64>,
+    last_ui_views_key: Option<([u8; 32], u32)>,
+    surface_size: [u32; 2],
     device_recoveries: u8,
     recovery_clock_reset: bool,
     audio: NativeAudio,
@@ -771,7 +779,7 @@ impl Player {
             return Ok(());
         }
         let pending = self.pending.take().unwrap();
-        let device = ui_device(&self.window, self.pinned_surface, self.pixel_fit);
+        let device = self.cached_ui_device();
         let result = admission.and_then(|_| match &pending {
             PendingAdmission::World(candidate) => prepare_devices(
                 &mut self.renderer,
@@ -938,6 +946,9 @@ impl Player {
         self.presentation_alpha = 1.;
         self.ui = devices.ui;
         self.pixel_fit_stale = true;
+        self.cached_particles_key = None;
+        self.last_validated_input_key = None;
+        self.last_ui_views_key = None;
         self.audio.reset()?;
         self.audio.commit(devices.audio)?;
         self.reset_capture();
@@ -1351,6 +1362,7 @@ impl Player {
         let size = logical_size(width, height, self.scale)?;
         let changed = size != self.size || !was_available;
         self.size = size;
+        self.surface_size = [width.max(1), height.max(1)];
         self.renderer.resize(width, height)?;
         self.renderer
             .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
@@ -1394,10 +1406,20 @@ impl Player {
         }
         // No runtime, input, audio, UI capture or save object is replaced.
         self.renderer.replace(candidate);
+        self.surface_size = physical;
         self.ui_upload.invalidate();
+        self.last_ui_views_key = None;
         self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         Ok(())
+    }
+
+    fn cached_ui_device(&self) -> engine_features::UiLayoutDevice {
+        PixelFit::device(
+            self.pixel_fit,
+            self.pinned_surface.unwrap_or(self.surface_size),
+            self.scale as f32,
+        )
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -1412,20 +1434,6 @@ impl Player {
             .runtime
             .coop_presentation()
             .unwrap_or(&self.presentation);
-        NativeInput::validate(engine.world())?;
-        let has_anchors = engine
-            .world()
-            .has_component_type::<engine_features::UiWorldAnchor>();
-        let sample = presentation.sample(engine, self.presentation_alpha, has_anchors)?;
-        let camera = presentation.camera(engine, self.presentation_alpha)?;
-        self.renderer.set_scene_camera(&sample.entities, camera);
-        let projections = if has_anchors {
-            world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
-        } else {
-            Default::default()
-        };
-        let device = ui_device(&self.window, self.pinned_surface, self.pixel_fit);
-        self.ui.set_device(Some(device.clone()));
         let ui_world_key = {
             let world = engine.world();
             let status = presentation.status();
@@ -1449,6 +1457,23 @@ impl Player {
             }
             h
         };
+        if self.last_validated_input_key != Some(ui_world_key) {
+            NativeInput::validate(engine.world())?;
+            self.last_validated_input_key = Some(ui_world_key);
+        }
+        let has_anchors = engine
+            .world()
+            .has_component_type::<engine_features::UiWorldAnchor>();
+        let sample = presentation.sample(engine, self.presentation_alpha, has_anchors)?;
+        let camera = presentation.camera(engine, self.presentation_alpha)?;
+        self.renderer.set_scene_camera(&sample.entities, camera);
+        let projections = if has_anchors {
+            world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?
+        } else {
+            Default::default()
+        };
+        let device = self.cached_ui_device();
+        self.ui.set_device(Some(device.clone()));
         let frame = self.ui.render_with_projected_images_cached(
             engine.world(),
             self.size[0],
@@ -1457,18 +1482,19 @@ impl Player {
             &projections,
             ui_world_key,
         )?;
-        self.renderer
-            .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
+        let ui_views_key = (frame.paint_key, (self.scale as f32).to_bits());
+        if self.last_ui_views_key != Some(ui_views_key) {
+            self.renderer
+                .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
+            self.last_ui_views_key = Some(ui_views_key);
+        }
         let overlay = frame.surface_overlay(device.surface);
         self.renderer
             .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
         if self.perf_overlay.enabled {
             self.perf_overlay.observe_frame(Instant::now());
-            self.perf_overlay_scratch.clear();
-            self.perf_overlay_scratch.extend_from_slice(&overlay.rgba);
             let stats = self.renderer.frame_stats();
-            stamp_perf_overlay(
-                &mut self.perf_overlay_scratch,
+            let prepared = PreparedPerfHud::prepare(
                 overlay.size,
                 &self.perf_overlay,
                 engine.presentation_ref().len(),
@@ -1477,21 +1503,33 @@ impl Player {
                 self.runtime.udp_coop_stats(),
                 self.hot_reloader.as_ref().map(SceneHotReloader::stats),
             );
-            self.ui_upload.upload_keyed(
+            let hud_rect = prepared.as_ref().and_then(PreparedPerfHud::rect);
+            let perf_ref = &self.perf_overlay;
+            self.ui_upload.upload_with_hud(
                 &mut self.renderer,
                 overlay.size,
-                &self.perf_overlay_scratch,
-                None,
+                &overlay.rgba,
+                frame.paint_key,
+                hud_rect,
+                &mut self.perf_overlay_scratch,
+                |buf, rect| {
+                    if let Some(hud) = prepared.as_ref() {
+                        hud.stamp_into_region(buf, rect, overlay.size, perf_ref);
+                    }
+                },
             )?;
         } else {
             if !self.perf_overlay_scratch.is_empty() {
                 self.perf_overlay_scratch = Vec::new();
             }
-            self.ui_upload.upload_keyed(
+            self.ui_upload.upload_with_hud(
                 &mut self.renderer,
                 overlay.size,
                 &overlay.rgba,
-                Some(frame.paint_key),
+                frame.paint_key,
+                None,
+                &mut self.perf_overlay_scratch,
+                |_, _| {},
             )?;
         }
         self.input.set_keyboard_captured(self.ui.input_captured());
@@ -1532,11 +1570,28 @@ impl Player {
             )?;
             self.pixel_fit_stale = true;
         }
+        if self.cached_particles_key != Some(ui_world_key) {
+            let world = engine.world();
+            if world.has_component_type::<engine_features::ParticleEmitter>() {
+                self.cached_particles = engine_features::extract_particles(world)?;
+            } else {
+                self.cached_particles.clear();
+            }
+            if world.has_component_type::<engine_features::TrailEmitter>()
+                || world.has_component_type::<engine_features::TrailState>()
+                || world.has_component_type::<engine_features::ParticleEmitter>()
+            {
+                self.cached_trails = engine_features::extract_trails(world)?;
+            } else {
+                self.cached_trails.clear();
+            }
+            self.cached_particles_key = Some(ui_world_key);
+        }
         let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
-            &engine_features::extract_particles(engine.world())?,
-            &engine_features::extract_trails(engine.world())?,
+            &self.cached_particles,
+            &self.cached_trails,
         );
         if pixel_fit_refresh_due(
             self.pixel_fit_stale,
@@ -2345,12 +2400,18 @@ pub(super) fn run(
     let mut resources = Resources::new(package)?;
     resources.own_engine("active", runtime.engine(), &renderer)?;
     resources.own_initial_audio("active", runtime.engine())?;
+    let mut startup_spins = 0u32;
     loop {
         resources.poll(&mut renderer, &mut audio)?;
         if resources.ready("active")? {
             break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        if startup_spins < 8 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        startup_spins = startup_spins.saturating_add(1);
     }
     renderer.frame_scene(
         runtime.engine().presentation_ref(),
@@ -2387,6 +2448,12 @@ pub(super) fn run(
         },
         perf_overlay_scratch: Vec::new(),
         runtime_ui_generation: 0,
+        cached_particles_key: None,
+        cached_particles: Vec::new(),
+        cached_trails: Vec::new(),
+        last_validated_input_key: None,
+        last_ui_views_key: None,
+        surface_size: window_surface(&window, None),
         device_recoveries: 0,
         recovery_clock_reset: false,
         audio,
@@ -2459,7 +2526,6 @@ pub(super) fn run(
         pointer_lock_releases: 0,
     };
     event_loop.run(move |event, _, control| {
-        *control = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8));
         let outcome = match event {
             Event::WindowEvent { event, .. } => host.window_event(event, &window),
             Event::MainEventsCleared => host.advance(&window),
@@ -2477,11 +2543,47 @@ pub(super) fn run(
         });
         host.refresh_title(&window);
         match outcome {
-            Ok(false) => {}
+            Ok(false) => {
+                *control = desktop_control_flow(
+                    host.player.visible,
+                    host.player.paused(),
+                    host.player.runtime.is_coop(),
+                    host.script.is_some(),
+                    Instant::now(),
+                );
+            }
             Ok(true) => *control = ControlFlow::ExitWithCode(host.finish(None)),
             Err(error) => *control = ControlFlow::ExitWithCode(host.finish(Some(error))),
         }
     })
+}
+
+/// Adaptive native desktop event-loop pacing:
+/// - Active visible gameplay (or visible co-op): `ControlFlow::Poll` (zero OS sleep;
+///   `Fifo` paces cleanly on GPU vsync at 60/120/144/240 Hz while `Mailbox`/`Immediate`
+///   deliver low-latency frames).
+/// - Scripted acceptance harnesses: 8 ms timer preserves deterministic script timing.
+/// - Visible paused single-player: 16 ms (~60 Hz responsive UI with low CPU).
+/// - Hidden/minimized co-op: 8 ms keeps network sessions responsive.
+/// - Hidden/minimized single-player: 50 ms minimizes idle CPU usage.
+pub(super) fn desktop_control_flow(
+    visible: bool,
+    paused: bool,
+    coop: bool,
+    scripted: bool,
+    now: Instant,
+) -> ControlFlow {
+    if scripted {
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    } else if visible && (!paused || coop) {
+        ControlFlow::Poll
+    } else if visible {
+        ControlFlow::WaitUntil(now + Duration::from_millis(16))
+    } else if coop {
+        ControlFlow::WaitUntil(now + Duration::from_millis(8))
+    } else {
+        ControlFlow::WaitUntil(now + Duration::from_millis(50))
+    }
 }
 
 #[cfg(test)]

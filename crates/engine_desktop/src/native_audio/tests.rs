@@ -1078,3 +1078,144 @@ fn authored_reverb_rooms_and_independent_speed_admit_and_render_on_desktop() {
         "expected audible reverb tail energy after impulse, got {tail_energy}"
     );
 }
+
+#[test]
+fn render_chunk_matches_next_frame_bit_for_bit_across_hermite_loop_spatial_and_reverb() {
+    let make_voices = || {
+        // Voice 1: stereo Hermite-resampled looped voice (rate = 1.37).
+        let stereo_frames = 128usize;
+        let mut stereo_samples = Vec::with_capacity(stereo_frames * 2);
+        for i in 0..stereo_frames {
+            let t = i as f32 * 0.17;
+            stereo_samples.push((t.sin() * 0.45).clamp(-1., 1.));
+            stereo_samples.push(((t * 1.3).cos() * 0.4).clamp(-1., 1.));
+        }
+        let v1 = VoiceIntent {
+            input_gain: 0.9,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v1-stereo-hermite".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: stereo_samples,
+                stream: None,
+                sample_rate: 24_000,
+                channels: 2,
+                frames: stereo_frames,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 0.25,
+            end: stereo_frames as f64,
+            rate: 1.37,
+            looped: true,
+            paused: false,
+            gain: [0.8, 0.65],
+            spatial: false,
+        };
+
+        // Voice 2: mono spatial voice with low-pass + Freeverb reverb tail that finishes mid-chunk.
+        let mono_frames = 40usize;
+        let mono_samples: Vec<f32> = (0..mono_frames)
+            .map(|i| if i < 12 { 0.6 / (i as f32 + 1.0) } else { 0.0 })
+            .collect();
+        let dsp_cfg: engine_features::AudioDsp = serde_json::from_value(json!({
+            "low_pass_hz": 4000.0,
+            "reverb": {
+                "wet": 0.45,
+                "decay_seconds": 0.6,
+                "pre_delay_seconds": 0.005,
+                "damping": 0.4
+            }
+        }))
+        .unwrap();
+        let v2 = VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::new(&dsp_cfg, 48_000),
+            key: "v2-mono-reverb".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: mono_samples,
+                stream: None,
+                sample_rate: 48_000,
+                channels: 1,
+                frames: mono_frames,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 0.0,
+            end: mono_frames as f64,
+            rate: 1.0,
+            looped: false,
+            paused: false,
+            gain: [0.35, 0.75],
+            spatial: true,
+        };
+
+        // Voice 3: unity-rate stereo direct path finishing partway through the chunk.
+        let unity_frames = 95usize;
+        let mut unity_samples = Vec::with_capacity(unity_frames * 2);
+        for i in 0..unity_frames {
+            let v = ((i as f32) * 0.23).sin() * 0.25;
+            unity_samples.push(v);
+            unity_samples.push(-v);
+        }
+        let v3 = VoiceIntent {
+            input_gain: 1.0,
+            dsp: super::dsp::PreparedDsp::default(),
+            key: "v3-unity".into(),
+            music_group: None,
+            window_ready: true,
+            clip: Arc::new(Clip {
+                samples: unity_samples,
+                stream: None,
+                sample_rate: 48_000,
+                channels: 2,
+                frames: unity_frames,
+                reserved_bytes: 0,
+            }),
+            segments: Vec::new(),
+            position: 0.0,
+            end: unity_frames as f64,
+            rate: 1.0,
+            looped: false,
+            paused: false,
+            gain: [0.6, 0.5],
+            spatial: false,
+        };
+
+        PreparedAudio {
+            voices: vec![v1, v2, v3],
+        }
+    };
+
+    const FRAMES: usize = 300;
+    const OUTPUT_RATE: u32 = 48_000;
+
+    let mut chunk_mixer = Mixer::default();
+    chunk_mixer.apply(make_voices());
+    let mut chunk_out = vec![0.0f32; FRAMES * 2];
+    let chunk_nonzero = chunk_mixer.render_chunk(&mut chunk_out, 2, OUTPUT_RATE);
+
+    let mut frame_mixer = Mixer::default();
+    frame_mixer.apply(make_voices());
+    let mut frame_out = vec![0.0f32; FRAMES * 2];
+    let mut frame_nonzero = 0u64;
+    for pair in frame_out.as_chunks_mut::<2>().0 {
+        let stereo = frame_mixer.next_frame(OUTPUT_RATE);
+        frame_nonzero += u64::from(stereo[0] != 0.) + u64::from(stereo[1] != 0.);
+        pair[0] = stereo[0];
+        pair[1] = stereo[1];
+    }
+
+    assert_eq!(chunk_nonzero, frame_nonzero);
+    assert!(chunk_nonzero > 400);
+    for (i, (&a, &b)) in chunk_out.iter().zip(frame_out.iter()).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "sample {i} diverged: chunk={a:?} vs next_frame={b:?}"
+        );
+    }
+}
