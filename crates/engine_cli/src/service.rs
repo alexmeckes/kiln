@@ -77,8 +77,10 @@ fn default_script_check_ticks() -> u32 {
 struct ScriptCheckBody {
     #[serde(default)]
     source: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "scene")]
     scene_path: Option<String>,
+    #[serde(default)]
+    all_scenes: bool,
     #[serde(default = "default_script_check_ticks")]
     dry_run_ticks: u32,
     #[serde(default)]
@@ -541,11 +543,12 @@ impl ProjectService {
                 } else {
                     body.fuel_limit
                 };
-                let mut checked = crate::script_check::check_project_script(
+                let mut checked = crate::script_check::check_project_script_with_all_scenes(
                     &self.project,
                     None,
                     body.source.as_deref(),
                     body.scene_path.as_deref(),
+                    body.all_scenes,
                     body.dry_run_ticks,
                     effective_fuel,
                     body.params,
@@ -1141,6 +1144,35 @@ mod tests {
         assert_eq!(status, 403);
         assert_eq!(resp["ok"], false);
         assert_eq!(resp["error"]["code"], "forbidden_origin");
+
+        // Whole-project all_scenes -> 200 OK with aggregated scene results.
+        let (status, resp) = post_json(
+            &service,
+            "/api/script-check",
+            r#"{"all_scenes":true,"dry_run_ticks":5}"#,
+            None,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["result"]["mode"], "all_scenes");
+        assert_eq!(resp["result"]["ok"], true);
+        assert_eq!(resp["result"]["valid"], true);
+        assert_eq!(resp["result"]["scenes_checked"], 1);
+        assert_eq!(resp["result"]["total_scripts"], 1);
+        assert_eq!(resp["result"]["passed_scripts"], 1);
+        assert_eq!(resp["result"]["failed_scripts"], 0);
+
+        // Conflicting all_scenes + source or scene/scene_path -> 400 invalid_arguments.
+        for conflict_body in [
+            r#"{"all_scenes":true,"source":"let a = 1;"}"#,
+            r#"{"all_scenes":true,"scene":"scenes/sample.scene.json"}"#,
+            r#"{"all_scenes":true,"scene_path":"scenes/sample.scene.json"}"#,
+        ] {
+            let (status, resp) = post_json(&service, "/api/script-check", conflict_body, None);
+            assert_eq!(status, 400);
+            assert_eq!(resp["ok"], false);
+            assert_eq!(resp["error"]["code"], "invalid_arguments");
+        }
     }
 
     fn get_json(service: &ProjectService, path: &str, origin: Option<&str>) -> (u16, Value) {

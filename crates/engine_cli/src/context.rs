@@ -243,7 +243,14 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
     }
 }
 
-fn discover_project_scenes(root: &Path, entry_scene: Option<&str>) -> (Vec<String>, bool) {
+pub(crate) fn read_manifest_entry_scene(root: &Path) -> Option<String> {
+    read_project_manifest(root).entry_scene
+}
+
+pub(crate) fn discover_project_scenes(
+    root: &Path,
+    entry_scene: Option<&str>,
+) -> (Vec<String>, bool) {
     let mut found = BTreeSet::new();
     let mut scanned_entries = 0usize;
     let mut truncated = false;

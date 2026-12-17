@@ -1424,6 +1424,89 @@ fn mcp_engine_script_check_validates_source_file_scene_and_enforces_confinement(
         parsed["result"]["report"]["final_pos"],
         json!([2.0, 0.0, 0.0])
     );
+
+    // 5. Whole-project `all_scenes: true` via MCP and `kiln script-check --all-scenes --compact` CLI.
+    let mut second_scene = sample_entities();
+    second_scene["00000000-0000-4000-8000-000000000004"] = json!({
+        "label": "patrol",
+        "components": {
+            "engine.transform3d@1": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+            "engine.script@1": {
+                "enabled": true,
+                "source": "let t = tick(); set_var(\"t\", t);",
+                "fuel_limit": 256
+            }
+        }
+    });
+    write_scene(dir.path(), "scenes/second.scene.json", second_scene);
+
+    let all_out = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 34,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_script_check",
+                "arguments": { "all_scenes": true, "dry_run_ticks": 3 }
+            }
+        }))
+        .unwrap();
+    assert_ne!(all_out["result"]["isError"], true, "{all_out}");
+    let all_res = &all_out["result"]["structuredContent"]["result"];
+    assert_eq!(all_res["mode"], "all_scenes");
+    assert_eq!(all_res["ok"], true);
+    assert_eq!(all_res["scenes_checked"], 2);
+    assert_eq!(all_res["total_scripts"], 1);
+    assert_eq!(all_res["passed_scripts"], 1);
+    assert_eq!(all_res["failed_scripts"], 0);
+
+    let conflict_out = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 35,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_script_check",
+                "arguments": { "all_scenes": true, "source": "let x = 1;" }
+            }
+        }))
+        .unwrap();
+    assert_eq!(conflict_out["result"]["isError"], true);
+    assert_eq!(
+        conflict_out["result"]["structuredContent"]["error"]["code"],
+        "invalid_arguments"
+    );
+
+    let cli_all = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["script-check", "--project"])
+        .arg(dir.path())
+        .args(["--all-scenes", "--dry-run-ticks", "3", "--compact"])
+        .output()
+        .unwrap();
+    assert!(
+        cli_all.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_all.stdout)
+    );
+    let cli_all_text = String::from_utf8(cli_all.stdout).unwrap();
+    assert_eq!(cli_all_text.trim_end().lines().count(), 1);
+    let cli_all_json: Value = serde_json::from_str(&cli_all_text).unwrap();
+    assert_eq!(cli_all_json["ok"], true);
+    assert_eq!(cli_all_json["result"]["mode"], "all_scenes");
+    assert_eq!(cli_all_json["result"]["ok"], true);
+    assert_eq!(cli_all_json["result"]["scenes_checked"], 2);
+    assert_eq!(cli_all_json["result"]["total_scripts"], 1);
+
+    let cli_conflict = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["script-check", "--project"])
+        .arg(dir.path())
+        .args(["--all-scenes", "--source", "let x = 1;", "--compact"])
+        .output()
+        .unwrap();
+    assert!(!cli_conflict.status.success());
+    let cli_conflict_json: Value = serde_json::from_slice(&cli_conflict.stdout).unwrap();
+    assert_eq!(cli_conflict_json["ok"], false);
+    assert_eq!(cli_conflict_json["error"]["code"], "invalid_arguments");
 }
 
 #[test]

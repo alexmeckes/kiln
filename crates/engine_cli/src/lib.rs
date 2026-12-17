@@ -490,6 +490,9 @@ pub enum Command {
         /// Path to a scene JSON file whose `engine.script@1` components will all be validated.
         #[arg(long)]
         scene: Option<PathBuf>,
+        /// Validate `engine.script@1` components across all discovered project scenes.
+        #[arg(long)]
+        all_scenes: bool,
         /// Optional deterministic dry-run tick count (`0..=120`, default `0`).
         #[arg(long, default_value_t = 0)]
         dry_run_ticks: u32,
@@ -1263,6 +1266,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             file,
             source,
             scene,
+            all_scenes,
             dry_run_ticks,
             fuel_limit,
             compact: _,
@@ -1271,6 +1275,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             file,
             source,
             scene,
+            all_scenes,
             dry_run_ticks,
             fuel_limit,
             params: std::collections::BTreeMap::new(),
