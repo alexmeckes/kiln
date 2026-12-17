@@ -8,6 +8,7 @@ export const POST_FX_BOUNDS = Object.freeze({
   chromatic_aberration: Object.freeze([0, 1]),
   film_grain: Object.freeze([0, 1]),
   crt_scanlines: Object.freeze([0, 1]),
+  sharpen: Object.freeze([0, 1]),
   ssao_radius: Object.freeze([0.05, 4.0]),
   ssao_bias: Object.freeze([0, 0.5]),
   ssao_intensity: Object.freeze([0, 2.0]),
@@ -23,6 +24,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
   chromatic_aberration: 0,
   film_grain: 0,
   crt_scanlines: 0,
+  sharpen: 0,
   ssao: Object.freeze({
     enabled: false,
     radius: 0.5,
@@ -218,6 +220,7 @@ export function validatePostFxValues(input = {}) {
     chromatic_aberration: input.chromatic_aberration ?? POST_FX_DEFAULTS.chromatic_aberration,
     film_grain: input.film_grain ?? POST_FX_DEFAULTS.film_grain,
     crt_scanlines: input.crt_scanlines ?? POST_FX_DEFAULTS.crt_scanlines,
+    sharpen: input.sharpen ?? POST_FX_DEFAULTS.sharpen,
     ssao: {
       enabled: input.ssao_enabled ?? ssaoInput.enabled ?? POST_FX_DEFAULTS.ssao.enabled,
       radius: input.ssao_radius ?? ssaoInput.radius ?? POST_FX_DEFAULTS.ssao.radius,
@@ -248,6 +251,7 @@ export function validatePostFxValues(input = {}) {
   );
   checkRange('film_grain', normalized.film_grain, POST_FX_BOUNDS.film_grain, errors);
   checkRange('crt_scanlines', normalized.crt_scanlines, POST_FX_BOUNDS.crt_scanlines, errors);
+  checkRange('sharpen', normalized.sharpen, POST_FX_BOUNDS.sharpen, errors);
   checkRange('ssao.radius', normalized.ssao.radius, POST_FX_BOUNDS.ssao_radius, errors);
   checkRange('ssao.bias', normalized.ssao.bias, POST_FX_BOUNDS.ssao_bias, errors);
   checkRange('ssao.intensity', normalized.ssao.intensity, POST_FX_BOUNDS.ssao_intensity, errors);
@@ -285,7 +289,7 @@ export function extractPostFxValues(pipelineComponent) {
       fog.sun_scatter ?? env.fog_sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
     );
   }
-  return {
+  const result = {
     vignette: Number(post.vignette ?? POST_FX_DEFAULTS.vignette),
     chromatic_aberration: Number(
       post.chromatic_aberration ?? POST_FX_DEFAULTS.chromatic_aberration,
@@ -302,6 +306,19 @@ export function extractPostFxValues(pipelineComponent) {
     ibl_specular: Number(env.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular),
     pcf_radius: Number(env.shadow?.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius),
   };
+  if (post.sharpen !== undefined) {
+    result.sharpen = Number(post.sharpen);
+  }
+  return result;
+}
+
+export function readPostSharpen(pipelineComponent) {
+  const post = pipelineComponent?.post ?? {};
+  return clampRange(
+    post.sharpen ?? POST_FX_DEFAULTS.sharpen,
+    POST_FX_BOUNDS.sharpen,
+    POST_FX_DEFAULTS.sharpen,
+  );
 }
 
 export function readFogSunScatter(pipelineComponent) {
@@ -318,6 +335,7 @@ export function readPostFx(pipelineComponent) {
   const extracted = extractPostFxValues(pipelineComponent);
   return {
     ...extracted,
+    sharpen: readPostSharpen(pipelineComponent),
     fog: {
       ...extracted.fog,
       sun_scatter: readFogSunScatter(pipelineComponent),
@@ -613,7 +631,13 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
   );
   const post = { ...(next.post ?? {}) };
 
-  for (const key of ['vignette', 'chromatic_aberration', 'film_grain', 'crt_scanlines']) {
+  for (const key of [
+    'vignette',
+    'chromatic_aberration',
+    'film_grain',
+    'crt_scanlines',
+    'sharpen',
+  ]) {
     if (normalized[key] === 0) {
       delete post[key];
     } else {
@@ -853,6 +877,7 @@ export class EffectsPanel {
       'fxChromatic',
       'fxGrain',
       'fxScanlines',
+      'fxSharpen',
       'fxSsaoEnabled',
       'fxSsaoRadius',
       'fxSsaoIntensity',
@@ -1066,6 +1091,12 @@ export class EffectsPanel {
     if (this.controls.fxScanlines) {
       this.controls.fxScanlines.value = String(normalized.crt_scanlines);
     }
+    if (this.controls.fxSharpen) {
+      this.controls.fxSharpen.value = String(normalized.sharpen);
+    }
+    if (this.controls.fxSharpenVal) {
+      this.controls.fxSharpenVal.textContent = normalized.sharpen.toFixed(2);
+    }
     if (this.controls.fxSsaoEnabled) {
       this.controls.fxSsaoEnabled.checked = Boolean(normalized.ssao.enabled);
     }
@@ -1095,6 +1126,7 @@ export class EffectsPanel {
       ),
       film_grain: Number(this.controls.fxGrain?.value ?? POST_FX_DEFAULTS.film_grain),
       crt_scanlines: Number(this.controls.fxScanlines?.value ?? POST_FX_DEFAULTS.crt_scanlines),
+      sharpen: Number(this.controls.fxSharpen?.value ?? POST_FX_DEFAULTS.sharpen),
       ssao: {
         enabled: Boolean(this.controls.fxSsaoEnabled?.checked ?? POST_FX_DEFAULTS.ssao.enabled),
         radius: Number(this.controls.fxSsaoRadius?.value ?? POST_FX_DEFAULTS.ssao.radius),
@@ -1121,9 +1153,12 @@ export class EffectsPanel {
     const tonePrefix = this.controls.fxToneMapping
       ? `Tone ${this.readToneMappingControl().toUpperCase()} · `
       : '';
+    if (this.controls.fxSharpenVal && Number.isFinite(normalized.sharpen)) {
+      this.controls.fxSharpenVal.textContent = normalized.sharpen.toFixed(2);
+    }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {

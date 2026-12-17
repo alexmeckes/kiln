@@ -31,7 +31,8 @@ for single-line JSON output. For instant (`<10 ms`) AI onboarding, run
 `kiln context --project "$PROJECT" --compact` (optional `--scene <REL_PATH>`
 override and `--max-entities N`, default `64`; also MCP `engine_project_context`
 with `scene_path` / `max_entities` in `1..=256`, and HTTP `GET /api/context` via
-`ProjectApi.context` in `web/project-api.js`) to read `engine.toml` metadata, a
+`ProjectApi.context` in `web/project-api.js`) to read `engine.toml` metadata,
+discovered multi-scene paths (`project.scenes` & `project.scenes_truncated`), a
 bounded scene entity/script directory, static `performance_readiness`, and
 ready-to-run next-step commands in one zero-compile call. `project --summary` (also MCP `engine_project {"summary":true}`
 and HTTP `GET /api/project?summary=true`) returns manifest metadata, `build`,
@@ -130,7 +131,7 @@ exact replay.
 
 | What you need to know | Next operation |
 | --- | --- |
-| Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--scene <PATH>` & `--max-entities N`), MCP `engine_project_context` (`scene_path`, `max_entities`), or HTTP `GET /api/context` (`ProjectApi.context` in `web/project-api.js`) for manifest metadata, bounded scene entities & scripts, `performance_readiness`, and next-step commands. |
+| Need an instant one-shot AI onboarding snapshot of a project? | Run zero-compile `kiln context --project "$PROJECT" --compact` (`<10 ms`, optional `--scene <PATH>` & `--max-entities N`), MCP `engine_project_context` (`scene_path`, `max_entities`), or HTTP `GET /api/context` (`ProjectApi.context` in `web/project-api.js`) for manifest metadata, discovered `project.scenes` (`scenes_truncated`), bounded scene entities & scripts, `performance_readiness`, and next-step commands. |
 | What changed between two authored scene files? | `scene-diff --from A.scene.json --to B.scene.json` (MCP `engine_scene_diff`) returns a deterministic compact `summary` plus sorted `entities_added`, `entities_removed`, and `entities_modified` with bounded JSON pointer diffs (`path`/`from`/`to`). |
 | Did two rendered PNG captures differ, and where? | `image-diff --from A.png --to B.png` (MCP `engine_image_diff`; optional `--channel-tolerance`, `--max-diff-percent`, `--heatmap OUT.png`, `--compact`) reports `matched`, `dimensions_match`, `changed_pixels`, `changed_percent`, `max_channel_delta`, `mean_abs_error`, `psnr_db`, tight `changed_bounds { x, y, width, height }`, and an optional diff heatmap PNG. |
 | How much ECS parallelism does the registered schedule achieve? | Inspect the additive `StagePlan` schedule telemetry in `profile` / `inspect` output (total waves, parallel wave count, max wave width, per-wave system names, and access conflict pairs preventing concurrency). |

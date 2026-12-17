@@ -75,7 +75,14 @@ execution remain bit-for-bit identical:
 
 - Scalar math: `sin`, `cos`, `tan`, `atan2`, `sqrt`, `abs`, `min`, `max`,
   `clamp`, `lerp`, `smoothstep`, `move_toward`, `deg_to_rad`, `rad_to_deg`,
-  `floor`, `ceil`, `round` (`lerp` and `move_toward` also accept matching
+  `floor`, `ceil`, `round`, plus Wave 32 VM v7 easing & angular helpers
+  `ease_in(t)` (quadratic `u^2`, `t` clamped to `[0, 1]`), `ease_out(t)`
+  (`1 - (1 - u)^2`), `ease_in_out(t)` (exact polynomial cubic ease-in-out),
+  `sign(x)` (`-1`, `0`, or `1`, canonicalizing `-0.0` to `0.0`),
+  `wrap(x, lo, hi)` (deterministic modular wrap into `[lo, hi)` via
+  `libm::floor`, rejecting `lo >= hi`), and
+  `move_toward_angle(current_rad, target_rad, max_delta)` (shortest-arc angular
+  step across the `±π` seam) (`lerp` and `move_toward` also accept matching
   `vec2`/`vec3` operands; `smoothstep(edge0, edge1, x)` uses a Hermite S-curve
   and handles equal or inverted edges cleanly without NaN).
 - Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `vec_length(v)`,
@@ -165,7 +172,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v6 builtin reference cheatsheet.
+  built-in VM v2–v7 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

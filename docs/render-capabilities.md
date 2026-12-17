@@ -227,10 +227,14 @@ four optional `#[serde(default)]` game-feel effects (each validated within
 - `film_grain`: deterministic UV + time hash grain (zero RNG state; bit-exact
   across runs and native/Wasm).
 - `crt_scanlines`: retro horizontal scanline modulation.
+- `sharpen` (Wave 32): single-pass 5-tap Contrast-Adaptive Sharpening (CAS-lite)
+  packed into `ToneSettings.ssao_eye.w` (zero extra uniform bytes, WebGPU +
+  WebGL2 GLSL ES 300 portable, clamped texel bounds, ringing-free adaptive local
+  min/max contrast boost; gated on `sharpen > 0.0` so `0.0` stays 100% bit-exact).
 
-All four pack cleanly into the 16-byte-aligned post-process uniform block
+All five pack cleanly into the 16-byte-aligned post-process uniform block
 (WebGPU + WebGL2 GLSL ES 300 portable) with a zero-overhead fast skip when all
-four equal `0.0` so existing renders stay bit-for-bit identical.
+equal `0.0` so existing renders stay bit-for-bit identical.
 
 In 2D lighting (`sprites.wgsl`), occluder soft shadows (`engine.light2d@1.soft_radius > 0.0`)
 blend shadow boundaries smoothly across the occluder edge rather than producing
@@ -351,9 +355,9 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
-`crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`,
-`environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
-procedural Sky Dome presets (`daylight`,
+`crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.ssao`,
+`environment.fog.height_falloff`, `environment.fog.sun_scatter` (`fxFogSunScatter`),
+`environment.ibl_specular`, procedural Sky Dome presets (`daylight`,
 `golden_hour`, `twilight`, `overcast`) and `environment.shadow.{cascades,
 cascade_split, cascade_blend}` controls alongside a visual Bezier ease /
 particle curve preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`,

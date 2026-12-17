@@ -312,6 +312,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Easing & Angular Math (VM v7)',
+    builtins: Object.freeze([
+      'ease_in(t)',
+      'ease_out(t)',
+      'ease_in_out(t)',
+      'sign(x)',
+      'wrap(x, lo, hi)',
+      'move_toward_angle(current_rad, target_rad, max_delta)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',
