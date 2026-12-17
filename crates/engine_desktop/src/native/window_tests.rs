@@ -758,3 +758,166 @@ fn frame_time_stats_json_and_hud_percentile_line_with_present_mode_tags() {
     crate::native::ui_upload::extract_subrect(&full, size, full_rect, &mut expected_sub);
     assert_eq!(sub, expected_sub);
 }
+
+#[test]
+fn focus_scratch_detects_all_transitions_without_reallocation() {
+    let mut scratch = FocusScratch::default();
+
+    // None -> None
+    scratch.capture(None);
+    assert!(!scratch.changed(None));
+
+    // None -> Some
+    scratch.capture(None);
+    assert!(scratch.changed(Some("widget-alpha")));
+
+    // Some -> Same (warm capacity once, then verify zero reallocations across steady-state frames)
+    scratch.capture(Some("widget-alpha"));
+    assert!(!scratch.changed(Some("widget-alpha")));
+    let ptr = scratch.buffer.as_ptr();
+    let cap = scratch.buffer.capacity();
+    assert!(cap >= "widget-alpha".len());
+    for _ in 0..64 {
+        scratch.capture(Some("widget-alpha"));
+        assert!(!scratch.changed(Some("widget-alpha")));
+        assert_eq!(scratch.buffer.as_ptr(), ptr);
+        assert_eq!(scratch.buffer.capacity(), cap);
+    }
+
+    // Some -> Different
+    scratch.capture(Some("widget-alpha"));
+    assert!(scratch.changed(Some("widget-beta")));
+
+    // Some -> None
+    scratch.capture(Some("widget-alpha"));
+    assert!(scratch.changed(None));
+
+    // Steady-state None keeps capacity without reallocating
+    for _ in 0..16 {
+        scratch.capture(None);
+        assert!(!scratch.changed(None));
+        assert_eq!(scratch.buffer.as_ptr(), ptr);
+        assert_eq!(scratch.buffer.capacity(), cap);
+    }
+
+    // Empty-string focus is distinct from None
+    scratch.capture(None);
+    assert!(scratch.changed(Some("")));
+    scratch.capture(Some(""));
+    assert!(!scratch.changed(Some("")));
+    assert!(scratch.changed(None));
+}
+
+#[test]
+fn idle_gamepad_fast_path_and_disconnect_focus_cleanup_semantics() {
+    use engine_core::EngineBuilder;
+    use engine_features::{FeaturesPlugin, GamepadSample, UI, UI_WIDGET};
+    use serde_json::json;
+
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "d8000000-0000-4000-8000-000000000000",
+        "label": "Gamepad focus cleanup fixture",
+        "entities": {
+            "d8000000-0000-4000-8000-000000000001": {
+                "label": "Toggle",
+                "parent": null,
+                "components": {
+                    UI: { "text": "Toggle", "rect": [8, 8, 120, 40] },
+                    UI_WIDGET: { "control": { "kind": "toggle", "initial": false } }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+
+    let mut ui = NativeUi::new();
+    ui.render(engine.world(), 320, 180).unwrap();
+    let mut controller_ui = ControllerUi::default();
+    let mut input = NativeInput::default();
+    let mut focus_scratch = FocusScratch::default();
+
+    // 1) Completely idle when no controllers connected and no samples buffered.
+    assert!(gamepads_are_idle(0, &[], &controller_ui, &input));
+
+    // 2) Gameplay sample while unfocused & unpaused feeds NativeInput and makes idle=false.
+    let mut gameplay_buttons = vec![0.0; 17];
+    gameplay_buttons[0] = 1.0;
+    let gameplay_sample = vec![GamepadSample {
+        buttons: gameplay_buttons,
+        axes: vec![0.5, 0.0, 0.0, 0.0],
+    }];
+    assert!(!gamepads_are_idle(
+        1,
+        &gameplay_sample,
+        &controller_ui,
+        &input
+    ));
+    let mut player_samples_called = false;
+    let focus_changed = sync_gamepad_ui_and_input(
+        &mut focus_scratch,
+        &mut controller_ui,
+        &mut ui,
+        &mut input,
+        gameplay_sample.clone(),
+        || {
+            player_samples_called = true;
+            gameplay_sample.clone()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(!focus_changed);
+    assert!(player_samples_called);
+    assert!(input.has_gamepad_samples());
+    assert!(!gamepads_are_idle(0, &[], &controller_ui, &input));
+
+    // 3) Pressing Start (button 9) focuses UI -> focus_changed=true clears stale gamepad samples
+    //    and suppresses player_samples without invoking the lazy closure.
+    let mut start_buttons = vec![0.0; 17];
+    start_buttons[9] = 1.0;
+    let start_sample = vec![GamepadSample {
+        buttons: start_buttons,
+        axes: vec![0.0; 4],
+    }];
+    player_samples_called = false;
+    let focus_changed = sync_gamepad_ui_and_input(
+        &mut focus_scratch,
+        &mut controller_ui,
+        &mut ui,
+        &mut input,
+        start_sample,
+        || {
+            player_samples_called = true;
+            Vec::new()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(focus_changed);
+    assert!(!player_samples_called);
+    assert!(ui.focused().is_some());
+    assert!(!input.has_gamepad_samples());
+    assert!(!controller_ui.is_idle());
+
+    // 4) Controller disconnects while Start was held -> gamepads_are_idle stays false so
+    //    ControllerUi still runs release cleanup; subsequent frame enters idle fast-path.
+    assert!(!gamepads_are_idle(0, &[], &controller_ui, &input));
+    let focus_changed = sync_gamepad_ui_and_input(
+        &mut focus_scratch,
+        &mut controller_ui,
+        &mut ui,
+        &mut input,
+        Vec::new(),
+        Vec::new,
+        false,
+    )
+    .unwrap();
+    assert!(!focus_changed);
+    assert!(controller_ui.is_idle());
+    assert!(!input.has_gamepad_samples());
+    assert!(gamepads_are_idle(0, &[], &controller_ui, &input));
+}
