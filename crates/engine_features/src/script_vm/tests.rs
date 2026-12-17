@@ -70,6 +70,20 @@ impl ScriptHost for MockHost {
     fn find_nearest_entity(&self, _name_prefix: &str, _max_radius: f64) -> Option<String> {
         None
     }
+    fn entity_count(&self) -> usize {
+        1
+    }
+    fn count_entities_in_radius(&self, _center: [f64; 3], _radius: f64) -> usize {
+        0
+    }
+    fn find_entity_in_radius(
+        &self,
+        _center: [f64; 3],
+        _radius: f64,
+        _index: usize,
+    ) -> Option<String> {
+        None
+    }
     fn get_rotation(&self) -> f64 {
         self.rot_yaw
     }
@@ -79,6 +93,14 @@ impl ScriptHost for MockHost {
     }
     fn set_rotation_euler(&mut self, _rx: f64, ry: f64, _rz: f64) -> Result<(), String> {
         self.rot_yaw = ry;
+        Ok(())
+    }
+    fn look_at(&mut self, target: [f64; 3]) -> Result<(), String> {
+        let dx = target[0] - self.pos[0];
+        let dz = target[2] - self.pos[2];
+        if dx * dx + dz * dz >= 1e-12 {
+            self.rot_yaw = libm::atan2(-dx, -dz);
+        }
         Ok(())
     }
     fn get_scale(&self) -> [f64; 3] {
@@ -1010,4 +1032,243 @@ fn wave22_dry_run_script_validates_profiles_fuel_and_reports_errors() {
     );
     assert!(!over_ticks.valid);
     assert!(!over_ticks.diagnostics.is_empty());
+}
+
+#[test]
+fn wave23_math_builtins_smoothstep_move_toward_clamp_lerp_atan2_and_edge_cases() {
+    let program = parse_program(
+        r#"
+            set_var("l", lerp(10.0, 20.0, 0.25));
+            set_var("c_mid", clamp(5.0, 0.0, 10.0));
+            set_var("c_hi", clamp(99, 0, 10));
+            set_var("s_lo", smoothstep(0.0, 10.0, -5.0));
+            set_var("s_mid", smoothstep(0.0, 10.0, 5.0));
+            set_var("s_hi", smoothstep(0.0, 10.0, 15.0));
+            set_var("s_inv", smoothstep(10.0, 0.0, 5.0));
+            set_var("s_eq_below", smoothstep(2.0, 2.0, 1.0));
+            set_var("s_eq_above", smoothstep(2.0, 2.0, 2.0));
+            set_var("mt_step", move_toward(1.0, 10.0, 2.5));
+            set_var("mt_snap", move_toward(9.0, 10.0, 2.5));
+            set_var("mt_neg", move_toward(5.0, -5.0, 3.0));
+            set_var("mt_v2", move_toward(vec2(0.0, 0.0), vec2(3.0, 4.0), 2.5));
+            set_var("mt_v3", move_toward(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 6.0), 10.0));
+            set_var("ang", atan2(1.0, 0.0));
+        "#,
+    )
+    .unwrap();
+    let mut host = MockHost {
+        dt: 1.0 / 60.0,
+        ..Default::default()
+    };
+    let outcome = evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(outcome.fuel_used > 0 && outcome.fuel_used < DEFAULT_SCRIPT_FUEL);
+
+    assert_eq!(host.vars.get("l"), Some(&ScriptValue::Float(12.5)));
+    assert_eq!(host.vars.get("c_mid"), Some(&ScriptValue::Float(5.0)));
+    assert_eq!(host.vars.get("c_hi"), Some(&ScriptValue::Int(10)));
+    assert_eq!(host.vars.get("s_lo"), Some(&ScriptValue::Float(0.0)));
+    assert_eq!(host.vars.get("s_mid"), Some(&ScriptValue::Float(0.5)));
+    assert_eq!(host.vars.get("s_hi"), Some(&ScriptValue::Float(1.0)));
+    assert_eq!(host.vars.get("s_inv"), Some(&ScriptValue::Float(0.5)));
+    assert_eq!(host.vars.get("s_eq_below"), Some(&ScriptValue::Float(0.0)));
+    assert_eq!(host.vars.get("s_eq_above"), Some(&ScriptValue::Float(1.0)));
+    assert_eq!(host.vars.get("mt_step"), Some(&ScriptValue::Float(3.5)));
+    assert_eq!(host.vars.get("mt_snap"), Some(&ScriptValue::Float(10.0)));
+    assert_eq!(host.vars.get("mt_neg"), Some(&ScriptValue::Float(2.0)));
+    assert_eq!(host.vars.get("mt_v2"), Some(&ScriptValue::Vec2([1.5, 2.0])));
+    assert_eq!(
+        host.vars.get("mt_v3"),
+        Some(&ScriptValue::Vec3([0.0, 0.0, 6.0]))
+    );
+    let Some(ScriptValue::Float(ang)) = host.vars.get("ang") else {
+        panic!("expected float atan2");
+    };
+    assert!((ang - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+
+    // Inverted clamp bounds and negative max_delta fail cleanly with typed errors.
+    let bad_clamp = parse_program("let x = clamp(5.0, 10.0, 0.0);").unwrap();
+    let (err, used) = evaluate_program(&bad_clamp, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert!(used > 0);
+
+    let bad_mt = parse_program("let x = move_toward(0.0, 5.0, -1.0);").unwrap();
+    let (err, used) = evaluate_program(&bad_mt, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+    assert_eq!(err.code, "script_type_error");
+    assert!(used > 0);
+}
+
+#[test]
+fn wave23_spatial_radius_queries_deterministic_tie_break_and_look_at() {
+    const ENTITY_C: &str = "e1000000-0000-4000-8000-000000000003";
+    const ENTITY_D: &str = "e1000000-0000-4000-8000-000000000004";
+    const ENTITY_FAR: &str = "e1000000-0000-4000-8000-000000000005";
+
+    let scene = build_script_scene(vec![
+        (
+            ENTITY_A,
+            script_entity(
+                "Scanner",
+                [0.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: true,
+                    source: r#"
+                        set_var("total", entity_count());
+                        set_var("in_5", count_entities_in_radius(0.0, 0.0, 0.0, 5.0));
+                        set_var("idx0", find_entity_in_radius(0.0, 0.0, 0.0, 5.0, 0));
+                        set_var("idx1", find_entity_in_radius(0.0, 0.0, 0.0, 5.0, 1));
+                        set_var("idx2", find_entity_in_radius(0.0, 0.0, 0.0, 5.0, 2));
+                        set_var("idx_oob", find_entity_in_radius(0.0, 0.0, 0.0, 5.0, 99));
+                        set_var("idx_neg", find_entity_in_radius(0.0, 0.0, 0.0, 5.0, -1));
+                        // Zero-distance look_at must be a NaN-safe no-op, then face +X (5, 0, 0).
+                        look_at(0.0, 0.0, 0.0);
+                        look_at(5.0, 0.0, 0.0);
+                    "#
+                    .into(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        // ENTITY_B and ENTITY_C sit at exact equal distance 3.0; ascending UUID must pick B then C.
+        (
+            ENTITY_B,
+            script_entity(
+                "TieB",
+                [3.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: false,
+                    source: String::new(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        (
+            ENTITY_C,
+            script_entity(
+                "TieC",
+                [0.0, 0.0, 3.0],
+                ScriptComponent {
+                    enabled: false,
+                    source: String::new(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        // ENTITY_D is closer (distance 2.0) so it must come first at index 0.
+        (
+            ENTITY_D,
+            script_entity(
+                "ClosestD",
+                [0.0, 2.0, 0.0],
+                ScriptComponent {
+                    enabled: false,
+                    source: String::new(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+        // ENTITY_FAR is outside radius 5.0.
+        (
+            ENTITY_FAR,
+            script_entity(
+                "Far",
+                [20.0, 0.0, 0.0],
+                ScriptComponent {
+                    enabled: false,
+                    source: String::new(),
+                    fuel_limit: DEFAULT_SCRIPT_FUEL,
+                    params: BTreeMap::new(),
+                },
+            ),
+        ),
+    ]);
+
+    let mut b = EngineBuilder::new();
+    b.add_plugin(ScriptPlugin).unwrap();
+    let mut engine = b.build(scene, 1).unwrap();
+    engine.step(InputState::default()).unwrap();
+
+    let state = engine.world().resource::<ScriptState>().unwrap();
+    assert!(state.last_errors.is_empty(), "{:?}", state.last_errors);
+    assert!(
+        state.last_fuel_used.get(ENTITY_A).copied().unwrap_or(0) > 0,
+        "fuel must be accounted"
+    );
+
+    let vars = state.entity_vars.get(ENTITY_A).expect("scanner vars");
+    assert_eq!(vars.get("total"), Some(&ScriptValue::Int(5)));
+    assert_eq!(vars.get("in_5"), Some(&ScriptValue::Int(3)));
+    assert_eq!(vars.get("idx0"), Some(&ScriptValue::Str(ENTITY_D.into())));
+    assert_eq!(vars.get("idx1"), Some(&ScriptValue::Str(ENTITY_B.into())));
+    assert_eq!(vars.get("idx2"), Some(&ScriptValue::Str(ENTITY_C.into())));
+    assert_eq!(vars.get("idx_oob"), Some(&ScriptValue::Null));
+    assert_eq!(vars.get("idx_neg"), Some(&ScriptValue::Null));
+
+    // Verify look_at(5, 0, 0) rotates local -Z (0, 0, -1) onto (+1, 0, 0) with unit quaternion.
+    let q = engine.world().get::<Transform>(ENTITY_A).unwrap().rotation;
+    assert!(q.iter().all(|v| v.is_finite()));
+    let q_norm = libm::sqrt(
+        f64::from(q[0]).powi(2)
+            + f64::from(q[1]).powi(2)
+            + f64::from(q[2]).powi(2)
+            + f64::from(q[3]).powi(2),
+    );
+    assert!((q_norm - 1.0).abs() < 1e-5);
+    let rotate_neg_z = |rot: [f32; 4]| -> [f64; 3] {
+        let (qx, qy, qz, qw) = (
+            f64::from(rot[0]),
+            f64::from(rot[1]),
+            f64::from(rot[2]),
+            f64::from(rot[3]),
+        );
+        let (vx, vy, vz) = (0.0, 0.0, -1.0);
+        let tx = 2.0 * (qy * vz - qz * vy);
+        let ty = 2.0 * (qz * vx - qx * vz);
+        let tz = 2.0 * (qx * vy - qy * vx);
+        [
+            vx + qw * tx + (qy * tz - qz * ty),
+            vy + qw * ty + (qz * tx - qx * tz),
+            vz + qw * tz + (qx * ty - qy * tx),
+        ]
+    };
+    let forward = rotate_neg_z(q);
+    assert!(
+        (forward[0] - 1.0).abs() < 1e-4 && forward[1].abs() < 1e-4 && forward[2].abs() < 1e-4,
+        "expected look_at(5,0,0) forward ~ (1,0,0), got {:?}",
+        forward
+    );
+
+    // Also verify vertical straight-up target (0, 10, 0) is gimbal/NaN-safe.
+    let up_scene = build_script_scene(vec![(
+        ENTITY_A,
+        script_entity(
+            "UpLooker",
+            [0.0, 0.0, 0.0],
+            ScriptComponent {
+                enabled: true,
+                source: "look_at(0.0, 10.0, 0.0);".into(),
+                fuel_limit: DEFAULT_SCRIPT_FUEL,
+                params: BTreeMap::new(),
+            },
+        ),
+    )]);
+    let mut b2 = EngineBuilder::new();
+    b2.add_plugin(ScriptPlugin).unwrap();
+    let mut up_engine = b2.build(up_scene, 1).unwrap();
+    up_engine.step(InputState::default()).unwrap();
+    let q_up = up_engine
+        .world()
+        .get::<Transform>(ENTITY_A)
+        .unwrap()
+        .rotation;
+    assert!(q_up.iter().all(|v| v.is_finite()));
+    let up_fwd = rotate_neg_z(q_up);
+    assert!(
+        (up_fwd[1] - 1.0).abs() < 1e-4,
+        "expected look_at(0,10,0) forward ~ (0,1,0), got {:?}",
+        up_fwd
+    );
 }

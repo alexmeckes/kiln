@@ -241,10 +241,21 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   `f32` in `0.0..=4.0` (default `0.0`). Evaluates procedural zenith / horizon /
   ground-bounce reflection along `reflect(-V, N)` weighted by roughness,
   metallicity, and Schlick Fresnel `F0` without requiring an external cubemap.
-- **3D soft 9-tap PCF shadow radius (`environment.shadow.pcf_radius`)**:
-  `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap percentage-closer
-  filter kernel in `arena.wgsl` cleanly while preserving legacy sharpness at
-  `1.0`.
+- **3D soft 9-tap PCF shadow radius & 2-cascade directional shadow maps (`environment.shadow`)**:
+  - `pcf_radius`: `f32` in `0.0..=4.0` (default `1.0`). Scales the 9-tap
+    percentage-closer filter kernel in `arena.wgsl` cleanly while preserving
+    legacy sharpness at `1.0`.
+  - Wave 23 adds backwards-compatible 2-cascade directional shadow map controls
+    on `ShadowSettings` (each omitted when default):
+    - `cascades: u32` (`1..=2`, default `1`; `1` preserves zero extra shadow
+      passes and exact legacy output).
+    - `cascade_split: f32` (`0.1..=0.9`, default `0.35` — fraction of shadow
+      radius assigned to the high-density near cascade centered around the
+      active camera/view focus, texel-snapped when `snap` is true).
+    - `cascade_blend: f32` (`0.0..=0.5`, default `0.1` — smooth transition
+      margin blending near and far cascade shadow factors near the split
+      boundary).
+    Both WebGPU and WebGL2 GLSL ES 300 remain portable via `naga` validation.
 - **Procedural 3D sky dome (`environment.sky`)**: Wave 22 adds opt-in
   `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
@@ -262,10 +273,12 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders for `vignette`, `chromatic_aberration`, `film_grain`,
-`crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`, and
-`environment.ibl_specular` alongside a visual Bezier ease / particle curve
-preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `punch_out`, `bell`)
-that commits guarded `engine.render_pipeline@1` edits. See
+`crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`,
+`environment.ibl_specular`, procedural Sky Dome presets (`daylight`,
+`golden_hour`, `twilight`, `overcast`) and `environment.shadow.{cascades,
+cascade_split, cascade_blend}` controls alongside a visual Bezier ease /
+particle curve preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`,
+`punch_out`, `bell`) that commits guarded `engine.render_pipeline@1` edits. See
 `examples/sky-citadel/` for a standalone 3D vertical slice exercising SSAO,
-height fog, analytic IBL specular, soft 9-tap PCF shadows, and live
-`engine.script@1` entities together.
+height fog, analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome,
+and live `engine.script@1` entities together.

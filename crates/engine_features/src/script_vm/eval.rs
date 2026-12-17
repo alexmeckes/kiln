@@ -133,9 +133,13 @@ pub trait ScriptHost {
     fn get_entity_pos(&self, id: &str) -> Option<[f64; 3]>;
     fn set_entity_pos(&mut self, id: &str, pos: [f64; 3]) -> Result<bool, String>;
     fn find_nearest_entity(&self, name_prefix: &str, max_radius: f64) -> Option<String>;
+    fn entity_count(&self) -> usize;
+    fn count_entities_in_radius(&self, center: [f64; 3], radius: f64) -> usize;
+    fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String>;
     fn get_rotation(&self) -> f64;
     fn set_rotation(&mut self, yaw_rad: f64) -> Result<(), String>;
     fn set_rotation_euler(&mut self, rx: f64, ry: f64, rz: f64) -> Result<(), String>;
+    fn look_at(&mut self, target: [f64; 3]) -> Result<(), String>;
     fn get_scale(&self) -> [f64; 3];
     fn set_scale(&mut self, scale: [f64; 3]) -> Result<(), String>;
     fn get_var(&self, key: &str) -> Option<ScriptValue>;
@@ -1063,6 +1067,94 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     )),
                 }
             }
+            "smoothstep" => {
+                let (edge0, edge1, x) = expect_3_nums(name, &args, span)?;
+                let value = if edge0 == edge1 {
+                    if x < edge0 { 0.0 } else { 1.0 }
+                } else {
+                    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                Ok(ScriptValue::Float(Self::checked_f64(value, Some(span))?))
+            }
+            "move_toward" => {
+                if args.len() != 3 {
+                    return Err(EvalError::arity_error(name, "3", args.len(), Some(span)));
+                }
+                let max_delta = args[2].as_f64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "move_toward() max_delta must be numeric, got {}",
+                            args[2].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !max_delta.is_finite() || max_delta < 0.0 {
+                    return Err(EvalError::type_error(
+                        "move_toward() requires finite max_delta >= 0",
+                        Some(span),
+                    ));
+                }
+                match (&args[0], &args[1]) {
+                    (a, b) if a.as_f64().is_some() && b.as_f64().is_some() => {
+                        let cur = a.as_f64().unwrap();
+                        let tgt = b.as_f64().unwrap();
+                        let diff = tgt - cur;
+                        let next = if libm::fabs(diff) <= max_delta {
+                            tgt
+                        } else {
+                            cur + libm::copysign(max_delta, diff)
+                        };
+                        Ok(ScriptValue::Float(Self::checked_f64(next, Some(span))?))
+                    }
+                    (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => {
+                        let dx = bx - ax;
+                        let dy = by - ay;
+                        let dist = libm::sqrt(dx * dx + dy * dy);
+                        if dist <= max_delta || dist == 0.0 {
+                            Ok(ScriptValue::Vec2([
+                                Self::checked_f64(*bx, Some(span))?,
+                                Self::checked_f64(*by, Some(span))?,
+                            ]))
+                        } else {
+                            let scale = max_delta / dist;
+                            Ok(ScriptValue::Vec2([
+                                Self::checked_f64(ax + dx * scale, Some(span))?,
+                                Self::checked_f64(ay + dy * scale, Some(span))?,
+                            ]))
+                        }
+                    }
+                    (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => {
+                        let dx = bx - ax;
+                        let dy = by - ay;
+                        let dz = bz - az;
+                        let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+                        if dist <= max_delta || dist == 0.0 {
+                            Ok(ScriptValue::Vec3([
+                                Self::checked_f64(*bx, Some(span))?,
+                                Self::checked_f64(*by, Some(span))?,
+                                Self::checked_f64(*bz, Some(span))?,
+                            ]))
+                        } else {
+                            let scale = max_delta / dist;
+                            Ok(ScriptValue::Vec3([
+                                Self::checked_f64(ax + dx * scale, Some(span))?,
+                                Self::checked_f64(ay + dy * scale, Some(span))?,
+                                Self::checked_f64(az + dz * scale, Some(span))?,
+                            ]))
+                        }
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "move_toward() requires matching numeric, vec2, or vec3 operands, got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
             "floor" => {
                 let x = expect_1_num(name, &args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
@@ -1337,6 +1429,128 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     None => ScriptValue::Null,
                 })
             }
+            "entity_count" => {
+                expect_0(name, &args, span)?;
+                let count = i64::try_from(self.host.entity_count())
+                    .map_err(|_| EvalError::int_overflow(Some(span)))?;
+                Ok(ScriptValue::Int(count))
+            }
+            "count_entities_in_radius" => {
+                let (center, radius) = match args.len() {
+                    2 => {
+                        let ScriptValue::Vec3(pos) = args[0] else {
+                            return Err(EvalError::type_error(
+                                format!(
+                                    "count_entities_in_radius() 2-arg form requires (vec3, radius), got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            ));
+                        };
+                        let r = args[1].as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "count_entities_in_radius() radius must be numeric, got {}",
+                                    args[1].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        (pos, r)
+                    }
+                    4 => {
+                        let (x, y, z) = expect_3_nums(name, &args[..3], span)?;
+                        let r = args[3].as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "count_entities_in_radius() radius must be numeric, got {}",
+                                    args[3].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        ([x, y, z], r)
+                    }
+                    got => {
+                        return Err(EvalError::arity_error(name, "2 or 4", got, Some(span)));
+                    }
+                };
+                if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius < 0.0 {
+                    return Err(EvalError::non_finite(
+                        "count_entities_in_radius() requires finite center and radius >= 0",
+                        Some(span),
+                    ));
+                }
+                let count = i64::try_from(self.host.count_entities_in_radius(center, radius))
+                    .map_err(|_| EvalError::int_overflow(Some(span)))?;
+                Ok(ScriptValue::Int(count))
+            }
+            "find_entity_in_radius" => {
+                let (center, radius, index_val) = match args.len() {
+                    3 => {
+                        let ScriptValue::Vec3(pos) = args[0] else {
+                            return Err(EvalError::type_error(
+                                format!(
+                                    "find_entity_in_radius() 3-arg form requires (vec3, radius, index), got {}",
+                                    args[0].type_name()
+                                ),
+                                Some(span),
+                            ));
+                        };
+                        let r = args[1].as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "find_entity_in_radius() radius must be numeric, got {}",
+                                    args[1].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        (pos, r, &args[2])
+                    }
+                    5 => {
+                        let (x, y, z) = expect_3_nums(name, &args[..3], span)?;
+                        let r = args[3].as_f64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!(
+                                    "find_entity_in_radius() radius must be numeric, got {}",
+                                    args[3].type_name()
+                                ),
+                                Some(span),
+                            )
+                        })?;
+                        ([x, y, z], r, &args[4])
+                    }
+                    got => {
+                        return Err(EvalError::arity_error(name, "3 or 5", got, Some(span)));
+                    }
+                };
+                if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius < 0.0 {
+                    return Err(EvalError::non_finite(
+                        "find_entity_in_radius() requires finite center and radius >= 0",
+                        Some(span),
+                    ));
+                }
+                let index = index_val.as_i64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "find_entity_in_radius() index must be int, got {}",
+                            index_val.type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if index < 0 {
+                    return Ok(ScriptValue::Null);
+                }
+                let Ok(idx) = usize::try_from(index) else {
+                    return Ok(ScriptValue::Null);
+                };
+                Ok(match self.host.find_entity_in_radius(center, radius, idx) {
+                    Some(found) => ScriptValue::Str(found),
+                    None => ScriptValue::Null,
+                })
+            }
             "get_rotation" => {
                 expect_0(name, &args, span)?;
                 Ok(ScriptValue::Float(Self::checked_f64(
@@ -1355,6 +1569,13 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 let [rx, ry, rz] = expect_vec3_or_3_nums(name, &args, span)?;
                 self.host
                     .set_rotation_euler(rx, ry, rz)
+                    .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                Ok(ScriptValue::Null)
+            }
+            "look_at" => {
+                let target = expect_vec3_or_3_nums(name, &args, span)?;
+                self.host
+                    .look_at(target)
                     .map_err(|e| EvalError::host_error(e, Some(span)))?;
                 Ok(ScriptValue::Null)
             }
