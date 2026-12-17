@@ -242,6 +242,18 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     builtins: Object.freeze(['play_cue(name)', 'rand_f32(seed)', 'rand_range(seed, min, max)']),
   }),
   Object.freeze({
+    category: 'Math & Spatial Queries (VM v3)',
+    builtins: Object.freeze([
+      'smoothstep(edge0, edge1, x)',
+      'move_toward(current, target, max_delta)',
+      'atan2(y, x)',
+      'entity_count()',
+      'count_entities_in_radius(x, y, z, radius)',
+      'find_entity_in_radius(x, y, z, radius, index)',
+      'look_at(tx, ty, tz)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',
@@ -532,16 +544,35 @@ function parseDiagnosticEntry(entry, defaultSeverity = 'error') {
   };
 }
 
+export const SCRIPT_CHECK_MODES = Object.freeze({
+  SERVER: 'Server VM',
+  LOCAL: 'Local Quick-Check',
+});
+
+export function isScriptCheckFallbackError(error) {
+  if (!error || typeof error !== 'object') return false;
+  if (error.offline === true) return true;
+  if (error.status === 404 || error.status === 405 || error.status === 501) return true;
+  if (error.name === 'TypeError') return true;
+  return false;
+}
+
 /**
  * Summarizes a `ScriptDryRunReport` (from `kiln script-check`, MCP `engine_script_check`,
  * or `runLocalScriptQuickCheck`) into a uniform Studio diagnostics model.
  */
-export function summarizeScriptCheckReport(report) {
+export function summarizeScriptCheckReport(report, options = {}) {
+  const mode =
+    options.mode ?? (report?.local_only ? SCRIPT_CHECK_MODES.LOCAL : SCRIPT_CHECK_MODES.SERVER);
+  const modeKey = mode === SCRIPT_CHECK_MODES.SERVER ? 'server' : 'local';
+
   if (!report || typeof report !== 'object') {
     const fuel = formatFuelBudget(0, SCRIPT_LIMITS.defaultFuel);
     return {
       valid: false,
       badge: 'FAIL',
+      mode,
+      modeKey,
       level: 'error',
       diagnostics: [
         {
@@ -559,7 +590,7 @@ export function summarizeScriptCheckReport(report) {
       signalsCount: 0,
       cuesCount: 0,
       sourceBytes: 0,
-      summary: 'FAIL · no script-check report',
+      summary: `FAIL · no script-check report · ${mode}`,
     };
   }
 
@@ -598,6 +629,8 @@ export function summarizeScriptCheckReport(report) {
     return {
       valid,
       badge: valid ? 'PASS' : 'FAIL',
+      mode,
+      modeKey,
       level,
       diagnostics,
       diagnosticCount: diagnostics.length,
@@ -610,7 +643,7 @@ export function summarizeScriptCheckReport(report) {
       sourceBytes,
       summary:
         `${valid ? 'PASS' : 'FAIL'} · ${report.scripts.length} script(s) · ` +
-        `${fuel.label} · ${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues`,
+        `${fuel.label} · ${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues · ${mode}`,
     };
   }
 
@@ -637,6 +670,8 @@ export function summarizeScriptCheckReport(report) {
   return {
     valid,
     badge: valid ? 'PASS' : 'FAIL',
+    mode,
+    modeKey,
     level,
     diagnostics,
     diagnosticCount: diagnostics.length,
@@ -649,7 +684,7 @@ export function summarizeScriptCheckReport(report) {
     sourceBytes,
     summary:
       `${valid ? 'PASS' : 'FAIL'} · ${ticksRun} ticks · ${fuel.label} · ` +
-      `${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues`,
+      `${eventsCount} events · ${signalsCount} signals · ${cuesCount} cues · ${mode}`,
   };
 }
 
@@ -905,6 +940,7 @@ export class ScriptPanel {
       budget: root?.querySelector?.('[data-script="budget"]') ?? null,
       check: root?.querySelector?.('[data-script="check"]') ?? null,
       checkBadge: root?.querySelector?.('[data-script="checkBadge"]') ?? null,
+      checkMode: root?.querySelector?.('[data-script="checkMode"]') ?? null,
       fuelBar: root?.querySelector?.('[data-script="fuelBar"]') ?? null,
       fuelText: root?.querySelector?.('[data-script="fuelText"]') ?? null,
       checkCounts: root?.querySelector?.('[data-script="checkCounts"]') ?? null,
@@ -1007,11 +1043,19 @@ export class ScriptPanel {
     return snippet;
   }
 
-  renderCheckSummary(summary) {
+  renderCheckSummary(summary, fallbackReason = null) {
     if (this.el.checkBadge) {
       this.el.checkBadge.textContent = summary.badge;
       if (this.el.checkBadge.dataset) {
         this.el.checkBadge.dataset.state = summary.valid ? 'pass' : 'fail';
+        this.el.checkBadge.dataset.mode = summary.modeKey;
+      }
+      this.el.checkBadge.setAttribute?.('title', `Checked via ${summary.mode}`);
+    }
+    if (this.el.checkMode) {
+      this.el.checkMode.textContent = summary.mode;
+      if (this.el.checkMode.dataset) {
+        this.el.checkMode.dataset.mode = summary.modeKey;
       }
     }
     if (this.el.fuelBar) {
@@ -1028,14 +1072,18 @@ export class ScriptPanel {
     }
     if (this.el.checkCounts) {
       this.el.checkCounts.textContent =
-        `${summary.ticksRun} ticks · ${summary.eventsCount} events · ` +
+        `${summary.mode} · ${summary.ticksRun} ticks · ${summary.eventsCount} events · ` +
         `${summary.signalsCount} signals · ${summary.cuesCount} cues`;
     }
     if (this.el.diagnostics) {
+      const fallbackNote = fallbackReason
+        ? `Fallback to ${summary.mode} (${fallbackReason}).\n`
+        : '';
       this.el.diagnostics.textContent =
         summary.diagnostics.length === 0
-          ? 'No diagnostics — script passed dry-run.'
-          : summary.diagnostics
+          ? `${fallbackNote}No diagnostics — script passed dry-run (${summary.mode}).`
+          : fallbackNote +
+            summary.diagnostics
               .map((d) => {
                 const loc =
                   d.line !== null
@@ -1049,27 +1097,51 @@ export class ScriptPanel {
     }
   }
 
-  async runCheck({ ticks = 10 } = {}) {
+  async runCheck({ ticks = 60 } = {}) {
+    const ctx = this.context?.() ?? {};
     const enabled = this.el.enabled ? Boolean(this.el.enabled.checked) : true;
     const fuelLimit = Number(this.el.fuel?.value ?? SCRIPT_LIMITS.defaultFuel);
     const source = this.el.source?.value ?? '';
     const paramsText = this.el.params?.value ?? '{}';
-    const rawReport =
-      typeof this.checkScript === 'function'
-        ? await this.checkScript({
-            enabled,
-            source,
-            fuel_limit: fuelLimit,
-            params: paramsText,
-            ticks,
-          })
-        : runLocalScriptQuickCheck(
-            { enabled, source, fuel_limit: fuelLimit, params: paramsText },
-            { ticks },
-          );
-    const summary = summarizeScriptCheckReport(rawReport);
-    this.lastCheck = { report: rawReport, summary };
-    this.renderCheckSummary(summary);
+    const canUseServer = typeof this.checkScript === 'function' && ctx.connected !== false;
+
+    let rawReport;
+    let mode = SCRIPT_CHECK_MODES.LOCAL;
+    let fallbackReason = null;
+
+    if (canUseServer) {
+      try {
+        rawReport = await this.checkScript({
+          enabled,
+          source,
+          fuel_limit: fuelLimit,
+          dry_run_ticks: ticks,
+          params: paramsText,
+          ticks,
+        });
+        mode = rawReport?.local_only ? SCRIPT_CHECK_MODES.LOCAL : SCRIPT_CHECK_MODES.SERVER;
+      } catch (error) {
+        if (!isScriptCheckFallbackError(error)) {
+          throw error;
+        }
+        fallbackReason = error?.message || 'Server /api/script-check unavailable';
+        rawReport = runLocalScriptQuickCheck(
+          { enabled, source, fuel_limit: fuelLimit, params: paramsText },
+          { ticks },
+        );
+        mode = SCRIPT_CHECK_MODES.LOCAL;
+      }
+    } else {
+      rawReport = runLocalScriptQuickCheck(
+        { enabled, source, fuel_limit: fuelLimit, params: paramsText },
+        { ticks },
+      );
+      mode = SCRIPT_CHECK_MODES.LOCAL;
+    }
+
+    const summary = summarizeScriptCheckReport(rawReport, { mode });
+    this.lastCheck = { report: rawReport, summary, mode, fallbackReason };
+    this.renderCheckSummary(summary, fallbackReason);
     this.setStatus(summary.summary);
     return summary;
   }

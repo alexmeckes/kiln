@@ -19,6 +19,7 @@ import {
   matchesEffectObservation,
 } from './effects-panel.js';
 import { ScriptPanel } from './script-panel.js';
+import { checkScript as apiCheckScript } from './project-api.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
 import { MixerPreviewAudio } from './game-host-audio.js';
@@ -555,6 +556,12 @@ const scriptPanel = new ScriptPanel({
     ensureEditable();
     await commit(operations, 'Update entity script');
   },
+  checkScript: async ({ source, fuel_limit, dry_run_ticks, ticks }) =>
+    apiCheckScript({
+      source,
+      dryRunTicks: dry_run_ticks ?? ticks ?? 60,
+      fuelLimit: fuel_limit,
+    }),
   onError: fail,
 });
 // All prepared candidates retain the observation that produced them. commit() owns

@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   SCRIPT_BUILTIN_REFERENCE,
+  SCRIPT_CHECK_MODES,
   SCRIPT_PRESETS,
   SCRIPT_SNIPPETS,
   ScriptPanel,
   findScriptSnippet,
   formatFuelBudget,
+  isScriptCheckFallbackError,
   runLocalScriptQuickCheck,
   summarizeScriptCheckReport,
   validateScriptSourceClient,
 } from '../web/script-panel.js';
+import { ProjectApi, SCRIPT_CHECK_ENDPOINT, checkScript } from '../web/project-api.js';
 
 function makeMockElement(attrs = {}) {
   const listeners = new Map();
@@ -88,6 +91,21 @@ for (const builtin of [
   assert.ok(
     allRefBuiltins.includes(builtin),
     `SCRIPT_BUILTIN_REFERENCE missing VM v2 builtin: ${builtin}`,
+  );
+}
+
+for (const builtin of [
+  'smoothstep',
+  'move_toward',
+  'atan2',
+  'entity_count',
+  'count_entities_in_radius',
+  'find_entity_in_radius',
+  'look_at',
+]) {
+  assert.ok(
+    allRefBuiltins.includes(builtin),
+    `SCRIPT_BUILTIN_REFERENCE missing Wave 23 VM v3 builtin: ${builtin}`,
   );
 }
 
@@ -331,11 +349,226 @@ const remotePanel = new ScriptPanel({
 });
 const remoteSummary = await remotePanel.runCheck({ ticks: 60 });
 assert.equal(remoteSummary.badge, 'PASS');
+assert.equal(remoteSummary.mode, SCRIPT_CHECK_MODES.SERVER);
 assert.equal(remoteSummary.fuel.level, 'warn');
 assert.equal(root.elements.get('fuelBar').dataset.level, 'warn');
 assert.equal(root.elements.get('fuelBar').style.width, '78%');
+assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
 
-// 6. Verify Studio HTML & CSS markers for Wave 23 Sky Dome & Script-Check UI
+// 5b. Wave 24: ProjectApi.checkScript + POST /api/script-check + 404/offline graceful fallback
+{
+  const apiCalls = [];
+  const mockFetch = async (url, options) => {
+    apiCalls.push({ url, options, body: JSON.parse(options.body) });
+    if (url.endsWith('/404')) {
+      return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+    }
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        result: {
+          valid: true,
+          diagnostics: [],
+          source_bytes: 18,
+          fuel_limit: 2048,
+          ticks_run: 60,
+          total_fuel_used: 3600,
+          max_tick_fuel: 60,
+          events: [{ tick: 1, name: 'ping', value: 1 }],
+          signals: ['ready'],
+          cues: [],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  const api = new ProjectApi({ baseUrl: 'http://127.0.0.1:4173', fetchImpl: mockFetch });
+  const serverReport = await api.checkScript({
+    source: 'emit_signal("ready");',
+    dryRunTicks: 60,
+    fuelLimit: 2048,
+  });
+  assert.equal(serverReport.valid, true);
+  assert.equal(apiCalls[0].url, `http://127.0.0.1:4173${SCRIPT_CHECK_ENDPOINT}`);
+  assert.equal(apiCalls[0].options.method, 'POST');
+  assert.deepEqual(apiCalls[0].body, {
+    source: 'emit_signal("ready");',
+    dry_run_ticks: 60,
+    fuel_limit: 2048,
+  });
+
+  // scenePath request format
+  await api.checkScript({
+    scenePath: 'scenes/citadel.scene.json',
+    dryRunTicks: 30,
+    fuelLimit: 1024,
+  });
+  assert.deepEqual(apiCalls[1].body, {
+    scene_path: 'scenes/citadel.scene.json',
+    dry_run_ticks: 30,
+    fuel_limit: 1024,
+  });
+
+  // HTTP 404 error carries status=404 -> triggers graceful fallback
+  let err404 = null;
+  try {
+    await checkScript({
+      source: 'let x = 1;',
+      endpoint: 'http://127.0.0.1:4173/404',
+      fetchImpl: mockFetch,
+    });
+  } catch (err) {
+    err404 = err;
+  }
+  assert.ok(err404 && err404.status === 404);
+  assert.equal(isScriptCheckFallbackError(err404), true);
+
+  // Offline fetch failure carries offline=true -> triggers graceful fallback
+  let errOffline = null;
+  try {
+    await checkScript({
+      source: 'let x = 1;',
+      fetchImpl: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+  } catch (err) {
+    errOffline = err;
+  }
+  assert.ok(errOffline && errOffline.offline === true);
+  assert.equal(isScriptCheckFallbackError(errOffline), true);
+
+  // ScriptPanel wired to live server report (valid + syntax error) and 404/offline/disconnected fallbacks
+  const liveRoot = makeMockRoot([
+    'entity',
+    'preset',
+    'loadPreset',
+    'snippet',
+    'insertSnippet',
+    'enabled',
+    'fuel',
+    'source',
+    'params',
+    'budget',
+    'check',
+    'checkBadge',
+    'checkMode',
+    'fuelBar',
+    'fuelText',
+    'checkCounts',
+    'diagnostics',
+    'cheatsheet',
+    'apply',
+    'status',
+  ]);
+
+  let serverBehavior = 'valid';
+  let serverInvocations = 0;
+  let connected = true;
+  const livePanel = new ScriptPanel({
+    root: liveRoot,
+    context: () => ({ scene: { entities: {} }, selected: null, connected }),
+    apply: async () => {},
+    checkScript: async ({ source, fuel_limit, dry_run_ticks }) => {
+      serverInvocations += 1;
+      if (serverBehavior === '404') {
+        return checkScript({
+          source,
+          dryRunTicks: dry_run_ticks,
+          fuelLimit: fuel_limit,
+          endpoint: 'http://127.0.0.1:4173/404',
+          fetchImpl: mockFetch,
+        });
+      }
+      if (serverBehavior === 'offline') {
+        return checkScript({
+          source,
+          dryRunTicks: dry_run_ticks,
+          fuelLimit: fuel_limit,
+          fetchImpl: async () => {
+            throw new TypeError('network down');
+          },
+        });
+      }
+      if (serverBehavior === 'syntax_error') {
+        return checkScript({
+          source,
+          dryRunTicks: dry_run_ticks,
+          fuelLimit: fuel_limit,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                result: {
+                  valid: false,
+                  diagnostics: ['Unexpected token at line 2, col 5'],
+                  source_bytes: 24,
+                  fuel_limit: 2048,
+                  ticks_run: 0,
+                  total_fuel_used: 0,
+                  max_tick_fuel: 0,
+                  events: [],
+                  signals: [],
+                  cues: [],
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        });
+      }
+      return api.checkScript({ source, dryRunTicks: dry_run_ticks, fuelLimit: fuel_limit });
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+
+  // Live server valid report -> Server VM mode
+  const s1 = await livePanel.runCheck();
+  assert.equal(s1.valid, true);
+  assert.equal(s1.mode, SCRIPT_CHECK_MODES.SERVER);
+  assert.equal(liveRoot.elements.get('checkBadge').dataset.mode, 'server');
+  assert.equal(liveRoot.elements.get('checkMode').textContent, 'Server VM');
+  assert.match(liveRoot.elements.get('status').textContent, /Server VM/);
+
+  // Live server syntax error -> Server VM FAIL report
+  serverBehavior = 'syntax_error';
+  const s2 = await livePanel.runCheck();
+  assert.equal(s2.valid, false);
+  assert.equal(s2.mode, SCRIPT_CHECK_MODES.SERVER);
+  assert.equal(liveRoot.elements.get('checkBadge').textContent, 'FAIL');
+  assert.match(liveRoot.elements.get('diagnostics').textContent, /L2:5 Unexpected token/);
+
+  // Server 404 -> graceful fallback to Local Quick-Check
+  serverBehavior = '404';
+  const s3 = await livePanel.runCheck();
+  assert.equal(s3.valid, true);
+  assert.equal(s3.mode, SCRIPT_CHECK_MODES.LOCAL);
+  assert.equal(liveRoot.elements.get('checkBadge').dataset.mode, 'local');
+  assert.equal(liveRoot.elements.get('checkMode').textContent, 'Local Quick-Check');
+  assert.ok(livePanel.observation().lastCheck.fallbackReason);
+  assert.match(liveRoot.elements.get('diagnostics').textContent, /Fallback to Local Quick-Check/);
+
+  // Network offline -> graceful fallback to Local Quick-Check
+  serverBehavior = 'offline';
+  const s4 = await livePanel.runCheck();
+  assert.equal(s4.valid, true);
+  assert.equal(s4.mode, SCRIPT_CHECK_MODES.LOCAL);
+
+  // Disconnected -> skips server entirely
+  const callsBeforeOffline = serverInvocations;
+  connected = false;
+  const s5 = await livePanel.runCheck();
+  assert.equal(serverInvocations, callsBeforeOffline);
+  assert.equal(s5.mode, SCRIPT_CHECK_MODES.LOCAL);
+}
+
+// 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
+const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+for (const marker of ["from './project-api.js'", 'checkScript:']) {
+  assert.ok(appJs.includes(marker), `web/app.js missing Wave 24 marker: ${marker}`);
+}
 const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 for (const marker of [
   'id="effects-sky-section"',
@@ -375,12 +608,13 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',
       'script panel check & dry-run dom wiring',
-      'studio html & css markers',
+      'project-api post /api/script-check & 404/offline fallback',
+      'studio html, css & app.js markers',
     ],
   }),
 );
