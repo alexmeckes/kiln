@@ -1284,6 +1284,11 @@ mod tests {
         assert_eq!(resp["ok"], true);
         assert_eq!(resp["result"]["project"]["name"], "HttpContext");
         assert_eq!(
+            resp["result"]["project"]["scenes"],
+            json!(["scenes/alt.scene.json", "scenes/main.scene.json"])
+        );
+        assert_eq!(resp["result"]["project"]["scenes_truncated"], false);
+        assert_eq!(
             resp["result"]["entry_scene"]["path"],
             "scenes/main.scene.json"
         );

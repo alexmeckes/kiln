@@ -1377,7 +1377,7 @@ fn build_tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_project_context",
-            "One-shot zero-compile project context snapshot. Returns engine.toml metadata, bounded entry-scene (or scene_path) entity/script summary, static performance readiness, and next-step CLI commands.",
+            "One-shot zero-compile project context snapshot. Returns engine.toml metadata, discovered project scenes, bounded entry-scene (or scene_path) entity/script summary, static performance readiness, and next-step CLI commands.",
             json!({
                 "scene_path": {"type": "string", "description": "Optional project-relative scene path to inspect instead of engine.toml entry_scene"},
                 "max_entities": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "Maximum entry-scene entities to include"}
