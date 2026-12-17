@@ -417,6 +417,14 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
                 </div>
                 <div class="effect-postfx-grid">
                   <label
+                    >Tone map<select data-effect="fxToneMapping" aria-label="Tone mapping">
+                      <option value="aces" selected>ACES Filmic (Default)</option>
+                      <option value="agx">AgX Cinema</option>
+                      <option value="reinhard">Reinhard</option>
+                      <option value="none">None (Linear Clamp)</option>
+                    </select></label
+                  >
+                  <label
                     >Vignette<input
                       data-effect="fxVignette"
                       type="range"
