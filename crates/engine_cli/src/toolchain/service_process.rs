@@ -213,6 +213,7 @@ impl ServiceChild {
         proxy: Option<&Path>,
         native_bind: Option<&str>,
         udp_bind: Option<&str>,
+        ws_bind: Option<&str>,
     ) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
         command
@@ -239,6 +240,9 @@ impl ServiceChild {
         }
         if let Some(udp_bind) = udp_bind {
             command.arg("--udp-bind").arg(udp_bind);
+        }
+        if let Some(ws_bind) = ws_bind {
+            command.arg("--ws-bind").arg(ws_bind);
         }
         Self::spawn_command(command, ServiceMode::Serve, io::stderr())
     }

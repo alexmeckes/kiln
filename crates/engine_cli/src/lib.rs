@@ -363,6 +363,9 @@ pub enum Command {
         /// Optional native fast-action UDP bind address (loopback or LAN IP:PORT).
         #[arg(long)]
         udp_bind: Option<String>,
+        /// Optional RFC 6455 WebSocket ENGF v1 bind address (loopback or LAN IP:PORT).
+        #[arg(long)]
+        ws_bind: Option<String>,
     },
     /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
     CloudProgressServe {
@@ -1155,7 +1158,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             proxy,
             native_bind,
             udp_bind,
-        } => network::serve_project_with_transports(
+            ws_bind,
+        } => network::serve_project_with_all_transports(
             &project,
             &scene,
             &web,
@@ -1165,6 +1169,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             proxy.as_deref(),
             native_bind.as_deref(),
             udp_bind.as_deref(),
+            ws_bind.as_deref(),
         ),
         Command::CloudProgressServe {
             store,
