@@ -106,6 +106,10 @@ execution remain bit-for-bit identical:
 | `count_entities_in_radius(x, y, z, radius)` | Count of active entities (excluding self) within Euclidean `radius` of `(x, y, z)` (also accepts `(vec3, radius)`). |
 | `find_entity_in_radius(x, y, z, radius, index)` | Return the `index`-th nearest active entity UUID (excluding self) within `radius`, ordered deterministically by `(distance, uuid)`, or `Null` if out of range (also accepts `(vec3, radius, index)`). |
 | `look_at(tx, ty, tz)` | Update the entity's quaternion rotation via `libm` so local `-Z` faces `(tx, ty, tz)` (gimbal- and NaN-safe; zero-distance targets are a no-op; also accepts `(vec3)`). |
+| `find_entity_by_label(label)` / `get_label(entity_id)` | Look up the lowest-UUID entity matching an authored `label` (`Null` if missing) or read an entity's authored label (`Null` if unlabeled/unknown) in deterministic `BTreeMap` order. |
+| `distance_to(other_entity_id)` | Deterministic 3D distance via `libm::sqrt` from the current entity to `other_entity_id` (`-1.0` if missing or lacking a transform). |
+| `move_toward_entity(other_entity_id, max_step)` | Advance the current entity toward `other_entity_id` by at most `max_step` meters (`max_step >= 0`); returns `true` when already within `1e-5` or arrived on this tick, `false` while still moving or if target is missing. |
+| `get_var_or(key, default)` | Read `ScriptState::globals[key]` if present, otherwise return `default` without mutating state. |
 
 ### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
@@ -147,7 +151,9 @@ In Browser Studio, open the **Scripts** bottom tab (`#script-panel`) to author,
 validate, and hot-apply `engine.script@1` components on the selected entity:
 
 - Includes four ready-to-use presets (**Orbiting Turret**, **Boss Wave
-  Director**, **Dash + Stamina**, **Patrol Guard**).
+  Director**, **Dash + Stamina**, **Patrol Guard**) plus composable snippets
+  including `label_pursuit_guard` (`find_entity_by_label`, `distance_to`,
+  `move_toward_entity`, `look_at`, `get_var_or`).
 - Displays live UTF-8 byte count (`<= 16,384` B), line count, and estimated
   per-tick fuel usage alongside client-side delimiter/bounds validation and an
   interactive **Check & Dry-Run** button that invokes the live server Rust VM
@@ -155,7 +161,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2/v3/v4 builtin reference cheatsheet.
+  built-in VM v2–v5 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

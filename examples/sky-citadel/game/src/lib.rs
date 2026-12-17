@@ -288,6 +288,7 @@ mod tests {
         let pipeline = engine_model::RenderPipeline::parse_value(pipeline_json.clone())
             .expect("Wave 21 RenderPipeline settings must validate");
         assert!(pipeline.post.ssao.enabled);
+        assert_eq!(pipeline.post.tone_mapping, engine_model::ToneMapping::Agx);
         let env = pipeline.environment.expect("environment settings");
         assert!(env.fog.height_falloff > 0.0);
         assert!(env.sky.enabled);

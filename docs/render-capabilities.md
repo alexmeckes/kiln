@@ -27,9 +27,14 @@ surfaces cast; masks use the same selected/transformed color UV and cutoff as th
 color pass. Per-tile `set_scissor_rect` isolation in the 12-face local shadow
 atlas pass (`crates/engine_render/src/renderer_view_pass.rs`) prevents cross-tile
 bleeding across adjacent atlas cells, and four comparison taps are clamped within
-each atlas face. Blended surfaces receive shadows but do not cast. Skinning and
-morph sampling are shared between color and shadow draws. Global environment
-`shadows: false` disables both directional and local shadows.
+each atlas face. In Wave 27, each active local shadow atlas face also applies
+conservative per-face perspective frustum culling via
+`FrustumPlanes::new(face_projection)` (skipping off-frustum static batches while
+leaving skinned, morphed, and vertex-deformed casters unculled) and reports
+`local_shadow_culled_draws` and `local_shadow_culled_instances` in
+`capabilities_json()["shadows"]`. Blended surfaces receive shadows but do not
+cast. Skinning and morph sampling are shared between color and shadow draws.
+Global environment `shadows: false` disables both directional and local shadows.
 
 Wave 24 adds optional per-light shadow bias tuning on `engine.light@1`
 (`LightDefinition` in `crates/engine_model/src/material.rs`, both omitted on
