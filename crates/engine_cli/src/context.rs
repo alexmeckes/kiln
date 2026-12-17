@@ -5,15 +5,23 @@
 //! static `performance::audit`, and emits ready-to-run next-step CLI commands
 //! without compiling or booting any gameplay runtime.
 
-use crate::{CliError, doctor::performance, project::confined_path, store::read_bounded};
+use crate::{
+    CliError,
+    doctor::performance,
+    project::{confined_path, is_scene_path},
+    store::read_bounded,
+};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 pub const DEFAULT_MAX_ENTITIES: usize = 64;
 pub const MAX_ENTITIES_LIMIT: usize = 256;
+pub const MAX_DISCOVERED_SCENES: usize = 32;
 
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_SCENE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SCENE_SCAN_DEPTH: usize = 4;
+const MAX_SCENE_SCAN_ENTRIES: usize = 512;
 const SCRIPT_COMPONENT: &str = "engine.script@1";
 
 /// Build a bounded zero-compile onboarding snapshot with the default 64-entity cap.
@@ -61,6 +69,8 @@ pub fn build_project_context_with_options(
     }
 
     let manifest = read_project_manifest(&root);
+    let (scenes, scenes_truncated) =
+        discover_project_scenes(&root, manifest.entry_scene.as_deref());
     let (selected_scene_path, entry_scene) = match scene_override {
         Some(override_path) => {
             let trimmed = override_path.trim();
@@ -100,6 +110,8 @@ pub fn build_project_context_with_options(
             "has_manifest": manifest.has_manifest,
             "name": manifest.name,
             "entry_scene": manifest.entry_scene,
+            "scenes": scenes,
+            "scenes_truncated": scenes_truncated,
             "game_crate": manifest.game_crate,
             "tests": manifest.tests,
             "build": {
@@ -228,6 +240,92 @@ fn read_project_manifest(root: &Path) -> ManifestSummary {
         build_jobs,
         physics2d,
         physics3d,
+    }
+}
+
+fn discover_project_scenes(root: &Path, entry_scene: Option<&str>) -> (Vec<String>, bool) {
+    let mut found = BTreeSet::new();
+    let mut scanned_entries = 0usize;
+    let mut truncated = false;
+
+    if let Some(rel) = entry_scene
+        && let Ok(confined) = confined_path(root, rel, false)
+        && fs::metadata(&confined).is_ok_and(|meta| meta.is_file())
+    {
+        found.insert(rel.replace('\\', "/"));
+    }
+
+    let scenes_dir = root.join("scenes");
+    if let Ok(meta) = fs::symlink_metadata(&scenes_dir)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+    {
+        scan_scenes_dir(
+            root,
+            &scenes_dir,
+            0,
+            &mut scanned_entries,
+            &mut truncated,
+            &mut found,
+        );
+    }
+
+    if found.len() > MAX_DISCOVERED_SCENES {
+        truncated = true;
+    }
+    let scenes = found.into_iter().take(MAX_DISCOVERED_SCENES).collect();
+    (scenes, truncated)
+}
+
+fn scan_scenes_dir(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    scanned_entries: &mut usize,
+    truncated: &mut bool,
+    found: &mut BTreeSet<String>,
+) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in entries {
+        if *scanned_entries >= MAX_SCENE_SCAN_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        *scanned_entries += 1;
+
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if depth < MAX_SCENE_SCAN_DEPTH {
+                scan_scenes_dir(root, &path, depth + 1, scanned_entries, truncated, found);
+            }
+            continue;
+        }
+        if meta.is_file()
+            && is_scene_path(&path)
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let normalized = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            found.insert(normalized);
+        }
     }
 }
 
@@ -543,5 +641,86 @@ mod tests {
 
         let empty = build_project_context_with_options(dir.path(), Some("   "), 16).unwrap_err();
         assert_eq!(empty.code, "invalid_context_options");
+    }
+
+    #[test]
+    fn context_discovers_multi_scenes_nested_entry_truncation_and_real_example() {
+        // 1. Missing scenes/ and no manifest -> empty list, not truncated.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty_ctx = build_project_context(empty_dir.path()).unwrap();
+        assert_eq!(empty_ctx["project"]["scenes"], json!([]));
+        assert_eq!(empty_ctx["project"]["scenes_truncated"], false);
+
+        // 2. Multi-scene layout: nested subdir, entry_scene outside scenes/, hidden & non-scene files skipped.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("custom")).unwrap();
+        fs::create_dir_all(dir.path().join("scenes/levels")).unwrap();
+        fs::create_dir_all(dir.path().join("scenes/.secret")).unwrap();
+        fs::write(
+            dir.path().join("engine.toml"),
+            "format_version = 1\nname = \"Discovered\"\nentry_scene = \"custom/root.scene.json\"\n",
+        )
+        .unwrap();
+        let minimal_scene = r#"{"schema_version":1,"entities":{}}"#;
+        fs::write(dir.path().join("custom/root.scene.json"), minimal_scene).unwrap();
+        fs::write(dir.path().join("scenes/main.scene.json"), minimal_scene).unwrap();
+        fs::write(
+            dir.path().join("scenes/levels/boss.scene.json"),
+            minimal_scene,
+        )
+        .unwrap();
+        fs::write(dir.path().join("scenes/.hidden.scene.json"), minimal_scene).unwrap();
+        fs::write(
+            dir.path().join("scenes/.secret/nope.scene.json"),
+            minimal_scene,
+        )
+        .unwrap();
+        fs::write(dir.path().join("scenes/notes.json"), r#"{"note":true}"#).unwrap();
+
+        let ctx = build_project_context(dir.path()).unwrap();
+        assert_eq!(
+            ctx["project"]["scenes"],
+            json!([
+                "custom/root.scene.json",
+                "scenes/levels/boss.scene.json",
+                "scenes/main.scene.json"
+            ])
+        );
+        assert_eq!(ctx["project"]["scenes_truncated"], false);
+
+        // 3. Cap at MAX_DISCOVERED_SCENES (32) with deterministic lexicographical truncation.
+        let big_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(big_dir.path().join("scenes")).unwrap();
+        for idx in 0..35 {
+            fs::write(
+                big_dir.path().join(format!("scenes/s{idx:02}.scene.json")),
+                minimal_scene,
+            )
+            .unwrap();
+        }
+        let big_ctx = build_project_context(big_dir.path()).unwrap();
+        let big_scenes = big_ctx["project"]["scenes"].as_array().unwrap();
+        assert_eq!(big_scenes.len(), MAX_DISCOVERED_SCENES);
+        assert_eq!(big_ctx["project"]["scenes_truncated"], true);
+        assert_eq!(big_scenes[0], "scenes/s00.scene.json");
+        assert_eq!(
+            big_scenes[MAX_DISCOVERED_SCENES - 1],
+            format!("scenes/s{:02}.scene.json", MAX_DISCOVERED_SCENES - 1)
+        );
+
+        // 4. Real multi-scene workspace example (`examples/action-game`).
+        let action_game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/action-game");
+        let real_ctx = build_project_context(&action_game).unwrap();
+        let real_scenes: Vec<&str> = real_ctx["project"]["scenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(real_ctx["project"]["scenes_truncated"], false);
+        assert!(real_scenes.contains(&"scenes/main.scene.json"));
+        assert!(real_scenes.contains(&"scenes/hub.scene.json"));
+        assert!(real_scenes.contains(&"scenes/navigation.scene.json"));
+        assert!(real_scenes.contains(&"scenes/relay-yard.scene.json"));
     }
 }

@@ -1663,6 +1663,11 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
     assert_ne!(mcp_override["result"]["isError"], true, "{mcp_override}");
     let ov = &mcp_override["result"]["structuredContent"]["result"];
     assert_eq!(ov["project"]["entry_scene"], "scenes/main.scene.json");
+    assert_eq!(
+        ov["project"]["scenes"],
+        json!(["scenes/alt.scene.json", "scenes/main.scene.json"])
+    );
+    assert_eq!(ov["project"]["scenes_truncated"], false);
     assert_eq!(ov["entry_scene"]["path"], "scenes/alt.scene.json");
     assert_eq!(ov["entry_scene"]["entity_count"], 3);
     assert_eq!(ov["entry_scene"]["script_entity_count"], 1);
@@ -1724,6 +1729,14 @@ fn mcp_engine_project_context_lists_and_returns_bounded_onboarding_snapshot() {
     assert_eq!(cli_override_text.trim_end().lines().count(), 1);
     let cli_override_json: Value = serde_json::from_str(&cli_override_text).unwrap();
     assert_eq!(cli_override_json["ok"], true);
+    assert_eq!(
+        cli_override_json["result"]["project"]["scenes"],
+        json!(["scenes/alt.scene.json", "scenes/main.scene.json"])
+    );
+    assert_eq!(
+        cli_override_json["result"]["project"]["scenes_truncated"],
+        false
+    );
     assert_eq!(
         cli_override_json["result"]["entry_scene"]["path"],
         "scenes/alt.scene.json"
