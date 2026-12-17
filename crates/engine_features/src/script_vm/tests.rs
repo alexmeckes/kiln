@@ -1588,3 +1588,277 @@ fn wave27_label_lookup_distance_to_pursuit_and_get_var_or_builtins() {
     assert_eq!(err.code, "script_type_error");
     assert!(used > 0);
 }
+
+#[test]
+fn wave28_rand_int_vec_length_reflect_and_angle_between_builtins() {
+    let source = r#"
+        let r_eq = rand_int(7, 7);
+        let r_a = rand_int(-10, 10);
+        let r_b = rand_int(-10, 10);
+        let r_seeded_1 = rand_int(42, 1, 100);
+        let r_seeded_2 = rand_int(42, 1, 100);
+        let r_wide = rand_int(-9007199254740991, 9007199254740991);
+
+        let len2 = vec_length(vec2(3.0, 4.0));
+        let len3 = vec_length(vec3(2.0, 3.0, 6.0));
+        let ref2 = reflect(vec2(1.0, -1.0), vec2(0.0, 5.0));
+        let ref3 = reflect(vec3(1.0, -2.0, 3.0), vec3(0.0, 10.0, 0.0));
+        let ref_zero = reflect(vec2(3.0, 4.0), vec2(0.0, 0.0));
+
+        let ang_same = angle_between(vec2(1.0, 0.0), vec2(5.0, 0.0));
+        let ang_90 = angle_between(vec3(1.0, 0.0, 0.0), vec3(0.0, 2.0, 0.0));
+        let ang_180 = angle_between(vec2(1.0, 0.0), vec2(-3.0, 0.0));
+        let ang_zero = angle_between(vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0));
+
+        set_var("r_eq", r_eq);
+        set_var("r_a", r_a);
+        set_var("r_b", r_b);
+        set_var("r_seeded_1", r_seeded_1);
+        set_var("r_seeded_2", r_seeded_2);
+        set_var("r_wide", r_wide);
+        set_var("len2", len2);
+        set_var("len3", len3);
+        set_var("ref2", ref2);
+        set_var("ref3", ref3);
+        set_var("ref_zero", ref_zero);
+        set_var("ang_same", ang_same);
+        set_var("ang_90", ang_90);
+        set_var("ang_180", ang_180);
+        set_var("ang_zero", ang_zero);
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut host_a = MockHost {
+        tick: 17,
+        ..Default::default()
+    };
+    let mut host_b = MockHost {
+        tick: 17,
+        ..Default::default()
+    };
+    evaluate_program(&program, &mut host_a, DEFAULT_SCRIPT_FUEL).unwrap();
+    evaluate_program(&program, &mut host_b, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert_eq!(
+        host_a.vars, host_b.vars,
+        "determinism across identical runs"
+    );
+
+    assert_eq!(host_a.vars["r_eq"], ScriptValue::Int(7));
+    let ScriptValue::Int(ra) = host_a.vars["r_a"] else {
+        panic!("expected int r_a");
+    };
+    let ScriptValue::Int(rb) = host_a.vars["r_b"] else {
+        panic!("expected int r_b");
+    };
+    assert!((-10..=10).contains(&ra));
+    assert!((-10..=10).contains(&rb));
+    assert_eq!(host_a.vars["r_seeded_1"], host_a.vars["r_seeded_2"]);
+    let ScriptValue::Int(rs) = host_a.vars["r_seeded_1"] else {
+        panic!("expected int r_seeded_1");
+    };
+    assert!((1..=100).contains(&rs));
+    let ScriptValue::Int(rw) = host_a.vars["r_wide"] else {
+        panic!("expected int r_wide");
+    };
+    assert!((-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&rw));
+
+    assert_eq!(host_a.vars["len2"], ScriptValue::Float(5.0));
+    assert_eq!(host_a.vars["len3"], ScriptValue::Float(7.0));
+    assert_eq!(host_a.vars["ref2"], ScriptValue::Vec2([1.0, 1.0]));
+    assert_eq!(host_a.vars["ref3"], ScriptValue::Vec3([1.0, 2.0, 3.0]));
+    assert_eq!(host_a.vars["ref_zero"], ScriptValue::Vec2([3.0, 4.0]));
+    assert_eq!(host_a.vars["ang_same"], ScriptValue::Float(0.0));
+    let ScriptValue::Float(a90) = host_a.vars["ang_90"] else {
+        panic!("expected float ang_90");
+    };
+    assert!((a90 - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    let ScriptValue::Float(a180) = host_a.vars["ang_180"] else {
+        panic!("expected float ang_180");
+    };
+    assert!((a180 - std::f64::consts::PI).abs() < 1e-12);
+    assert_eq!(host_a.vars["ang_zero"], ScriptValue::Float(0.0));
+
+    // Error cases: min > max, arity mismatch, non-vector inputs.
+    for bad in [
+        "let x = rand_int(10, 5);",
+        "let x = rand_int(1, 10, 5);",
+        "let x = vec_length(42);",
+        "let x = reflect(vec2(1.0, 0.0), vec3(0.0, 1.0, 0.0));",
+        "let x = angle_between(vec2(1.0, 0.0), vec3(0.0, 1.0, 0.0));",
+    ] {
+        let parsed = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&parsed, &mut host_a, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+}
+
+#[test]
+fn wave28_cooldown_ready_timers_isolate_entities_and_survive_checkpoint_restore() {
+    let script_a = r#"
+        let fired_long_name = cooldown_ready("primary_ability_cooldown_timer_name_exceeding_22_chars", 4);
+        let fired_alt = cooldown_ready("alt", 2);
+        if fired_long_name {
+            set_var("long_fires", get_var("long_fires", 0) + 1);
+        }
+        if fired_alt {
+            set_var("alt_fires", get_var("alt_fires", 0) + 1);
+        }
+        set_var("last_long", fired_long_name);
+        set_var("last_alt", fired_alt);
+    "#;
+    let script_b = r#"
+        let fired_alt = cooldown_ready("alt", 3);
+        if fired_alt {
+            set_var("alt_fires", get_var("alt_fires", 0) + 1);
+        }
+        set_var("last_alt", fired_alt);
+    "#;
+
+    let build_scene = || {
+        let mut entities = BTreeMap::new();
+        entities.insert(
+            ENTITY_A.into(),
+            EntityDef {
+                label: "EntityA".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                    (
+                        SCRIPT.into(),
+                        json!({ "enabled": true, "source": script_a, "fuel_limit": 2048 }),
+                    ),
+                ]),
+            },
+        );
+        entities.insert(
+            ENTITY_B.into(),
+            EntityDef {
+                label: "EntityB".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (engine_model::TRANSFORM.into(), json!(Transform::default())),
+                    (
+                        SCRIPT.into(),
+                        json!({ "enabled": true, "source": script_b, "fuel_limit": 2048 }),
+                    ),
+                ]),
+            },
+        );
+        Scene {
+            schema_version: 1,
+            id: SCENE_ID.into(),
+            label: "Wave 28 Cooldowns".into(),
+            entities,
+        }
+    };
+
+    let make_engine = || {
+        let mut b = EngineBuilder::new();
+        b.add_plugin(FeaturesPlugin).unwrap();
+        b.add_plugin(ScriptPlugin).unwrap();
+        b.build(build_scene(), 1).unwrap()
+    };
+
+    let mut eng = make_engine();
+    // Tick 1: first tick fires all cooldowns (long=true, alt_a=true, alt_b=true).
+    eng.step(InputState::default()).unwrap();
+    let s1 = eng.world().resource::<ScriptState>().unwrap().clone();
+    assert!(s1.last_errors.is_empty(), "{:?}", s1.last_errors);
+    assert_eq!(
+        s1.entity_vars[ENTITY_A]["last_long"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(
+        s1.entity_vars[ENTITY_A]["last_alt"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(
+        s1.entity_vars[ENTITY_B]["last_alt"],
+        ScriptValue::Bool(true)
+    );
+
+    // Tick 2: blocked for all (long needs 4, alt_a needs 2, alt_b needs 3).
+    eng.step(InputState::default()).unwrap();
+    let s2 = eng.world().resource::<ScriptState>().unwrap().clone();
+    assert_eq!(
+        s2.entity_vars[ENTITY_A]["last_long"],
+        ScriptValue::Bool(false)
+    );
+    assert_eq!(
+        s2.entity_vars[ENTITY_A]["last_alt"],
+        ScriptValue::Bool(false)
+    );
+    assert_eq!(
+        s2.entity_vars[ENTITY_B]["last_alt"],
+        ScriptValue::Bool(false)
+    );
+
+    // Checkpoint mid-cooldown and restore into a brand new Engine!
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = make_engine();
+    restored.restore(cp).unwrap();
+
+    // Tick 3: alt_a fires (tick 3 - 1 == 2), long (needs 4) & alt_b (needs 3) stay blocked.
+    eng.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+    let s3 = restored.world().resource::<ScriptState>().unwrap().clone();
+    assert_eq!(
+        s3.entity_vars[ENTITY_A]["last_long"],
+        ScriptValue::Bool(false)
+    );
+    assert_eq!(
+        s3.entity_vars[ENTITY_A]["last_alt"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(
+        s3.entity_vars[ENTITY_B]["last_alt"],
+        ScriptValue::Bool(false)
+    );
+
+    // Tick 4: alt_b fires (4 - 1 == 3), long stays blocked (4 - 1 == 3 < 4).
+    eng.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    let s4 = restored.world().resource::<ScriptState>().unwrap().clone();
+    assert_eq!(
+        s4.entity_vars[ENTITY_A]["last_long"],
+        ScriptValue::Bool(false)
+    );
+    assert_eq!(
+        s4.entity_vars[ENTITY_B]["last_alt"],
+        ScriptValue::Bool(true)
+    );
+
+    // Tick 5: long fires again (5 - 1 == 4)!
+    eng.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    let s5 = restored.world().resource::<ScriptState>().unwrap().clone();
+    assert_eq!(
+        s5.entity_vars[ENTITY_A]["last_long"],
+        ScriptValue::Bool(true)
+    );
+    assert_eq!(s5.entity_vars[ENTITY_A]["long_fires"], ScriptValue::Int(2));
+    assert_eq!(s5.entity_vars[ENTITY_A]["alt_fires"], ScriptValue::Int(3));
+    assert_eq!(s5.entity_vars[ENTITY_B]["alt_fires"], ScriptValue::Int(2));
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+
+    // Reject negative interval, empty name, and oversized (>64B) name.
+    let mut mock = MockHost::default();
+    let oversized = format!("let x = cooldown_ready(\"{}\", 5);", "a".repeat(65));
+    for bad in [
+        "let x = cooldown_ready(\"dash\", -1);",
+        "let x = cooldown_ready(\"\", 5);",
+        oversized.as_str(),
+    ] {
+        let parsed = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&parsed, &mut mock, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+}

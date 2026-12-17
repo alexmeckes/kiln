@@ -8,7 +8,7 @@
 use super::parser::{BinOp, Expr, FnDef, Program, Span, Stmt, UnaryOp};
 use super::{
     MAX_CALL_DEPTH, MAX_SAFE_INT, MAX_SCRIPT_STRING_BYTES, ScriptValue, canonical_f64,
-    is_finite_wire_f64,
+    is_finite_wire_f64, is_valid_script_name,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -174,6 +174,7 @@ struct Evaluator<'a, H: ScriptHost> {
     fuel_remaining: u32,
     call_depth: usize,
     loop_depth: usize,
+    rng_counter: u64,
 }
 
 impl<'a, H: ScriptHost> Evaluator<'a, H> {
@@ -190,6 +191,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
             fuel_remaining: fuel_limit,
             call_depth: 0,
             loop_depth: 0,
+            rng_counter: 0,
         }
     }
 
@@ -1807,6 +1809,226 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     min + t * (max - min),
                     Some(span),
                 )?))
+            }
+            "rand_int" => {
+                let (seed_u64, min, max) = match args.len() {
+                    2 => {
+                        let min = args[0].as_i64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("rand_int() min must be int, got {}", args[0].type_name()),
+                                Some(span),
+                            )
+                        })?;
+                        let max = args[1].as_i64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("rand_int() max must be int, got {}", args[1].type_name()),
+                                Some(span),
+                            )
+                        })?;
+                        let mut h = 0xcbf2_9ce4_8422_2325u64;
+                        for &b in self.host.entity_id().as_bytes() {
+                            h = (h ^ u64::from(b)).wrapping_mul(0x1000_0000_01b3);
+                        }
+                        self.rng_counter = self.rng_counter.wrapping_add(1);
+                        let seed = h ^ self.rng_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                        (seed, min, max)
+                    }
+                    3 => {
+                        let seed = args[0].as_i64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("rand_int() seed must be int, got {}", args[0].type_name()),
+                                Some(span),
+                            )
+                        })?;
+                        let min = args[1].as_i64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("rand_int() min must be int, got {}", args[1].type_name()),
+                                Some(span),
+                            )
+                        })?;
+                        let max = args[2].as_i64().ok_or_else(|| {
+                            EvalError::type_error(
+                                format!("rand_int() max must be int, got {}", args[2].type_name()),
+                                Some(span),
+                            )
+                        })?;
+                        (seed as u64, min, max)
+                    }
+                    got => {
+                        return Err(EvalError::arity_error(name, "2 or 3", got, Some(span)));
+                    }
+                };
+                if !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&min)
+                    || !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&max)
+                {
+                    return Err(EvalError::int_overflow(Some(span)));
+                }
+                if min > max {
+                    return Err(EvalError::type_error(
+                        "rand_int() requires min <= max",
+                        Some(span),
+                    ));
+                }
+                if min == max {
+                    return Ok(ScriptValue::Int(min));
+                }
+                let span_u64 = (i128::from(max) - i128::from(min)) as u64;
+                let mix = splitmix64_mix(seed_u64, self.host.tick());
+                let offset = mix % (span_u64 + 1);
+                let rolled = (i128::from(min) + i128::from(offset)) as i64;
+                Ok(ScriptValue::Int(rolled))
+            }
+            "vec_length" => {
+                if args.len() != 1 {
+                    return Err(EvalError::arity_error(name, "1", args.len(), Some(span)));
+                }
+                let len = match args[0] {
+                    ScriptValue::Vec2([x, y]) => libm::sqrt(x * x + y * y),
+                    ScriptValue::Vec3([x, y, z]) => libm::sqrt(x * x + y * y + z * z),
+                    _ => {
+                        return Err(EvalError::type_error(
+                            format!(
+                                "vec_length() requires vec2 or vec3, got {}",
+                                args[0].type_name()
+                            ),
+                            Some(span),
+                        ));
+                    }
+                };
+                Ok(ScriptValue::Float(Self::checked_f64(len, Some(span))?))
+            }
+            "reflect" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                match (&args[0], &args[1]) {
+                    (ScriptValue::Vec2([vx, vy]), ScriptValue::Vec2([nx, ny])) => {
+                        let nlen = libm::sqrt(nx * nx + ny * ny);
+                        if !nlen.is_finite() || nlen < 1e-6 {
+                            return Ok(ScriptValue::Vec2([
+                                Self::checked_f64(*vx, Some(span))?,
+                                Self::checked_f64(*vy, Some(span))?,
+                            ]));
+                        }
+                        let (ux, uy) = (nx / nlen, ny / nlen);
+                        let d = vx * ux + vy * uy;
+                        Ok(ScriptValue::Vec2([
+                            Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
+                            Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
+                        ]))
+                    }
+                    (ScriptValue::Vec3([vx, vy, vz]), ScriptValue::Vec3([nx, ny, nz])) => {
+                        let nlen = libm::sqrt(nx * nx + ny * ny + nz * nz);
+                        if !nlen.is_finite() || nlen < 1e-6 {
+                            return Ok(ScriptValue::Vec3([
+                                Self::checked_f64(*vx, Some(span))?,
+                                Self::checked_f64(*vy, Some(span))?,
+                                Self::checked_f64(*vz, Some(span))?,
+                            ]));
+                        }
+                        let (ux, uy, uz) = (nx / nlen, ny / nlen, nz / nlen);
+                        let d = vx * ux + vy * uy + vz * uz;
+                        Ok(ScriptValue::Vec3([
+                            Self::checked_f64(vx - 2.0 * d * ux, Some(span))?,
+                            Self::checked_f64(vy - 2.0 * d * uy, Some(span))?,
+                            Self::checked_f64(vz - 2.0 * d * uz, Some(span))?,
+                        ]))
+                    }
+                    _ => Err(EvalError::type_error(
+                        format!(
+                            "reflect() requires matching (vec2, vec2) or (vec3, vec3), got ({}, {})",
+                            args[0].type_name(),
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    )),
+                }
+            }
+            "angle_between" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let (dot, la, lb) = match (&args[0], &args[1]) {
+                    (ScriptValue::Vec2([ax, ay]), ScriptValue::Vec2([bx, by])) => (
+                        ax * bx + ay * by,
+                        libm::sqrt(ax * ax + ay * ay),
+                        libm::sqrt(bx * bx + by * by),
+                    ),
+                    (ScriptValue::Vec3([ax, ay, az]), ScriptValue::Vec3([bx, by, bz])) => (
+                        ax * bx + ay * by + az * bz,
+                        libm::sqrt(ax * ax + ay * ay + az * az),
+                        libm::sqrt(bx * bx + by * by + bz * bz),
+                    ),
+                    _ => {
+                        return Err(EvalError::type_error(
+                            format!(
+                                "angle_between() requires matching (vec2, vec2) or (vec3, vec3), got ({}, {})",
+                                args[0].type_name(),
+                                args[1].type_name()
+                            ),
+                            Some(span),
+                        ));
+                    }
+                };
+                if !la.is_finite() || !lb.is_finite() || la < 1e-6 || lb < 1e-6 {
+                    return Ok(ScriptValue::Float(0.0));
+                }
+                let cos_theta = (dot / (la * lb)).clamp(-1.0, 1.0);
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    libm::acos(cos_theta),
+                    Some(span),
+                )?))
+            }
+            "cooldown_ready" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let cd_name = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "cooldown_ready() name must be str, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if !is_valid_script_name(cd_name) {
+                    return Err(EvalError::type_error(
+                        "cooldown_ready() name must be 1..=64 printable bytes",
+                        Some(span),
+                    ));
+                }
+                let interval = args[1].as_i64().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "cooldown_ready() interval_ticks must be int, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                if interval < 0 {
+                    return Err(EvalError::type_error(
+                        "cooldown_ready() interval_ticks must be >= 0",
+                        Some(span),
+                    ));
+                }
+                let key = format!("__cd:{}:{cd_name}", self.host.entity_id());
+                let current_tick = self.host.tick();
+                let ready = match self.host.get_global(&key) {
+                    Some(ScriptValue::Int(last)) if last >= 0 => {
+                        current_tick.saturating_sub(last as u64) >= interval as u64
+                    }
+                    _ => true,
+                };
+                if ready {
+                    self.host
+                        .set_global(&key, ScriptValue::Int(current_tick as i64))
+                        .map_err(|e| EvalError::host_error(e, Some(span)))?;
+                    Ok(ScriptValue::Bool(true))
+                } else {
+                    Ok(ScriptValue::Bool(false))
+                }
             }
             "get_var" => {
                 let (key, default) = expect_key_and_opt_default(name, &args, span)?;

@@ -204,7 +204,7 @@ pub fn validate_script_state(state: &ScriptState) -> Result<(), String> {
         ));
     }
     for (name, value) in &state.globals {
-        if !is_valid_script_name(name) {
+        if !super::is_valid_global_key(name) {
             return Err(format!("ScriptState global '{name}' has invalid name"));
         }
         validate_script_value(value)
@@ -888,7 +888,7 @@ impl ScriptHost for WorldScriptHost<'_> {
     }
 
     fn set_global(&mut self, key: &str, value: ScriptValue) -> Result<(), String> {
-        if !is_valid_script_name(key) {
+        if !super::is_valid_global_key(key) {
             return Err(format!("Invalid global variable name '{key}'"));
         }
         let value = value.canonicalize();
