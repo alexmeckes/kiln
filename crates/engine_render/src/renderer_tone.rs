@@ -95,12 +95,19 @@ impl ToneSettings {
                     cam.pixels_per_meter,
                     if cam.perspective { 1. } else { 0. },
                     [post.ssao.radius, post.ssao.bias, post.ssao.intensity, 1.],
-                    [cam.eye[0], cam.eye[1], cam.eye[2], 0.],
+                    [cam.eye[0], cam.eye[1], cam.eye[2], post.sharpen],
                     [cam.forward[0], cam.forward[1], cam.forward[2], 0.],
                     cam.inverse_view_projection,
                 )
             } else {
-                (0., 0., [0.; 4], [0.; 4], [0.; 4], [[0.; 4]; 4])
+                (
+                    0.,
+                    0.,
+                    [0.; 4],
+                    [0., 0., 0., post.sharpen],
+                    [0.; 4],
+                    [[0.; 4]; 4],
+                )
             };
         Self {
             tone: [
@@ -411,5 +418,41 @@ mod tests {
         assert_eq!(feel.view[2], 120.);
         assert_eq!(feel.view[3], 1.);
         assert_eq!(feel.ssao, [0.9, 0.03, 1.3, 1.]);
+    }
+
+    #[test]
+    fn wave32_post_sharpen_packs_into_ssao_eye_w_with_and_without_ssao() {
+        let mut post = PostProcessSettings {
+            sharpen: 0.75,
+            ..Default::default()
+        };
+        let without_ssao = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: None,
+        });
+        assert_eq!(without_ssao.ssao, [0.; 4]);
+        assert_eq!(without_ssao.ssao_eye, [0., 0., 0., 0.75]);
+
+        post.ssao.enabled = true;
+        post.ssao.intensity = 1.0;
+        let with_ssao = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: Some(SsaoCamera {
+                inverse_view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                eye: [4., 5., 6.],
+                forward: [0., 0., -1.],
+                pixels_per_meter: 100.,
+                perspective: true,
+            }),
+        });
+        assert_eq!(with_ssao.ssao_eye, [4., 5., 6., 0.75]);
     }
 }
