@@ -1,0 +1,172 @@
+// Typed client helpers for `kiln serve` HTTP `/api/*` endpoints.
+// Keeps transport envelopes, status metadata, and offline detection cleanly separated from UI panels.
+
+export const SCRIPT_CHECK_ENDPOINT = '/api/script-check';
+
+export const SCRIPT_CHECK_DEFAULTS = Object.freeze({
+  dryRunTicks: 60,
+  fuelLimit: 2048,
+  maxDryRunTicks: 600,
+  maxFuelLimit: 65_536,
+});
+
+function buildJsonEnvelopeError(response, envelope) {
+  const code = envelope?.error?.code || response.status;
+  const message =
+    envelope?.error?.message ||
+    response.statusText ||
+    `Project service returned HTTP ${response.status}.`;
+  const error = new Error(`${code}: ${message}`);
+  error.status = response.status;
+  error.code = envelope?.error?.code ?? null;
+  error.details = envelope?.error?.details;
+  return error;
+}
+
+/**
+ * Calls `POST /api/script-check` on the Kiln project service and unwraps its
+ * `{ ok: true, result }` JSON envelope into a `ScriptDryRunReport`.
+ */
+export async function checkScript({
+  source,
+  scenePath = null,
+  dryRunTicks = SCRIPT_CHECK_DEFAULTS.dryRunTicks,
+  fuelLimit = SCRIPT_CHECK_DEFAULTS.fuelLimit,
+  params,
+  endpoint = SCRIPT_CHECK_ENDPOINT,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const ticks = Number.isFinite(Number(dryRunTicks))
+    ? Math.min(SCRIPT_CHECK_DEFAULTS.maxDryRunTicks, Math.max(0, Math.trunc(Number(dryRunTicks))))
+    : SCRIPT_CHECK_DEFAULTS.dryRunTicks;
+  const fuel = Number.isFinite(Number(fuelLimit))
+    ? Math.min(SCRIPT_CHECK_DEFAULTS.maxFuelLimit, Math.max(64, Math.trunc(Number(fuelLimit))))
+    : SCRIPT_CHECK_DEFAULTS.fuelLimit;
+
+  const payload =
+    scenePath !== null && scenePath !== undefined && String(scenePath).trim() !== ''
+      ? {
+          scene_path: String(scenePath),
+          dry_run_ticks: ticks,
+          fuel_limit: fuel,
+        }
+      : {
+          source: String(source ?? ''),
+          dry_run_ticks: ticks,
+          fuel_limit: fuel,
+        };
+
+  if (
+    params &&
+    typeof params === 'object' &&
+    !Array.isArray(params) &&
+    Object.keys(params).length
+  ) {
+    payload.params = params;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify(payload),
+    });
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
+export class ProjectApi {
+  constructor({ baseUrl = '', fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
+    this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
+    this.fetchImpl = fetchImpl;
+  }
+
+  url(path) {
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    return `${this.baseUrl}${normalized}`;
+  }
+
+  async request(path, data) {
+    let response;
+    try {
+      response = await this.fetchImpl(
+        this.url(path),
+        data === undefined
+          ? { cache: 'no-store' }
+          : {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify(data),
+            },
+      );
+    } catch (networkError) {
+      const error =
+        networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+      error.offline = true;
+      throw error;
+    }
+
+    let envelope;
+    try {
+      envelope = await response.json();
+    } catch {
+      const error = new Error(
+        `Project service returned HTTP ${response.status} without a JSON response.`,
+      );
+      error.status = response.status;
+      throw error;
+    }
+
+    if (!response.ok || envelope?.ok !== true) {
+      throw buildJsonEnvelopeError(response, envelope);
+    }
+    return envelope.result;
+  }
+
+  async checkScript({
+    source,
+    scenePath = null,
+    dryRunTicks = SCRIPT_CHECK_DEFAULTS.dryRunTicks,
+    fuelLimit = SCRIPT_CHECK_DEFAULTS.fuelLimit,
+    params,
+  } = {}) {
+    return checkScript({
+      source,
+      scenePath,
+      dryRunTicks,
+      fuelLimit,
+      params,
+      endpoint: this.url(SCRIPT_CHECK_ENDPOINT),
+      fetchImpl: this.fetchImpl,
+    });
+  }
+}
