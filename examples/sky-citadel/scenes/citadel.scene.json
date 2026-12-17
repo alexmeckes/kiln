@@ -55,9 +55,11 @@
               "threshold": 1.0
             },
             "contrast": 1.04,
+            "dither": true,
             "exposure": 1.05,
             "fxaa": true,
             "saturation": 1.06,
+            "sharpen": 0.2,
             "ssao": {
               "bias": 0.025,
               "enabled": true,

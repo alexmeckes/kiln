@@ -236,8 +236,13 @@ four optional `#[serde(default)]` game-feel effects (each validated within
   (IGN) triangular-PDF 8-bit sRGB debanding packed into
   `ToneSettings.ssao_forward.w` (zero extra uniform bytes, WebGPU + WebGL2 GLSL
   ES 300 portable, bit-exact passthrough when `false`).
+- `bloom.knee` (Wave 34): optional `f32` in `0.0..=1.0` on `BloomSettings`
+  (`0.0` default, omitted on serialization when `0.0`) enabling hue-preserving
+  quadratic soft-knee HDR bloom extraction packed into `ToneSettings.tint.w`
+  (zero extra uniform bytes, WebGPU + WebGL2 GLSL ES 300 portable, 100%
+  bit-exact passthrough when `0.0`).
 
-All six pack cleanly into the 16-byte-aligned post-process uniform block
+All pack cleanly into the 16-byte-aligned post-process uniform block
 (WebGPU + WebGL2 GLSL ES 300 portable) with a zero-overhead fast skip when at
 their defaults so existing renders stay bit-for-bit identical.
 
@@ -360,13 +365,14 @@ parity across WebGPU and WebGL2 GLSL ES 300:
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
 provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
 `reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
-`crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.dither` (`#fxDither`),
-`post.ssao`, `environment.fog.height_falloff`, `environment.fog.sun_scatter` (`fxFogSunScatter`),
-`environment.ibl_specular`, procedural Sky Dome presets (`daylight`,
-`golden_hour`, `twilight`, `overcast`) and `environment.shadow.{cascades,
-cascade_split, cascade_blend}` controls alongside a visual Bezier ease /
-particle curve preview (`linear`, `ease_in`, `ease_out`, `ease_in_out`,
-`punch_out`, `bell`) that commits guarded `engine.render_pipeline@1` edits. See
-`examples/sky-citadel/` for a standalone 3D vertical slice exercising SSAO,
-height fog, analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome,
-and live `engine.script@1` entities together.
+`crt_scanlines`, `post.sharpen` (`#fxSharpen`), `post.bloom.knee` (`#fxBloomKnee`),
+`post.dither` (`#fxDither`), `post.ssao`, `environment.fog.height_falloff`,
+`environment.fog.sun_scatter` (`fxFogSunScatter`), `environment.ibl_specular`,
+procedural Sky Dome presets (`daylight`, `golden_hour`, `twilight`, `overcast`)
+and `environment.shadow.{cascades, cascade_split, cascade_blend}` controls
+alongside a visual Bezier ease / particle curve preview (`linear`, `ease_in`,
+`ease_out`, `ease_in_out`, `punch_out`, `bell`) that commits guarded
+`engine.render_pipeline@1` edits. See `examples/sky-citadel/` for a standalone
+3D vertical slice exercising SSAO, height fog, aerial-perspective `sun_scatter`,
+analytic IBL specular, soft 9-tap PCF shadows, procedural sky dome, CAS-lite
+`sharpen: 0.2`, IGN `dither: true`, and live `engine.script@1` entities together.

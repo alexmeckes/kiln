@@ -4,6 +4,7 @@
 export const SCRIPT_CHECK_ENDPOINT = '/api/script-check';
 export const PERF_AUDIT_ENDPOINT = '/api/perf-audit';
 export const CONTEXT_ENDPOINT = '/api/context';
+export const FIND_ENDPOINT = '/api/find';
 
 export const SCRIPT_CHECK_DEFAULTS = Object.freeze({
   dryRunTicks: 60,
@@ -215,6 +216,149 @@ export async function fetchProjectContext({
   return envelope.result;
 }
 
+/**
+ * Calls `POST /api/script-check` with `{ all_scenes: true }` to validate and dry-run
+ * every `engine.script@1` component across all discovered scenes in a project.
+ */
+export async function scriptCheckAllScenes({
+  baseUrl = '',
+  endpoint = SCRIPT_CHECK_ENDPOINT,
+  dryRunTicks = SCRIPT_CHECK_DEFAULTS.dryRunTicks,
+  fuelLimit = SCRIPT_CHECK_DEFAULTS.fuelLimit,
+  signal,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const ticks = Number.isFinite(Number(dryRunTicks))
+    ? Math.min(SCRIPT_CHECK_DEFAULTS.maxDryRunTicks, Math.max(0, Math.trunc(Number(dryRunTicks))))
+    : SCRIPT_CHECK_DEFAULTS.dryRunTicks;
+  const fuel = Number.isFinite(Number(fuelLimit))
+    ? Math.min(SCRIPT_CHECK_DEFAULTS.maxFuelLimit, Math.max(64, Math.trunc(Number(fuelLimit))))
+    : SCRIPT_CHECK_DEFAULTS.fuelLimit;
+
+  const trimmedBase = String(baseUrl || '').replace(/\/+$/, '');
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const targetUrl = `${trimmedBase}${normalizedEndpoint}`;
+  const init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      all_scenes: true,
+      dry_run_ticks: ticks,
+      fuel_limit: fuel,
+    }),
+  };
+  if (signal !== undefined) {
+    init.signal = signal;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(targetUrl, init);
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
+/**
+ * Calls `GET /api/find` on the Kiln project service and unwraps its
+ * `{ ok: true, result }` JSON envelope for zero-compile cross-scene entity search.
+ */
+export async function findEntities({
+  baseUrl = '',
+  endpoint = FIND_ENDPOINT,
+  label = null,
+  component = null,
+  scene = null,
+  limit = null,
+  signal,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const trimmedBase = String(baseUrl || '').replace(/\/+$/, '');
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const params = new URLSearchParams();
+  if (label !== null && label !== undefined && String(label).trim() !== '') {
+    params.set('label', String(label));
+  }
+  if (component !== null && component !== undefined && String(component).trim() !== '') {
+    params.set('component', String(component));
+  }
+  if (scene !== null && scene !== undefined && String(scene).trim() !== '') {
+    params.set('scene', String(scene));
+  }
+  if (limit !== null && limit !== undefined && Number.isFinite(Number(limit))) {
+    params.set('limit', String(Math.trunc(Number(limit))));
+  }
+  const query = params.toString();
+  const targetUrl = query
+    ? `${trimmedBase}${normalizedEndpoint}?${query}`
+    : `${trimmedBase}${normalizedEndpoint}`;
+  const init = {
+    method: 'GET',
+    cache: 'no-store',
+  };
+  if (signal !== undefined) {
+    init.signal = signal;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(targetUrl, init);
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
 export class ProjectApi {
   constructor({ baseUrl = '', fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
     this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
@@ -296,6 +440,34 @@ export class ProjectApi {
       endpoint: CONTEXT_ENDPOINT,
       scene,
       maxEntities,
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async scriptCheckAllScenes({
+    dryRunTicks = SCRIPT_CHECK_DEFAULTS.dryRunTicks,
+    fuelLimit = SCRIPT_CHECK_DEFAULTS.fuelLimit,
+    signal,
+  } = {}) {
+    return scriptCheckAllScenes({
+      baseUrl: this.baseUrl,
+      endpoint: SCRIPT_CHECK_ENDPOINT,
+      dryRunTicks,
+      fuelLimit,
+      signal,
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async findEntities({ label = null, component = null, scene = null, limit = null, signal } = {}) {
+    return findEntities({
+      baseUrl: this.baseUrl,
+      endpoint: FIND_ENDPOINT,
+      label,
+      component,
+      scene,
+      limit,
+      signal,
       fetchImpl: this.fetchImpl,
     });
   }

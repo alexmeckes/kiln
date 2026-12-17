@@ -231,7 +231,11 @@ and checkpoint parity with Wasm:
   via `set_ui_overlay_region` rather than copying and scanning the full RGBA
   framebuffer (while continuously updating a zero-alloc 120-frame stack-sorted
   P50/P95/P99 & 1% low FPS ring buffer surfaced both on the F3 HUD and in
-  native `--report` JSON under `frame_time_stats`). The native audio mixer hoists
+  native `--report` JSON under `frame_time_stats`). Wave 34 further optimizes
+  UI dirty-rect detection (`crates/engine_desktop/src/native/ui_upload.rs`) with
+  a single-pass row-skipping, bound-pruning (and parallel large-surface) scan
+  and eliminates per-frame F3 HUD `String`/`Vec` allocations via reusable
+  `PreparedPerfHud::prepare_into` scratch buffers (`window_hud.rs`). The native audio mixer hoists
   per-voice resampling invariants outside inner stereo chunk loops while
   preserving bit-exact PCM output.
 - **Multi-core desktop startup asset decoding**: native desktop (non-degraded)

@@ -9,6 +9,7 @@ export const POST_FX_BOUNDS = Object.freeze({
   film_grain: Object.freeze([0, 1]),
   crt_scanlines: Object.freeze([0, 1]),
   sharpen: Object.freeze([0, 1]),
+  bloomKnee: Object.freeze([0, 1]),
   ssao_radius: Object.freeze([0.05, 4.0]),
   ssao_bias: Object.freeze([0, 0.5]),
   ssao_intensity: Object.freeze([0, 2.0]),
@@ -26,6 +27,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
   crt_scanlines: 0,
   sharpen: 0,
   dither: false,
+  bloomKnee: 0,
   ssao: Object.freeze({
     enabled: false,
     radius: 0.5,
@@ -223,6 +225,8 @@ export function validatePostFxValues(input = {}) {
     crt_scanlines: input.crt_scanlines ?? POST_FX_DEFAULTS.crt_scanlines,
     sharpen: input.sharpen ?? POST_FX_DEFAULTS.sharpen,
     dither: input.dither ?? POST_FX_DEFAULTS.dither,
+    bloomKnee:
+      input.bloomKnee ?? input.bloom_knee ?? input.bloom?.knee ?? POST_FX_DEFAULTS.bloomKnee,
     ssao: {
       enabled: input.ssao_enabled ?? ssaoInput.enabled ?? POST_FX_DEFAULTS.ssao.enabled,
       radius: input.ssao_radius ?? ssaoInput.radius ?? POST_FX_DEFAULTS.ssao.radius,
@@ -257,6 +261,7 @@ export function validatePostFxValues(input = {}) {
   checkRange('film_grain', normalized.film_grain, POST_FX_BOUNDS.film_grain, errors);
   checkRange('crt_scanlines', normalized.crt_scanlines, POST_FX_BOUNDS.crt_scanlines, errors);
   checkRange('sharpen', normalized.sharpen, POST_FX_BOUNDS.sharpen, errors);
+  checkRange('bloom.knee', normalized.bloomKnee, POST_FX_BOUNDS.bloomKnee, errors);
   checkRange('ssao.radius', normalized.ssao.radius, POST_FX_BOUNDS.ssao_radius, errors);
   checkRange('ssao.bias', normalized.ssao.bias, POST_FX_BOUNDS.ssao_bias, errors);
   checkRange('ssao.intensity', normalized.ssao.intensity, POST_FX_BOUNDS.ssao_intensity, errors);
@@ -317,6 +322,9 @@ export function extractPostFxValues(pipelineComponent) {
   if (post.dither !== undefined) {
     result.dither = Boolean(post.dither);
   }
+  if (post.bloom?.knee !== undefined) {
+    result.bloomKnee = Number(post.bloom.knee);
+  }
   return result;
 }
 
@@ -332,6 +340,15 @@ export function readPostSharpen(pipelineComponent) {
 export function readPostDither(pipelineComponent) {
   const post = pipelineComponent?.post ?? {};
   return Boolean(post.dither ?? POST_FX_DEFAULTS.dither);
+}
+
+export function readPostBloomKnee(pipelineComponent) {
+  const bloom = pipelineComponent?.post?.bloom ?? {};
+  return clampRange(
+    bloom.knee ?? POST_FX_DEFAULTS.bloomKnee,
+    POST_FX_BOUNDS.bloomKnee,
+    POST_FX_DEFAULTS.bloomKnee,
+  );
 }
 
 export function readFogSunScatter(pipelineComponent) {
@@ -350,6 +367,7 @@ export function readPostFx(pipelineComponent) {
     ...extracted,
     sharpen: readPostSharpen(pipelineComponent),
     dither: readPostDither(pipelineComponent),
+    bloomKnee: readPostBloomKnee(pipelineComponent),
     fog: {
       ...extracted.fog,
       sun_scatter: readFogSunScatter(pipelineComponent),
@@ -665,6 +683,23 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     delete post.dither;
   }
 
+  if (normalized.bloomKnee === 0) {
+    if (post.bloom && 'knee' in post.bloom) {
+      const bloom = { ...post.bloom };
+      delete bloom.knee;
+      if (Object.keys(bloom).length === 0) {
+        delete post.bloom;
+      } else {
+        post.bloom = bloom;
+      }
+    }
+  } else {
+    post.bloom = {
+      ...(post.bloom ?? {}),
+      knee: normalized.bloomKnee,
+    };
+  }
+
   if (isDefaultSsao(normalized.ssao)) {
     delete post.ssao;
   } else {
@@ -899,6 +934,7 @@ export class EffectsPanel {
       'fxScanlines',
       'fxSharpen',
       'fxDither',
+      'fxBloomKnee',
       'fxSsaoEnabled',
       'fxSsaoRadius',
       'fxSsaoIntensity',
@@ -1121,6 +1157,12 @@ export class EffectsPanel {
     if (this.controls.fxDither) {
       this.controls.fxDither.checked = Boolean(normalized.dither);
     }
+    if (this.controls.fxBloomKnee) {
+      this.controls.fxBloomKnee.value = String(normalized.bloomKnee);
+    }
+    if (this.controls.fxBloomKneeVal) {
+      this.controls.fxBloomKneeVal.textContent = normalized.bloomKnee.toFixed(2);
+    }
     if (this.controls.fxSsaoEnabled) {
       this.controls.fxSsaoEnabled.checked = Boolean(normalized.ssao.enabled);
     }
@@ -1152,6 +1194,7 @@ export class EffectsPanel {
       crt_scanlines: Number(this.controls.fxScanlines?.value ?? POST_FX_DEFAULTS.crt_scanlines),
       sharpen: Number(this.controls.fxSharpen?.value ?? POST_FX_DEFAULTS.sharpen),
       dither: Boolean(this.controls.fxDither?.checked ?? POST_FX_DEFAULTS.dither),
+      bloomKnee: Number(this.controls.fxBloomKnee?.value ?? POST_FX_DEFAULTS.bloomKnee),
       ssao: {
         enabled: Boolean(this.controls.fxSsaoEnabled?.checked ?? POST_FX_DEFAULTS.ssao.enabled),
         radius: Number(this.controls.fxSsaoRadius?.value ?? POST_FX_DEFAULTS.ssao.radius),
@@ -1181,9 +1224,12 @@ export class EffectsPanel {
     if (this.controls.fxSharpenVal && Number.isFinite(normalized.sharpen)) {
       this.controls.fxSharpenVal.textContent = normalized.sharpen.toFixed(2);
     }
+    if (this.controls.fxBloomKneeVal && Number.isFinite(normalized.bloomKnee)) {
+      this.controls.fxBloomKneeVal.textContent = normalized.bloomKnee.toFixed(2);
+    }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Bloom Knee ${normalized.bloomKnee.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {

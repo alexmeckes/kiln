@@ -16,12 +16,15 @@ import {
 } from '../web/script-panel.js';
 import {
   CONTEXT_ENDPOINT,
+  FIND_ENDPOINT,
   PERF_AUDIT_ENDPOINT,
   ProjectApi,
   SCRIPT_CHECK_ENDPOINT,
   checkScript,
   fetchPerfAudit,
   fetchProjectContext,
+  findEntities,
+  scriptCheckAllScenes,
 } from '../web/project-api.js';
 
 function makeMockElement(attrs = {}) {
@@ -859,6 +862,170 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
   );
 }
 
+// 5d. Wave 34: ProjectApi.scriptCheckAllScenes & ProjectApi.findEntities
+{
+  assert.equal(FIND_ENDPOINT, '/api/find');
+
+  const calls = [];
+  const abortController = new AbortController();
+  const api = new ProjectApi({
+    baseUrl: 'http://127.0.0.1:4199/',
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
+      if (url.includes('/api/script-check')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            result: {
+              mode: 'all_scenes',
+              ok: true,
+              scenes_checked: 2,
+              scenes_truncated: false,
+              total_scripts: 3,
+              passed_scripts: 3,
+              failed_scripts: 0,
+              scenes: [],
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            query: { label: 'Sentinel', component: 'engine.script@1', scene: null, limit: 16 },
+            scenes_scanned: 1,
+            scenes_truncated: false,
+            total_matches: 1,
+            truncated: false,
+            matches: [
+              {
+                scene: 'scenes/citadel.scene.json',
+                id: '40000000-0000-4000-8000-000000000008',
+                label: 'Orbiting Sentinel Crystal',
+                components: ['engine.script@1'],
+              },
+            ],
+          },
+        }),
+      };
+    },
+  });
+
+  // ProjectApi.scriptCheckAllScenes POSTs { all_scenes: true, dry_run_ticks, fuel_limit }
+  const allScenesReport = await api.scriptCheckAllScenes({
+    dryRunTicks: 30,
+    fuelLimit: 4096,
+    signal: abortController.signal,
+  });
+  assert.equal(calls[0].url, 'http://127.0.0.1:4199/api/script-check');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.signal, abortController.signal);
+  assert.deepEqual(calls[0].body, {
+    all_scenes: true,
+    dry_run_ticks: 30,
+    fuel_limit: 4096,
+  });
+  assert.equal(allScenesReport.mode, 'all_scenes');
+  assert.equal(allScenesReport.passed_scripts, 3);
+
+  // scriptCheckAllScenes 404, non-JSON 500, offline & missing fetchImpl
+  await assert.rejects(
+    () =>
+      scriptCheckAllScenes({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({ ok: false, error: { code: 'not_found', message: 'Missing route' } }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'not_found',
+  );
+  await assert.rejects(
+    () =>
+      scriptCheckAllScenes({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => scriptCheckAllScenes({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+
+  // ProjectApi.findEntities default GET /api/find
+  const defaultFind = await api.findEntities();
+  assert.equal(calls[1].url, 'http://127.0.0.1:4199/api/find');
+  assert.equal(calls[1].init.method, 'GET');
+  assert.equal(calls[1].init.cache, 'no-store');
+  assert.equal(defaultFind.total_matches, 1);
+
+  // ProjectApi.findEntities URL-encoded query parameters + signal
+  await api.findEntities({
+    label: 'Sentinel Crystal',
+    component: 'engine.script@1',
+    scene: 'scenes/citadel.scene.json',
+    limit: 16,
+    signal: abortController.signal,
+  });
+  assert.equal(
+    calls[2].url,
+    'http://127.0.0.1:4199/api/find?label=Sentinel+Crystal&component=engine.script%401&scene=scenes%2Fcitadel.scene.json&limit=16',
+  );
+  assert.equal(calls[2].init.signal, abortController.signal);
+
+  // findEntities 404, non-JSON 500, offline & missing fetchImpl
+  await assert.rejects(
+    () =>
+      findEntities({
+        scene: 'scenes/missing.scene.json',
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+          json: async () => ({
+            ok: false,
+            error: { code: 'find_scene_not_found', message: 'Scene not found' },
+          }),
+        }),
+      }),
+    (err) => err.status === 404 && err.code === 'find_scene_not_found',
+  );
+  await assert.rejects(
+    () =>
+      findEntities({
+        fetchImpl: async () => ({
+          ok: false,
+          status: 500,
+          json: async () => {
+            throw new SyntaxError('invalid json');
+          },
+        }),
+      }),
+    (err) => err.status === 500,
+  );
+  await assert.rejects(
+    () =>
+      findEntities({
+        fetchImpl: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+    (err) => err.offline === true,
+  );
+  await assert.rejects(
+    () => findEntities({ fetchImpl: null }),
+    (err) => err.offline === true,
+  );
+}
+
 // 6. Verify Studio HTML, CSS & app.js markers for Wave 23/24 Sky Dome & Script-Check UI
 const appJs = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 for (const marker of ["from './project-api.js'", 'checkScript:']) {
@@ -911,6 +1078,7 @@ console.log(
       'project-api post /api/script-check & 404/offline fallback',
       'project-api get /api/perf-audit ok/advisory/error/offline handling',
       'project-api get /api/context query encoding & error/offline handling',
+      'project-api scriptCheckAllScenes & findEntities query/error/offline handling',
       'studio html, css & app.js markers',
     ],
   }),
