@@ -1862,3 +1862,278 @@ fn wave28_cooldown_ready_timers_isolate_entities_and_survive_checkpoint_restore(
         assert!(used > 0);
     }
 }
+
+#[test]
+fn wave32_easing_sign_wrap_and_move_toward_angle_builtins() {
+    // 1) Easing curves (values, clamping, monotonicity, symmetry), sign, and wrap.
+    let src = r#"
+        set_var("in_neg", ease_in(-0.5));
+        set_var("in_0", ease_in(0));
+        set_var("in_25", ease_in(0.25));
+        set_var("in_50", ease_in(0.5));
+        set_var("in_75", ease_in(0.75));
+        set_var("in_1", ease_in(1));
+        set_var("in_hi", ease_in(1.5));
+
+        set_var("out_neg", ease_out(-0.5));
+        set_var("out_0", ease_out(0.0));
+        set_var("out_25", ease_out(0.25));
+        set_var("out_50", ease_out(0.5));
+        set_var("out_75", ease_out(0.75));
+        set_var("out_1", ease_out(1.0));
+        set_var("out_hi", ease_out(2.0));
+
+        set_var("io_neg", ease_in_out(-1.0));
+        set_var("io_0", ease_in_out(0.0));
+        set_var("io_25", ease_in_out(0.25));
+        set_var("io_50", ease_in_out(0.5));
+        set_var("io_75", ease_in_out(0.75));
+        set_var("io_1", ease_in_out(1.0));
+        set_var("io_hi", ease_in_out(2.5));
+
+        // Monotonicity sweep across 21 points in [0, 1]
+        let prev_in = -1.0;
+        let prev_out = -1.0;
+        let prev_io = -1.0;
+        let mono_ok = true;
+        for i in 0..=20 {
+            let t = i / 20.0;
+            let a = ease_in(t);
+            let b = ease_out(t);
+            let c = ease_in_out(t);
+            if a <= prev_in || b <= prev_out || c <= prev_io {
+                mono_ok = false;
+            }
+            prev_in = a;
+            prev_out = b;
+            prev_io = c;
+        }
+        set_var("mono_ok", mono_ok);
+
+        // sign()
+        set_var("s_neg", sign(-42.5));
+        set_var("s_neg_int", sign(-3));
+        set_var("s_neg_zero", sign(-0.0));
+        set_var("s_zero", sign(0.0));
+        set_var("s_zero_int", sign(0));
+        set_var("s_pos", sign(0.001));
+        set_var("s_pos_int", sign(7));
+
+        // wrap()
+        set_var("w_pos_ov", wrap(370.0, 0.0, 360.0));
+        set_var("w_neg_ov", wrap(-30.0, 0.0, 360.0));
+        set_var("w_at_lo", wrap(0.0, 0.0, 360.0));
+        set_var("w_at_hi", wrap(360.0, 0.0, 360.0));
+        set_var("w_frac_pos", wrap(1.25, -1.0, 1.0));
+        set_var("w_frac_neg", wrap(-1.25, -1.0, 1.0));
+        set_var("w_tiny_neg", wrap(-0.00000000000000001, 0.0, 1.0));
+    "#;
+    let parsed = parse_program(src).unwrap();
+    let mut mock = MockHost::default();
+    let outcome = evaluate_program(&parsed, &mut mock, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(outcome.fuel_used > 0);
+
+    let get_f = |k: &str| -> f64 {
+        match mock.vars.get(k) {
+            Some(ScriptValue::Float(v)) => *v,
+            other => panic!("expected Float for '{k}', got {other:?}"),
+        }
+    };
+
+    assert_eq!(get_f("in_neg"), 0.0);
+    assert_eq!(get_f("in_0"), 0.0);
+    assert_eq!(get_f("in_25"), 0.0625);
+    assert_eq!(get_f("in_50"), 0.25);
+    assert_eq!(get_f("in_75"), 0.5625);
+    assert_eq!(get_f("in_1"), 1.0);
+    assert_eq!(get_f("in_hi"), 1.0);
+
+    assert_eq!(get_f("out_neg"), 0.0);
+    assert_eq!(get_f("out_0"), 0.0);
+    assert_eq!(get_f("out_25"), 0.4375);
+    assert_eq!(get_f("out_50"), 0.75);
+    assert_eq!(get_f("out_75"), 0.9375);
+    assert_eq!(get_f("out_1"), 1.0);
+    assert_eq!(get_f("out_hi"), 1.0);
+
+    assert_eq!(get_f("io_neg"), 0.0);
+    assert_eq!(get_f("io_0"), 0.0);
+    assert_eq!(get_f("io_25"), 0.0625);
+    assert_eq!(get_f("io_50"), 0.5);
+    assert_eq!(get_f("io_75"), 0.9375);
+    assert_eq!(get_f("io_1"), 1.0);
+    assert_eq!(get_f("io_hi"), 1.0);
+    assert!((get_f("io_25") + get_f("io_75") - 1.0).abs() < 1e-12);
+    assert_eq!(mock.vars.get("mono_ok"), Some(&ScriptValue::Bool(true)));
+
+    assert_eq!(get_f("s_neg"), -1.0);
+    assert_eq!(get_f("s_neg_int"), -1.0);
+    assert_eq!(get_f("s_neg_zero").to_bits(), 0.0_f64.to_bits());
+    assert_eq!(get_f("s_zero").to_bits(), 0.0_f64.to_bits());
+    assert_eq!(get_f("s_zero_int").to_bits(), 0.0_f64.to_bits());
+    assert_eq!(get_f("s_pos"), 1.0);
+    assert_eq!(get_f("s_pos_int"), 1.0);
+
+    assert_eq!(get_f("w_pos_ov"), 10.0);
+    assert_eq!(get_f("w_neg_ov"), 330.0);
+    assert_eq!(get_f("w_at_lo"), 0.0);
+    assert_eq!(get_f("w_at_hi"), 0.0);
+    assert_eq!(get_f("w_frac_pos"), -0.75);
+    assert_eq!(get_f("w_frac_neg"), 0.75);
+    let tiny = get_f("w_tiny_neg");
+    assert!(
+        (0.0..1.0).contains(&tiny),
+        "wrap must stay in [lo, hi), got {tiny}"
+    );
+
+    // 2) move_toward_angle(): shortest-arc across +/-PI seam, symmetry, snapping, zero delta.
+    let angle_src = r#"
+        let step_pos = move_toward_angle(3.0, -3.0, 0.2);
+        let step_neg = move_toward_angle(-3.0, 3.0, 0.2);
+        let snap_pos = move_toward_angle(3.0, -3.0, 0.5);
+        let snap_neg = move_toward_angle(-3.0, 3.0, 0.5);
+        let hold_zero = move_toward_angle(1.25, -2.5, 0.0);
+        let antipode = move_toward_angle(0.0, 3.141592653589793, 0.5);
+        set_var("step_pos", step_pos);
+        set_var("step_neg", step_neg);
+        set_var("snap_pos", snap_pos);
+        set_var("snap_neg", snap_neg);
+        set_var("hold_zero", hold_zero);
+        set_var("antipode", antipode);
+    "#;
+    let parsed_angle = parse_program(angle_src).unwrap();
+    let mut mock_angle = MockHost::default();
+    let angle_outcome =
+        evaluate_program(&parsed_angle, &mut mock_angle, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(angle_outcome.fuel_used > 0);
+    let get_af = |k: &str| -> f64 {
+        match mock_angle.vars.get(k) {
+            Some(ScriptValue::Float(v)) => *v,
+            other => panic!("expected Float for '{k}', got {other:?}"),
+        }
+    };
+    assert!((get_af("step_pos") - 3.2).abs() < 1e-12);
+    assert!((get_af("step_neg") + 3.2).abs() < 1e-12);
+    assert_eq!(get_af("step_pos"), -get_af("step_neg"));
+    assert!(
+        (get_af("snap_pos") - (-3.0 + std::f64::consts::TAU)).abs() < 1e-12,
+        "expected snap across +PI seam, got {}",
+        get_af("snap_pos")
+    );
+    assert!(
+        (get_af("snap_neg") - (3.0 - std::f64::consts::TAU)).abs() < 1e-12,
+        "expected snap across -PI seam, got {}",
+        get_af("snap_neg")
+    );
+    assert_eq!(get_af("hold_zero"), 1.25);
+    assert!((get_af("antipode") - 0.5).abs() < 1e-12);
+
+    // 3) Multi-tick deterministic convergence & checkpoint/restore parity across +/-PI seam.
+    const TURRET: &str = "e9320000-0000-4000-8000-000000000001";
+    let turret_src = r#"
+        let cur = get_var("yaw", 3.0);
+        let next = move_toward_angle(cur, -3.0, 0.1);
+        set_var("yaw", next);
+        set_var("wrapped_yaw", wrap(next, -3.141592653589793, 3.141592653589793));
+    "#;
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(ScriptPlugin).unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(json!({
+        "schema_version": 1,
+        "id": "e9320000-0000-4000-8000-000000000000",
+        "label": "Wave 32 Turret Seam Convergence",
+        "entities": {
+            TURRET: {
+                "label": "Turret",
+                "parent": null,
+                "components": {
+                    SCRIPT: { "source": turret_src }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let mut eng = builder.build(scene, 7).unwrap();
+    eng.step(InputState::default()).unwrap();
+    let cp = eng.checkpoint().unwrap();
+    let mut restored = eng.restored_candidate(cp).unwrap();
+    for _ in 0..5 {
+        eng.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+    }
+    assert_eq!(
+        eng.checkpoint().unwrap().checksum,
+        restored.checkpoint().unwrap().checksum
+    );
+    let final_state = restored.world().resource::<ScriptState>().unwrap();
+    let ScriptValue::Float(wrapped) = final_state.entity_vars[TURRET]["wrapped_yaw"] else {
+        panic!("expected wrapped_yaw float");
+    };
+    assert!(
+        (wrapped - (-3.0)).abs() < 1e-12,
+        "turret should converge to -3.0 across +PI/-PI seam, got {wrapped}"
+    );
+
+    // 4) Non-finite rejection, invalid bounds, arity errors, and fuel accounting.
+    let mut non_finite_host = MockHost::default();
+    non_finite_host
+        .vars
+        .insert("nan".into(), ScriptValue::Float(f64::NAN));
+    non_finite_host
+        .vars
+        .insert("inf".into(), ScriptValue::Float(f64::INFINITY));
+    for bad in [
+        "let x = ease_in(get_var(\"nan\"));",
+        "let x = ease_out(get_var(\"inf\"));",
+        "let x = ease_in_out(get_var(\"nan\"));",
+        "let x = sign(get_var(\"nan\"));",
+        "let x = sign(get_var(\"inf\"));",
+        "let x = wrap(get_var(\"nan\"), 0.0, 1.0);",
+        "let x = wrap(0.5, get_var(\"inf\"), 1.0);",
+        "let x = wrap(0.5, 0.0, get_var(\"inf\"));",
+        "let x = move_toward_angle(get_var(\"nan\"), 0.0, 0.1);",
+        "let x = move_toward_angle(0.0, get_var(\"inf\"), 0.1);",
+        "let x = move_toward_angle(0.0, 1.0, get_var(\"nan\"));",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) =
+            evaluate_program(&p, &mut non_finite_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_non_finite", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    let mut err_host = MockHost::default();
+    for bad in [
+        "let x = wrap(0.5, 1.0, 1.0);",
+        "let x = wrap(0.5, 2.0, 1.0);",
+        "let x = move_toward_angle(0.0, 1.0, -0.1);",
+        "let x = ease_in(\"nope\");",
+        "let x = sign(true);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_type_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    for bad in [
+        "let x = ease_in();",
+        "let x = ease_out(0.1, 0.2);",
+        "let x = ease_in_out();",
+        "let x = sign(1.0, 2.0);",
+        "let x = wrap(1.0, 2.0);",
+        "let x = move_toward_angle(0.0, 1.0);",
+    ] {
+        let p = parse_program(bad).unwrap();
+        let (err, used) = evaluate_program(&p, &mut err_host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert_eq!(err.code, "script_arity_error", "bad={bad} err={err:?}");
+        assert!(used > 0);
+    }
+
+    // Tight fuel budget halts deterministically.
+    let tight =
+        parse_program("let x = ease_in(0.5); let y = move_toward_angle(0.0, 1.0, 0.1);").unwrap();
+    let (err, used) = evaluate_program(&tight, &mut err_host, 2).unwrap_err();
+    assert_eq!(err.code, "script_fuel_exhausted");
+    assert_eq!(used, 2);
+}
