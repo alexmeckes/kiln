@@ -323,6 +323,17 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
     ]),
   }),
   Object.freeze({
+    category: 'Damping & Remap (VM v8)',
+    builtins: Object.freeze([
+      'inverse_lerp(a, b, x)',
+      'remap(x, in_lo, in_hi, out_lo, out_hi)',
+      'damp(current, target, rate, dt)',
+      'lerp_angle(a, b, t)',
+      'ping_pong(t, length)',
+      'fract(x)',
+    ]),
+  }),
+  Object.freeze({
     category: 'State, Signals & Input',
     builtins: Object.freeze([
       'tick()',

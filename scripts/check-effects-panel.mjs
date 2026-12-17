@@ -19,6 +19,7 @@ import {
   patchSkySettings,
   patchToneMapping,
   readFogSunScatter,
+  readPostDither,
   readPostFx,
   readPostSharpen,
   readShadowCascadeSettings,
@@ -772,11 +773,130 @@ for (const marker of ['id="fxSharpen"', 'data-effect="fxSharpen"', 'id="fxSharpe
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 32 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 33: Studio 8-Bit IGN Triangular-PDF Debanding Toggle (#fxDither)
+// ---------------------------------------------------------------------------
+assert.equal(POST_FX_DEFAULTS.dither, false);
+assert.equal(readPostDither({}), false);
+assert.equal(readPostDither({ post: { dither: true } }), true);
+assert.equal(readPostDither({ post: { dither: false } }), false);
+assert.equal(readPostFx({}).dither, false);
+assert.equal(readPostFx({ post: { dither: true } }).dither, true);
+
+assert.equal(validatePostFxValues({ dither: false }).ok, true);
+assert.equal(validatePostFxValues({ dither: true }).ok, true);
+assert.equal(validatePostFxValues({ dither: 'yes' }).ok, false);
+
+// Default false omission & true serialization + reset stripping
+const ditherOffPatch = buildPostFxPatch({ post: { exposure: 1.05 } }, { dither: false });
+assert.equal(
+  'dither' in ditherOffPatch.post,
+  false,
+  'dither == false must be omitted on serialization',
+);
+assert.equal(ditherOffPatch.post.exposure, 1.05);
+
+const ditherOnPatch = buildPostFxPatch({ post: { exposure: 1.05 } }, { dither: true });
+assert.equal(ditherOnPatch.post.dither, true);
+assert.equal(ditherOnPatch.post.exposure, 1.05);
+
+const ditherResetPatch = buildPostFxPatch(ditherOnPatch, POST_FX_DEFAULTS);
+assert.equal('dither' in ditherResetPatch.post, false);
+
+// EffectsPanel DOM sync, change, apply & reset for fxDither
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxDither',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxDither.checked, false);
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              post: { dither: true },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxDither.checked, true);
+  assert.match(controls.fxStatus.textContent, /Dither on/);
+
+  controls.fxDither.checked = false;
+  await controls.fxDither.emit('change');
+  assert.match(controls.fxStatus.textContent, /Dither off/);
+
+  controls.fxDither.checked = true;
+  await controls.fxDither.emit('change');
+  await controls.fxApply.emit('click');
+  assert.equal(committed.dither, true);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxDither.checked, false);
+  assert.match(controls.fxStatus.textContent, /Dither off/);
+}
+
+// Verify web/index.html Wave 33 #fxDither checkbox markup
+for (const marker of ['id="fxDither"', 'data-effect="fxDither"']) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 33 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 66,
+    checks: 80,
     scope:
-      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-and-sharpen',
+      'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-fog-sun-scatter-sharpen-and-dither',
   }),
 );

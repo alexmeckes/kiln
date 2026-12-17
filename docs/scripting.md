@@ -82,7 +82,14 @@ execution remain bit-for-bit identical:
   `wrap(x, lo, hi)` (deterministic modular wrap into `[lo, hi)` via
   `libm::floor`, rejecting `lo >= hi`), and
   `move_toward_angle(current_rad, target_rad, max_delta)` (shortest-arc angular
-  step across the `±π` seam) (`lerp` and `move_toward` also accept matching
+  step across the `±π` seam), plus Wave 33 VM v8 damping, remap & interpolation
+  helpers `inverse_lerp(a, b, x)` (`(x - a) / (b - a)`, rejecting `a == b`),
+  `remap(x, in_lo, in_hi, out_lo, out_hi)` (linear range map, rejecting
+  `in_lo == in_hi`), `damp(current, target, rate, dt)` (frame-rate-independent
+  `1 - libm::exp(-rate * dt)` exponential smoothing), `lerp_angle(a, b, t)`
+  (shortest-arc angular interpolation across `±π`), `ping_pong(t, length)`
+  (deterministic `[0, length]` triangle wave), and `fract(x)` (`x - libm::floor(x)`
+  in `[0, 1)`) (`lerp` and `move_toward` also accept matching
   `vec2`/`vec3` operands; `smoothstep(edge0, edge1, x)` uses a Hermite S-curve
   and handles equal or inverted edges cleanly without NaN).
 - Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `vec_length(v)`,
@@ -131,11 +138,14 @@ and the project HTTP service backed by `engine_features::script_vm::dry_run_scri
 to validate syntax, parameter bounds, and fuel consumption with zero
 game-startup overhead:
 
-- CLI/MCP accepts `--file <PATH>`, `--source <CODE>`, or `--scene <SCENE_JSON>`
-  (validating every `engine.script@1` component in the scene) with project
-  confinement; `POST /api/script-check` accepts `{ source, dry_run_ticks,
-  fuel_limit }` or project-confined `{ scene_path }` and returns the exact same
-  `ScriptDryRunReport` envelope.
+- CLI/MCP accepts `--file <PATH>`, `--source <CODE>`, `--scene <SCENE_JSON>`
+  (validating every `engine.script@1` component in one scene), or Wave 33
+  whole-project `--all-scenes` (MCP `engine_script_check` `"all_scenes": true`,
+  HTTP `POST /api/script-check` `{"all_scenes": true}`, reusing bounded
+  multi-scene discovery to validate every discovered project scene in one
+  zero-compile pass); `POST /api/script-check` accepts `{ source,
+  dry_run_ticks, fuel_limit }`, `{ scene_path }`, or `{ all_scenes: true }` and
+  returns a structured `ScriptDryRunReport` / aggregated `all_scenes` envelope.
 - Optional `--dry-run-ticks <N>`, `--fuel-limit <N>`, and `--compact` return a
   structured `ScriptDryRunReport { valid, diagnostics, source_bytes,
   fuel_limit, ticks_run, total_fuel_used, max_tick_fuel, events, signals, cues,
@@ -172,7 +182,7 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
   `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
   utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
-  built-in VM v2–v7 builtin reference cheatsheet.
+  built-in VM v2–v8 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

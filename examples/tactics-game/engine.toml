@@ -4,3 +4,6 @@ entry_scene = "scenes/main.scene.json"
 game_crate = "game"
 engine_path = "../.."
 tests = ["tests/movement.scenario.json", "tests/combat.scenario.json", "tests/restart.scenario.json", "tests/campaign.scenario.json", "tests/defeat.scenario.json"]
+
+[build]
+physics2d = false
