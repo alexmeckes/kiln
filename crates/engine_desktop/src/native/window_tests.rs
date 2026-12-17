@@ -921,3 +921,202 @@ fn idle_gamepad_fast_path_and_disconnect_focus_cleanup_semantics() {
     assert!(!input.has_gamepad_samples());
     assert!(gamepads_are_idle(0, &[], &controller_ui, &input));
 }
+
+#[test]
+fn prepared_perf_hud_prepare_into_reuses_line_buffers_with_zero_reallocation_and_matches_prepare() {
+    let mut perf = PerfOverlay {
+        enabled: true,
+        ..Default::default()
+    };
+    for i in 0..20 {
+        perf.record_frame_ms(14.0 + (i % 5) as f64);
+    }
+    perf.observe_tick(1.25);
+
+    let render_stats = engine_render::RenderFrameStats {
+        sprite_quads: 128,
+        culled_sprites: 16,
+        sprite_batches: 4,
+        ui_upload_mode: engine_render::UiUploadMode::Partial,
+        ui_upload_bytes: 16_384,
+        ui_overlay_uploads: 2,
+        present_mode: "mailbox",
+        backend: "Dx12",
+    };
+    let coop = crate::native::CoopStats {
+        connected: true,
+        peer: "peer_alpha_longname".into(),
+        generation: 1,
+        server_tick: 120,
+        predicted_tick: 122,
+        reconciliations: 3,
+        late_inputs: 1,
+        last_error: None,
+    };
+    let udp = crate::native::UdpCoopStats {
+        connected: true,
+        transport: "udp".into(),
+        room_code: Some("ROOM-1".into()),
+        peer: "host_node_01".into(),
+        session_id: Some("sess-1".into()),
+        current_tick: 240,
+        confirmed_tick: Some(238),
+        rollback_window: 8,
+        rollbacks: 2,
+        resimulated_ticks: 4,
+        mispredictions: 1,
+        packets_sent: 500,
+        packets_received: 498,
+        snapshots_received: 12,
+        last_snapshot_tick: Some(236),
+        last_error: Some("  net timeout!  ".into()),
+    };
+    let reload = HotReloadStats {
+        watched_path: "scenes/main.scene.json".into(),
+        reloads_succeeded: 5,
+        reloads_failed: 1,
+        last_status: Some("ok".into()),
+        last_error: None,
+    };
+
+    // Warm all 8 line slots once.
+    let mut hud = PreparedPerfHud::default();
+    assert!(hud.prepare_into(
+        [1280, 720],
+        &perf,
+        64,
+        Some(render_stats),
+        Some(&coop),
+        Some(&udp),
+        Some(&reload),
+    ));
+    let reference = PreparedPerfHud::prepare(
+        [1280, 720],
+        &perf,
+        64,
+        Some(render_stats),
+        Some(&coop),
+        Some(&udp),
+        Some(&reload),
+    )
+    .unwrap();
+    assert_eq!(hud.active_lines(), reference.active_lines());
+    assert_eq!(hud.rect(), reference.rect());
+    assert_eq!(hud.active_lines().len(), 8);
+
+    let vec_ptr = hud.slot_buffers().as_ptr();
+    let slot_ptrs_and_caps: Vec<(*const u8, usize)> = hud
+        .slot_buffers()
+        .iter()
+        .map(|s| (s.as_ptr(), s.capacity()))
+        .collect();
+
+    // Steady-state frames varying every telemetry field + toggling optional lines on/off.
+    for frame in 0..32u64 {
+        perf.record_frame_ms(12.0 + (frame % 17) as f64);
+        perf.observe_tick(0.8 + (frame % 4) as f64 * 0.25);
+
+        let cur_render = engine_render::RenderFrameStats {
+            sprite_quads: (64 + frame * 7) as u32,
+            culled_sprites: frame as usize,
+            sprite_batches: (2 + frame % 9) as u32,
+            ui_upload_mode: match frame % 4 {
+                0 => engine_render::UiUploadMode::None,
+                1 => engine_render::UiUploadMode::Skipped,
+                2 => engine_render::UiUploadMode::Partial,
+                _ => engine_render::UiUploadMode::Full,
+            },
+            ui_upload_bytes: ((frame + 1) * 4096) as usize,
+            ui_overlay_uploads: frame,
+            present_mode: if frame % 2 == 0 { "fifo" } else { "immediate" },
+            backend: "Dx12",
+        };
+        let cur_coop = crate::native::CoopStats {
+            connected: true,
+            peer: "peer_beta".into(),
+            generation: 1,
+            server_tick: 120 + frame,
+            predicted_tick: 122 + frame,
+            reconciliations: frame,
+            late_inputs: frame % 3,
+            last_error: None,
+        };
+        let cur_udp = crate::native::UdpCoopStats {
+            connected: frame % 3 != 0,
+            transport: "udp".into(),
+            room_code: None,
+            peer: "peer_two".into(),
+            session_id: None,
+            current_tick: 240 + frame,
+            confirmed_tick: (frame % 2 == 0).then_some(238 + frame),
+            rollback_window: 8,
+            rollbacks: frame % 5,
+            resimulated_ticks: frame * 2,
+            mispredictions: frame % 4,
+            packets_sent: 500 + frame,
+            packets_received: 498 + frame,
+            snapshots_received: frame,
+            last_snapshot_tick: None,
+            last_error: if frame % 4 == 0 {
+                Some("  packet_drop  ".into())
+            } else {
+                None
+            },
+        };
+        let cur_reload = HotReloadStats {
+            watched_path: "scenes/main.scene.json".into(),
+            reloads_succeeded: 5 + frame,
+            reloads_failed: frame % 2,
+            last_status: None,
+            last_error: None,
+        };
+
+        let use_optional = frame % 3 != 1;
+        let f_stats = use_optional.then_some(cur_render);
+        let c_stats = use_optional.then_some(&cur_coop);
+        let u_stats = use_optional.then_some(&cur_udp);
+        let r_stats = use_optional.then_some(&cur_reload);
+
+        assert!(hud.prepare_into(
+            [1280, 720],
+            &perf,
+            (32 + frame) as usize,
+            f_stats,
+            c_stats,
+            u_stats,
+            r_stats,
+        ));
+        let expected = PreparedPerfHud::prepare(
+            [1280, 720],
+            &perf,
+            (32 + frame) as usize,
+            f_stats,
+            c_stats,
+            u_stats,
+            r_stats,
+        )
+        .unwrap();
+        assert_eq!(hud.active_lines(), expected.active_lines());
+        assert_eq!(hud.rect(), expected.rect());
+        assert_eq!(hud.slot_buffers().as_ptr(), vec_ptr);
+        for (idx, &(ptr, cap)) in slot_ptrs_and_caps.iter().enumerate() {
+            assert_eq!(hud.slot_buffers()[idx].as_ptr(), ptr, "slot {idx} moved");
+            assert_eq!(
+                hud.slot_buffers()[idx].capacity(),
+                cap,
+                "slot {idx} reallocated"
+            );
+        }
+    }
+
+    // Zero-size surface returns false cleanly and preserves buffers for subsequent frames.
+    assert!(!hud.prepare_into([0, 0], &perf, 10, None, None, None, None));
+    assert_eq!(hud.rect(), None);
+    assert!(hud.active_lines().is_empty());
+    assert!(hud.prepare_into([800, 600], &perf, 10, None, None, None, None));
+    assert_eq!(hud.slot_buffers().as_ptr(), vec_ptr);
+    for (idx, &(ptr, cap)) in slot_ptrs_and_caps.iter().enumerate() {
+        assert_eq!(hud.slot_buffers()[idx].as_ptr(), ptr);
+        assert_eq!(hud.slot_buffers()[idx].capacity(), cap);
+    }
+}

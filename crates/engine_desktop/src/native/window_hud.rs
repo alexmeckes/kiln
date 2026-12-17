@@ -237,59 +237,115 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
     }
 }
 
+/// Write compact live co-op telemetry for the host F3 diagnostics HUD into `out`
+/// without allocating once `out` has sufficient capacity.
+/// Uses `CoopStats` only, so private invitation tickets can never appear.
+pub(super) fn write_coop_hud_line(out: &mut String, stats: &crate::native::CoopStats) {
+    use std::fmt::Write as _;
+    out.clear();
+    out.push_str("COOP ");
+    for ch in stats.peer.chars().take(12) {
+        out.push(ch.to_ascii_uppercase());
+    }
+    let _ = write!(
+        out,
+        " S:{} P:{} R:{} L:{}",
+        stats.server_tick, stats.predicted_tick, stats.reconciliations, stats.late_inputs
+    );
+}
+
 /// Format compact live co-op telemetry for the host F3 diagnostics HUD.
 /// Uses `CoopStats` only, so private invitation tickets can never appear.
+#[cfg(test)]
 pub(super) fn format_coop_hud_line(stats: &crate::native::CoopStats) -> String {
-    let peer: String = stats.peer.chars().take(12).collect();
-    format!(
-        "COOP {} S:{} P:{} R:{} L:{}",
-        peer.to_ascii_uppercase(),
-        stats.server_tick,
-        stats.predicted_tick,
-        stats.reconciliations,
-        stats.late_inputs
-    )
+    let mut out = String::with_capacity(48);
+    write_coop_hud_line(&mut out, stats);
+    out
+}
+
+/// Write compact live UDP + rollback telemetry lines for the host F3 diagnostics HUD
+/// into `line_a` and `line_b` without allocating once both buffers are warmed.
+/// Uses `UdpCoopStats` only, so private invitation tickets can never appear.
+pub(super) fn write_udp_coop_hud_lines(
+    line_a: &mut String,
+    line_b: &mut String,
+    stats: &crate::native::UdpCoopStats,
+) {
+    use std::fmt::Write as _;
+    line_a.clear();
+    for ch in stats.transport.chars() {
+        line_a.push(ch.to_ascii_uppercase());
+    }
+    line_a.push(' ');
+    for ch in stats.peer.chars().take(10) {
+        line_a.push(ch.to_ascii_uppercase());
+    }
+    let _ = write!(line_a, " T:{} C:", stats.current_tick);
+    match stats.confirmed_tick {
+        Some(tick) => {
+            let _ = write!(line_a, "{tick}");
+        }
+        None => line_a.push('-'),
+    }
+    let _ = write!(
+        line_a,
+        " RB:{} RS:{}",
+        stats.rollbacks, stats.resimulated_ticks
+    );
+
+    line_b.clear();
+    let _ = write!(
+        line_b,
+        "PKT S:{} R:{} ",
+        stats.packets_sent, stats.packets_received
+    );
+    match (&stats.last_error, stats.connected) {
+        (Some(err), _) => {
+            line_b.push_str("ERR:");
+            let mut filtered = ['\0'; 14];
+            let mut count = 0usize;
+            for ch in err
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == ' ')
+                .take(14)
+            {
+                filtered[count] = ch.to_ascii_uppercase();
+                count += 1;
+            }
+            let start = filtered[..count]
+                .iter()
+                .position(|c| *c != ' ')
+                .unwrap_or(count);
+            let end = filtered[start..count]
+                .iter()
+                .rposition(|c| *c != ' ')
+                .map_or(start, |i| start + i + 1);
+            for &ch in &filtered[start..end] {
+                line_b.push(ch);
+            }
+        }
+        (None, true) => line_b.push_str("OK"),
+        (None, false) => line_b.push_str("DISC"),
+    }
 }
 
 /// Format compact live UDP + rollback telemetry lines for the host F3 diagnostics HUD.
 /// Uses `UdpCoopStats` only, so private invitation tickets can never appear.
+#[cfg(test)]
 pub(super) fn format_udp_coop_hud_lines(stats: &crate::native::UdpCoopStats) -> [String; 2] {
-    let peer: String = stats.peer.chars().take(10).collect();
-    let confirmed = stats
-        .confirmed_tick
-        .map_or_else(|| "-".to_owned(), |tick| tick.to_string());
-    let line_a = format!(
-        "{} {} T:{} C:{} RB:{} RS:{}",
-        stats.transport.to_ascii_uppercase(),
-        peer.to_ascii_uppercase(),
-        stats.current_tick,
-        confirmed,
-        stats.rollbacks,
-        stats.resimulated_ticks,
-    );
-    let status = match (&stats.last_error, stats.connected) {
-        (Some(err), _) => {
-            let short: String = err
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == ' ')
-                .take(14)
-                .collect();
-            format!("ERR:{}", short.trim().to_ascii_uppercase())
-        }
-        (None, true) => "OK".to_owned(),
-        (None, false) => "DISC".to_owned(),
-    };
-    let line_b = format!(
-        "PKT S:{} R:{} {}",
-        stats.packets_sent, stats.packets_received, status
-    );
+    let mut line_a = String::with_capacity(48);
+    let mut line_b = String::with_capacity(48);
+    write_udp_coop_hud_lines(&mut line_a, &mut line_b, stats);
     [line_a, line_b]
 }
 
-/// Pre-computed F3 diagnostics HUD layout and lines so callers can stamp either
-/// a full RGBA8 surface or a tight sub-rectangle without copying the full frame.
+/// Pre-computed F3 diagnostics HUD layout and reusable line scratch buffers so callers can
+/// prepare and stamp either a full RGBA8 surface or a tight sub-rectangle with zero
+/// steady-state heap allocations.
+#[derive(Default)]
 pub(super) struct PreparedPerfHud {
     lines: Vec<String>,
+    line_count: usize,
     scale: u32,
     box_x: u32,
     box_y: u32,
@@ -299,6 +355,150 @@ pub(super) struct PreparedPerfHud {
 }
 
 impl PreparedPerfHud {
+    fn next_line_slot(&mut self) -> &mut String {
+        let idx = self.line_count;
+        self.line_count += 1;
+        if idx == self.lines.len() {
+            self.lines.push(String::with_capacity(64));
+        }
+        let slot = &mut self.lines[idx];
+        slot.clear();
+        slot
+    }
+
+    fn ensure_two_line_slots(&mut self) -> (&mut String, &mut String) {
+        let idx_a = self.line_count;
+        self.line_count += 2;
+        while self.lines.len() < self.line_count {
+            self.lines.push(String::with_capacity(64));
+        }
+        let (head, tail) = self.lines.split_at_mut(idx_a + 1);
+        let a = &mut head[idx_a];
+        let b = &mut tail[0];
+        a.clear();
+        b.clear();
+        (a, b)
+    }
+
+    pub(super) fn active_lines(&self) -> &[String] {
+        &self.lines[..self.line_count]
+    }
+
+    #[cfg(test)]
+    pub(super) fn slot_buffers(&self) -> &[String] {
+        &self.lines
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_into(
+        &mut self,
+        size: [u32; 2],
+        perf: &PerfOverlay,
+        entities: usize,
+        frame_stats: Option<engine_render::RenderFrameStats>,
+        coop_stats: Option<&crate::native::CoopStats>,
+        udp_coop_stats: Option<&crate::native::UdpCoopStats>,
+        hot_reload_stats: Option<&HotReloadStats>,
+    ) -> bool {
+        use std::fmt::Write as _;
+
+        let [width, height] = size;
+        self.line_count = 0;
+        if width == 0 || height == 0 {
+            self.clipped_rect = None;
+            return false;
+        }
+        if self.lines.capacity() < 8 {
+            self.lines.reserve(8 - self.lines.len());
+        }
+        let _ = write!(
+            self.next_line_slot(),
+            "FPS {:5.1}  FRAME {:5.2}MS",
+            perf.fps(),
+            perf.frame_ms
+        );
+        let pct = perf.percentiles();
+        if let Some(stats) = frame_stats {
+            let _ = write!(
+                self.next_line_slot(),
+                "P50 {:4.1} P95 {:4.1} 1% {:4.0} {}",
+                pct.p50_ms,
+                pct.p95_ms,
+                pct.fps_1pct_low,
+                present_mode_short_tag(stats.present_mode),
+            );
+        } else {
+            let _ = write!(
+                self.next_line_slot(),
+                "P50 {:4.1} P95 {:4.1} 1% {:4.0}",
+                pct.p50_ms,
+                pct.p95_ms,
+                pct.fps_1pct_low,
+            );
+        }
+        let _ = write!(
+            self.next_line_slot(),
+            "TICK {:5.2}MS  ENT {:4}",
+            perf.tick_ms,
+            entities
+        );
+        if let Some(stats) = frame_stats {
+            let mode = match stats.ui_upload_mode {
+                engine_render::UiUploadMode::None => "NONE",
+                engine_render::UiUploadMode::Skipped => "SKIP",
+                engine_render::UiUploadMode::Partial => "PART",
+                engine_render::UiUploadMode::Full => "FULL",
+            };
+            let _ = write!(
+                self.next_line_slot(),
+                "Q {:5} B {:3} UI {} {:4}K",
+                stats.sprite_quads,
+                stats.sprite_batches,
+                mode,
+                stats.ui_upload_bytes / 1024
+            );
+        }
+        if let Some(coop) = coop_stats {
+            write_coop_hud_line(self.next_line_slot(), coop);
+        }
+        if let Some(udp) = udp_coop_stats {
+            let (line_a, line_b) = self.ensure_two_line_slots();
+            write_udp_coop_hud_lines(line_a, line_b, udp);
+        }
+        if let Some(reload) = hot_reload_stats {
+            write_hot_reload_hud_line(self.next_line_slot(), reload);
+        }
+        let scale: u32 = if width >= 1200 { 2 } else { 1 };
+        let pad = 6 * scale;
+        let char_w = 6 * scale;
+        let line_h = 9 * scale;
+        let bar_w = 2 * scale;
+        let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
+        let graph_h = 24 * scale;
+        let graph_gap = 4 * scale;
+        let active = self.active_lines();
+        let max_chars = active.iter().map(String::len).max().unwrap_or(0) as u32;
+        let text_h = line_h * active.len() as u32;
+        let box_x = 8 * scale;
+        let box_y = 8 * scale;
+        let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
+        let box_h = pad * 2 + text_h + graph_gap + graph_h;
+        let x1 = box_x.saturating_add(box_w).min(width);
+        let y1 = box_y.saturating_add(box_h).min(height);
+        self.scale = scale;
+        self.box_x = box_x;
+        self.box_y = box_y;
+        self.box_w = box_w;
+        self.box_h = box_h;
+        self.clipped_rect = if box_x < x1 && box_y < y1 {
+            Some([box_x, box_y, x1 - box_x, y1 - box_y])
+        } else {
+            None
+        };
+        true
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         size: [u32; 2],
@@ -309,88 +509,17 @@ impl PreparedPerfHud {
         udp_coop_stats: Option<&crate::native::UdpCoopStats>,
         hot_reload_stats: Option<&HotReloadStats>,
     ) -> Option<Self> {
-        let [width, height] = size;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let mut lines = Vec::with_capacity(7);
-        lines.push(format!(
-            "FPS {:5.1}  FRAME {:5.2}MS",
-            perf.fps(),
-            perf.frame_ms
-        ));
-        let pct = perf.percentiles();
-        if let Some(stats) = frame_stats {
-            lines.push(format!(
-                "P50 {:4.1} P95 {:4.1} 1% {:4.0} {}",
-                pct.p50_ms,
-                pct.p95_ms,
-                pct.fps_1pct_low,
-                present_mode_short_tag(stats.present_mode),
-            ));
-        } else {
-            lines.push(format!(
-                "P50 {:4.1} P95 {:4.1} 1% {:4.0}",
-                pct.p50_ms, pct.p95_ms, pct.fps_1pct_low,
-            ));
-        }
-        lines.push(format!("TICK {:5.2}MS  ENT {:4}", perf.tick_ms, entities));
-        if let Some(stats) = frame_stats {
-            let mode = match stats.ui_upload_mode {
-                engine_render::UiUploadMode::None => "NONE",
-                engine_render::UiUploadMode::Skipped => "SKIP",
-                engine_render::UiUploadMode::Partial => "PART",
-                engine_render::UiUploadMode::Full => "FULL",
-            };
-            lines.push(format!(
-                "Q {:5} B {:3} UI {} {:4}K",
-                stats.sprite_quads,
-                stats.sprite_batches,
-                mode,
-                stats.ui_upload_bytes / 1024
-            ));
-        }
-        if let Some(coop) = coop_stats {
-            lines.push(format_coop_hud_line(coop));
-        }
-        if let Some(udp) = udp_coop_stats {
-            let [line_a, line_b] = format_udp_coop_hud_lines(udp);
-            lines.push(line_a);
-            lines.push(line_b);
-        }
-        if let Some(reload) = hot_reload_stats {
-            lines.push(format_hot_reload_hud_line(reload));
-        }
-        let scale: u32 = if width >= 1200 { 2 } else { 1 };
-        let pad = 6 * scale;
-        let char_w = 6 * scale;
-        let line_h = 9 * scale;
-        let bar_w = 2 * scale;
-        let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
-        let graph_h = 24 * scale;
-        let graph_gap = 4 * scale;
-        let max_chars = lines.iter().map(String::len).max().unwrap_or(0) as u32;
-        let text_h = line_h * lines.len() as u32;
-        let box_x = 8 * scale;
-        let box_y = 8 * scale;
-        let box_w = pad * 2 + (max_chars * char_w).max(graph_w);
-        let box_h = pad * 2 + text_h + graph_gap + graph_h;
-        let x1 = box_x.saturating_add(box_w).min(width);
-        let y1 = box_y.saturating_add(box_h).min(height);
-        let clipped_rect = if box_x < x1 && box_y < y1 {
-            Some([box_x, box_y, x1 - box_x, y1 - box_y])
-        } else {
-            None
-        };
-        Some(Self {
-            lines,
-            scale,
-            box_x,
-            box_y,
-            box_w,
-            box_h,
-            clipped_rect,
-        })
+        let mut hud = Self::default();
+        hud.prepare_into(
+            size,
+            perf,
+            entities,
+            frame_stats,
+            coop_stats,
+            udp_coop_stats,
+            hot_reload_stats,
+        )
+        .then_some(hud)
     }
 
     pub(super) fn rect(&self) -> Option<[u32; 4]> {
@@ -427,7 +556,8 @@ impl PreparedPerfHud {
         let graph_w = (PERF_SPARKLINE_LEN as u32) * bar_w;
         let graph_h = 24 * scale;
         let graph_gap = 4 * scale;
-        let text_h = line_h * self.lines.len() as u32;
+        let active = self.active_lines();
+        let text_h = line_h * active.len() as u32;
         let box_x = self.box_x;
         let box_y = self.box_y;
         let box_w = self.box_w;
@@ -454,7 +584,7 @@ impl PreparedPerfHud {
                 put(region, x, y, color);
             }
         }
-        for (row_index, text) in self.lines.iter().enumerate() {
+        for (row_index, text) in active.iter().enumerate() {
             let base_y = box_y + pad + (row_index as u32) * line_h;
             for (col_index, &ch) in text.as_bytes().iter().enumerate() {
                 let glyph = glyph_5x7(ch);
