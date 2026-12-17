@@ -111,13 +111,13 @@ fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds 
 }
 
 #[derive(Clone, Copy)]
-struct FrustumPlanes {
+pub(super) struct FrustumPlanes {
     finite: bool,
     planes: [(DVec4, DVec4); 6],
 }
 
 impl FrustumPlanes {
-    fn new(projection: Mat4) -> Self {
+    pub(super) fn new(projection: Mat4) -> Self {
         if !projection.is_finite() {
             return Self {
                 finite: false,
@@ -139,6 +139,36 @@ impl FrustumPlanes {
             ],
         }
     }
+
+    /// Conservative AABB-vs-frustum intersection test. Non-finite bounds or
+    /// frusta always return `true` so uncertain math can never drop a caster.
+    pub(super) fn intersects_aabb(&self, min: glam::Vec3, max: glam::Vec3) -> bool {
+        if !self.finite || !min.is_finite() || !max.is_finite() {
+            return true;
+        }
+        let min_d = min.as_dvec3();
+        let max_d = max.as_dvec3();
+        Bounds {
+            center: (min_d + max_d) * 0.5,
+            half: (max_d - min_d).abs() * 0.5,
+        }
+        .visible_in(self)
+    }
+}
+
+/// Exact Arvo transform of a local-space AABB by an arbitrary affine 4x4 matrix.
+pub(super) fn transform_aabb(
+    local_min: glam::Vec3,
+    local_max: glam::Vec3,
+    model: Mat4,
+) -> (glam::Vec3, glam::Vec3) {
+    let center = (local_min + local_max) * 0.5;
+    let half = (local_max - local_min).abs() * 0.5;
+    let world_center = model.transform_point3(center);
+    let world_half = model.x_axis.truncate().abs() * half.x
+        + model.y_axis.truncate().abs() * half.y
+        + model.z_axis.truncate().abs() * half.z;
+    (world_center - world_half, world_center + world_half)
 }
 
 impl Bounds {
@@ -367,5 +397,36 @@ mod tests {
         let mut invalid = Mat4::IDENTITY;
         invalid.x_axis.x = f32::NAN;
         assert!(visible(&source(), &state(), invalid, projection));
+    }
+
+    #[test]
+    fn wave26_shadow_frustum_aabb_culling_and_transform_aabb() {
+        let ortho = Mat4::orthographic_rh(-10., 10., -10., 10., 0.1, 50.)
+            * Mat4::look_at_rh(
+                glam::Vec3::new(0., 25., 0.),
+                glam::Vec3::ZERO,
+                glam::Vec3::Z,
+            );
+        let frustum = FrustumPlanes::new(ortho);
+        assert!(frustum.intersects_aabb(glam::Vec3::splat(-1.), glam::Vec3::splat(1.)));
+        assert!(frustum.intersects_aabb(
+            glam::Vec3::new(9.5, -1., -1.),
+            glam::Vec3::new(11.5, 1., 1.)
+        ));
+        assert!(
+            !frustum.intersects_aabb(glam::Vec3::new(15., -1., -1.), glam::Vec3::new(17., 1., 1.))
+        );
+        // Non-finite inputs must conservatively remain visible.
+        assert!(frustum.intersects_aabb(glam::Vec3::splat(f32::NAN), glam::Vec3::ONE));
+        assert!(
+            FrustumPlanes::new(Mat4::from_scale(glam::Vec3::splat(f32::NAN)))
+                .intersects_aabb(glam::Vec3::new(500., 0., 0.), glam::Vec3::new(501., 1., 1.))
+        );
+        // Exact Arvo transform of a 45-degree rotated unit cube expands X/Z half-extents to sqrt(2).
+        let rot = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let (wmin, wmax) = transform_aabb(glam::Vec3::splat(-1.), glam::Vec3::splat(1.), rot);
+        assert!((wmax.x - std::f32::consts::SQRT_2).abs() < 1e-5);
+        assert!((wmin.x + std::f32::consts::SQRT_2).abs() < 1e-5);
+        assert!((wmax.y - 1.).abs() < 1e-5);
     }
 }

@@ -403,6 +403,18 @@ impl SceneRenderer {
                     let (_, material, _, _, _) =
                         self.instance_part_material(e, mesh_id, &asset.parts[*index])?;
                     self.count_toon_row_clamp(e, asset.parts[*index].material_name.as_deref());
+                    let has_vertex_program = material.program.is_some_and(|id| {
+                        self.programs
+                            .borrow()
+                            .programs
+                            .by_id(id)
+                            .source
+                            .vertex
+                            .is_some()
+                    });
+                    let shadow_bounds = (!has_vertex_program).then(|| {
+                        gpu_bounds::transform_aabb(cached.bounds.0, cached.bounds.1, entity_mat)
+                    });
                     batches.push(Batch {
                         skin: None,
                         material: self.attach_environment(material, e, selected_env)?,
@@ -413,6 +425,7 @@ impl SceneRenderer {
                         end,
                         static_instances: Some(part.buffer.clone()),
                         casts_shadow: set.shadows == InstanceShadows::Cast,
+                        shadow_bounds,
                     });
                 }
             }

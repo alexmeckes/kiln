@@ -470,6 +470,9 @@ struct ViewReceipt {
 struct Batch {
     static_instances: Option<wgpu::Buffer>,
     casts_shadow: bool,
+    /// Conservative world AABB `(min, max)` for shadow cascade frustum culling.
+    /// `None` for skinned, morphed, or vertex-deformed batches (never culled).
+    shadow_bounds: Option<(Vec3, Vec3)>,
     skin: Option<usize>,
     material: MaterialKey,
     material_slot: usize,
@@ -1087,6 +1090,8 @@ pub struct SceneRenderer {
     pixel_sprite_receipt: pixel_sprites::Receipt,
     dither_skipped: usize,
     local_shadow_faces: usize,
+    shadow_culled_draws: u32,
+    shadow_culled_instances: u32,
     mesh_instance_count: usize,
     mesh_batch_count: usize,
     lod_culled: usize,
@@ -1279,6 +1284,16 @@ impl SceneRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn ui_overlay_uploads(&self) -> u64 {
         self.ui_overlay_uploads
+    }
+
+    /// Shadow-casting draws culled by directional cascade frustum culling on the last primary frame.
+    pub fn shadow_culled_draws(&self) -> u32 {
+        self.shadow_culled_draws
+    }
+
+    /// Shadow-casting instances culled by directional cascade frustum culling on the last primary frame.
+    pub fn shadow_culled_instances(&self) -> u32 {
+        self.shadow_culled_instances
     }
 
     /// Zero-allocation snapshot of the latest frame's sprite/UI/backend statistics.
@@ -1501,7 +1516,13 @@ impl SceneRenderer {
             .into();
         value["desired_maximum_frame_latency"] = self.config.desired_maximum_frame_latency.into();
         value["shadow_enabled"] = self.shadows.into();
-        value["shadows"] = self.shadow_receipt();
+        value["shadow_culled_draws"] = self.shadow_culled_draws.into();
+        value["shadows"] = {
+            let mut receipt = self.shadow_receipt();
+            receipt["shadow_culled_draws"] = self.shadow_culled_draws.into();
+            receipt["shadow_culled_instances"] = self.shadow_culled_instances.into();
+            receipt
+        };
         value["stability"] = {
             let mut receipt = self.snap_receipt.json();
             receipt["dither_fade_skipped"] = self.dither_skipped.into();
