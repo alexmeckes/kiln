@@ -32,8 +32,10 @@ pub use lighting2d::{
 };
 mod presentation2d;
 pub use material::{
-    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialOutline, MaterialShading,
-    MaterialTextureTransforms, TextureTransform, ToonGlint, ToonShading, ToonTextureMode,
+    AlphaMode, DEFAULT_SHADOW_BIAS, DEFAULT_SHADOW_NORMAL_BIAS, LightDefinition, LightKind,
+    MaterialFeatures, MaterialOutline, MaterialShading, MaterialTextureTransforms,
+    TextureTransform, ToonGlint, ToonShading, ToonTextureMode, default_shadow_bias,
+    default_shadow_normal_bias,
 };
 mod decals;
 mod environment;

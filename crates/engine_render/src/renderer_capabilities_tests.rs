@@ -2506,3 +2506,299 @@ fn wave23_two_cascade_directional_shadows_render_crisp_near_and_far_on_gpu() {
     assert_ne!(sha(&f_c2), sha(&f_c2_soft));
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave24_local_spot_and_point_shadows_bias_pcf_and_parity_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let luma = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let rgb = sample_avg_rgb(frame, x, y, 2);
+        0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    };
+    let make_pipeline = |pcf_radius: f32| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8240000-0000-4000-8000-000000000001",
+            "label": "LocalShadowPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 1.0, 0.0],
+                    "light_color": [0.0, 0.0, 0.0],
+                    "ambient": [0.03, 0.03, 0.04],
+                    "fog_density": 0.0,
+                    "shadows": true,
+                    "shadow": {
+                        "bounds": { "center": [0.0, 0.0, 0.0], "radius": 20.0 },
+                        "map_size": 512,
+                        "pcf_radius": pcf_radius
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    };
+    let make_box = |id: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "box",
+            "translation": pos,
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": scale,
+            "color": color,
+            "roughness": 0.9,
+            "metallic": 0.0,
+            "role": "object",
+            "active": true
+        }))
+        .unwrap()
+    };
+    let make_spot = |light: serde_json::Value| -> RenderEntity {
+        // Rotate local -Z straight down (-Y) via Rx(-90 deg).
+        serde_json::from_value(serde_json::json!({
+            "id": "e8240000-0000-4000-8000-000000000004",
+            "label": "SpotLight",
+            "kind": "none",
+            "translation": [0.0, 6.0, 0.0],
+            "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "light": light
+        }))
+        .unwrap()
+    };
+    let render = |renderer: &mut SceneRenderer, entities: &[RenderEntity]| -> CapturedFrame {
+        pollster::block_on(renderer.prepare_scene_render_pipeline(entities).unwrap()).unwrap();
+        renderer.draw_entities(entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    // Nearly top-down camera over [0, 0, 0] with ground half-span ~6.6m at y = 0.
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.45,
+                "distance": 11.0,
+                "ortho_height": 10.0,
+                "fov_y": 1.08,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let ground = make_box(
+        "e8240000-0000-4000-8000-000000000002",
+        [0.0, -0.5, 0.0],
+        [40.0, 1.0, 40.0],
+        [0.9, 0.9, 0.9],
+    );
+    // Floating occluder at x = 1.5, y = 2.5 casts a perspective-enlarged shadow on y = 0 spanning
+    // x in [1.4..3.9], leaving x = 3.0 fully visible to the top-down camera while deep inside shadow.
+    let occluder = make_box(
+        "e8240000-0000-4000-8000-000000000003",
+        [1.5, 2.5, 0.0],
+        [1.2, 0.6, 2.0],
+        [0.4, 0.4, 0.5],
+    );
+
+    // 1) cast_shadows: false illuminates both sides of the spot cone symmetrically with 0 atlas faces.
+    let spot_unshadowed = make_spot(serde_json::json!({
+        "kind": "spot",
+        "color": [1.0, 1.0, 1.0],
+        "intensity": 120.0,
+        "range": 20.0,
+        "inner_cone": 0.35,
+        "outer_cone": 0.85,
+        "cast_shadows": false
+    }));
+    let f_unshadowed = render(
+        &mut renderer,
+        &[
+            make_pipeline(1.0),
+            ground.clone(),
+            occluder.clone(),
+            spot_unshadowed,
+        ],
+    );
+    let cap_unshadowed: serde_json::Value =
+        serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(cap_unshadowed["local_shadows"]["active_faces"], 0);
+    assert_eq!(cap_unshadowed["shadows"]["local_atlas_allocated"], false);
+
+    // 2) cast_shadows: true with default bias matches explicit default bias bit-for-bit,
+    // casts a dark perspective shadow at x ≈ +3.0 (px 94, 64), and keeps x ≈ -2.0 (px 44, 64) lit.
+    let spot_shadowed_implicit = make_spot(serde_json::json!({
+        "kind": "spot",
+        "color": [1.0, 1.0, 1.0],
+        "intensity": 120.0,
+        "range": 20.0,
+        "inner_cone": 0.35,
+        "outer_cone": 0.85,
+        "cast_shadows": true
+    }));
+    let spot_shadowed_explicit = make_spot(serde_json::json!({
+        "kind": "spot",
+        "color": [1.0, 1.0, 1.0],
+        "intensity": 120.0,
+        "range": 20.0,
+        "inner_cone": 0.35,
+        "outer_cone": 0.85,
+        "cast_shadows": true,
+        "shadow_bias": 0.0003,
+        "shadow_normal_bias": 0.0012
+    }));
+    let f_spot_implicit = render(
+        &mut renderer,
+        &[
+            make_pipeline(1.0),
+            ground.clone(),
+            occluder.clone(),
+            spot_shadowed_implicit.clone(),
+        ],
+    );
+    let cap_spot: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(cap_spot["local_shadows"]["active_faces"], 1);
+    assert_eq!(cap_spot["shadows"]["local_atlas_allocated"], true);
+
+    let f_spot_explicit = render(
+        &mut renderer,
+        &[
+            make_pipeline(1.0),
+            ground.clone(),
+            occluder.clone(),
+            spot_shadowed_explicit,
+        ],
+    );
+    assert_eq!(
+        sha(&f_spot_implicit),
+        sha(&f_spot_explicit),
+        "explicit default shadow_bias/shadow_normal_bias must match omitted defaults bit-for-bit"
+    );
+    assert_ne!(sha(&f_unshadowed), sha(&f_spot_implicit));
+
+    let lit_side = luma(&f_spot_implicit, 44, 64);
+    let shadowed_spot = luma(&f_spot_implicit, 94, 64);
+    let unshadowed_spot = luma(&f_unshadowed, 94, 64);
+    assert!(
+        lit_side > shadowed_spot + 80.0 && unshadowed_spot > shadowed_spot + 60.0,
+        "perspective spot shadow must darken ground behind occluder: lit={lit_side:.1}, shadowed={shadowed_spot:.1}, unshadowed={unshadowed_spot:.1}"
+    );
+
+    // 3) Custom shadow_bias / shadow_normal_bias shifts depth comparison cleanly: for occluder at
+    // y = 2.5 under range=20 (near=0.02), perspective depth delta is ~0.0024 (> 0.0003 default
+    // bias -> shadowed, < 0.05 high bias -> shadow lifts completely).
+    let spot_high_bias = make_spot(serde_json::json!({
+        "kind": "spot",
+        "color": [1.0, 1.0, 1.0],
+        "intensity": 120.0,
+        "range": 20.0,
+        "inner_cone": 0.35,
+        "outer_cone": 0.85,
+        "cast_shadows": true,
+        "shadow_bias": 0.05,
+        "shadow_normal_bias": 0.05
+    }));
+    let f_high_bias = render(
+        &mut renderer,
+        &[
+            make_pipeline(1.0),
+            ground.clone(),
+            occluder.clone(),
+            spot_high_bias,
+        ],
+    );
+    assert_ne!(
+        sha(&f_spot_implicit),
+        sha(&f_high_bias),
+        "authored shadow_bias/shadow_normal_bias must affect local shadow depth comparison"
+    );
+    let high_bias_spot = luma(&f_high_bias, 94, 64);
+    assert!(
+        high_bias_spot > shadowed_spot + 60.0,
+        "large shadow_bias=0.05 should lift perspective spot shadow: high_bias={high_bias_spot:.1}, default={shadowed_spot:.1}"
+    );
+
+    // 4) Soft PCF (pcf_radius: 2.5) softens local spot shadows cleanly.
+    let f_spot_soft = render(
+        &mut renderer,
+        &[
+            make_pipeline(2.5),
+            ground.clone(),
+            occluder.clone(),
+            spot_shadowed_implicit.clone(),
+        ],
+    );
+    assert_ne!(sha(&f_spot_implicit), sha(&f_spot_soft));
+
+    // 5) Shadow-casting point light (6 cube faces) coexists with spot light (1 face = 7 atlas
+    // faces, scissor-isolated) and casts its own shadow with zero GPU faults.
+    let point_shadowed: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8240000-0000-4000-8000-000000000006",
+        "label": "PointLight",
+        "kind": "none",
+        "translation": [-2.5, 2.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "light": {
+            "kind": "point",
+            "color": [0.4, 0.7, 1.0],
+            "intensity": 60.0,
+            "range": 16.0,
+            "cast_shadows": true,
+            "shadow_bias": 0.0005,
+            "shadow_normal_bias": 0.0015
+        }
+    }))
+    .unwrap();
+    let f_spot_and_point = render(
+        &mut renderer,
+        &[
+            make_pipeline(1.0),
+            ground,
+            occluder,
+            spot_shadowed_implicit,
+            point_shadowed,
+        ],
+    );
+    let cap_both: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(cap_both["local_shadows"]["active_faces"], 7);
+    assert_ne!(sha(&f_spot_implicit), sha(&f_spot_and_point));
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
