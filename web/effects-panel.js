@@ -13,6 +13,7 @@ export const POST_FX_BOUNDS = Object.freeze({
   ssao_intensity: Object.freeze([0, 2.0]),
   fog_height_falloff: Object.freeze([0, 2.0]),
   fog_base_height: Object.freeze([-10000, 10000]),
+  fog_sun_scatter: Object.freeze([0, 2.0]),
   ibl_specular: Object.freeze([0, 4.0]),
   pcf_radius: Object.freeze([0, 4.0]),
 });
@@ -31,6 +32,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
   fog: Object.freeze({
     height_falloff: 0,
     base_height: 0,
+    sun_scatter: 0,
   }),
   ibl_specular: 0,
   pcf_radius: 1.0,
@@ -227,6 +229,8 @@ export function validatePostFxValues(input = {}) {
         input.fog_height_falloff ?? fogInput.height_falloff ?? POST_FX_DEFAULTS.fog.height_falloff,
       base_height:
         input.fog_base_height ?? fogInput.base_height ?? POST_FX_DEFAULTS.fog.base_height,
+      sun_scatter:
+        input.fog_sun_scatter ?? fogInput.sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
     },
     ibl_specular: input.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular,
     pcf_radius: input.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius,
@@ -254,6 +258,7 @@ export function validatePostFxValues(input = {}) {
     errors,
   );
   checkRange('fog.base_height', normalized.fog.base_height, POST_FX_BOUNDS.fog_base_height, errors);
+  checkRange('fog.sun_scatter', normalized.fog.sun_scatter, POST_FX_BOUNDS.fog_sun_scatter, errors);
   checkRange('ibl_specular', normalized.ibl_specular, POST_FX_BOUNDS.ibl_specular, errors);
   checkRange('pcf_radius', normalized.pcf_radius, POST_FX_BOUNDS.pcf_radius, errors);
 
@@ -269,6 +274,17 @@ export function extractPostFxValues(pipelineComponent) {
   const env = pipelineComponent?.environment ?? {};
   const ssao = post.ssao ?? {};
   const fog = env.fog ?? {};
+  const fogValues = {
+    height_falloff: Number(
+      fog.height_falloff ?? env.fog_height_falloff ?? POST_FX_DEFAULTS.fog.height_falloff,
+    ),
+    base_height: Number(fog.base_height ?? env.fog_base_height ?? POST_FX_DEFAULTS.fog.base_height),
+  };
+  if (fog.sun_scatter !== undefined || env.fog_sun_scatter !== undefined) {
+    fogValues.sun_scatter = Number(
+      fog.sun_scatter ?? env.fog_sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
+    );
+  }
   return {
     vignette: Number(post.vignette ?? POST_FX_DEFAULTS.vignette),
     chromatic_aberration: Number(
@@ -282,16 +298,30 @@ export function extractPostFxValues(pipelineComponent) {
       bias: Number(ssao.bias ?? POST_FX_DEFAULTS.ssao.bias),
       intensity: Number(ssao.intensity ?? POST_FX_DEFAULTS.ssao.intensity),
     },
-    fog: {
-      height_falloff: Number(
-        fog.height_falloff ?? env.fog_height_falloff ?? POST_FX_DEFAULTS.fog.height_falloff,
-      ),
-      base_height: Number(
-        fog.base_height ?? env.fog_base_height ?? POST_FX_DEFAULTS.fog.base_height,
-      ),
-    },
+    fog: fogValues,
     ibl_specular: Number(env.ibl_specular ?? POST_FX_DEFAULTS.ibl_specular),
     pcf_radius: Number(env.shadow?.pcf_radius ?? POST_FX_DEFAULTS.pcf_radius),
+  };
+}
+
+export function readFogSunScatter(pipelineComponent) {
+  const env = pipelineComponent?.environment ?? {};
+  const fog = env.fog ?? {};
+  return clampRange(
+    fog.sun_scatter ?? env.fog_sun_scatter ?? POST_FX_DEFAULTS.fog.sun_scatter,
+    POST_FX_BOUNDS.fog_sun_scatter,
+    POST_FX_DEFAULTS.fog.sun_scatter,
+  );
+}
+
+export function readPostFx(pipelineComponent) {
+  const extracted = extractPostFxValues(pipelineComponent);
+  return {
+    ...extracted,
+    fog: {
+      ...extracted.fog,
+      sun_scatter: readFogSunScatter(pipelineComponent),
+    },
   };
 }
 
@@ -606,20 +636,31 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
   const hasEnvironmentFx =
     normalized.fog.height_falloff !== 0 ||
     normalized.fog.base_height !== 0 ||
+    normalized.fog.sun_scatter !== 0 ||
     normalized.ibl_specular !== 0 ||
     normalized.pcf_radius !== POST_FX_DEFAULTS.pcf_radius ||
     Boolean(next.environment);
 
   if (hasEnvironmentFx) {
     const environment = { ...(next.environment ?? {}) };
-    if (normalized.fog.height_falloff === 0 && normalized.fog.base_height === 0) {
+    if (
+      normalized.fog.height_falloff === 0 &&
+      normalized.fog.base_height === 0 &&
+      normalized.fog.sun_scatter === 0
+    ) {
       delete environment.fog;
     } else {
-      environment.fog = {
+      const fog = {
         ...(environment.fog ?? {}),
         height_falloff: normalized.fog.height_falloff,
         base_height: normalized.fog.base_height,
       };
+      if (normalized.fog.sun_scatter === 0) {
+        delete fog.sun_scatter;
+      } else {
+        fog.sun_scatter = normalized.fog.sun_scatter;
+      }
+      environment.fog = fog;
     }
     if (normalized.ibl_specular === 0) {
       delete environment.ibl_specular;
@@ -816,6 +857,7 @@ export class EffectsPanel {
       'fxSsaoRadius',
       'fxSsaoIntensity',
       'fxFogFalloff',
+      'fxFogSunScatter',
       'fxIblSpecular',
     ];
     if (this.controls.fxToneMapping) {
@@ -1036,6 +1078,9 @@ export class EffectsPanel {
     if (this.controls.fxFogFalloff) {
       this.controls.fxFogFalloff.value = String(normalized.fog.height_falloff);
     }
+    if (this.controls.fxFogSunScatter) {
+      this.controls.fxFogSunScatter.value = String(normalized.fog.sun_scatter);
+    }
     if (this.controls.fxIblSpecular) {
       this.controls.fxIblSpecular.value = String(normalized.ibl_specular);
     }
@@ -1061,6 +1106,9 @@ export class EffectsPanel {
           this.controls.fxFogFalloff?.value ?? POST_FX_DEFAULTS.fog.height_falloff,
         ),
         base_height: POST_FX_DEFAULTS.fog.base_height,
+        sun_scatter: Number(
+          this.controls.fxFogSunScatter?.value ?? POST_FX_DEFAULTS.fog.sun_scatter,
+        ),
       },
       ibl_specular: Number(this.controls.fxIblSpecular?.value ?? POST_FX_DEFAULTS.ibl_specular),
       pcf_radius: POST_FX_DEFAULTS.pcf_radius,
@@ -1075,7 +1123,7 @@ export class EffectsPanel {
       : '';
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {
@@ -1097,7 +1145,7 @@ export class EffectsPanel {
     if (match) {
       const pipeline = match[1].components[RENDER_PIPELINE_COMPONENT];
       this.writeToneMappingControl(readToneMapping(pipeline));
-      this.writePostFxControls(extractPostFxValues(pipeline));
+      this.writePostFxControls(readPostFx(pipeline));
       this.writeSkyControls(readSkySettings(pipeline), readShadowCascadeSettings(pipeline));
     }
   }

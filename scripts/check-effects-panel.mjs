@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_TONE_MAPPING,
   EffectsPanel,
+  POST_FX_BOUNDS,
+  POST_FX_DEFAULTS,
   SHADOW_CASCADE_DEFAULTS,
   SKY_BOUNDS,
   SKY_DEFAULTS,
@@ -16,9 +18,12 @@ import {
   patchShadowCascadeSettings,
   patchSkySettings,
   patchToneMapping,
+  readFogSunScatter,
+  readPostFx,
   readShadowCascadeSettings,
   readSkySettings,
   readToneMapping,
+  validatePostFxValues,
 } from '../web/effects-panel.js';
 
 const guard = {
@@ -493,10 +498,152 @@ for (const marker of [
   assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 26 marker: ${marker}`);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 30: Studio Aerial-Perspective Fog Sun-Scatter Control (fxFogSunScatter)
+// ---------------------------------------------------------------------------
+assert.deepEqual(POST_FX_BOUNDS.fog_sun_scatter, [0, 2.0]);
+assert.equal(POST_FX_DEFAULTS.fog.sun_scatter, 0);
+
+// readFogSunScatter / readPostFx defaults & clamping to [0, 2.0]
+assert.equal(readFogSunScatter({}), 0);
+assert.equal(readFogSunScatter({ environment: { fog: { sun_scatter: 1.25 } } }), 1.25);
+assert.equal(readFogSunScatter({ environment: { fog: { sun_scatter: -0.5 } } }), 0);
+assert.equal(readFogSunScatter({ environment: { fog: { sun_scatter: 9.5 } } }), 2.0);
+assert.equal(readFogSunScatter({ environment: { fog: { sun_scatter: Number.NaN } } }), 0);
+assert.equal(readPostFx({ environment: { fog: { sun_scatter: 4.0 } } }).fog.sun_scatter, 2.0);
+assert.equal(readPostFx({}).fog.sun_scatter, 0);
+
+// Validation bounds enforcement
+assert.equal(validatePostFxValues({ fog: { sun_scatter: 0 } }).ok, true);
+assert.equal(validatePostFxValues({ fog: { sun_scatter: 2.0 } }).ok, true);
+assert.equal(validatePostFxValues({ fog: { sun_scatter: -0.01 } }).ok, false);
+assert.equal(validatePostFxValues({ fog: { sun_scatter: 2.01 } }).ok, false);
+assert.equal(validatePostFxValues({ fog: { sun_scatter: Number.NaN } }).ok, false);
+
+// Default 0 omission & non-zero patch serialization
+const scatterZeroPatch = buildPostFxPatch(
+  { environment: { fog_density: 0.02 } },
+  { fog: { height_falloff: 0.3, base_height: 1.0, sun_scatter: 0 } },
+);
+assert.equal(scatterZeroPatch.environment.fog.height_falloff, 0.3);
+assert.equal(scatterZeroPatch.environment.fog.base_height, 1.0);
+assert.equal(
+  'sun_scatter' in scatterZeroPatch.environment.fog,
+  false,
+  'sun_scatter == 0 must be omitted on serialization',
+);
+
+const scatterActivePatch = buildPostFxPatch(
+  { environment: { fog_density: 0.02 } },
+  { fog: { height_falloff: 0.25, base_height: 0, sun_scatter: 1.4 } },
+);
+assert.equal(scatterActivePatch.environment.fog.sun_scatter, 1.4);
+assert.equal(scatterActivePatch.environment.fog_density, 0.02);
+
+// Resetting sun_scatter back to 0 strips sun_scatter (and drops fog when all default)
+const scatterClearedOnly = buildPostFxPatch(scatterActivePatch, {
+  fog: { height_falloff: 0.25, base_height: 0, sun_scatter: 0 },
+});
+assert.equal('sun_scatter' in scatterClearedOnly.environment.fog, false);
+assert.equal(scatterClearedOnly.environment.fog.height_falloff, 0.25);
+
+const scatterAllReset = buildPostFxPatch(scatterActivePatch, POST_FX_DEFAULTS);
+assert.equal(scatterAllReset.environment.fog, undefined);
+
+// EffectsPanel DOM sync, input, apply & reset for fxFogSunScatter
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => ({
+    dataset: { effect: name },
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    addEventListener(type, fn) {
+      if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+      listeners.get(`${name}:${type}`).push(fn);
+    },
+    async emit(type) {
+      for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+    },
+  });
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxFogFalloff',
+    'fxFogSunScatter',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: { querySelectorAll: () => Object.values(controls) },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxFogSunScatter.value, '0');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': {
+              environment: { fog: { height_falloff: 0.3, sun_scatter: 1.65 } },
+            },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxFogFalloff.value, '0.3');
+  assert.equal(controls.fxFogSunScatter.value, '1.65');
+  assert.match(controls.fxStatus.textContent, /Sun Scatter 1\.65/);
+
+  controls.fxFogSunScatter.value = '1.25';
+  await controls.fxFogSunScatter.emit('input');
+  assert.match(controls.fxStatus.textContent, /Sun Scatter 1\.25/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.fog.sun_scatter, 1.25);
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxFogSunScatter.value, '0');
+  assert.match(controls.fxStatus.textContent, /Sun Scatter 0\.00/);
+}
+
+// Verify web/index.html Wave 30 fxFogSunScatter slider markup
+assert.ok(
+  indexHtml.includes('data-effect="fxFogSunScatter"'),
+  'web/index.html missing Wave 30 fxFogSunScatter control',
+);
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 34,
-    scope: 'effect-preview-guards-sky-dome-shadow-cascades-and-tone-mapping',
+    checks: 50,
+    scope: 'effect-preview-guards-sky-dome-shadow-cascades-tone-mapping-and-fog-sun-scatter',
   }),
 );
