@@ -73,6 +73,21 @@ pub(crate) fn is_valid_script_name(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Validates a `ScriptState::globals` key: accepts standard 1..=64-byte script names
+/// as well as per-entity cooldown keys `"__cd:<uuid>:<name>"`.
+#[inline]
+pub(crate) fn is_valid_global_key(value: &str) -> bool {
+    if is_valid_script_name(value) {
+        return true;
+    }
+    if let Some(rest) = value.strip_prefix("__cd:")
+        && let Some((entity_id, name)) = rest.split_once(':')
+    {
+        return engine_model::is_canonical_uuid(entity_id) && is_valid_script_name(name);
+    }
+    false
+}
+
 #[inline]
 pub(crate) fn is_valid_script_string(value: &str) -> bool {
     value.len() <= MAX_SCRIPT_STRING_BYTES && !value.chars().any(char::is_control)
