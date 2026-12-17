@@ -2,6 +2,7 @@
 // Keeps transport envelopes, status metadata, and offline detection cleanly separated from UI panels.
 
 export const SCRIPT_CHECK_ENDPOINT = '/api/script-check';
+export const PERF_AUDIT_ENDPOINT = '/api/perf-audit';
 
 export const SCRIPT_CHECK_DEFAULTS = Object.freeze({
   dryRunTicks: 60,
@@ -103,6 +104,55 @@ export async function checkScript({
   return envelope.result;
 }
 
+/**
+ * Calls `GET /api/perf-audit` on the Kiln project service and unwraps its
+ * `{ ok: true, result }` JSON envelope into a static `PerformanceReadiness` report.
+ */
+export async function fetchPerfAudit({
+  baseUrl = '',
+  endpoint = PERF_AUDIT_ENDPOINT,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    const error = new Error('Fetch API is unavailable in this environment.');
+    error.offline = true;
+    throw error;
+  }
+
+  const trimmedBase = String(baseUrl || '').replace(/\/+$/, '');
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const targetUrl = `${trimmedBase}${normalizedEndpoint}`;
+
+  let response;
+  try {
+    response = await fetchImpl(targetUrl, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+  } catch (networkError) {
+    const error =
+      networkError instanceof Error ? networkError : new Error(String(networkError || 'Offline'));
+    error.offline = true;
+    throw error;
+  }
+
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    const error = new Error(
+      `Project service returned HTTP ${response.status} without a JSON response.`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.ok || envelope?.ok !== true) {
+    throw buildJsonEnvelopeError(response, envelope);
+  }
+  return envelope.result;
+}
+
 export class ProjectApi {
   constructor({ baseUrl = '', fetchImpl = (...args) => globalThis.fetch(...args) } = {}) {
     this.baseUrl = String(baseUrl || '').replace(/\/+$/, '');
@@ -166,6 +216,14 @@ export class ProjectApi {
       fuelLimit,
       params,
       endpoint: this.url(SCRIPT_CHECK_ENDPOINT),
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  async perfAudit() {
+    return fetchPerfAudit({
+      baseUrl: this.baseUrl,
+      endpoint: PERF_AUDIT_ENDPOINT,
       fetchImpl: this.fetchImpl,
     });
   }

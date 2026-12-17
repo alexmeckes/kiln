@@ -4063,7 +4063,10 @@ budgets:
   (`[profile.release]` `opt-level = 3`, `lto`, `strip`; `[profile.wasm-release]`
   presence) and `engine.toml` (`[build] physics2d` / `physics3d` unused-solver
   stripping) with zero compilation and reports non-blocking `"ok"` /
-  `"advisory"` checks under `observations.performance_readiness`.
+  `"advisory"` checks under `observations.performance_readiness`. Wave 28 also
+  exposes this audit directly via instant (`<10 ms`) `kiln doctor --perf-only`,
+  HTTP `GET /api/perf-audit` (`ProjectApi.perfAudit` in `web/project-api.js`),
+  and MCP `engine_perf_audit`.
 - **Combined showcase gate (`scripts/check-perf-smoke.py --check-all-showcases`)**:
   convenience shorthand running `--check-neon-swarm` (2D horde + parallel ECS +
   custom WGSL) and `--check-sky-citadel` (3D atmosphere + Script VM +
