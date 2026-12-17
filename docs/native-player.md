@@ -189,6 +189,64 @@ stock player does not include an interactive rebinding screen. A game host can
 provide that screen using these public APIs without modifying authored maps or
 checkpoint data.
 
+## Desktop performance and frame pacing
+
+Windowed native desktop builds (`kiln play`, `kiln export --backend native`)
+apply a dedicated desktop performance path while preserving bit-exact simulation
+and checkpoint parity with Wasm:
+
+- **Discrete high-performance GPU selection**: windowed native surfaces
+  (`backend == "native"`) request `wgpu::PowerPreference::HighPerformance` by
+  default so dual-GPU laptops and desktops pick the discrete GPU rather than
+  integrated graphics, automatically falling back to the opposite preference if
+  no matching adapter is available. Set `KILN_GPU_POWER=low` or
+  `KILN_GPU_POWER=high` (case-insensitive) to override selection on native
+  desktop; offscreen, mobile, and browser paths retain `LowPower` by default.
+  `ArenaRenderer.capabilities_json()` reports the active `"power_preference"`
+  (`"high_performance"` or `"low_power"`).
+- **Low-latency swapchain pacing**: `kiln play` defaults to
+  `--present-mode auto` (selecting `Mailbox` when supported, otherwise `Fifo`;
+  explicit `--present-mode fifo|mailbox|immediate` overrides it). Swapchain
+  configuration pairs `Mailbox`, `Immediate`, and `AutoNoVsync` with
+  `desired_maximum_frame_latency = 1` for minimum 1-frame input-to-photon
+  latency, and pairs `Fifo`, `FifoRelaxed`, and `AutoVsync` with `2` for smooth
+  vsync pacing without pipeline stalls, skipping redundant `surface.configure`
+  reconfigurations when neither mode nor latency changes.
+  `capabilities_json()` reports `"desired_maximum_frame_latency"`.
+- **Zero-sleep adaptive event-loop pacing**: active visible desktop gameplay
+  (or active co-op) drives the Tao event loop with `ControlFlow::Poll` instead
+  of an artificial OS timer sleep, letting GPU vsync pace cleanly at exact
+  60/120/144/240 Hz monitor refresh rates and allowing `Mailbox`/`Immediate`
+  frames without Windows 15.6 ms timer quantization drops. Idle states step down
+  automatically: `16 ms` wait when visible and paused (solo), `8 ms` when hidden
+  during active co-op, `50 ms` when hidden/minimized solo, and `8 ms` during
+  `--script` acceptance runs.
+- **Zero-alloc steady-state per-frame caches & sub-rect F3 HUD**: the desktop
+  player caches particle and trail extraction buffers keyed by simulation world
+  state (skipping scans completely when those components are absent), skips
+  redundant `NativeInput::validate` scans on interpolated 120–240 Hz render
+  frames, caches UI view surfaces by `(paint_key, scale)` alongside
+  `set_ui_views` equality fast-skip, caches physical `surface_size` on resize /
+  recovery, and uploads only the union sub-rect of the F3 performance overlay
+  via `set_ui_overlay_region` rather than copying and scanning the full RGBA
+  framebuffer. The native audio mixer hoists per-voice resampling invariants
+  outside inner stereo chunk loops while preserving bit-exact PCM output.
+- **Multi-core desktop startup asset decoding**: native desktop (non-degraded)
+  raises concurrent background decoding to `pool().worker_count().clamp(2, 8)`
+  (retaining `2` on mobile/degrade), parses audio headers and material program
+  dependencies in parallel across `engine_model::parallel::pool()` in
+  deterministic `BTreeMap` order, and uses short `yield_now` + `200 µs` startup
+  backoff instead of coarse 1 ms sleeps.
+- **Full-speed `opt-level = 3` native release profiles**: `kiln new`
+  (`crates/engine_cli/templates/workspace.toml`), standalone native export
+  wrappers when the workspace omits `[profile.release]`, and flagship showcases
+  (`examples/neon-swarm/`, `examples/sky-citadel/`) configure
+  `[profile.release]` with `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`,
+  and `strip = "debuginfo"` for full auto-vectorization and loop unrolling on
+  desktop, paired with `[profile.wasm-release]` (`inherits = "release"`,
+  `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = "symbols"`) so
+  web Wasm payloads stay compact.
+
 ## Verification
 
 For an independent manifest project, use
