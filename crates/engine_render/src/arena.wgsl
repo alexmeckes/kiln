@@ -349,10 +349,10 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
     let pcf = _engine_camera.lights_info.w;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
     if abs(pcf - 1.0) < 0.0001 {
-        var visibility = textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
-        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
-        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
-        visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
+        var visibility = textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, depth);
+        visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
         let shadow = select(visibility * 0.25, 1.0, outside || _engine_camera.settings.z < 0.5);
         return _engine_shadow_edge_fade(shadow, p);
     }
@@ -360,7 +360,7 @@ fn _engine_shadow_visibility(position: vec4<f32>, world: vec3<f32>, ndotl: f32) 
     var visibility = 0.0;
     for (var dy = -1; dy <= 1; dy += 1) {
         for (var dx = -1; dx <= 1; dx += 1) {
-            visibility += textureSampleCompare(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
+            visibility += textureSampleCompareLevel(_engine_shadow_map, _engine_shadow_sampler, uv + vec2<f32>(f32(dx), f32(dy)) * step, depth);
         }
     }
     let shadow = select(visibility * (1.0 / 9.0), 1.0, outside || _engine_camera.settings.z < 0.5);
