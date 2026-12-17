@@ -129,7 +129,7 @@ verifies all packaged pages and admits initial geometry before opening the windo
 - **F9** validates and loads that slot, then leaves the game paused.
 - **Escape** cancels pending travel/save/page loading first. When paused, it resumes without dismissing an active modal. While running, an active modal consumes it and receives its `back_action` pulse; otherwise it releases UI focus first, then pauses. Pass `--game-owns-escape` (or bind `"Escape"` in the scene's `engine.input_map@1`) to opt out of host Escape pause so the game's own pause menu handles Escape while keeping UI interactive.
 - **Alt+Enter** toggles borderless fullscreen in interactive play (launch with `--fullscreen`, `--borderless`, or `--present-mode fifo|mailbox|immediate|auto`).
-- **F3** toggles the opt-in host performance overlay (or launch with `--fps-overlay`): displays FPS, frame time, tick time, entity count, zero-alloc `SceneRenderer::frame_stats()` telemetry (`RenderFrameStats`: `sprite_quads`, `culled_sprites`, `sprite_batches`, `ui_upload_mode`/`ui_upload_bytes` for 64×64 dirty-rect partial UI uploads, `present_mode`, `backend`), and a rolling 60-frame color-coded frame-time sparkline graph (green `<= 16.7 ms`, yellow `<= 33.3 ms`, red `> 33.3 ms`, with a 16.7 ms 60 Hz reference line). The overlay is host-drawn presentation only and never enters simulation state.
+- **F3** toggles the opt-in host performance overlay (or launch with `--fps-overlay`): displays FPS, frame time, tick time, entity count, zero-alloc 120-frame percentile telemetry (`P50 / P95 / 1%LOW` + active present mode tag `MBX` / `FIFO` / `IMM`), zero-alloc `SceneRenderer::frame_stats()` telemetry (`RenderFrameStats`: `sprite_quads`, `culled_sprites`, `sprite_batches`, `shadow_culled_draws`, `ui_upload_mode`/`ui_upload_bytes` for sub-rect HUD and 64×64 dirty-rect partial UI uploads, `present_mode`, `backend`), and a color-coded frame-time sparkline graph (green `<= 16.7 ms`, yellow `<= 33.3 ms`, red `> 33.3 ms`, with a 16.7 ms 60 Hz reference line). The overlay is host-drawn presentation only and never enters simulation state; native `--report` JSON also records structured `frame_time_stats` (`samples`, `avg_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `fps_avg`, `fps_1pct_low`, `present_mode`).
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an
@@ -229,8 +229,11 @@ and checkpoint parity with Wasm:
   `set_ui_views` equality fast-skip, caches physical `surface_size` on resize /
   recovery, and uploads only the union sub-rect of the F3 performance overlay
   via `set_ui_overlay_region` rather than copying and scanning the full RGBA
-  framebuffer. The native audio mixer hoists per-voice resampling invariants
-  outside inner stereo chunk loops while preserving bit-exact PCM output.
+  framebuffer (while continuously updating a zero-alloc 120-frame stack-sorted
+  P50/P95/P99 & 1% low FPS ring buffer surfaced both on the F3 HUD and in
+  native `--report` JSON under `frame_time_stats`). The native audio mixer hoists
+  per-voice resampling invariants outside inner stereo chunk loops while
+  preserving bit-exact PCM output.
 - **Multi-core desktop startup asset decoding**: native desktop (non-degraded)
   raises concurrent background decoding to `pool().worker_count().clamp(2, 8)`
   (retaining `2` on mobile/degrade), parses audio headers and material program

@@ -2,6 +2,7 @@
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
 mod deadlines;
 mod native;
+mod performance;
 mod platform;
 mod prerequisites;
 mod report;
@@ -95,6 +96,7 @@ impl Project {
         request.validate()?;
         let mut report = Report::new(&request);
         prerequisites::check(self.root(), &request, &mut report);
+        performance::check(self.root(), &mut report);
         // Dispatch before acquiring project/source locks. A failure is evidence,
         // not permission to compile or validate with the bundled game registry.
         if let Some(result) = crate::toolchain::dispatch_read_only(

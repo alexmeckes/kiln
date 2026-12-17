@@ -68,7 +68,7 @@ renderer.draw():
   lit opaque pass: entry points pbr | toon | unlit; instance sets; bursts
   outline passes: silhouette (DstColor × factor), crease (additive)
   OIT (optional) -> transparent, XY sprites, particles
-  tone (none|aces) -> LUT (nearest, optional dither crossfade)          [internal display, Rgba8UnormSrgb]
+  tone (none|aces|agx|reinhard) -> LUT (nearest, optional dither crossfade) [internal display, Rgba8UnormSrgb]
   pixel views composited at pixel_rect inside the internal image
 compose: nearest ×k, crop or letterbox (backdrop), + residual offset -> surface
          (pixel mode writes the surface directly: no full-surface composition target)
@@ -188,7 +188,7 @@ A view with `pixel_rect: [x, y, w, h]` (integers, internal pixels from the top-l
 
 ## Tone, palette exactness and LUTs
 
-- `post.tone_mapping`: `aces` (default, unchanged) or `none`, which is `clamp(color · exposure · tint)` with saturation and contrast still applied in today's order.
+- `post.tone_mapping`: `aces` (default, unchanged), `agx` (canonical AgX highlight-preserving cinema curve), `reinhard` (`c / (1 + c)`), or `none`, which is `clamp(color · exposure · tint)` with saturation and contrast still applied in today's order. Only `none` qualifies for `palette_exact: true`.
 - With `hdr: off` in pixel mode the scene accumulation target becomes `Rgba8UnormSrgb`: it stores encoded values and blends in linear, so an unlit sRGB palette colour round-trips byte-exact. The RGBA16F path is also exact after encoding.
 - Output is **palette-exact** only with `tone_mapping: none`, exposure, saturation, contrast and tint at 1, bloom off and no LUT or a `nearest` LUT that maps palette colours to palette colours. The receipt reports `palette_exact: true | false`.
 - `post.lut`: `{"texture": "<png sha256>", "size": 16, "filter": "nearest", "blend_to": "<png sha256>", "blend": 0.0, "blend_mode": "dither"}`. An N²×N strip applied in display space on the internal image. Bounds: `size` 16 or 32, and both textures must be exactly `size² × size` pixels; `filter` `nearest` or `linear`; `blend_to` optional; `blend` 0 to 1; `blend_mode` `dither` or `mix`. `dither` crossfades through a 4×4 Bayer pattern on the internal grid (blend quantized to 1/16), so every pixel lands on LUT A or LUT B and the palette is preserved (day/night, seasons, time-lapse grading). `mix` interpolates and is not palette-exact. LUT textures are ordinary admitted texture assets and export dependencies.

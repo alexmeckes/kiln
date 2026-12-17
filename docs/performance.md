@@ -4055,3 +4055,23 @@ budgets:
   `codegen-units = 1`, `strip = "debuginfo"` while `[profile.wasm-release]`
   retains `opt-level = "s"`, `lto = true`, `strip = "symbols"`. See
   [desktop performance and frame pacing](native-player.md#desktop-performance-and-frame-pacing).
+
+### Static performance readiness audit & showcase regression gate (Wave 26)
+
+- **`kiln doctor` static performance readiness (`crates/engine_cli/src/doctor/performance.rs`)**:
+  every `kiln doctor --project <DIR>` run inspects `Cargo.toml`
+  (`[profile.release]` `opt-level = 3`, `lto`, `strip`; `[profile.wasm-release]`
+  presence) and `engine.toml` (`[build] physics2d` / `physics3d` unused-solver
+  stripping) with zero compilation and reports non-blocking `"ok"` /
+  `"advisory"` checks under `observations.performance_readiness`.
+- **Combined showcase gate (`scripts/check-perf-smoke.py --check-all-showcases`)**:
+  convenience shorthand running `--check-neon-swarm` (2D horde + parallel ECS +
+  custom WGSL) and `--check-sky-citadel` (3D atmosphere + Script VM +
+  checkpoints) together alongside the 13 release microbenchmark budgets and 5
+  structural invariants.
+- **Desktop P50/P95/P99 & 1% low telemetry + shadow cascade culling**:
+  `engine_desktop` tracks a zero-alloc 120-frame percentile & 1% low FPS ring
+  buffer surfaced on the sub-rect F3 HUD and native `--report`
+  (`frame_time_stats`), while `engine_render` culls off-frustum directional
+  shadow casters per cascade (`shadow_culled_draws`) and adds portable `agx`
+  and `reinhard` tone mapping alongside `aces` and `none`.

@@ -271,6 +271,23 @@ parity across WebGPU and WebGL2 GLSL ES 300:
       margin blending near and far cascade shadow factors near the split
       boundary).
     Both WebGPU and WebGL2 GLSL ES 300 remain portable via `naga` validation.
+  - **Directional shadow cascade frustum culling (Wave 26)**: during each
+    `Directional shadow depth` cascade pass, `engine_render` conservatively
+    culls shadow-casting 3D mesh/shape batches whose world AABB lies strictly
+    outside the active cascade's `FrustumPlanes::new(light_projection)` (never
+    culling skinned or vertex-deformed casters whose bounds can expand),
+    keeping visible shadows 100% pixel-identical while skipping off-frustum
+    draws and reporting `shadow_culled_draws` in `frame_stats` /
+    `capabilities_json()`.
+- **Cinema AgX & Reinhard tone mapping (`post.tone_mapping`, Wave 26)**:
+  `ToneMapping` (`crates/engine_model/src/render_lut.rs`) supports four
+  `snake_case` modes — `aces` (default, omitted on serialization), `agx`
+  (canonical inset 3×3 matrix, log2 normalization `[-12.47393, 4.026069]`,
+  6th-order contrast sigmoid, outset 3×3 matrix preserving high-intensity HDR
+  highlights `> 4.0` without hue skew), `reinhard` (`c / (1 + c)` monotonic
+  compression), and `none` (bypass for palette-exact pixel mode). All four run
+  portably in `tone.wgsl` across WebGPU and WebGL2 GLSL ES 300 while keeping
+  `aces` and `none` bit-exact.
 - **Procedural 3D sky dome (`environment.sky`)**: Wave 22 adds opt-in
   `SkySettings { enabled: bool, zenith_color: [f32; 3], horizon_color: [f32; 3], ground_color: [f32; 3], sun_disc_size: f32, sun_disc_intensity: f32 }`
   on `EnvironmentSettings` (default `enabled: false`, omitted when default;
@@ -287,7 +304,8 @@ parity across WebGPU and WebGL2 GLSL ES 300:
   `height_falloff` fog.
 
 In Browser Studio, the **Effects** tab (`#effects-panel`, `web/effects-panel.js`)
-provides live sliders for `vignette`, `chromatic_aberration`, `film_grain`,
+provides live sliders and selectors for `post.tone_mapping` (`aces`, `agx`,
+`reinhard`, `none`), `vignette`, `chromatic_aberration`, `film_grain`,
 `crt_scanlines`, `post.ssao`, `environment.fog.height_falloff`,
 `environment.ibl_specular`, procedural Sky Dome presets (`daylight`,
 `golden_hour`, `twilight`, `overcast`) and `environment.shadow.{cascades,
