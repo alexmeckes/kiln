@@ -1425,3 +1425,115 @@ fn mcp_engine_script_check_validates_source_file_scene_and_enforces_confinement(
         json!([2.0, 0.0, 0.0])
     );
 }
+
+#[test]
+fn mcp_engine_perf_audit_lists_and_audits_optimal_and_suboptimal_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    write_scene(dir.path(), "scenes/main.scene.json", sample_entities());
+
+    // Verify engine_perf_audit appears in both full and compact MCP tool definitions.
+    assert!(
+        tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_audit")
+    );
+    assert!(
+        compact_tool_definitions()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_audit")
+    );
+
+    // 1. Suboptimal project (no Cargo.toml / engine.toml) reports structured advisories.
+    let mut adapter = McpAdapter::new(dir.path(), dir.path()).unwrap();
+    init_mcp(&mut adapter);
+    let listed = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_audit")
+    );
+
+    let sub = adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_perf_audit",
+                "arguments": {}
+            }
+        }))
+        .unwrap();
+    assert_ne!(sub["result"]["isError"], true, "{sub}");
+    let sub_res = &sub["result"]["structuredContent"]["result"];
+    assert_eq!(sub_res["status"], "advisory");
+    assert_eq!(sub_res["advisory_count"], 3);
+    let check_ids: Vec<&str> = sub_res["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        check_ids,
+        vec![
+            "desktop_release_profile",
+            "wasm_release_profile",
+            "physics_solver_stripping"
+        ]
+    );
+
+    // 2. Optimal manifests yield status "ok" and advisory_count 0 with compact schema adapter too.
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.release]\nopt-level = 3\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"debuginfo\"\n\n[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\nstrip = \"symbols\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("engine.toml"),
+        "format_version = 1\nname = \"Audit\"\nentry_scene = \"scenes/main.scene.json\"\ngame_crate = \"game\"\nengine_path = \".\"\n\n[build]\nphysics2d = false\nphysics3d = true\n",
+    )
+    .unwrap();
+
+    let mut compact_adapter = McpAdapter::new_with_options(dir.path(), dir.path(), true).unwrap();
+    init_mcp(&mut compact_adapter);
+    let compact_list = compact_adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .unwrap();
+    assert!(
+        compact_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "engine_perf_audit")
+    );
+    let opt = compact_adapter
+        .handle(json!({
+            "jsonrpc": "2.0",
+            "id": 43,
+            "method": "tools/call",
+            "params": {
+                "name": "engine_perf_audit",
+                "arguments": {}
+            }
+        }))
+        .unwrap();
+    assert_ne!(opt["result"]["isError"], true, "{opt}");
+    let opt_res = &opt["result"]["structuredContent"]["result"];
+    assert_eq!(opt_res["status"], "ok");
+    assert_eq!(opt_res["advisory_count"], 0);
+}

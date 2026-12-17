@@ -2,7 +2,7 @@
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
 mod deadlines;
 mod native;
-mod performance;
+pub mod performance;
 mod platform;
 mod prerequisites;
 mod report;

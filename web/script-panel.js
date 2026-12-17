@@ -211,6 +211,32 @@ export const SCRIPT_SNIPPETS = Object.freeze([
       '}',
     ].join('\n'),
   }),
+  Object.freeze({
+    id: 'label_pursuit_guard',
+    label: 'Label Pursuit Guard (VM v5)',
+    summary:
+      'Locates a target by authored label, faces it with look_at, pursues with move_toward_entity, and reads shared defaults via get_var_or.',
+    source: [
+      '// Label Pursuit Guard — Wave 27 Script VM v5 label lookup & pursuit builtins',
+      'let target = find_entity_by_label("Player");',
+      'let speed = get_var_or("guard_speed", 3.5);',
+      'if target != null {',
+      '  let d = distance_to(target);',
+      '  let tpos = get_entity_pos(target);',
+      '  if tpos != null {',
+      '    look_at(tpos.x, tpos.y, tpos.z);',
+      '  }',
+      '  if d >= 0.0 && d <= 20.0 {',
+      '    let arrived = move_toward_entity(target, speed * dt());',
+      '    if arrived {',
+      '      play_cue("guard_lock");',
+      '      emit_signal("guard_caught");',
+      '      emit_event("pursuit_arrived", get_label(target));',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'),
+  }),
 ]);
 
 export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
@@ -251,6 +277,28 @@ export const SCRIPT_BUILTIN_REFERENCE = Object.freeze([
       'count_entities_in_radius(x, y, z, radius)',
       'find_entity_in_radius(x, y, z, radius, index)',
       'look_at(tx, ty, tz)',
+    ]),
+  }),
+  Object.freeze({
+    category: 'Vectors, Angles & Input Axis (VM v4)',
+    builtins: Object.freeze([
+      'dot(a, b)',
+      'normalize(v)',
+      'distance_2d(ax, az, bx, bz)',
+      'deg_to_rad(d)',
+      'rad_to_deg(r)',
+      'is_pressed(action)',
+      'get_input_axis(neg_action, pos_action)',
+    ]),
+  }),
+  Object.freeze({
+    category: 'Labels, Pursuit & Var Defaults (VM v5)',
+    builtins: Object.freeze([
+      'find_entity_by_label(label)',
+      'get_label(entity_id)',
+      'distance_to(other_entity_id)',
+      'move_toward_entity(other_entity_id, max_step)',
+      'get_var_or(key, default)',
     ]),
   }),
   Object.freeze({
