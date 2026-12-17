@@ -176,3 +176,23 @@ CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-OVER
 
 See the [acceptance record](spatial-overlaps-acceptance.json) for the tested build
 and validation scope. The fixture adds no game project or private build cache.
+
+## Deterministic parallel 3D spatial hashing (`SpatialHash3d`)
+
+For high-count nonphysical proximity queries in 3D games (projectiles, AI target
+selection, aura scans) without building full collider volumes, `engine_features`
+exports `SpatialHash3d` (`crates/engine_features/src/spatial_hash3d.rs`)
+alongside `SpatialHash2d` (`crates/engine_features/src/spatial_hash2d.rs`):
+
+- **Construction and mutation**: `SpatialHash3d::new(cell_size)` validates a
+  finite positive cell size; `insert(id, pos: [f32; 3], radius) -> bool` rejects
+  non-finite positions or negative radii, `clear()` reuses allocated storage,
+  and `len()`, `is_empty()`, and `cell_size()` inspect the grid.
+- **Single queries**: `query_sphere(center, radius) -> Vec<u32>` and
+  `query_aabb(min, max) -> Vec<u32>` return deduplicated, strictly ascending
+  entity IDs; `query_nearest(center, max_radius) -> Option<(u32, f32)>` selects
+  the closest matching entry with deterministic lowest-`id` tie-breaking.
+- **Parallel batch queries**: `query_spheres_batch` and `query_nearest_batch`
+  fan out across `engine_model::parallel` (sequential fallback on `wasm32`,
+  zero `unsafe`) while producing bit-exact results identical to sequential loops
+  on both native and `wasm32`.
