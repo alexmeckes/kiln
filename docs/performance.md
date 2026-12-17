@@ -4018,3 +4018,13 @@ broadphase scans across `engine_core`, `engine_model`, `engine_render`,
 `python scripts/check-perf-smoke.py --check-neon-swarm` passes all **13/13**
 release timing budgets (`2.74×`–`9.20×` headroom), all **5/5** structural/hash
 invariants, and `examples/neon-swarm/game` (`5/5`).
+
+### 3D `Sky Citadel` + Script VM release smoke gate (Wave 23)
+
+`scripts/check-perf-smoke.py` adds an opt-in `--check-sky-citadel` flag (with
+optional `--sky-citadel-max-test-s`, default `10.0s`, scaled by
+`--budget-scale`) that builds and runs `examples/sky-citadel/game` under
+`--release --offline --locked`, parsing Cargo's test execution duration
+separately from compile time so 3D atmosphere validation, 60-tick Script VM
+execution, and bit-exact Checkpoint parity are continuously guarded alongside
+`--check-neon-swarm` and `--self-test`.

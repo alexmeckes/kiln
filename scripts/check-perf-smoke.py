@@ -16,9 +16,12 @@ Optional --check-wasm-size inspects the [profile.wasm-release] engine_web.wasm
 artifact (when present under CARGO_TARGET_DIR or <repo>/target) and checks its
 raw and gzip -9 sizes.
 
-Optional Wave 16-18 regression gates:
+Optional Wave 16-23 regression gates:
   - --check-neon-swarm runs the Neon Swarm vertical-slice test suite
     (`examples/neon-swarm/game`: 2,048-unit swarm, parallel ECS waves, WGSL shaders).
+  - --check-sky-citadel runs the release Sky Citadel 3D vertical-slice test suite
+    (`examples/sky-citadel/game`: 3D atmosphere validation, 60-tick Script VM
+    execution, bit-exact Checkpoint parity) with a test-execution timing budget.
   - --check-image-diff exercises `engine image-diff` on synthetic PNGs (identical,
     1-pixel delta, tight `changed_bounds`, and heatmap PNG output).
 
@@ -29,6 +32,7 @@ import argparse
 import gzip
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -58,6 +62,12 @@ DEFAULT_BUDGETS = {
 
 DEFAULT_WASM_MAX_RAW_BYTES = 35 * 1024 * 1024   # 35 MiB raw ceiling
 DEFAULT_WASM_MAX_GZIP_BYTES = 10 * 1024 * 1024  # 10 MiB gzip -9 ceiling
+DEFAULT_SKY_CITADEL_TEST_BUDGET_S = 10.0        # Release 60-tick 3D + Script VM test budget
+_CARGO_TEST_RESULT_RE = re.compile(
+    r"test result:\s+(?P<outcome>ok|FAILED)\.\s+"
+    r"(?P<passed>\d+)\s+passed;\s+(?P<failed>\d+)\s+failed;.*?"
+    r"finished in\s+(?P<seconds>\d+(?:\.\d+)?)s"
+)
 
 
 def cargo_run_json(cmd, cwd):
@@ -307,6 +317,99 @@ def run_neon_swarm_check(jobs):
     }
 
 
+def parse_cargo_test_summary(stdout_text):
+    """Parse test counts and execution time from `cargo test` stdout."""
+    passed = 0
+    failed = 0
+    seconds = 0.0
+    matched = False
+    for match in _CARGO_TEST_RESULT_RE.finditer(stdout_text or ""):
+        matched = True
+        passed += int(match.group("passed"))
+        failed += int(match.group("failed"))
+        seconds += float(match.group("seconds"))
+    return {
+        "matched": matched,
+        "tests_passed": passed,
+        "tests_failed": failed,
+        "test_elapsed_s": round(seconds, 4),
+    }
+
+
+def run_sky_citadel_check(jobs, budget_scale=1.0, max_test_s=DEFAULT_SKY_CITADEL_TEST_BUDGET_S):
+    """Run the release Sky Citadel 3D + Script VM vertical-slice test suite offline."""
+    manifest = ROOT / "examples" / "sky-citadel" / "game" / "Cargo.toml"
+    budget_s = round(max_test_s * budget_scale, 4)
+    if not manifest.is_file():
+        return {
+            "status": "failed",
+            "passed": False,
+            "profile": "release",
+            "elapsed_s": 0.0,
+            "test_elapsed_s": None,
+            "test_budget_s": budget_s,
+            "tests_passed": 0,
+            "tests_failed": 0,
+            "manifest": str(manifest),
+            "reason": f"Sky Citadel manifest not found at {manifest}",
+        }
+    cmd = [
+        "cargo",
+        "test",
+        "--release",
+        "--manifest-path",
+        str(manifest),
+        "--offline",
+        "--locked",
+        f"-j{jobs}",
+    ]
+    started = time.monotonic()
+    completed = subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        env=os.environ.copy(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    elapsed_s = round(time.monotonic() - started, 3)
+    summary = parse_cargo_test_summary(completed.stdout)
+    within_budget = summary["matched"] and summary["test_elapsed_s"] <= budget_s
+    passed = (
+        completed.returncode == 0
+        and summary["matched"]
+        and summary["tests_failed"] == 0
+        and summary["tests_passed"] >= 2
+        and within_budget
+    )
+    if passed:
+        detail = (
+            f"Sky Citadel release tests passed ({summary['tests_passed']} passed in "
+            f"{summary['test_elapsed_s']:.3f}s <= {budget_s:.2f}s budget)"
+        )
+    elif completed.returncode == 0 and not within_budget:
+        detail = (
+            f"Sky Citadel test execution exceeded budget: "
+            f"{summary['test_elapsed_s']:.3f}s > {budget_s:.2f}s"
+        )
+    else:
+        detail = (completed.stderr.strip() or completed.stdout.strip())[-500:]
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "profile": "release",
+        "elapsed_s": elapsed_s,
+        "test_elapsed_s": summary["test_elapsed_s"] if summary["matched"] else None,
+        "test_budget_s": budget_s,
+        "tests_passed": summary["tests_passed"],
+        "tests_failed": summary["tests_failed"],
+        "manifest": str(manifest),
+        "detail": detail,
+    }
+
+
 def run_image_diff_check(jobs, engine_bin=None):
     """Verify `engine image-diff` on identical, 1-pixel delta, and heatmap PNG cases."""
     started = time.monotonic()
@@ -397,6 +500,7 @@ def format_table(
     passed,
     neon_swarm_report=None,
     image_diff_report=None,
+    sky_citadel_report=None,
 ):
     """Render a concise ASCII summary table for terminal output."""
     lines = []
@@ -440,6 +544,16 @@ def format_table(
         lines.append(
             f"[neon-swarm] {neon_swarm_report['status'].upper()} "
             f"({neon_swarm_report['elapsed_s']:.1f}s)  {status}"
+        )
+    if sky_citadel_report is not None:
+        status = "PASS" if sky_citadel_report["passed"] else "FAIL"
+        test_s = sky_citadel_report.get("test_elapsed_s")
+        budget_s = sky_citadel_report.get("test_budget_s", DEFAULT_SKY_CITADEL_TEST_BUDGET_S)
+        test_str = f"{test_s:.3f}s/{budget_s:.2f}s" if test_s is not None else "n/a"
+        lines.append(
+            f"[sky-citadel] {sky_citadel_report['status'].upper()} "
+            f"(tests={sky_citadel_report.get('tests_passed', 0)} passed, "
+            f"exec={test_str}, total={sky_citadel_report['elapsed_s']:.1f}s)  {status}"
         )
     if image_diff_report is not None:
         status = "PASS" if image_diff_report["passed"] else "FAIL"
@@ -581,6 +695,13 @@ def self_test():
     png_bytes = make_rgba_png(2, 2, bytes([10, 20, 30, 255] * 4))
     assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
     assert png_bytes.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    parsed_ok = parse_cargo_test_summary(
+        "running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; "
+        "0 filtered out; finished in 0.04s\n"
+    )
+    assert parsed_ok["matched"] and parsed_ok["tests_passed"] == 2 and parsed_ok["tests_failed"] == 0
+    assert abs(parsed_ok["test_elapsed_s"] - 0.04) < 1e-6
+
     table = format_table(
         rows,
         invariants,
@@ -588,6 +709,15 @@ def self_test():
         {"horde_bench": 1.0},
         True,
         neon_swarm_report={"status": "passed", "passed": True, "elapsed_s": 0.5},
+        sky_citadel_report={
+            "status": "passed",
+            "passed": True,
+            "elapsed_s": 1.2,
+            "test_elapsed_s": 0.04,
+            "test_budget_s": DEFAULT_SKY_CITADEL_TEST_BUDGET_S,
+            "tests_passed": 2,
+            "tests_failed": 0,
+        },
         image_diff_report={
             "status": "passed",
             "passed": True,
@@ -597,7 +727,7 @@ def self_test():
             "heatmap_ok": True,
         },
     )
-    assert "[neon-swarm]" in table and "[image-diff]" in table
+    assert "[neon-swarm]" in table and "[sky-citadel]" in table and "[image-diff]" in table
 
     print("check-perf-smoke self-test: PASS")
     return 0
@@ -658,6 +788,20 @@ def parse_args(argv=None):
         help="Run examples/neon-swarm/game deterministic swarm, parallel ECS, and WGSL shader tests.",
     )
     parser.add_argument(
+        "--check-sky-citadel",
+        action="store_true",
+        help="Run release examples/sky-citadel/game 3D atmosphere, Script VM, and checkpoint tests.",
+    )
+    parser.add_argument(
+        "--sky-citadel-max-test-s",
+        type=float,
+        default=DEFAULT_SKY_CITADEL_TEST_BUDGET_S,
+        help=(
+            "Maximum release test execution time in seconds for --check-sky-citadel "
+            f"(default: {DEFAULT_SKY_CITADEL_TEST_BUDGET_S})."
+        ),
+    )
+    parser.add_argument(
         "--check-image-diff",
         action="store_true",
         help="Run engine image-diff regression self-check on synthetic PNG captures.",
@@ -713,6 +857,17 @@ def main(argv=None):
         if not neon_swarm_report["passed"]:
             passed = False
 
+    sky_citadel_report = None
+    if args.check_sky_citadel:
+        sky_citadel_report = run_sky_citadel_check(
+            args.jobs,
+            budget_scale=args.budget_scale,
+            max_test_s=args.sky_citadel_max_test_s,
+        )
+        timings_s["sky_citadel"] = sky_citadel_report["elapsed_s"]
+        if not sky_citadel_report["passed"]:
+            passed = False
+
     image_diff_report = None
     if args.check_image_diff:
         try:
@@ -744,6 +899,8 @@ def main(argv=None):
             payload["wasm_size"] = wasm_report
         if neon_swarm_report is not None:
             payload["neon_swarm"] = neon_swarm_report
+        if sky_citadel_report is not None:
+            payload["sky_citadel"] = sky_citadel_report
         if image_diff_report is not None:
             payload["image_diff"] = image_diff_report
         print(json.dumps(payload, indent=2))
@@ -757,6 +914,7 @@ def main(argv=None):
                 passed,
                 neon_swarm_report=neon_swarm_report,
                 image_diff_report=image_diff_report,
+                sky_citadel_report=sky_citadel_report,
             )
         )
 

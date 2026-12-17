@@ -248,6 +248,17 @@ tests, and browser WebSocket/WebRTC transports:
   `decodeEngfBinary`, `encodeEngfJson`, `decodeEngfJson`,
   `createFramedSocketBridge`) verified byte-for-byte against Rust golden vectors
   by `node scripts/check-browser-net-transport.mjs`.
+- **Pure-`std::net` RFC 6455 WebSocket `ENGF` v1 server (`crates/engine_runtime/src/network/ws.rs`, `kiln network-serve --ws-bind <IP:PORT>`)**:
+  provides a zero-dependency, zero-`unsafe` native WebSocket server
+  (`WsServerConfig`, `WsNetworkServer`) performing the RFC 6455 SHA-1 + Base64
+  `Sec-WebSocket-Accept` handshake, enforcing client-to-server frame masking
+  (§5.1), capping frame payloads (`max_frame_bytes`, default `256 KiB`, max
+  `2 MiB`), handling `Ping`→`Pong` and `Close`, and bridging `Binary` (`0x2`)
+  and `Text` (`0x1`) frames directly through `ENGF` v1 binary/JSON codecs into
+  `NetPacket` peer events (`Connected`, `Packet`, `Disconnected`). `kiln
+  network-serve --ws-bind <IP:PORT>` binds the WebSocket endpoint alongside
+  existing HTTP, `--native-bind` (TCP), and `--udp-bind` (UDP) transports and
+  reports `ws_bind` in structured readiness output without leaking secrets.
 
 ### Scaling horde games past the 512 replicated-entity view cap
 

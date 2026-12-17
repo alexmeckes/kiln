@@ -581,6 +581,51 @@ impl ScriptHost for WorldScriptHost<'_> {
         best.map(|(_, id)| id)
     }
 
+    fn entity_count(&self) -> usize {
+        self.world.query::<Transform>().len()
+    }
+
+    fn count_entities_in_radius(&self, center: [f64; 3], radius: f64) -> usize {
+        let mut count = 0usize;
+        for id in self.world.query::<Transform>() {
+            if id == self.entity_id || !self.world.is_entity_active(&id) {
+                continue;
+            }
+            let Some(t) = self.world.get::<Transform>(&id) else {
+                continue;
+            };
+            let dx = f64::from(t.translation[0]) - center[0];
+            let dy = f64::from(t.translation[1]) - center[1];
+            let dz = f64::from(t.translation[2]) - center[2];
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if dist.is_finite() && dist <= radius {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn find_entity_in_radius(&self, center: [f64; 3], radius: f64, index: usize) -> Option<String> {
+        let mut matches: Vec<(f64, String)> = Vec::new();
+        for id in self.world.query::<Transform>() {
+            if id == self.entity_id || !self.world.is_entity_active(&id) {
+                continue;
+            }
+            let Some(t) = self.world.get::<Transform>(&id) else {
+                continue;
+            };
+            let dx = f64::from(t.translation[0]) - center[0];
+            let dy = f64::from(t.translation[1]) - center[1];
+            let dz = f64::from(t.translation[2]) - center[2];
+            let dist = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if dist.is_finite() && dist <= radius {
+                matches.push((dist, id));
+            }
+        }
+        matches.sort_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)));
+        matches.into_iter().nth(index).map(|(_, id)| id)
+    }
+
     fn get_rotation(&self) -> f64 {
         self.world
             .get::<Transform>(self.entity_id)
@@ -649,6 +694,88 @@ impl ScriptHost for WorldScriptHost<'_> {
         let norm = libm::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
         if norm == 0.0 || !norm.is_finite() {
             return Err("set_rotation_euler produced degenerate quaternion".into());
+        }
+        transform.rotation = [
+            canonical_f32((qx / norm) as f32),
+            canonical_f32((qy / norm) as f32),
+            canonical_f32((qz / norm) as f32),
+            canonical_f32((qw / norm) as f32),
+        ];
+        self.world.insert(self.entity_id, transform)
+    }
+
+    fn look_at(&mut self, target: [f64; 3]) -> Result<(), String> {
+        if !target
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_SCRIPT_POSITION_ABS)
+        {
+            return Err(format!(
+                "look_at target coordinates must be finite within +/-{MAX_SCRIPT_POSITION_ABS}"
+            ));
+        }
+        let mut transform = self
+            .world
+            .get::<Transform>(self.entity_id)
+            .ok_or_else(|| {
+                format!(
+                    "look_at requires {} on entity {}",
+                    engine_model::TRANSFORM,
+                    self.entity_id
+                )
+            })?
+            .clone();
+        let dx = target[0] - f64::from(transform.translation[0]);
+        let dy = target[1] - f64::from(transform.translation[1]);
+        let dz = target[2] - f64::from(transform.translation[2]);
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if !dist_sq.is_finite() || dist_sq < 1e-12 {
+            // Zero-distance or degenerate target: leave rotation unchanged cleanly.
+            return Ok(());
+        }
+        let inv_dist = 1.0 / libm::sqrt(dist_sq);
+        let fwd = [dx * inv_dist, dy * inv_dist, dz * inv_dist];
+        // Right-handed -Z forward basis: local +Z opposes target direction.
+        let z_axis = [-fwd[0], -fwd[1], -fwd[2]];
+        let up_ref = if libm::fabs(fwd[1]) > 0.9999 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let rx = up_ref[1] * z_axis[2] - up_ref[2] * z_axis[1];
+        let ry = up_ref[2] * z_axis[0] - up_ref[0] * z_axis[2];
+        let rz = up_ref[0] * z_axis[1] - up_ref[1] * z_axis[0];
+        let r_len = libm::sqrt(rx * rx + ry * ry + rz * rz);
+        if !r_len.is_finite() || r_len < 1e-12 {
+            return Ok(());
+        }
+        let x_axis = [rx / r_len, ry / r_len, rz / r_len];
+        let y_axis = [
+            z_axis[1] * x_axis[2] - z_axis[2] * x_axis[1],
+            z_axis[2] * x_axis[0] - z_axis[0] * x_axis[2],
+            z_axis[0] * x_axis[1] - z_axis[1] * x_axis[0],
+        ];
+
+        // Columns: x_axis = (m00, m10, m20), y_axis = (m01, m11, m21), z_axis = (m02, m12, m22).
+        let (m00, m10, m20) = (x_axis[0], x_axis[1], x_axis[2]);
+        let (m01, m11, m21) = (y_axis[0], y_axis[1], y_axis[2]);
+        let (m02, m12, m22) = (z_axis[0], z_axis[1], z_axis[2]);
+        let trace = m00 + m11 + m22;
+        let (qx, qy, qz, qw) = if trace > 0.0 {
+            let s = 2.0 * libm::sqrt(trace + 1.0);
+            ((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s)
+        } else if m00 > m11 && m00 > m22 {
+            let s = 2.0 * libm::sqrt(1.0 + m00 - m11 - m22);
+            (0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s)
+        } else if m11 > m22 {
+            let s = 2.0 * libm::sqrt(1.0 + m11 - m00 - m22);
+            ((m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s)
+        } else {
+            let s = 2.0 * libm::sqrt(1.0 + m22 - m00 - m11);
+            ((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s)
+        };
+        let norm = libm::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+        if !norm.is_finite() || norm < 1e-12 {
+            return Ok(());
         }
         transform.rotation = [
             canonical_f32((qx / norm) as f32),

@@ -74,7 +74,10 @@ All transcendental and vector helpers use `libm` so native and `wasm32`
 execution remain bit-for-bit identical:
 
 - Scalar math: `sin`, `cos`, `tan`, `atan2`, `sqrt`, `abs`, `min`, `max`,
-  `clamp`, `lerp`, `floor`, `ceil`, `round`
+  `clamp`, `lerp`, `smoothstep`, `move_toward`, `floor`, `ceil`, `round`
+  (`lerp` and `move_toward` also accept matching `vec2`/`vec3` operands;
+  `smoothstep(edge0, edge1, x)` uses a Hermite S-curve and handles equal or
+  inverted edges cleanly without NaN).
 - Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `dot(a, b)`,
   `normalize(v)`
 
@@ -97,6 +100,10 @@ execution remain bit-for-bit identical:
 | `get_scale()` / `set_scale(x, y, z)` | Read or mutate entity scale (`Vec3`). |
 | `play_cue(name)` | Record a bounded `ScriptCueRequest { entity_id, cue, tick }` in `ScriptState::last_cues` and dispatch to `AudioMixer` when registered (without requiring `AudioPlugin`). |
 | `rand_f32(seed)` / `rand_range(seed, min, max)` | Deterministic SplitMix64 hash mixing `(seed, tick)` returning `[0.0, 1.0)` or `[min, max)` with zero hidden RNG state and bit-exact native/`wasm32` parity. |
+| `entity_count()` | Total number of entities carrying `engine.transform3d@1` in the world snapshot. |
+| `count_entities_in_radius(x, y, z, radius)` | Count of active entities (excluding self) within Euclidean `radius` of `(x, y, z)` (also accepts `(vec3, radius)`). |
+| `find_entity_in_radius(x, y, z, radius, index)` | Return the `index`-th nearest active entity UUID (excluding self) within `radius`, ordered deterministically by `(distance, uuid)`, or `Null` if out of range (also accepts `(vec3, radius, index)`). |
+| `look_at(tx, ty, tz)` | Update the entity's quaternion rotation via `libm` so local `-Z` faces `(tx, ty, tz)` (gimbal- and NaN-safe; zero-distance targets are a no-op; also accepts `(vec3)`). |
 
 ### Fast script validation & dry-run (`kiln script-check` & MCP `engine_script_check`)
 
@@ -136,7 +143,10 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
 - Includes four ready-to-use presets (**Orbiting Turret**, **Boss Wave
   Director**, **Dash + Stamina**, **Patrol Guard**).
 - Displays live UTF-8 byte count (`<= 16,384` B), line count, and estimated
-  per-tick fuel usage alongside client-side delimiter/bounds validation.
+  per-tick fuel usage alongside client-side delimiter/bounds validation and an
+  interactive **Check & Dry-Run** fuel/diagnostics readout (line/col errors,
+  `max_tick_fuel / fuel_limit` utilization bar, emitted event/signal/cue counts,
+  and pass/fail badge) plus a built-in VM v2/v3 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.
