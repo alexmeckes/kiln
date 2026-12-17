@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
+  DEFAULT_TONE_MAPPING,
   EffectsPanel,
   SHADOW_CASCADE_DEFAULTS,
   SKY_BOUNDS,
   SKY_DEFAULTS,
   SKY_PRESETS,
+  TONE_MAPPING_MODES,
   applySkyPreset,
   buildPostFxPatch,
   hexToLinearRgb,
@@ -12,8 +15,10 @@ import {
   matchesEffectObservation,
   patchShadowCascadeSettings,
   patchSkySettings,
+  patchToneMapping,
   readShadowCascadeSettings,
   readSkySettings,
+  readToneMapping,
 } from '../web/effects-panel.js';
 
 const guard = {
@@ -329,10 +334,169 @@ assert.equal(combinedPatch.environment.shadow.cascade_blend, 0.15);
   assert.equal(controls.shadowCascades.value, '1');
 }
 
+// ---------------------------------------------------------------------------
+// Wave 26: Studio Tone Mapping Selector (AgX / Reinhard / ACES / None)
+// ---------------------------------------------------------------------------
+assert.equal(DEFAULT_TONE_MAPPING, 'aces');
+assert.deepEqual(Object.keys(TONE_MAPPING_MODES), ['aces', 'agx', 'reinhard', 'none']);
+for (const mode of Object.values(TONE_MAPPING_MODES)) {
+  assert.ok(mode.label.length > 0);
+  assert.ok(mode.description.length > 0);
+}
+
+// readToneMapping defaults & fallback
+assert.equal(readToneMapping({}), 'aces');
+assert.equal(readToneMapping({ post: {} }), 'aces');
+assert.equal(readToneMapping({ post: { tone_mapping: 'agx' } }), 'agx');
+assert.equal(readToneMapping({ post: { tone_mapping: 'reinhard' } }), 'reinhard');
+assert.equal(readToneMapping({ post: { tone_mapping: 'none' } }), 'none');
+assert.equal(readToneMapping({ post: { tone_mapping: 'invalid_mode' } }), 'aces');
+
+// patchToneMapping: default 'aces' omission, sibling preservation, immutability, error handling
+const basePipeline = {
+  hdr: 'auto',
+  post: { exposure: 1.25, vignette: 0.2 },
+  environment: { ibl_specular: 1.1 },
+};
+assert.deepEqual(patchToneMapping({}, 'aces'), {});
+const agxPatched = patchToneMapping(basePipeline, 'agx');
+assert.equal(basePipeline.post.tone_mapping, undefined, 'patchToneMapping must not mutate input');
+assert.equal(agxPatched.post.tone_mapping, 'agx');
+assert.equal(agxPatched.post.exposure, 1.25);
+assert.equal(agxPatched.post.vignette, 0.2);
+assert.equal(agxPatched.environment.ibl_specular, 1.1);
+
+const reinhardPatched = patchToneMapping(agxPatched, 'reinhard');
+assert.equal(reinhardPatched.post.tone_mapping, 'reinhard');
+const nonePatched = patchToneMapping(reinhardPatched, 'none');
+assert.equal(nonePatched.post.tone_mapping, 'none');
+const resetToAces = patchToneMapping(nonePatched, 'aces');
+assert.equal(resetToAces.post.tone_mapping, undefined);
+assert.equal(resetToAces.post.exposure, 1.25);
+assert.deepEqual(patchToneMapping({ post: { tone_mapping: 'agx' } }, 'aces'), {});
+assert.throws(() => patchToneMapping({}, 'filmic_v99'), /Unknown tone mapping mode/);
+
+// buildPostFxPatch integration with tone_mapping
+const postFxWithAgx = buildPostFxPatch(
+  { post: { exposure: 1.1 } },
+  { vignette: 0.25, tone_mapping: 'agx' },
+);
+assert.equal(postFxWithAgx.post.tone_mapping, 'agx');
+assert.equal(postFxWithAgx.post.vignette, 0.25);
+assert.equal(postFxWithAgx.post.exposure, 1.1);
+const postFxResetAces = buildPostFxPatch(postFxWithAgx, { vignette: 0.25, tone_mapping: 'aces' });
+assert.equal(postFxResetAces.post.tone_mapping, undefined);
+assert.equal(postFxResetAces.post.vignette, 0.25);
+
+// EffectsPanel DOM sync, change, commit & reset for fxToneMapping
+{
+  const listeners = new Map();
+  const makeCtrl = (name) => {
+    const children = [];
+    return {
+      dataset: { effect: name },
+      value: '',
+      checked: false,
+      disabled: false,
+      textContent: '',
+      innerHTML: '',
+      children,
+      append(...nodes) {
+        children.push(...nodes);
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(`${name}:${type}`)) listeners.set(`${name}:${type}`, []);
+        listeners.get(`${name}:${type}`).push(fn);
+      },
+      async emit(type) {
+        for (const fn of listeners.get(`${name}:${type}`) || []) await fn({ type, target: this });
+      },
+    };
+  };
+  const names = [
+    'refresh',
+    'emitter',
+    'candidate',
+    'ticks',
+    'seed',
+    'burst',
+    'preview',
+    'step',
+    'restart',
+    'apply',
+    'status',
+    'canvas',
+    'fxToneMapping',
+    'fxReset',
+    'fxApply',
+    'fxStatus',
+  ];
+  const controls = Object.fromEntries(names.map((n) => [n, makeCtrl(n)]));
+  let committed = null;
+  const panel = new EffectsPanel({
+    root: {
+      ownerDocument: { createElement: () => ({ value: '', textContent: '' }) },
+      querySelectorAll: () => Object.values(controls),
+    },
+    context: () => guard,
+    api: async () => ({}),
+    createRenderer: async () => ({}),
+    publish: async () => {},
+    applyPostFx: async (values) => {
+      committed = values;
+      return values;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  assert.equal(controls.fxToneMapping.children.length, 4);
+  assert.equal(controls.fxToneMapping.value, 'aces');
+
+  panel.syncPostFxFromScene(
+    {
+      entities: {
+        world: {
+          components: {
+            'engine.render_pipeline@1': { post: { tone_mapping: 'agx' } },
+          },
+        },
+      },
+    },
+    'world',
+  );
+  assert.equal(controls.fxToneMapping.value, 'agx');
+  assert.match(controls.fxStatus.textContent, /Tone AGX/);
+
+  controls.fxToneMapping.value = 'reinhard';
+  await controls.fxToneMapping.emit('change');
+  assert.match(controls.fxStatus.textContent, /Tone REINHARD/);
+
+  await controls.fxApply.emit('click');
+  assert.equal(committed.tone_mapping, 'reinhard');
+  assert.equal(panel.observation().tone_mapping, 'reinhard');
+
+  await controls.fxReset.emit('click');
+  assert.equal(controls.fxToneMapping.value, 'aces');
+  assert.match(controls.fxStatus.textContent, /Tone ACES/);
+}
+
+// Verify web/index.html Tone Mapping selector markers
+const indexHtml = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+for (const marker of [
+  'data-effect="fxToneMapping"',
+  'value="aces"',
+  'value="agx"',
+  'value="reinhard"',
+  'value="none"',
+]) {
+  assert.ok(indexHtml.includes(marker), `web/index.html missing Wave 26 marker: ${marker}`);
+}
+
 console.log(
   JSON.stringify({
     ok: true,
-    checks: 24,
-    scope: 'effect-preview-guards-sky-dome-and-shadow-cascades',
+    checks: 34,
+    scope: 'effect-preview-guards-sky-dome-shadow-cascades-and-tone-mapping',
   }),
 );
