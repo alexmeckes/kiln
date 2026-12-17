@@ -43,8 +43,8 @@ pub use scaffold::scaffold;
 use serve::BuildObservations;
 pub(crate) use serve::ReloadStatus;
 pub use serve::{
-    dev, reload_status, serve_network_project, serve_network_project_with_native,
-    serve_network_project_with_transports, serve_project,
+    dev, reload_status, serve_network_project, serve_network_project_with_all_transports,
+    serve_network_project_with_native, serve_network_project_with_transports, serve_project,
 };
 pub use source_inputs::status;
 pub(crate) use source_inputs::verify_web_binding_input;

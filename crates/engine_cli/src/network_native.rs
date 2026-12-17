@@ -452,6 +452,177 @@ pub fn prepare_udp_host(
     Ok(PreparedUdpHost { spec, tickets })
 }
 
+/// Validated configuration for hosting an RFC 6455 WebSocket `ENGF` v1 session (`--ws-bind`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeWsHostSpec {
+    pub bind: SocketAddr,
+    pub tickets_path: PathBuf,
+    pub max_peers: usize,
+    pub max_frame_bytes: usize,
+}
+
+impl fmt::Debug for NativeWsHostSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeWsHostSpec")
+            .field("bind", &self.bind)
+            .field("tickets_path", &self.tickets_path)
+            .field("max_peers", &self.max_peers)
+            .field("max_frame_bytes", &self.max_frame_bytes)
+            .finish()
+    }
+}
+
+impl NativeWsHostSpec {
+    pub fn parse(
+        bind: &str,
+        tickets_path: PathBuf,
+        max_peers: Option<usize>,
+        max_frame_bytes: Option<usize>,
+    ) -> Result<Self, CliError> {
+        let bind = bind.parse::<SocketAddr>().map_err(|_| {
+            CliError::new(
+                "invalid_ws_host",
+                "WebSocket --ws-bind must be a valid IP:PORT socket address (e.g. 127.0.0.1:7781 or 0.0.0.0:7781)",
+                json!({ "ws_bind": bind }),
+            )
+        })?;
+        let spec = Self {
+            bind,
+            tickets_path,
+            max_peers: max_peers.unwrap_or(MAX_PEERS),
+            max_frame_bytes: max_frame_bytes
+                .unwrap_or(engine_runtime::network::ws::DEFAULT_WS_MAX_FRAME_BYTES),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn validate(&self) -> Result<(), CliError> {
+        if !(1..=MAX_PEERS).contains(&self.max_peers) {
+            return Err(CliError::new(
+                "invalid_ws_host",
+                format!("WebSocket max_peers must be within 1..={MAX_PEERS}"),
+                json!({
+                    "max_peers": self.max_peers,
+                    "minimum": 1,
+                    "maximum": MAX_PEERS,
+                }),
+            ));
+        }
+        let max_limit = engine_runtime::network::ws::MAX_WS_FRAME_BYTES_LIMIT;
+        if !(1..=max_limit).contains(&self.max_frame_bytes) {
+            return Err(CliError::new(
+                "invalid_ws_host",
+                format!("WebSocket max_frame_bytes must be within 1..={max_limit}"),
+                json!({
+                    "max_frame_bytes": self.max_frame_bytes,
+                    "minimum": 1,
+                    "maximum": max_limit,
+                }),
+            ));
+        }
+        if self.tickets_path.as_os_str().is_empty() {
+            return Err(CliError::new(
+                "invalid_ws_host",
+                "WebSocket hosting requires a non-empty invitation ticket file path",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Canonicalizes `tickets_path` and confirms it lives outside the static web root.
+    pub fn canonicalize_outside_web(&self, web_root: &Path) -> Result<PathBuf, CliError> {
+        let tickets_path = fs::canonicalize(&self.tickets_path)
+            .map_err(|e| CliError::io(&self.tickets_path, e))?;
+        if tickets_path.starts_with(web_root) {
+            return Err(CliError::new(
+                "network",
+                "Invitation file must be outside the static web root",
+                json!({ "tickets_path": self.tickets_path }),
+            ));
+        }
+        Ok(tickets_path)
+    }
+
+    pub fn load_tickets(&self) -> Result<BTreeMap<String, String>, CliError> {
+        load_tickets_map(&self.tickets_path)
+    }
+
+    pub fn redacted_summary(&self) -> Value {
+        json!({
+            "ws_bind": self.bind.to_string(),
+            "tickets_path": self.tickets_path,
+            "max_peers": self.max_peers,
+            "max_frame_bytes": self.max_frame_bytes,
+        })
+    }
+}
+
+/// Validated WebSocket `ENGF` v1 host state prepared for `kiln network-serve --ws-bind`.
+pub struct PreparedWsHost {
+    pub spec: NativeWsHostSpec,
+    tickets: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for PreparedWsHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let peers: Vec<&str> = self.tickets.keys().map(String::as_str).collect();
+        f.debug_struct("PreparedWsHost")
+            .field("spec", &self.spec)
+            .field("peers", &peers)
+            .field("tickets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl PreparedWsHost {
+    pub fn tickets(&self) -> &BTreeMap<String, String> {
+        &self.tickets
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.tickets.len()
+    }
+
+    /// Binds a live non-blocking [`engine_runtime::network::WsNetworkServer`].
+    pub fn bind(&self) -> Result<engine_runtime::network::WsNetworkServer, CliError> {
+        let mut config = engine_runtime::network::WsServerConfig::new(self.spec.bind);
+        config.max_peers = self.spec.max_peers;
+        config.max_frame_bytes = self.spec.max_frame_bytes;
+        engine_runtime::network::WsNetworkServer::bind(config)
+            .map_err(|message| CliError::new("network_error", message, json!({})))
+    }
+
+    /// Structured readiness metadata for `kiln network-serve --ws-bind` (zero secret leaks).
+    pub fn readiness_metadata(&self, local_addr: SocketAddr) -> Value {
+        json!({
+            "transport": "websocket",
+            "ws_bind": local_addr.to_string(),
+            "addr": local_addr.to_string(),
+            "url": format!("ws://{local_addr}"),
+            "max_peers": self.spec.max_peers,
+            "max_frame_bytes": self.spec.max_frame_bytes,
+            "peer_slots": self.tickets.len(),
+        })
+    }
+}
+
+/// Validates and loads the host spec and ticket map for `kiln network-serve --ws-bind`.
+pub fn prepare_ws_host(
+    bind: &str,
+    tickets_path: &Path,
+    web_root: &Path,
+    max_peers: Option<usize>,
+    max_frame_bytes: Option<usize>,
+) -> Result<PreparedWsHost, CliError> {
+    let mut spec =
+        NativeWsHostSpec::parse(bind, tickets_path.to_path_buf(), max_peers, max_frame_bytes)?;
+    spec.tickets_path = spec.canonicalize_outside_web(web_root)?;
+    let tickets = spec.load_tickets()?;
+    Ok(PreparedWsHost { spec, tickets })
+}
+
 /// Validated configuration for hosting or joining a room-code WAN co-op relay
 /// (`--relay <IP:PORT> --room <CODE>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1474,5 +1645,206 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(crate::execute(both).unwrap_err().code, "network");
+    }
+
+    #[test]
+    fn ws_host_spec_validates_redacts_secrets_and_emits_readiness_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web_canon = fs::canonicalize(&web).unwrap();
+        let secret = sample_ticket("ws_alice");
+        let ticket_path = dir.path().join("ws_tickets.json");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "alice": secret })).unwrap(),
+        )
+        .unwrap();
+
+        // Reject invalid addresses and out-of-range limits.
+        assert_eq!(
+            NativeWsHostSpec::parse("not-a-ws-addr", ticket_path.clone(), None, None)
+                .unwrap_err()
+                .code,
+            "invalid_ws_host"
+        );
+        assert_eq!(
+            NativeWsHostSpec::parse("127.0.0.1:7781", ticket_path.clone(), Some(0), None)
+                .unwrap_err()
+                .code,
+            "invalid_ws_host"
+        );
+        assert_eq!(
+            NativeWsHostSpec::parse(
+                "127.0.0.1:7781",
+                ticket_path.clone(),
+                None,
+                Some(engine_runtime::network::ws::MAX_WS_FRAME_BYTES_LIMIT + 1),
+            )
+            .unwrap_err()
+            .code,
+            "invalid_ws_host"
+        );
+
+        // Reject tickets placed inside the static web root.
+        let web_tickets = web.join("leaked_tickets.json");
+        fs::write(
+            &web_tickets,
+            serde_json::to_string(&json!({ "alice": secret })).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            prepare_ws_host("127.0.0.1:0", &web_tickets, &web_canon, None, None)
+                .unwrap_err()
+                .code,
+            "network"
+        );
+
+        // Valid prepare + bind + readiness metadata with zero secret leaks.
+        let prepared = prepare_ws_host(
+            "127.0.0.1:0",
+            &ticket_path,
+            &web_canon,
+            Some(4),
+            Some(65_536),
+        )
+        .unwrap();
+        assert_eq!(prepared.peer_count(), 1);
+        let debug_str = format!("{prepared:?}");
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains(&secret));
+
+        let mut ws_server = prepared.bind().unwrap();
+        let local_addr = ws_server.local_addr();
+        assert_ne!(local_addr.port(), 0);
+        let readiness = prepared.readiness_metadata(local_addr);
+        let readiness_json = serde_json::to_string(&readiness).unwrap();
+        assert_eq!(readiness["transport"], "websocket");
+        assert_eq!(readiness["ws_bind"], local_addr.to_string());
+        assert_eq!(readiness["url"], format!("ws://{local_addr}"));
+        assert_eq!(readiness["max_peers"], 4);
+        assert_eq!(readiness["max_frame_bytes"], 65_536);
+        assert_eq!(readiness["peer_slots"], 1);
+        assert!(!readiness_json.contains(&secret));
+        ws_server.shutdown();
+    }
+
+    #[test]
+    fn ws_bind_cli_flag_parses_rejects_invalid_and_enforces_mutual_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = sample_ticket("ws_cli_bob");
+        let ticket_path = dir.path().join("ws_cli_tickets.json");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "bob": secret })).unwrap(),
+        )
+        .unwrap();
+
+        let cli = Cli::try_parse_from([
+            "kiln",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--ws-bind",
+            "127.0.0.1:7781",
+        ])
+        .unwrap();
+        let Command::NetworkServe {
+            native_bind,
+            udp_bind,
+            ws_bind,
+            ..
+        } = cli.command
+        else {
+            panic!("expected NetworkServe command");
+        };
+        assert!(native_bind.is_none());
+        assert!(udp_bind.is_none());
+        assert_eq!(ws_bind.as_deref(), Some("127.0.0.1:7781"));
+
+        let bad_ws = Cli::try_parse_from([
+            "kiln",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--ws-bind",
+            "not-a-ws-addr",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(bad_ws).unwrap_err().code, "invalid_ws_host");
+
+        let ws_and_native = Cli::try_parse_from([
+            "kiln",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--native-bind",
+            "127.0.0.1:7777",
+            "--ws-bind",
+            "127.0.0.1:7781",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(ws_and_native).unwrap_err().code, "network");
+
+        let ws_and_udp = Cli::try_parse_from([
+            "kiln",
+            "network-serve",
+            "--scene",
+            "examples/physics.scene.json",
+            "--tickets",
+            ticket_path.to_str().unwrap(),
+            "--udp-bind",
+            "127.0.0.1:7779",
+            "--ws-bind",
+            "127.0.0.1:7781",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(ws_and_udp).unwrap_err().code, "network");
+    }
+
+    #[test]
+    fn ws_host_loop_starts_and_shuts_down_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        fs::create_dir(&web).unwrap();
+        let web_canon = fs::canonicalize(&web).unwrap();
+        let secret = sample_ticket("ws_loop_peer");
+        let ticket_path = dir.path().join("ws_loop_tickets.json");
+        fs::write(
+            &ticket_path,
+            serde_json::to_string(&json!({ "alice": secret })).unwrap(),
+        )
+        .unwrap();
+
+        let prepared =
+            prepare_ws_host("127.0.0.1:0", &ticket_path, &web_canon, None, None).unwrap();
+        let scene = engine_model::Scene {
+            schema_version: 1,
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            label: "WS Test".into(),
+            entities: BTreeMap::new(),
+        };
+        let sim = engine_runtime::Simulation::new(scene, 1).unwrap();
+        let mut net_server = engine_runtime::network::NetworkServer::new(
+            sim,
+            "ws-loop-session".into(),
+            prepared.tickets().clone(),
+        )
+        .unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let readiness = crate::network::serve_ws_host(&mut net_server, &prepared, stop).unwrap();
+        assert_eq!(readiness["transport"], "websocket");
+        assert!(
+            readiness["ws_bind"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("127.0.0.1:"))
+        );
+        assert!(!serde_json::to_string(&readiness).unwrap().contains(&secret));
     }
 }

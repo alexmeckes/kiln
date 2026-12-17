@@ -481,9 +481,39 @@ pub fn serve_project_with_transports(
     native_bind: Option<&str>,
     udp_bind: Option<&str>,
 ) -> Result<Value, CliError> {
-    if native_bind.is_some() && udp_bind.is_some() {
+    serve_project_with_all_transports(
+        root,
+        scene,
+        web,
+        port,
+        tickets,
+        view,
+        proxy,
+        native_bind,
+        udp_bind,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn serve_project_with_all_transports(
+    root: &Path,
+    scene: &str,
+    web: &Path,
+    port: u16,
+    tickets: &Path,
+    view: Option<&Path>,
+    proxy: Option<&Path>,
+    native_bind: Option<&str>,
+    udp_bind: Option<&str>,
+    ws_bind: Option<&str>,
+) -> Result<Value, CliError> {
+    let selected_transports = usize::from(native_bind.is_some())
+        + usize::from(udp_bind.is_some())
+        + usize::from(ws_bind.is_some());
+    if selected_transports > 1 {
         return Err(failure(
-            "--native-bind and --udp-bind cannot be combined in a single network-serve listener",
+            "--native-bind, --udp-bind, and --ws-bind cannot be combined in a single network-serve listener",
         ));
     }
     if let Some(bind) = native_bind {
@@ -492,8 +522,11 @@ pub fn serve_project_with_transports(
     if let Some(bind) = udp_bind {
         crate::network_native::NativeUdpHostSpec::parse(bind, tickets.to_path_buf(), None)?;
     }
+    if let Some(bind) = ws_bind {
+        crate::network_native::NativeWsHostSpec::parse(bind, tickets.to_path_buf(), None, None)?;
+    }
     if crate::toolchain::has_manifest(root) && !engine_runtime::has_application() {
-        return crate::toolchain::serve_network_project_with_transports(
+        return crate::toolchain::serve_network_project_with_all_transports(
             root,
             scene,
             port,
@@ -503,6 +536,7 @@ pub fn serve_project_with_transports(
             web,
             native_bind,
             udp_bind,
+            ws_bind,
         );
     }
     let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
@@ -518,9 +552,14 @@ pub fn serve_project_with_transports(
     let udp_host = udp_bind
         .map(|bind| crate::network_native::prepare_udp_host(bind, &tickets_path, &web, None))
         .transpose()?;
+    let ws_host = ws_bind
+        .map(|bind| crate::network_native::prepare_ws_host(bind, &tickets_path, &web, None, None))
+        .transpose()?;
     let tickets: BTreeMap<String, String> = if let Some(host) = &native_host {
         host.tickets().clone()
     } else if let Some(host) = &udp_host {
+        host.tickets().clone()
+    } else if let Some(host) = &ws_host {
         host.tickets().clone()
     } else {
         let bytes = crate::store::read_bounded(&tickets_path, 4096)?;
@@ -634,6 +673,14 @@ pub fn serve_project_with_transports(
             "max_peers": host.spec.max_peers,
         }));
     }
+    if let Some(host) = ws_host {
+        if proxy.is_some() {
+            return Err(failure(
+                "--proxy applies only to the HTTP transport and cannot be combined with --ws-bind",
+            ));
+        }
+        return serve_ws_host(&mut server, &host, Arc::new(AtomicBool::new(false)));
+    }
     let mut service = NetworkHttpService::bind(server, source, &web, Some(project), port)?;
     if let Some(path) = proxy {
         let path = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
@@ -652,6 +699,46 @@ pub fn serve_project_with_transports(
         service.port()
     );
     service.run(Arc::new(AtomicBool::new(false)), None)
+}
+
+pub(crate) fn serve_ws_host(
+    server: &mut NetworkServer,
+    host: &crate::network_native::PreparedWsHost,
+    stop: Arc<AtomicBool>,
+) -> Result<Value, CliError> {
+    let mut ws_server = host.bind()?;
+    let local_addr = ws_server.local_addr();
+    let readiness = host.readiness_metadata(local_addr);
+    eprintln!(
+        "Multiplayer WebSocket ENGF server: ws://{} (max_peers={}, max_frame_bytes={})",
+        local_addr, host.spec.max_peers, host.spec.max_frame_bytes
+    );
+    let dt = Duration::from_nanos(1_000_000_000 / 60);
+    let mut next = Instant::now() + dt;
+    let mut seq = 1u64;
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        let _ = ws_server.poll().map_err(failure)?;
+        if now >= next {
+            server.tick().map_err(failure)?;
+            let cp = server.simulation().try_checkpoint().map_err(failure)?;
+            let packet = engine_runtime::network::NetPacket::from_json(
+                engine_runtime::network::NetChannel::UnreliableSnapshot,
+                seq,
+                &json!({
+                    "tick": cp.tick,
+                    "checksum": cp.checksum,
+                }),
+            )
+            .map_err(failure)?;
+            let _ = ws_server.broadcast(&packet);
+            seq = seq.wrapping_add(1);
+            next += dt;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ws_server.shutdown();
+    Ok(readiness)
 }
 
 #[derive(Deserialize)]

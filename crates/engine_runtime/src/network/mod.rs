@@ -28,6 +28,10 @@ pub mod rollback;
 pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ws;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ws::{WsNetworkServer, WsServerConfig, WsServerEvent, WsWireMode};
 mod view;
 mod view_client;
 pub use client::{PredictedClient, PredictionReport};
