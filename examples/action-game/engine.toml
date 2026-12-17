@@ -12,3 +12,6 @@ tests = [
     "tests/campaign.scenario.json",
     "tests/pulse-hud.scenario.json",
 ]
+
+[build]
+physics2d = false

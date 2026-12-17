@@ -626,10 +626,16 @@ assert.equal(root.elements.get('checkBadge').dataset.mode, 'server');
     'sign(x)',
     'wrap(x, lo, hi)',
     'move_toward_angle(current_rad, target_rad, max_delta)',
+    'inverse_lerp(a, b, x)',
+    'remap(x, in_lo, in_hi, out_lo, out_hi)',
+    'damp(current, target, rate, dt)',
+    'lerp_angle(a, b, t)',
+    'ping_pong(t, length)',
+    'fract(x)',
   ]) {
     assert.ok(
       allRefBuiltins.includes(expected),
-      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32 VM v6/v7 builtin: ${expected}`,
+      `SCRIPT_BUILTIN_REFERENCE missing Wave 28/32/33 VM v6/v7/v8 builtin: ${expected}`,
     );
   }
 
@@ -897,7 +903,7 @@ console.log(
   JSON.stringify({
     ok: true,
     cases: [
-      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7 builtins cheatsheet',
+      'vm v2 snippets & vm v2/v3/v4/v5/v6/v7/v8 builtins cheatsheet',
       'fuel budget formatting & thresholds',
       'rust script-check report summarization',
       'local quick-check diagnostics & bounds',

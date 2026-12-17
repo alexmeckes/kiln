@@ -25,6 +25,7 @@ export const POST_FX_DEFAULTS = Object.freeze({
   film_grain: 0,
   crt_scanlines: 0,
   sharpen: 0,
+  dither: false,
   ssao: Object.freeze({
     enabled: false,
     radius: 0.5,
@@ -221,6 +222,7 @@ export function validatePostFxValues(input = {}) {
     film_grain: input.film_grain ?? POST_FX_DEFAULTS.film_grain,
     crt_scanlines: input.crt_scanlines ?? POST_FX_DEFAULTS.crt_scanlines,
     sharpen: input.sharpen ?? POST_FX_DEFAULTS.sharpen,
+    dither: input.dither ?? POST_FX_DEFAULTS.dither,
     ssao: {
       enabled: input.ssao_enabled ?? ssaoInput.enabled ?? POST_FX_DEFAULTS.ssao.enabled,
       radius: input.ssao_radius ?? ssaoInput.radius ?? POST_FX_DEFAULTS.ssao.radius,
@@ -241,6 +243,9 @@ export function validatePostFxValues(input = {}) {
 
   if (typeof normalized.ssao.enabled !== 'boolean') {
     errors.push('ssao.enabled must be a boolean.');
+  }
+  if (typeof normalized.dither !== 'boolean') {
+    errors.push('dither must be a boolean.');
   }
   checkRange('vignette', normalized.vignette, POST_FX_BOUNDS.vignette, errors);
   checkRange(
@@ -309,6 +314,9 @@ export function extractPostFxValues(pipelineComponent) {
   if (post.sharpen !== undefined) {
     result.sharpen = Number(post.sharpen);
   }
+  if (post.dither !== undefined) {
+    result.dither = Boolean(post.dither);
+  }
   return result;
 }
 
@@ -319,6 +327,11 @@ export function readPostSharpen(pipelineComponent) {
     POST_FX_BOUNDS.sharpen,
     POST_FX_DEFAULTS.sharpen,
   );
+}
+
+export function readPostDither(pipelineComponent) {
+  const post = pipelineComponent?.post ?? {};
+  return Boolean(post.dither ?? POST_FX_DEFAULTS.dither);
 }
 
 export function readFogSunScatter(pipelineComponent) {
@@ -336,6 +349,7 @@ export function readPostFx(pipelineComponent) {
   return {
     ...extracted,
     sharpen: readPostSharpen(pipelineComponent),
+    dither: readPostDither(pipelineComponent),
     fog: {
       ...extracted.fog,
       sun_scatter: readFogSunScatter(pipelineComponent),
@@ -645,6 +659,12 @@ export function buildPostFxPatch(existingPipeline = {}, values = {}) {
     }
   }
 
+  if (normalized.dither) {
+    post.dither = true;
+  } else {
+    delete post.dither;
+  }
+
   if (isDefaultSsao(normalized.ssao)) {
     delete post.ssao;
   } else {
@@ -878,6 +898,7 @@ export class EffectsPanel {
       'fxGrain',
       'fxScanlines',
       'fxSharpen',
+      'fxDither',
       'fxSsaoEnabled',
       'fxSsaoRadius',
       'fxSsaoIntensity',
@@ -1097,6 +1118,9 @@ export class EffectsPanel {
     if (this.controls.fxSharpenVal) {
       this.controls.fxSharpenVal.textContent = normalized.sharpen.toFixed(2);
     }
+    if (this.controls.fxDither) {
+      this.controls.fxDither.checked = Boolean(normalized.dither);
+    }
     if (this.controls.fxSsaoEnabled) {
       this.controls.fxSsaoEnabled.checked = Boolean(normalized.ssao.enabled);
     }
@@ -1127,6 +1151,7 @@ export class EffectsPanel {
       film_grain: Number(this.controls.fxGrain?.value ?? POST_FX_DEFAULTS.film_grain),
       crt_scanlines: Number(this.controls.fxScanlines?.value ?? POST_FX_DEFAULTS.crt_scanlines),
       sharpen: Number(this.controls.fxSharpen?.value ?? POST_FX_DEFAULTS.sharpen),
+      dither: Boolean(this.controls.fxDither?.checked ?? POST_FX_DEFAULTS.dither),
       ssao: {
         enabled: Boolean(this.controls.fxSsaoEnabled?.checked ?? POST_FX_DEFAULTS.ssao.enabled),
         radius: Number(this.controls.fxSsaoRadius?.value ?? POST_FX_DEFAULTS.ssao.radius),
@@ -1158,7 +1183,7 @@ export class EffectsPanel {
     }
     if (this.controls.fxStatus) {
       this.controls.fxStatus.textContent = validation.ok
-        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
+        ? `${tonePrefix}Vignette ${normalized.vignette.toFixed(2)} · CA ${normalized.chromatic_aberration.toFixed(2)} · Grain ${normalized.film_grain.toFixed(2)} · CRT ${normalized.crt_scanlines.toFixed(2)} · Sharpen ${normalized.sharpen.toFixed(2)} · Dither ${normalized.dither ? 'on' : 'off'} · SSAO ${normalized.ssao.enabled ? `${normalized.ssao.radius.toFixed(2)}/${normalized.ssao.intensity.toFixed(2)}` : 'off'} · Height Fog ${normalized.fog.height_falloff.toFixed(2)} · Sun Scatter ${normalized.fog.sun_scatter.toFixed(2)} · IBL ${normalized.ibl_specular.toFixed(2)}`
         : validation.errors[0];
     }
     if (this.controls.fxApply) {
