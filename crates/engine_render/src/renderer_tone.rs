@@ -77,7 +77,12 @@ pub(super) struct ToneParams<'a> {
 impl ToneSettings {
     fn new(params: &ToneParams<'_>) -> Self {
         let post = params.post;
-        let none = post.tone_mapping == ToneMapping::None;
+        let tone_mode = match post.tone_mapping {
+            ToneMapping::Aces => 0.,
+            ToneMapping::None => 1.,
+            ToneMapping::Agx => 2.,
+            ToneMapping::Reinhard => 3.,
+        };
         let grain_time = if post.film_grain > 0. {
             params.time_seconds
         } else {
@@ -102,7 +107,7 @@ impl ToneSettings {
                 post.exposure * params.exposure,
                 post.contrast,
                 post.saturation,
-                if none { 1. } else { 0. },
+                tone_mode,
             ],
             tint: [post.tint[0], post.tint[1], post.tint[2], 1.],
             bloom: [

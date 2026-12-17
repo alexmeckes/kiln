@@ -96,9 +96,36 @@ impl SceneRenderer {
                         instance.normal[2][3] = f32::from(*row);
                         instances.push(instance);
                     }
+                    let has_vertex_program = material.program.is_some_and(|id| {
+                        self.programs
+                            .borrow()
+                            .programs
+                            .by_id(id)
+                            .source
+                            .vertex
+                            .is_some()
+                    });
+                    let shadow_bounds = if has_vertex_program || start == instances.len() as u32 {
+                        None
+                    } else {
+                        let (lmin, lmax) = part.local_bounds;
+                        let mut bmin = Vec3::splat(f32::INFINITY);
+                        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+                        for inst in &instances[start as usize..] {
+                            let (imin, imax) = gpu_bounds::transform_aabb(
+                                lmin,
+                                lmax,
+                                Mat4::from_cols_array_2d(&inst.model),
+                            );
+                            bmin = bmin.min(imin);
+                            bmax = bmax.max(imax);
+                        }
+                        Some((bmin, bmax))
+                    };
                     batches.push(Batch {
                         static_instances: None,
                         casts_shadow: true,
+                        shadow_bounds,
                         skin: None,
                         material,
                         material_slot: 0,

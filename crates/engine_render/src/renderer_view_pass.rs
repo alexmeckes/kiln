@@ -103,6 +103,20 @@ impl SceneRenderer {
         shadow: bool,
         state: &mut BatchPassState,
     ) {
+        self.draw_geometry_batch_range_stateful(pass, batch, shadow, state, batch.start..batch.end);
+    }
+
+    fn draw_geometry_batch_range_stateful(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        shadow: bool,
+        state: &mut BatchPassState,
+        range: std::ops::Range<u32>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
         if shadow && state.program != Some(batch.material.program) {
             if let Some(id) = batch.material.program {
                 pass.set_pipeline(&self.programs.borrow().programs.by_id(id).surface().shadow);
@@ -140,7 +154,83 @@ impl SceneRenderer {
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             state.geometry = Some(batch.geometry);
         }
-        pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
+        pass.draw_indexed(0..mesh.count, 0, range);
+    }
+
+    /// Record all shadow-casting batches intersecting `projection`'s frustum.
+    /// Skinned, morphed, and vertex-deformed batches carry `shadow_bounds = None`
+    /// and are drawn conservatively without culling. Returns `(culled_draws, culled_instances)`.
+    fn draw_directional_shadow_cascade(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+        instances: &[Instance],
+        projection: Mat4,
+        state: &mut BatchPassState,
+    ) -> (u32, u32) {
+        let frustum = gpu_bounds::FrustumPlanes::new(projection);
+        let mut culled_draws = 0u32;
+        let mut culled_instances = 0u32;
+        for batch in batches
+            .iter()
+            .filter(|batch| !batch.blended && batch.casts_shadow)
+        {
+            let Some((bmin, bmax)) = batch.shadow_bounds else {
+                self.draw_geometry_batch_stateful(pass, batch, true, state);
+                continue;
+            };
+            if !frustum.intersects_aabb(bmin, bmax) {
+                culled_draws = culled_draws.saturating_add(1);
+                culled_instances =
+                    culled_instances.saturating_add(batch.end.saturating_sub(batch.start));
+                continue;
+            }
+            if batch.static_instances.is_none() && batch.end.saturating_sub(batch.start) > 1 {
+                let (lmin, lmax) = self.geometry(&batch.geometry).local_bounds;
+                let mut run_start: Option<u32> = None;
+                let mut drew_any = false;
+                for idx in batch.start..batch.end {
+                    let (imin, imax) = gpu_bounds::transform_aabb(
+                        lmin,
+                        lmax,
+                        Mat4::from_cols_array_2d(&instances[idx as usize].model),
+                    );
+                    if frustum.intersects_aabb(imin, imax) {
+                        if run_start.is_none() {
+                            run_start = Some(idx);
+                        }
+                    } else {
+                        culled_instances = culled_instances.saturating_add(1);
+                        if let Some(start) = run_start.take() {
+                            self.draw_geometry_batch_range_stateful(
+                                pass,
+                                batch,
+                                true,
+                                state,
+                                start..idx,
+                            );
+                            drew_any = true;
+                        }
+                    }
+                }
+                if let Some(start) = run_start {
+                    self.draw_geometry_batch_range_stateful(
+                        pass,
+                        batch,
+                        true,
+                        state,
+                        start..batch.end,
+                    );
+                    drew_any = true;
+                }
+                if !drew_any {
+                    culled_draws = culled_draws.saturating_add(1);
+                }
+            } else {
+                self.draw_geometry_batch_stateful(pass, batch, true, state);
+            }
+        }
+        (culled_draws, culled_instances)
     }
     fn vertex_buffer(&self, geometry: &Geometry) -> &wgpu::Buffer {
         match geometry {
@@ -1356,9 +1446,40 @@ impl SceneRenderer {
             let (geometry, material, skin) = group_keys[slot];
             let start = instances.len() as u32;
             instances.extend_from_slice(&group_lists[slot]);
+            let has_vertex_program = material.program.is_some_and(|id| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .by_id(id)
+                    .source
+                    .vertex
+                    .is_some()
+            });
+            let shadow_bounds = if skin.is_some()
+                || matches!(geometry, Geometry::Morphed(..))
+                || has_vertex_program
+                || group_lists[slot].is_empty()
+            {
+                None
+            } else {
+                let (lmin, lmax) = self.geometry(&geometry).local_bounds;
+                let mut bmin = Vec3::splat(f32::INFINITY);
+                let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+                for inst in &group_lists[slot] {
+                    let (imin, imax) = gpu_bounds::transform_aabb(
+                        lmin,
+                        lmax,
+                        Mat4::from_cols_array_2d(&inst.model),
+                    );
+                    bmin = bmin.min(imin);
+                    bmax = bmax.max(imax);
+                }
+                Some((bmin, bmax))
+            };
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
+                shadow_bounds,
                 skin,
                 material,
                 material_slot: 0,
@@ -1398,6 +1519,7 @@ impl SceneRenderer {
             batches.push(Batch {
                 static_instances: None,
                 casts_shadow: true,
+                shadow_bounds: None,
                 geometry,
                 material,
                 material_slot: 0,
@@ -1922,6 +2044,8 @@ impl SceneRenderer {
             self.queue
                 .write_buffer(far_buffer, 0, bytemuck::bytes_of(&far_uniforms));
         }
+        self.shadow_culled_draws = 0;
+        self.shadow_culled_instances = 0;
         if self.shadows && (casters || self.shadow_depth_dirty) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Directional shadow depth"),
@@ -1938,18 +2062,23 @@ impl SceneRenderer {
             });
             if casters {
                 let mut state = BatchPassState::default();
+                let mut culled_draws = 0u32;
+                let mut culled_instances = 0u32;
                 if cascade_count == 2 {
                     let tile = directional_size as f32;
                     // Cascade 0 (near high-density) in left atlas half.
                     pass.set_viewport(0., 0., tile, tile, 0., 1.);
                     pass.set_scissor_rect(0, 0, directional_size, directional_size);
                     pass.set_bind_group(0, &self.camera_group, &[]);
-                    for batch in batches
-                        .iter()
-                        .filter(|batch| !batch.blended && batch.casts_shadow)
-                    {
-                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
-                    }
+                    let (cd0, ci0) = self.draw_directional_shadow_cascade(
+                        &mut pass,
+                        batches,
+                        instances,
+                        light_projection,
+                        &mut state,
+                    );
+                    culled_draws = culled_draws.saturating_add(cd0);
+                    culled_instances = culled_instances.saturating_add(ci0);
                     // Cascade 1 (far full-range) in right atlas half.
                     if let Some((_, far_group)) = &self.far_shadow_uniforms {
                         pass.set_viewport(tile, 0., tile, tile, 0., 1.);
@@ -1960,22 +2089,30 @@ impl SceneRenderer {
                             directional_size,
                         );
                         pass.set_bind_group(0, far_group, &[]);
-                        for batch in batches
-                            .iter()
-                            .filter(|batch| !batch.blended && batch.casts_shadow)
-                        {
-                            self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
-                        }
+                        let (cd1, ci1) = self.draw_directional_shadow_cascade(
+                            &mut pass,
+                            batches,
+                            instances,
+                            light_projection_far,
+                            &mut state,
+                        );
+                        culled_draws = culled_draws.saturating_add(cd1);
+                        culled_instances = culled_instances.saturating_add(ci1);
                     }
                 } else {
                     pass.set_bind_group(0, &self.camera_group, &[]);
-                    for batch in batches
-                        .iter()
-                        .filter(|batch| !batch.blended && batch.casts_shadow)
-                    {
-                        self.draw_geometry_batch_stateful(&mut pass, batch, true, &mut state);
-                    }
+                    let (cd, ci) = self.draw_directional_shadow_cascade(
+                        &mut pass,
+                        batches,
+                        instances,
+                        light_projection,
+                        &mut state,
+                    );
+                    culled_draws = cd;
+                    culled_instances = ci;
                 }
+                self.shadow_culled_draws = culled_draws;
+                self.shadow_culled_instances = culled_instances;
                 self.shadow_depth_dirty = true;
             } else {
                 self.shadow_depth_dirty = false;

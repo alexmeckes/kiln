@@ -2,7 +2,7 @@
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 @group(0) @binding(1) var bloom_image: texture_2d<f32>;
 struct ToneSettings {
-    tone: vec4<f32>, // exposure, contrast, saturation, 1 for tone_mapping none
+    tone: vec4<f32>, // exposure, contrast, saturation, mode (0 aces, 1 none, 2 agx, 3 reinhard)
     tint: vec4<f32>,
     bloom: vec4<f32>, // threshold, strength, radius, enabled
     lut: vec4<f32>, // size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend
@@ -106,6 +106,43 @@ fn aces(color: vec3<f32>) -> vec3<f32> {
     let finite = finite_texel(vec4(color,1.)).rgb;
     return clamp((finite*(2.51*finite+vec3(0.03)))/(finite*(2.43*finite+vec3(0.59))+vec3(0.14)),vec3(0.),vec3(1.));
 }
+fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    return 15.5 * x4 * x2
+        - 40.14 * x4 * x
+        + 31.96 * x4
+        - 6.868 * x2 * x
+        + 0.4298 * x2
+        + 0.1191 * x
+        - 0.00232;
+}
+fn agx(color: vec3<f32>) -> vec3<f32> {
+    let agx_inset = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+    );
+    let agx_outset = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
+    );
+    let finite = max(finite_texel(vec4(color, 1.0)).rgb, vec3<f32>(0.0));
+    var val = agx_inset * finite;
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+    val = clamp(log2(max(val, vec3<f32>(1e-10))), vec3<f32>(min_ev), vec3<f32>(max_ev));
+    val = (val - vec3<f32>(min_ev)) * (1.0 / (max_ev - min_ev));
+    val = agx_default_contrast_approx(val);
+    val = clamp(agx_outset * val, vec3<f32>(0.0), vec3<f32>(1.0));
+    // AgX contrast curve outputs 2.2-encoded display values; return linear for the sRGB target.
+    return pow(val, vec3<f32>(2.2));
+}
+fn reinhard(color: vec3<f32>) -> vec3<f32> {
+    let finite = max(finite_texel(vec4(color, 1.0)).rgb, vec3<f32>(0.0));
+    return finite / (vec3<f32>(1.0) + finite);
+}
 @fragment fn bloom_extract(input: FullscreenOutput) -> @location(0) vec4<f32> {
     return vec4(max(source(input.uv)-vec3(settings.bloom.x),vec3(0.)),1.);
 }
@@ -140,11 +177,16 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     if settings.bloom.w > 0.5 {
         color += sample_image(bloom_image,input.uv).rgb * settings.bloom.y;
     }
-    if settings.tone.w > 0.5 {
+    let exposed = color * settings.tone.x;
+    if settings.tone.w > 2.5 {
+        color = reinhard(exposed);
+    } else if settings.tone.w > 1.5 {
+        color = agx(exposed);
+    } else if settings.tone.w > 0.5 {
         // tone_mapping none: no curve; the final clamp is the only limit.
-        color = finite_texel(vec4(color * settings.tone.x,1.)).rgb;
+        color = finite_texel(vec4(exposed,1.)).rgb;
     } else {
-        color = aces(max(color * settings.tone.x,vec3(0.)));
+        color = aces(max(exposed,vec3(0.)));
     }
     if settings.tone.z != 1.0 {
         color = mix(vec3(luma(color)),color,settings.tone.z);

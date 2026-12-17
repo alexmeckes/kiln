@@ -20,6 +20,11 @@ pub enum ToneMapping {
     /// `clamp(color · exposure · tint)`, with saturation and contrast in their usual
     /// order: no curve, so an unlit sRGB colour reaches the display unchanged.
     None,
+    /// Cinema-grade AgX (inset -> log2 -> 6th-order contrast sigmoid -> outset),
+    /// smoothly desaturating bright HDR highlights without hue skew.
+    Agx,
+    /// Simple monotonic Reinhard compression `c / (1 + c)`.
+    Reinhard,
 }
 impl ToneMapping {
     pub fn is_aces(&self) -> bool {
@@ -137,6 +142,17 @@ mod tests {
         assert_eq!((lut.blend, lut.blend_to), (0., None));
         assert_eq!(LutSettings::strip_dimensions(32), [1024, 32]);
         assert_eq!(ToneMapping::default(), ToneMapping::Aces);
+        for (raw, expected) in [
+            ("aces", ToneMapping::Aces),
+            ("none", ToneMapping::None),
+            ("agx", ToneMapping::Agx),
+            ("reinhard", ToneMapping::Reinhard),
+        ] {
+            let parsed: ToneMapping = serde_json::from_value(json!(raw)).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_value(parsed).unwrap(), json!(raw));
+        }
+        assert!(serde_json::from_value::<ToneMapping>(json!("filmic")).is_err());
     }
 
     #[test]

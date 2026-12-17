@@ -2436,3 +2436,11 @@ fn wave24_local_light_shadow_bias_packs_into_uniforms_and_validates_in_glsl() {
     assert!(shader.contains("max(light.area_x.w, light.area_y.w * (1.0 - ndotl))"));
     validate_shader(&shader);
 }
+
+#[test]
+fn wave26_tone_wgsl_with_agx_and_reinhard_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    assert!(program_shader::TONE.contains("fn agx("));
+    assert!(program_shader::TONE.contains("fn agx_default_contrast_approx("));
+    assert!(program_shader::TONE.contains("fn reinhard("));
+    validate_shader(program_shader::TONE);
+}

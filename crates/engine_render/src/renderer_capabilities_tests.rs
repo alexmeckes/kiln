@@ -2975,3 +2975,316 @@ fn wave25_gpu_capabilities_present_mode_latency_ui_views_fast_skip_and_empty_eff
     assert!(frame.rgba.iter().any(|&b| b != 0));
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave26_agx_reinhard_aces_and_none_tone_mapping_render_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 5.0,
+                "ortho_height": 4.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+
+    // High-energy pure red directional light produces linear HDR radiance >> 4.0 on the white box.
+    let make_pipe = |post: serde_json::Value| -> RenderEntity {
+        serde_json::from_value(serde_json::json!({
+            "id": "e8260000-0000-4000-8000-000000000001",
+            "label": "TonePipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 0.0, 1.0],
+                    "light_color": [60.0, 0.0, 0.0],
+                    "ambient": [0.0, 0.0, 0.0],
+                    "fog_density": 0.0,
+                    "shadows": false
+                },
+                "post": post
+            }
+        }))
+        .unwrap()
+    };
+    let hdr_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8260000-0000-4000-8000-000000000002",
+        "label": "HdrBox",
+        "kind": "box",
+        "translation": [-1.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.6, 1.6, 1.6],
+        "color": [1.0, 1.0, 1.0],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let mid_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8260000-0000-4000-8000-000000000003",
+        "label": "MidBox",
+        "kind": "box",
+        "translation": [1.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.6, 1.6, 1.6],
+        "color": [0.05, 0.05, 0.05],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+    let render = |renderer: &mut SceneRenderer, post: serde_json::Value| -> CapturedFrame {
+        let entities = [make_pipe(post), hdr_box.clone(), mid_box.clone()];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_default = render(&mut renderer, serde_json::json!({}));
+    let f_aces = render(&mut renderer, serde_json::json!({ "tone_mapping": "aces" }));
+    let f_none = render(&mut renderer, serde_json::json!({ "tone_mapping": "none" }));
+    let f_agx = render(&mut renderer, serde_json::json!({ "tone_mapping": "agx" }));
+    let f_reinhard = render(
+        &mut renderer,
+        serde_json::json!({ "tone_mapping": "reinhard" }),
+    );
+
+    assert_eq!(
+        sha(&f_default),
+        sha(&f_aces),
+        "explicit tone_mapping=aces must match omitted default bit-for-bit"
+    );
+    assert_ne!(sha(&f_aces), sha(&f_agx));
+    assert_ne!(sha(&f_aces), sha(&f_reinhard));
+    assert_ne!(sha(&f_agx), sha(&f_reinhard));
+    assert_ne!(sha(&f_none), sha(&f_agx));
+
+    // Left box (px 36, 64) receives very bright pure red HDR (> 15.0 linear); right box (px 92, 64)
+    // receives dimmer red (~0.9 linear).
+    let none_hi = sample_avg_rgb(&f_none, 36, 64, 2);
+    let agx_hi = sample_avg_rgb(&f_agx, 36, 64, 2);
+    let reinhard_hi = sample_avg_rgb(&f_reinhard, 36, 64, 2);
+    let reinhard_mid = sample_avg_rgb(&f_reinhard, 92, 64, 2);
+
+    // None hard-clips R=255 while G,B stay ~0.
+    assert!(
+        none_hi[0] > 250.0 && none_hi[1] < 10.0 && none_hi[2] < 10.0,
+        "none should hard-clip pure red highlight: {none_hi:?}"
+    );
+    // AgX smoothly desaturates intense HDR red highlights toward warm white without clipping G/B to 0.
+    assert!(
+        agx_hi[0] > 220.0 && agx_hi[1] > 40.0 && agx_hi[2] > 40.0,
+        "agx must smoothly desaturate intense HDR red highlight: {agx_hi:?}"
+    );
+    // Reinhard compresses monotonically while preserving pure-red chroma (R_hi > R_mid > 0, G/B near 0).
+    assert!(
+        reinhard_hi[0] > reinhard_mid[0] + 40.0
+            && reinhard_mid[0] > 100.0
+            && reinhard_hi[1] < 10.0
+            && reinhard_hi[2] < 10.0,
+        "reinhard must monotonically compress highlights: hi={reinhard_hi:?}, mid={reinhard_mid:?}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
+
+#[test]
+fn wave26_directional_shadow_cascade_frustum_culling_culls_far_casters_and_keeps_shadows_on_gpu() {
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 1.35,
+                "distance": 26.0,
+                "ortho_height": 20.0,
+                "fov_y": 1.1,
+                "near": 0.1,
+                "far": 200.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sample_avg_rgb = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                let idx = (y * frame.width as usize + x) * 4;
+                sum[0] += f32::from(frame.rgba[idx]);
+                sum[1] += f32::from(frame.rgba[idx + 1]);
+                sum[2] += f32::from(frame.rgba[idx + 2]);
+                count += 1.0;
+            }
+        }
+        [sum[0] / count, sum[1] / count, sum[2] / count]
+    };
+    let luma = |frame: &CapturedFrame, x: usize, y: usize| -> f32 {
+        let rgb = sample_avg_rgb(frame, x, y, 2);
+        0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    };
+    let make_shape =
+        |id: &str, kind: &str, pos: [f32; 3], scale: [f32; 3], color: [f32; 3]| -> RenderEntity {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "label": id,
+                "kind": kind,
+                "translation": pos,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": scale,
+                "color": color,
+                "roughness": 0.9,
+                "metallic": 0.0,
+                "role": "object",
+                "active": true
+            }))
+            .unwrap()
+        };
+
+    let pipe: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8260000-0000-4000-8000-000000000010",
+        "label": "CullCascadePipeline",
+        "kind": "none",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0],
+        "color": [1.0, 1.0, 1.0],
+        "role": "object",
+        "active": true,
+        "render_pipeline": {
+            "hdr": "auto",
+            "environment": {
+                "light_direction": [0.6, 0.8, 0.0],
+                "light_color": [4.5, 4.5, 4.5],
+                "ambient": [0.15, 0.15, 0.18],
+                "fog_density": 0.0,
+                "shadows": true,
+                "shadow": {
+                    "bounds": { "center": [0.0, 0.0, 0.0], "radius": 30.0 },
+                    "map_size": 512,
+                    "snap": true,
+                    "cascades": 2,
+                    "cascade_split": 0.2,
+                    "cascade_blend": 0.1
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let ground = make_shape(
+        "e8260000-0000-4000-8000-000000000011",
+        "box",
+        [0.0, -0.5, 0.0],
+        [80.0, 1.0, 80.0],
+        [0.85, 0.85, 0.85],
+    );
+    // Inside cascade 0 (radius 7.5): casts near shadow at x ≈ -0.4 (px 62, 64).
+    let near_box = make_shape(
+        "e8260000-0000-4000-8000-000000000012",
+        "box",
+        [1.0, 1.5, 0.0],
+        [0.4, 3.0, 1.6],
+        [0.7, 0.3, 0.2],
+    );
+    // Distinct batch (sphere) outside cascade 0 (x = 14 > 7.5) yet inside cascade 1 (radius 30):
+    // culled from cascade 0 while still casting crisp shadow in cascade 1 at x ≈ 11.0 (px 106, 64).
+    let far_sphere = make_shape(
+        "e8260000-0000-4000-8000-000000000013",
+        "sphere",
+        [14.0, 2.5, 0.0],
+        [2.5, 5.0, 4.0],
+        [0.2, 0.4, 0.7],
+    );
+    // Distinct batch (capsule) strictly outside both cascade 0 and cascade 1 (x = 80 > 30):
+    // culled in both cascades!
+    let distant_capsule = make_shape(
+        "e8260000-0000-4000-8000-000000000014",
+        "capsule",
+        [80.0, 2.0, 0.0],
+        [1.0, 2.0, 1.0],
+        [0.3, 0.7, 0.3],
+    );
+
+    let entities = [pipe, ground, near_box, far_sphere, distant_capsule];
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+    renderer.draw_entities(&entities, &[]).unwrap();
+    let frame = renderer.capture_rgba().unwrap();
+
+    // Far sphere culled in cascade 0 (1 draw) + distant capsule culled in cascades 0 & 1 (2 draws) = 3 draws.
+    assert!(
+        renderer.shadow_culled_draws() >= 3,
+        "expected >= 3 culled shadow draws across cascades 0+1, got {}",
+        renderer.shadow_culled_draws()
+    );
+    assert!(renderer.shadow_culled_instances() >= 3);
+    let caps: serde_json::Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(
+        caps["shadow_culled_draws"].as_u64(),
+        Some(u64::from(renderer.shadow_culled_draws()))
+    );
+    assert_eq!(
+        caps["shadows"]["shadow_culled_draws"].as_u64(),
+        Some(u64::from(renderer.shadow_culled_draws()))
+    );
+    assert_eq!(
+        caps["shadows"]["shadow_culled_instances"].as_u64(),
+        Some(u64::from(renderer.shadow_culled_instances()))
+    );
+
+    // Both cascade 0 near shadow and cascade 1 far shadow still render crisply on the ground.
+    let lit = luma(&frame, 32, 64);
+    let near_shadow = luma(&frame, 62, 64);
+    let far_shadow = luma(&frame, 106, 64);
+    assert!(
+        lit > near_shadow + 60.0,
+        "near cascade shadow must remain intact after culling: lit={lit:.1}, near={near_shadow:.1}"
+    );
+    assert!(
+        lit > far_shadow + 60.0,
+        "far cascade shadow must still cast in cascade 1 after being culled from cascade 0: lit={lit:.1}, far={far_shadow:.1}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
