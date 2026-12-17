@@ -865,6 +865,7 @@ impl SceneRenderer {
             local_shadow_faces: 0,
             main_culled_draws: 0,
             main_culled_instances: 0,
+            opaque_front_to_back_draws: 0,
             shadow_culled_draws: 0,
             shadow_culled_instances: 0,
             local_shadow_culled_draws: 0,

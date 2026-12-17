@@ -8,6 +8,55 @@ enum CameraOpaquePass {
     Outline { normals: bool },
 }
 
+struct OpaquePassContext<'a> {
+    batches: &'a [Batch],
+    order: &'a [usize],
+    instances: &'a [Instance],
+    frustum: Option<&'a gpu_bounds::FrustumPlanes>,
+    mode: CameraOpaquePass,
+}
+
+fn batch_nearest_dist_sq(bounds: Option<(Vec3, Vec3)>, eye: Vec3) -> f32 {
+    let Some((bmin, bmax)) = bounds else {
+        return f32::INFINITY;
+    };
+    if !bmin.is_finite() || !bmax.is_finite() || !eye.is_finite() {
+        return f32::INFINITY;
+    }
+    let closest = eye.clamp(bmin, bmax);
+    let dist_sq = (eye - closest).length_squared();
+    if dist_sq.is_finite() {
+        dist_sq
+    } else {
+        f32::INFINITY
+    }
+}
+
+/// Compute deterministic front-to-back indices over opaque (`!blended`) 3D batches,
+/// ordered ascending by squared distance from `eye` to each batch's nearest AABB point.
+/// Batches without finite `world_bounds` sort deterministically at `f32::INFINITY`,
+/// and equal-distance ties always preserve original batch index order.
+pub(super) fn order_opaque_batches_front_to_back(
+    batches: &[Batch],
+    eye: Vec3,
+    out_indices: &mut Vec<usize>,
+) {
+    out_indices.clear();
+    out_indices.extend(
+        batches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, batch)| (!batch.blended).then_some(index)),
+    );
+    if out_indices.len() > 1 {
+        out_indices.sort_unstable_by(|&a, &b| {
+            let da = batch_nearest_dist_sq(batches[a].world_bounds, eye);
+            let db = batch_nearest_dist_sq(batches[b].world_bounds, eye);
+            da.total_cmp(&db).then_with(|| a.cmp(&b))
+        });
+    }
+}
+
 impl SceneRenderer {
     pub(super) fn quad_texture(&self, batch: &sprites::QuadBatch<'_>) -> &wgpu::BindGroup {
         match batch.texture {
@@ -127,40 +176,42 @@ impl SceneRenderer {
         self.draw_geometry_batch_range_stateful(pass, batch, false, state, range);
     }
 
-    /// Draw opaque/cutout 3D batches for the camera color, soft-depth, or outline pass,
-    /// culling conservative `world_bounds` strictly outside `frustum` (when `Some`).
-    /// Returns `(culled_draws, culled_instances)`.
+    /// Draw opaque/cutout 3D batches for the camera color, soft-depth, or outline pass
+    /// in `ctx.order`, culling conservative `world_bounds` strictly outside `ctx.frustum`.
+    /// Returns `(drawn_batches, culled_draws, culled_instances)`.
     fn draw_camera_opaque_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        batches: &[Batch],
-        instances: &[Instance],
-        frustum: Option<&gpu_bounds::FrustumPlanes>,
-        mode: CameraOpaquePass,
+        ctx: &OpaquePassContext<'_>,
         state: &mut BatchPassState,
-    ) -> (u32, u32) {
+    ) -> (u32, u32, u32) {
+        let mut drawn_batches = 0u32;
         let mut culled_draws = 0u32;
         let mut culled_instances = 0u32;
-        for batch in batches.iter().filter(|batch| !batch.blended) {
-            let draw_range = |pass: &mut wgpu::RenderPass<'_>,
-                              state: &mut BatchPassState,
-                              range: std::ops::Range<u32>| match mode {
-                CameraOpaquePass::Color => {
-                    self.draw_mesh_batch_range_stateful(pass, batch, false, None, state, range);
-                }
-                CameraOpaquePass::SoftDepth => {
-                    self.draw_mesh_batch_range_stateful(pass, batch, true, None, state, range);
-                }
-                CameraOpaquePass::Outline { normals } => {
-                    self.draw_outline_batch_range_stateful(pass, batch, normals, state, range);
-                }
-            };
-            let Some(frustum) = frustum else {
+        for &batch_index in ctx.order {
+            let batch = &ctx.batches[batch_index];
+            let draw_range =
+                |pass: &mut wgpu::RenderPass<'_>,
+                 state: &mut BatchPassState,
+                 range: std::ops::Range<u32>| match ctx.mode {
+                    CameraOpaquePass::Color => {
+                        self.draw_mesh_batch_range_stateful(pass, batch, false, None, state, range);
+                    }
+                    CameraOpaquePass::SoftDepth => {
+                        self.draw_mesh_batch_range_stateful(pass, batch, true, None, state, range);
+                    }
+                    CameraOpaquePass::Outline { normals } => {
+                        self.draw_outline_batch_range_stateful(pass, batch, normals, state, range);
+                    }
+                };
+            let Some(frustum) = ctx.frustum else {
                 draw_range(pass, state, batch.start..batch.end);
+                drawn_batches = drawn_batches.saturating_add(1);
                 continue;
             };
             let Some((bmin, bmax)) = batch.world_bounds else {
                 draw_range(pass, state, batch.start..batch.end);
+                drawn_batches = drawn_batches.saturating_add(1);
                 continue;
             };
             if !frustum.intersects_aabb(bmin, bmax) {
@@ -177,7 +228,7 @@ impl SceneRenderer {
                     let (imin, imax) = gpu_bounds::transform_aabb(
                         lmin,
                         lmax,
-                        Mat4::from_cols_array_2d(&instances[idx as usize].model),
+                        Mat4::from_cols_array_2d(&ctx.instances[idx as usize].model),
                     );
                     if frustum.intersects_aabb(imin, imax) {
                         if run_start.is_none() {
@@ -195,14 +246,17 @@ impl SceneRenderer {
                     draw_range(pass, state, start..batch.end);
                     drew_any = true;
                 }
-                if !drew_any {
+                if drew_any {
+                    drawn_batches = drawn_batches.saturating_add(1);
+                } else {
                     culled_draws = culled_draws.saturating_add(1);
                 }
             } else {
                 draw_range(pass, state, batch.start..batch.end);
+                drawn_batches = drawn_batches.saturating_add(1);
             }
         }
-        (culled_draws, culled_instances)
+        (drawn_batches, culled_draws, culled_instances)
     }
 
     /// Color and all shadow passes bind the same immutable vertex sample,
@@ -2352,10 +2406,24 @@ impl SceneRenderer {
             self.soft_depth_projection(target.size),
         );
         let soft_group = &target.soft.group;
-        let camera_frustum = (!self.effective_camera().flat_2d)
-            .then(|| gpu_bounds::FrustumPlanes::new(self.view_projection));
+        let camera = self.effective_camera();
+        let camera_frustum =
+            (!camera.flat_2d).then(|| gpu_bounds::FrustumPlanes::new(self.view_projection));
+        let opaque_order = &mut staging.containers.opaque_order;
+        if camera_frustum.is_some() {
+            order_opaque_batches_front_to_back(batches, camera.eye(), opaque_order);
+        } else {
+            opaque_order.clear();
+            opaque_order.extend(
+                batches
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, batch)| (!batch.blended).then_some(index)),
+            );
+        }
         let mut main_culled_draws = 0u32;
         let mut main_culled_instances = 0u32;
+        let mut opaque_front_to_back_draws = 0u32;
         if let Some(outlines) = &target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opaque outline packed-depth and identity prepass"),
@@ -2408,11 +2476,14 @@ impl SceneRenderer {
             let mut state = BatchPassState::default();
             let _ = self.draw_camera_opaque_batches(
                 &mut pass,
-                batches,
-                instances,
-                camera_frustum.as_ref(),
-                CameraOpaquePass::Outline {
-                    normals: outlines.normals.is_some(),
+                &OpaquePassContext {
+                    batches,
+                    order: opaque_order,
+                    instances,
+                    frustum: camera_frustum.as_ref(),
+                    mode: CameraOpaquePass::Outline {
+                        normals: outlines.normals.is_some(),
+                    },
                 },
                 &mut state,
             );
@@ -2464,10 +2535,13 @@ impl SceneRenderer {
             let mut state = BatchPassState::default();
             let _ = self.draw_camera_opaque_batches(
                 &mut pass,
-                batches,
-                instances,
-                camera_frustum.as_ref(),
-                CameraOpaquePass::SoftDepth,
+                &OpaquePassContext {
+                    batches,
+                    order: opaque_order,
+                    instances,
+                    frustum: camera_frustum.as_ref(),
+                    mode: CameraOpaquePass::SoftDepth,
+                },
                 &mut state,
             );
         }
@@ -2519,18 +2593,24 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..grid_count, 0..1);
             }
-            if batches.iter().any(|batch| !batch.blended) {
+            if !opaque_order.is_empty() {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, &self.shadow_group, &[]);
                 let mut state = BatchPassState::default();
-                let (cd, ci) = self.draw_camera_opaque_batches(
+                let (drawn, cd, ci) = self.draw_camera_opaque_batches(
                     &mut pass,
-                    batches,
-                    instances,
-                    camera_frustum.as_ref(),
-                    CameraOpaquePass::Color,
+                    &OpaquePassContext {
+                        batches,
+                        order: opaque_order,
+                        instances,
+                        frustum: camera_frustum.as_ref(),
+                        mode: CameraOpaquePass::Color,
+                    },
                     &mut state,
                 );
+                if camera_frustum.is_some() {
+                    opaque_front_to_back_draws = drawn;
+                }
                 main_culled_draws = main_culled_draws.saturating_add(cd);
                 main_culled_instances = main_culled_instances.saturating_add(ci);
             }
@@ -2787,6 +2867,7 @@ impl SceneRenderer {
         }
         self.main_culled_draws = main_culled_draws;
         self.main_culled_instances = main_culled_instances;
+        self.opaque_front_to_back_draws = opaque_front_to_back_draws;
         if let Some(effects) = &target.effects {
             self.queue.write_buffer(
                 &effects.settings,
@@ -2882,5 +2963,83 @@ impl SceneRenderer {
         }
         self.queue.submit([encoder.finish()]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_batch(bounds: Option<(Vec3, Vec3)>, blended: bool) -> Batch {
+        Batch {
+            static_instances: None,
+            casts_shadow: true,
+            world_bounds: bounds,
+            skin: None,
+            material: MaterialKey {
+                textures: [TextureKey::White; 5],
+                parameters: [0; 52],
+                program: None,
+                program_parameters: [0; 64],
+                program_textures: [TextureKey::White; 4],
+                program_data: [false; 4],
+                environment_texture: TextureKey::White,
+                lightmap_texture: TextureKey::White,
+                environment_parameters: [0; 52],
+                toon_parameters: [0; toon::PARAMETER_COUNT],
+                toon_palette: TextureKey::White,
+            },
+            material_slot: 0,
+            blended,
+            geometry: Geometry::Cube,
+            start: 0,
+            end: 1,
+        }
+    }
+
+    #[test]
+    fn wave29_order_opaque_batches_front_to_back_sorts_near_mid_far_ties_and_none() {
+        let batches = [
+            // 0: far (z in [-13, -11])
+            test_batch(
+                Some((Vec3::new(-1., -1., -13.), Vec3::new(1., 1., -11.))),
+                false,
+            ),
+            // 1: unbounded (skinned / vertex-deformed -> None)
+            test_batch(None, false),
+            // 2: mid (z in [-9, -7])
+            test_batch(
+                Some((Vec3::new(-1., -1., -9.), Vec3::new(1., 1., -7.))),
+                false,
+            ),
+            // 3: transparent (must be excluded from opaque order)
+            test_batch(
+                Some((Vec3::new(-1., -1., -2.), Vec3::new(1., 1., -1.))),
+                true,
+            ),
+            // 4: near (z in [-5, -3])
+            test_batch(
+                Some((Vec3::new(-1., -1., -5.), Vec3::new(1., 1., -3.))),
+                false,
+            ),
+            // 5: equal-distance tie with batch 2 (must preserve original index order: 2 before 5)
+            test_batch(
+                Some((Vec3::new(-1., -1., -9.), Vec3::new(1., 1., -7.))),
+                false,
+            ),
+            // 6: non-finite bounds (sorted safely with None after finite bounds, preserving index order 1 before 6)
+            test_batch(Some((Vec3::splat(f32::NAN), Vec3::ONE)), false),
+        ];
+
+        let mut out = Vec::with_capacity(8);
+        let initial_ptr = out.as_ptr();
+        order_opaque_batches_front_to_back(&batches, Vec3::ZERO, &mut out);
+        assert_eq!(out, vec![4, 2, 5, 0, 1, 6]);
+        assert_eq!(out.as_ptr(), initial_ptr, "scratch Vec must not reallocate");
+
+        // Reversing camera side to z = -15 flips near/far order cleanly while preserving tie & None order.
+        order_opaque_batches_front_to_back(&batches, Vec3::new(0., 0., -15.), &mut out);
+        assert_eq!(out, vec![0, 2, 5, 4, 1, 6]);
+        assert_eq!(out.as_ptr(), initial_ptr);
     }
 }
