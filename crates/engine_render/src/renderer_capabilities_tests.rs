@@ -4462,3 +4462,138 @@ fn wave32_post_cas_sharpen_boosts_edge_contrast_and_stays_bit_exact_at_zero_on_g
     );
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave33_post_ign_debanding_dithers_smooth_gradient_within_2_lsb_and_stays_bit_exact_when_off_on_gpu()
+ {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "perspective",
+                "target": [0.0, 2.0, -20.0],
+                "yaw": 0.0,
+                "pitch": 0.1,
+                "distance": 20.0,
+                "ortho_height": 10.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 100.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let make_pipe = |dither: Option<bool>| -> RenderEntity {
+        let mut post = serde_json::json!({
+            "exposure": 1.0,
+            "tone_mapping": "agx"
+        });
+        if let Some(enabled) = dither {
+            post["dither"] = serde_json::json!(enabled);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8330000-0000-4000-8000-000000000001",
+            "label": "IgnDitherPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 0.4, -0.9],
+                    "light_color": [1.0, 1.0, 1.0],
+                    "ambient": [0.02, 0.02, 0.02],
+                    "fog_density": 0.0,
+                    "shadows": false,
+                    "sky": {
+                        "enabled": true,
+                        "zenith_color": [0.02, 0.04, 0.09],
+                        "horizon_color": [0.07, 0.12, 0.22],
+                        "ground_color": [0.01, 0.02, 0.03],
+                        "sun_disc_size": 1.0,
+                        "sun_disc_intensity": 0.0
+                    }
+                },
+                "post": post
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, dither: Option<bool>| -> CapturedFrame {
+        let entities = [make_pipe(dither)];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_false = render(&mut renderer, Some(false));
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_false),
+        "post.dither=false must be 100% bit-exact with omitted dither"
+    );
+
+    let f_true = render(&mut renderer, Some(true));
+    assert_ne!(
+        sha(&f_false),
+        sha(&f_true),
+        "post.dither=true must spatially dither the smooth gradient"
+    );
+
+    let pixel_count = (f_false.width as usize) * (f_false.height as usize);
+    let mut max_abs_diff = 0i32;
+    let mut changed_pixels = 0usize;
+    let mut sum_false = [0.0f64; 3];
+    let mut sum_true = [0.0f64; 3];
+    for p in 0..pixel_count {
+        let idx = p * 4;
+        let mut pixel_changed = false;
+        for c in 0..3 {
+            let a = i32::from(f_false.rgba[idx + c]);
+            let b = i32::from(f_true.rgba[idx + c]);
+            let diff = (b - a).abs();
+            if diff > 0 {
+                pixel_changed = true;
+            }
+            if diff > max_abs_diff {
+                max_abs_diff = diff;
+            }
+            sum_false[c] += f64::from(a);
+            sum_true[c] += f64::from(b);
+        }
+        if pixel_changed {
+            changed_pixels += 1;
+        }
+    }
+
+    assert!(
+        (1..=2).contains(&max_abs_diff),
+        "IGN triangular-PDF debanding must stay bounded within +-2 LSB, got max_abs_diff={max_abs_diff}"
+    );
+    assert!(
+        changed_pixels > 1000,
+        "IGN debanding must modulate pixels across the smooth gradient, got changed_pixels={changed_pixels}"
+    );
+    for c in 0..3 {
+        let mean_false = sum_false[c] / pixel_count as f64;
+        let mean_true = sum_true[c] / pixel_count as f64;
+        assert!(
+            (mean_true - mean_false).abs() < 0.5,
+            "zero-mean IGN debanding must preserve channel {c} mean within 0.5 LSB: false={mean_false:.3}, true={mean_true:.3}"
+        );
+    }
+    assert!(renderer.fault.lock().unwrap().is_none());
+}
