@@ -22,6 +22,8 @@ Optional Wave 16-23 regression gates:
   - --check-sky-citadel runs the release Sky Citadel 3D vertical-slice test suite
     (`examples/sky-citadel/game`: 3D atmosphere validation, 60-tick Script VM
     execution, bit-exact Checkpoint parity) with a test-execution timing budget.
+  - --check-all-showcases is a convenience shorthand enabling both
+    --check-neon-swarm and --check-sky-citadel together.
   - --check-image-diff exercises `engine image-diff` on synthetic PNGs (identical,
     1-pixel delta, tight `changed_bounds`, and heatmap PNG output).
 
@@ -729,6 +731,10 @@ def self_test():
     )
     assert "[neon-swarm]" in table and "[sky-citadel]" in table and "[image-diff]" in table
 
+    parsed_all = parse_args(["--check-all-showcases"])
+    assert parsed_all.check_all_showcases
+    assert parsed_all.check_neon_swarm and parsed_all.check_sky_citadel
+
     print("check-perf-smoke self-test: PASS")
     return 0
 
@@ -793,6 +799,11 @@ def parse_args(argv=None):
         help="Run release examples/sky-citadel/game 3D atmosphere, Script VM, and checkpoint tests.",
     )
     parser.add_argument(
+        "--check-all-showcases",
+        action="store_true",
+        help="Shorthand for --check-neon-swarm --check-sky-citadel.",
+    )
+    parser.add_argument(
         "--sky-citadel-max-test-s",
         type=float,
         default=DEFAULT_SKY_CITADEL_TEST_BUDGET_S,
@@ -817,7 +828,11 @@ def parse_args(argv=None):
         action="store_true",
         help="Run built-in parser/budget unit checks without running Cargo.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.check_all_showcases:
+        args.check_neon_swarm = True
+        args.check_sky_citadel = True
+    return args
 
 
 def main(argv=None):

@@ -293,3 +293,109 @@ fn doctor_linux_target_reports_vulkan_observations_and_rejects_non_native_backen
     assert!(vk["vulkaninfo_on_path"].is_boolean());
     assert!(vk["icd_manifest_count"].is_u64());
 }
+
+#[test]
+fn doctor_performance_readiness_audit_distinguishes_optimal_and_suboptimal_manifests() {
+    // 1. Optimal project manifests: all 3 checks report "ok" with 0 advisories.
+    let optimal = tempfile::tempdir().unwrap();
+    std::fs::write(
+        optimal.path().join("Cargo.toml"),
+        r#"
+[workspace]
+members = ["game"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        optimal.path().join("engine.toml"),
+        r#"
+format_version = 1
+name = "Optimal 2D"
+
+[build]
+physics2d = true
+physics3d = false
+"#,
+    )
+    .unwrap();
+
+    let audit_ok = performance::audit(optimal.path());
+    assert_eq!(audit_ok.status, "ok");
+    assert_eq!(audit_ok.advisory_count, 0);
+    assert_eq!(audit_ok.checks.len(), 3);
+    assert!(audit_ok.checks.iter().all(|c| c.status == "ok"));
+    assert!(audit_ok.checks.iter().all(|c| c.recommendation.is_none()));
+
+    // 2. Suboptimal manifests: opt-level="s", no lto/strip, no wasm-release, both physics solvers on.
+    let subopt = tempfile::tempdir().unwrap();
+    std::fs::write(
+        subopt.path().join("Cargo.toml"),
+        r#"
+[workspace]
+members = ["game"]
+
+[profile.release]
+opt-level = "s"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        subopt.path().join("engine.toml"),
+        "format_version = 1\nname = \"Suboptimal\"\n",
+    )
+    .unwrap();
+
+    let audit_adv = performance::audit(subopt.path());
+    assert_eq!(audit_adv.status, "advisory");
+    assert_eq!(audit_adv.advisory_count, 3);
+    assert!(audit_adv.checks.iter().all(|c| c.status == "advisory"));
+    assert!(audit_adv.checks.iter().all(|c| c.recommendation.is_some()));
+    let desktop_check = audit_adv
+        .checks
+        .iter()
+        .find(|c| c.id == "desktop_release_profile")
+        .unwrap();
+    assert_eq!(desktop_check.details["opt_level"], "s");
+    assert!(
+        desktop_check
+            .recommendation
+            .as_deref()
+            .unwrap()
+            .contains("opt-level = 3")
+    );
+
+    // Advisories must NEVER fail or block Report::finish or emit error findings.
+    let mut report = Report::new(&DoctorRequest::default());
+    performance::check(subopt.path(), &mut report);
+    let finished = report.finish(subopt.path()).unwrap();
+    assert_eq!(finished["passed"], true);
+    assert_eq!(finished["coverage"]["performance_readiness"], "passed");
+    assert!(finished["findings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        finished["observations"]["performance_readiness"]["status"],
+        "advisory"
+    );
+
+    // 3. End-to-end Project::doctor includes performance_readiness without breaking passing scenes.
+    let proj_dir = tempfile::tempdir().unwrap();
+    let project = crate::project::Project::open(proj_dir.path()).unwrap();
+    project.create_scene("main.scene.json", "empty").unwrap();
+    let doc_report = project.doctor(DoctorRequest::default()).unwrap();
+    let perf = &doc_report["observations"]["performance_readiness"];
+    assert_eq!(perf["status"], "advisory");
+    assert_eq!(perf["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(doc_report["coverage"]["performance_readiness"], "passed");
+}
