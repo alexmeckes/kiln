@@ -1241,7 +1241,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                 match args[0] {
                     ScriptValue::Vec2([x, y]) => {
                         let mag = libm::sqrt(x * x + y * y);
-                        if mag == 0.0 {
+                        if !mag.is_finite() || mag < 1e-6 {
                             Ok(ScriptValue::Vec2([0.0, 0.0]))
                         } else {
                             Ok(ScriptValue::Vec2([
@@ -1252,7 +1252,7 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                     }
                     ScriptValue::Vec3([x, y, z]) => {
                         let mag = libm::sqrt(x * x + y * y + z * z);
-                        if mag == 0.0 {
+                        if !mag.is_finite() || mag < 1e-6 {
                             Ok(ScriptValue::Vec3([0.0, 0.0, 0.0]))
                         } else {
                             Ok(ScriptValue::Vec3([
@@ -1270,6 +1270,55 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
                         Some(span),
                     )),
                 }
+            }
+            "distance_2d" => match args.len() {
+                2 => match (&args[0], &args[1]) {
+                    (ScriptValue::Vec2([ax, az]), ScriptValue::Vec2([bx, bz])) => {
+                        Ok(ScriptValue::Float(Self::checked_f64(
+                            libm::hypot(bx - ax, bz - az),
+                            Some(span),
+                        )?))
+                    }
+                    (a, b) => Err(EvalError::type_error(
+                        format!(
+                            "distance_2d() 2-arg form requires (vec2, vec2), got {} and {}",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(span),
+                    )),
+                },
+                4 => {
+                    let (ax, az, bx) = expect_3_nums(name, &args[..3], span)?;
+                    let bz = args[3].as_f64().ok_or_else(|| {
+                        EvalError::type_error(
+                            format!(
+                                "distance_2d() arg 4 must be numeric, got {}",
+                                args[3].type_name()
+                            ),
+                            Some(span),
+                        )
+                    })?;
+                    Ok(ScriptValue::Float(Self::checked_f64(
+                        libm::hypot(bx - ax, bz - az),
+                        Some(span),
+                    )?))
+                }
+                got => Err(EvalError::arity_error(name, "2 or 4", got, Some(span))),
+            },
+            "deg_to_rad" => {
+                let deg = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    deg * (std::f64::consts::PI / 180.0),
+                    Some(span),
+                )?))
+            }
+            "rad_to_deg" => {
+                let rad = expect_1_num(name, &args, span)?;
+                Ok(ScriptValue::Float(Self::checked_f64(
+                    rad * (180.0 / std::f64::consts::PI),
+                    Some(span),
+                )?))
             }
 
             // --- Engine Host Builtins ---
@@ -1702,6 +1751,36 @@ impl<'a, H: ScriptHost> Evaluator<'a, H> {
             "action_pressed" => {
                 let key = expect_1_str(name, &args, span)?;
                 Ok(ScriptValue::Bool(self.host.action_pressed(key)))
+            }
+            "is_pressed" => {
+                let key = expect_1_str(name, &args, span)?;
+                Ok(ScriptValue::Bool(self.host.action_value(key) > 0.5))
+            }
+            "get_input_axis" => {
+                if args.len() != 2 {
+                    return Err(EvalError::arity_error(name, "2", args.len(), Some(span)));
+                }
+                let neg = args[0].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "get_input_axis() neg_action must be str, got {}",
+                            args[0].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                let pos = args[1].as_str().ok_or_else(|| {
+                    EvalError::type_error(
+                        format!(
+                            "get_input_axis() pos_action must be str, got {}",
+                            args[1].type_name()
+                        ),
+                        Some(span),
+                    )
+                })?;
+                let axis =
+                    (self.host.action_value(pos) - self.host.action_value(neg)).clamp(-1.0, 1.0);
+                Ok(ScriptValue::Float(Self::checked_f64(axis, Some(span))?))
             }
             "action_value" => {
                 let key = expect_1_str(name, &args, span)?;

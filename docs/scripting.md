@@ -74,12 +74,13 @@ All transcendental and vector helpers use `libm` so native and `wasm32`
 execution remain bit-for-bit identical:
 
 - Scalar math: `sin`, `cos`, `tan`, `atan2`, `sqrt`, `abs`, `min`, `max`,
-  `clamp`, `lerp`, `smoothstep`, `move_toward`, `floor`, `ceil`, `round`
-  (`lerp` and `move_toward` also accept matching `vec2`/`vec3` operands;
-  `smoothstep(edge0, edge1, x)` uses a Hermite S-curve and handles equal or
-  inverted edges cleanly without NaN).
+  `clamp`, `lerp`, `smoothstep`, `move_toward`, `deg_to_rad`, `rad_to_deg`,
+  `floor`, `ceil`, `round` (`lerp` and `move_toward` also accept matching
+  `vec2`/`vec3` operands; `smoothstep(edge0, edge1, x)` uses a Hermite S-curve
+  and handles equal or inverted edges cleanly without NaN).
 - Vector math: `vec2(x, y)`, `vec3(x, y, z)`, `len(v)`, `dot(a, b)`,
-  `normalize(v)`
+  `normalize(v)` (zero- and NaN-safe: returns the zero vector when length `< 1e-6`),
+  `distance_2d(ax, az, bx, bz)` / `distance_2d(vec2_a, vec2_b)` (`libm::hypot`).
 
 ### Engine host builtins
 
@@ -90,7 +91,8 @@ execution remain bit-for-bit identical:
 | `get_var(key, default)` / `set_var(key, value)` | Per-entity persistent variables stored in `engine.script_state@1`. |
 | `get_global(key, default)` / `set_global(key, value)` | Scene-wide shared variables in `engine.script_state@1`. |
 | `get_param(key, default)` | Read authored parameter from `engine.script@1.params`. |
-| `action_pressed(name)` / `action_value(name)` | Sample logical input actions admitted on the current tick. |
+| `action_pressed(name)` / `action_value(name)` | Sample logical input actions admitted on the current tick (`action_pressed` checks `>= 0.5`). |
+| `is_pressed(action)` / `get_input_axis(neg_action, pos_action)` | Ergonomic input helpers: `is_pressed` tests `action_value(action) > 0.5`; `get_input_axis` returns `(action_value(pos) - action_value(neg)).clamp(-1.0, 1.0)`. |
 | `emit_signal(name)` / `has_signal(name)` | Broadcast and inspect next-tick signals without ordering cycles. |
 | `emit_event(name, value)` | Append a structured script event receipt for telemetry or tests. |
 | `set_active(bool)` / `despawn_self()` | Toggle activation or schedule entity removal cleanly. |
@@ -105,20 +107,24 @@ execution remain bit-for-bit identical:
 | `find_entity_in_radius(x, y, z, radius, index)` | Return the `index`-th nearest active entity UUID (excluding self) within `radius`, ordered deterministically by `(distance, uuid)`, or `Null` if out of range (also accepts `(vec3, radius, index)`). |
 | `look_at(tx, ty, tz)` | Update the entity's quaternion rotation via `libm` so local `-Z` faces `(tx, ty, tz)` (gimbal- and NaN-safe; zero-distance targets are a no-op; also accepts `(vec3)`). |
 
-### Fast script validation & dry-run (`kiln script-check` & MCP `engine_script_check`)
+### Fast script validation & dry-run (`kiln script-check`, MCP `engine_script_check`, & `POST /api/script-check`)
 
-Before launching a full game or committing scene edits, use `kiln script-check`
-(and MCP `engine_script_check`, implemented in `crates/engine_cli/src/script_check.rs`
-backed by `engine_features::script_vm::dry_run_script`) to validate syntax,
-parameter bounds, and fuel consumption with zero game-startup overhead:
+Before launching a full game or committing scene edits, use `kiln script-check`,
+MCP `engine_script_check`, or the live `kiln serve` HTTP route
+`POST /api/script-check` (implemented in `crates/engine_cli/src/script_check.rs`
+and the project HTTP service backed by `engine_features::script_vm::dry_run_script`)
+to validate syntax, parameter bounds, and fuel consumption with zero
+game-startup overhead:
 
-- Accepts `--file <PATH>`, `--source <CODE>`, or `--scene <SCENE_JSON>`
+- CLI/MCP accepts `--file <PATH>`, `--source <CODE>`, or `--scene <SCENE_JSON>`
   (validating every `engine.script@1` component in the scene) with project
-  confinement.
-- Optional `--dry-run-ticks <N>` (`0..=120`), `--fuel-limit <N>`, and
-  `--compact` return a structured `ScriptDryRunReport { valid, diagnostics,
-  source_bytes, fuel_limit, ticks_run, total_fuel_used, max_tick_fuel, events,
-  signals, cues, vars, final_pos }`.
+  confinement; `POST /api/script-check` accepts `{ source, dry_run_ticks,
+  fuel_limit }` or project-confined `{ scene_path }` and returns the exact same
+  `ScriptDryRunReport` envelope.
+- Optional `--dry-run-ticks <N>`, `--fuel-limit <N>`, and `--compact` return a
+  structured `ScriptDryRunReport { valid, diagnostics, source_bytes,
+  fuel_limit, ticks_run, total_fuel_used, max_tick_fuel, events, signals, cues,
+  vars, final_pos }`.
 
 ### Fuel safety, AST cache & `F6` hot-reload
 
@@ -144,9 +150,12 @@ validate, and hot-apply `engine.script@1` components on the selected entity:
   Director**, **Dash + Stamina**, **Patrol Guard**).
 - Displays live UTF-8 byte count (`<= 16,384` B), line count, and estimated
   per-tick fuel usage alongside client-side delimiter/bounds validation and an
-  interactive **Check & Dry-Run** fuel/diagnostics readout (line/col errors,
-  `max_tick_fuel / fuel_limit` utilization bar, emitted event/signal/cue counts,
-  and pass/fail badge) plus a built-in VM v2/v3 builtin reference cheatsheet.
+  interactive **Check & Dry-Run** button that invokes the live server Rust VM
+  via `POST /api/script-check` when connected (gracefully falling back to
+  `runLocalScriptQuickCheck` when offline, labeled `Server VM` vs
+  `Local Quick-Check`), showing line/col errors, `max_tick_fuel / fuel_limit`
+  utilization bar, emitted event/signal/cue counts, pass/fail badge, and a
+  built-in VM v2/v3/v4 builtin reference cheatsheet.
 - Commits changes through guarded Studio document operations (`component.add`
   or field-level `component.set` with `expected` guards), preserving undo
   history and optimistic concurrency checks.

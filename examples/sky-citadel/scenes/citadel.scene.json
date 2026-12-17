@@ -28,6 +28,9 @@
                 "center": [0.0, 2.0, 0.0],
                 "radius": 14.0
               },
+              "cascade_blend": 0.1,
+              "cascade_split": 0.35,
+              "cascades": 2,
               "map_size": 1024,
               "pcf_radius": 2.0,
               "snap": true
@@ -234,7 +237,7 @@
             "orbit_speed": 1.25,
             "pulse_interval": 20
           },
-          "source": "// Orbiting Sentinel Crystal — deterministic libm orbit + periodic pulse signal\nlet t = tick();\nlet speed = get_param(\"orbit_speed\", 1.25);\nlet radius = get_param(\"orbit_radius\", 4.2);\nlet base_y = get_param(\"base_y\", 2.8);\nlet angle = get_var(\"angle\", 0.0) + speed * dt();\nset_var(\"angle\", angle);\nlet x = cos(angle) * radius;\nlet y = base_y + sin(angle * 2.0) * 0.35;\nlet z = sin(angle) * radius;\nset_pos(x, y, z);\nlet interval = get_param(\"pulse_interval\", 20);\nif t > 0 && t % interval == 0 {\n  emit_signal(\"pulse\");\n  emit_event(\"sentinel.pulse\", t);\n}\n"
+          "source": "// Orbiting Sentinel Crystal — deterministic libm orbit, look_at facing & periodic pulse\nlet t = tick();\nlet speed = get_param(\"orbit_speed\", 1.25);\nlet radius = get_param(\"orbit_radius\", 4.2);\nlet base_y = get_param(\"base_y\", 2.8);\nlet angle = get_var(\"angle\", 0.0) + speed * dt();\nset_var(\"angle\", angle);\nlet x = cos(angle) * radius;\nlet y = base_y + sin(angle * 2.0) * 0.35;\nlet z = sin(angle) * radius;\nset_pos(x, y, z);\nlook_at(0.0, 2.4, 0.0);\nlet interval = get_param(\"pulse_interval\", 20);\nif t > 0 && t % interval == 0 {\n  emit_signal(\"pulse\");\n  emit_event(\"sentinel.pulse\", t);\n}\n"
         },
         "engine.shape@1": {
           "color": [0.35, 0.95, 1.0],

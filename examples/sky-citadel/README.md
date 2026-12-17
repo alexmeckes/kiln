@@ -11,7 +11,9 @@ and fuel-bounded deterministic scripting VM together:
 - **3D Atmosphere & Post-FX (`engine.render_pipeline@1`)**:
   - Procedural 3D sky dome (`environment.sky.enabled: true`) with sun disc and
     synchronized analytic IBL reflection colors.
-  - Soft 9-tap directional PCF shadows (`environment.shadow.pcf_radius: 2.0`).
+  - 2-cascade directional shadow maps (`environment.shadow.cascades: 2`,
+    `cascade_split: 0.35`, `cascade_blend: 0.1`) with soft 9-tap PCF
+    (`pcf_radius: 2.0`).
   - Exponential height fog (`environment.fog.height_falloff: 0.22`,
     `base_height: -0.5`).
   - Analytic sky/ground hemisphere IBL specular
@@ -19,7 +21,8 @@ and fuel-bounded deterministic scripting VM together:
   - HDR bloom (`hdr: "auto"`) + packed-depth 8-direction SSAO (`post.ssao`).
 - **Two Live `engine.script@1` Entities (`ScriptPlugin`)**:
   1. **Orbiting Sentinel Crystal**: orbits the central spire using
-     deterministic `libm` `sin`/`cos`/`set_pos`/`tick`/`dt` and emits a
+     deterministic `libm` `sin`/`cos`/`set_pos`/`tick`/`dt`, continuously
+     orients toward the spire beacon via `look_at(0.0, 2.4, 0.0)`, and emits a
      `"pulse"` next-tick signal every 20 ticks.
   2. **Citadel Spire Beacon**: listens for `has_signal("pulse")` and the
      `"boost"` logical input action, persists its charge counter in
