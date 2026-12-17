@@ -4597,3 +4597,137 @@ fn wave33_post_ign_debanding_dithers_smooth_gradient_within_2_lsb_and_stays_bit_
     }
     assert!(renderer.fault.lock().unwrap().is_none());
 }
+
+#[test]
+fn wave34_bloom_soft_knee_glows_sub_threshold_highlight_and_stays_bit_exact_at_zero_on_gpu() {
+    use sha2::{Digest, Sha256};
+
+    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen([128, 128]))
+        .expect("native offscreen renderer");
+    renderer.set_grid(false);
+    renderer.set_gizmos(false);
+    renderer
+        .set_camera(
+            &serde_json::json!({
+                "projection": "orthographic",
+                "target": [0.0, 0.0, 0.0],
+                "yaw": 0.0,
+                "pitch": 0.0,
+                "distance": 10.0,
+                "ortho_height": 6.0,
+                "fov_y": 0.9,
+                "near": 0.1,
+                "far": 50.0
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let sha = |frame: &CapturedFrame| -> String { format!("{:x}", Sha256::digest(&frame.rgba)) };
+    let sample_avg_r = |frame: &CapturedFrame, cx: usize, cy: usize, half: usize| -> f32 {
+        let mut sum = 0.0f32;
+        let mut count = 0.0f32;
+        for y in cy.saturating_sub(half)..=(cy + half).min(frame.height as usize - 1) {
+            for x in cx.saturating_sub(half)..=(cx + half).min(frame.width as usize - 1) {
+                sum += f32::from(frame.rgba[(y * frame.width as usize + x) * 4]);
+                count += 1.0;
+            }
+        }
+        sum / count
+    };
+
+    // Centered 2x2 box in a 6x6 orthographic view occupies pixels [43..85, 43..85].
+    // With color=0.95, roughness=1.0, light_color=2.95, linear radiance is ~0.92 (strictly below
+    // bloom threshold 1.0, yet well inside the soft-knee ramp [0.5, 1.5] when knee=0.5).
+    let highlight_box: RenderEntity = serde_json::from_value(serde_json::json!({
+        "id": "e8340000-0000-4000-8000-000000000002",
+        "label": "SubThresholdHighlight",
+        "kind": "box",
+        "translation": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [2.0, 2.0, 1.0],
+        "color": [0.95, 0.95, 0.95],
+        "roughness": 1.0,
+        "metallic": 0.0,
+        "role": "object",
+        "active": true
+    }))
+    .unwrap();
+
+    let make_pipe = |knee: Option<f64>| -> RenderEntity {
+        let mut bloom = serde_json::json!({
+            "enabled": true,
+            "threshold": 1.0,
+            "strength": 2.0,
+            "radius": 3.0
+        });
+        if let Some(val) = knee {
+            bloom["knee"] = serde_json::json!(val);
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "e8340000-0000-4000-8000-000000000001",
+            "label": "SoftKneeBloomPipeline",
+            "kind": "none",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+            "color": [1.0, 1.0, 1.0],
+            "role": "object",
+            "active": true,
+            "render_pipeline": {
+                "hdr": "auto",
+                "environment": {
+                    "light_direction": [0.0, 0.0, 1.0],
+                    "light_color": [2.95, 2.95, 2.95],
+                    "ambient": [0.0, 0.0, 0.0],
+                    "clear_color": [0.0, 0.0, 0.0],
+                    "fog_density": 0.0,
+                    "shadows": false
+                },
+                "post": {
+                    "exposure": 1.0,
+                    "tone_mapping": "aces",
+                    "bloom": bloom
+                }
+            }
+        }))
+        .unwrap()
+    };
+
+    let render = |renderer: &mut SceneRenderer, knee: Option<f64>| -> CapturedFrame {
+        let entities = [make_pipe(knee), highlight_box.clone()];
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities).unwrap()).unwrap();
+        renderer.draw_entities(&entities, &[]).unwrap();
+        renderer.capture_rgba().unwrap()
+    };
+
+    let f_omitted = render(&mut renderer, None);
+    let f_zero = render(&mut renderer, Some(0.0));
+    assert_eq!(
+        sha(&f_omitted),
+        sha(&f_zero),
+        "post.bloom.knee=0.0 must be 100% bit-exact with omitted knee"
+    );
+
+    // Background pixel right outside the box edge (x=88, y=64) must receive ZERO bloom bleed at knee=0.0.
+    let halo_zero = sample_avg_r(&f_zero, 88, 64, 1);
+    assert_eq!(
+        halo_zero, 0.0,
+        "hard threshold knee=0.0 must not bloom sub-threshold highlight into background, got {halo_zero}"
+    );
+
+    let f_soft = render(&mut renderer, Some(0.5));
+    assert_ne!(
+        sha(&f_zero),
+        sha(&f_soft),
+        "post.bloom.knee=0.5 must produce smooth bloom glow for sub-threshold highlights"
+    );
+    let halo_soft = sample_avg_r(&f_soft, 88, 64, 1);
+    let center_zero = sample_avg_r(&f_zero, 64, 64, 2);
+    let center_soft = sample_avg_r(&f_soft, 64, 64, 2);
+    assert!(
+        halo_soft > 15.0 && center_soft > center_zero,
+        "soft-knee bloom must add measurable halo & highlight lift: halo_soft={halo_soft}, center_zero={center_zero}, center_soft={center_soft}"
+    );
+    assert!(renderer.fault.lock().unwrap().is_none());
+}

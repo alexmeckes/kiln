@@ -117,7 +117,7 @@ impl ToneSettings {
                 post.saturation,
                 tone_mode,
             ],
-            tint: [post.tint[0], post.tint[1], post.tint[2], 1.],
+            tint: [post.tint[0], post.tint[1], post.tint[2], post.bloom.knee],
             bloom: [
                 post.bloom.threshold,
                 post.bloom.strength,
@@ -501,5 +501,31 @@ mod tests {
             ssao_camera: None,
         });
         assert_eq!(disabled.ssao_forward, [0.; 4]);
+    }
+
+    #[test]
+    fn wave34_bloom_knee_packs_into_tint_w() {
+        let mut post = PostProcessSettings::default();
+        let default_settings = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: None,
+        });
+        assert_eq!(default_settings.tint, [1., 1., 1., 0.]);
+
+        post.tint = [0.9, 0.8, 0.7];
+        post.bloom.knee = 0.5;
+        let soft_settings = ToneSettings::new(&ToneParams {
+            post: &post,
+            exposure: 1.,
+            hdr: true,
+            time_seconds: 0.,
+            grade: None,
+            ssao_camera: None,
+        });
+        assert_eq!(soft_settings.tint, [0.9, 0.8, 0.7, 0.5]);
     }
 }

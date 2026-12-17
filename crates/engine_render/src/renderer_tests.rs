@@ -2481,3 +2481,10 @@ fn wave33_tone_wgsl_with_ign_debanding_translates_to_wgsl_and_webgl2_glsl_es_300
     assert!(program_shader::TONE.contains("if settings.ssao_forward.w > 0.5"));
     validate_shader(program_shader::TONE);
 }
+
+#[test]
+fn wave34_tone_wgsl_with_bloom_soft_knee_translates_to_wgsl_and_webgl2_glsl_es_300() {
+    assert!(program_shader::TONE.contains("let knee = settings.tint.w;"));
+    assert!(program_shader::TONE.contains("let soft = clamp(br - threshold + k, 0.0, 2.0 * k);"));
+    validate_shader(program_shader::TONE);
+}
