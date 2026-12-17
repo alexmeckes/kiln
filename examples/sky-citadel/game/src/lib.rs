@@ -292,7 +292,11 @@ mod tests {
         assert!(env.fog.height_falloff > 0.0);
         assert!(env.sky.enabled);
         assert!((env.ibl_specular - 1.2).abs() < 1e-6);
-        assert!((env.shadow.expect("shadow settings").pcf_radius - 2.0).abs() < 1e-6);
+        let shadow = env.shadow.expect("shadow settings");
+        assert!((shadow.pcf_radius - 2.0).abs() < 1e-6);
+        assert_eq!(shadow.cascades, 2);
+        assert!((shadow.cascade_split - 0.35).abs() < 1e-6);
+        assert!((shadow.cascade_blend - 0.1).abs() < 1e-6);
 
         assert!(
             parsed.entities[BEACON]
@@ -354,6 +358,50 @@ mod tests {
             (state.sentinel_pos[0] - initial_pos[0]).abs() > 0.1
                 || (state.sentinel_pos[2] - initial_pos[2]).abs() > 0.1,
             "sentinel must move along orbit"
+        );
+
+        // Verify look_at(0.0, 2.4, 0.0) faces the central spire beacon with a unit quaternion.
+        let sentinel_rot = engine
+            .world()
+            .get::<Transform>(SENTINEL)
+            .expect("sentinel transform")
+            .rotation;
+        assert!(sentinel_rot.iter().all(|v| v.is_finite()));
+        let q_len = libm::sqrt(
+            f64::from(sentinel_rot[0]).powi(2)
+                + f64::from(sentinel_rot[1]).powi(2)
+                + f64::from(sentinel_rot[2]).powi(2)
+                + f64::from(sentinel_rot[3]).powi(2),
+        );
+        assert!((q_len - 1.0).abs() < 1e-5);
+        let (qx, qy, qz, qw) = (
+            f64::from(sentinel_rot[0]),
+            f64::from(sentinel_rot[1]),
+            f64::from(sentinel_rot[2]),
+            f64::from(sentinel_rot[3]),
+        );
+        let (vx, vy, vz) = (0.0, 0.0, -1.0);
+        let tx = 2.0 * (qy * vz - qz * vy);
+        let ty = 2.0 * (qz * vx - qx * vz);
+        let tz = 2.0 * (qx * vy - qy * vx);
+        let fwd = [
+            vx + qw * tx + (qy * tz - qz * ty),
+            vy + qw * ty + (qz * tx - qx * tz),
+            vz + qw * tz + (qx * ty - qy * tx),
+        ];
+        let to_beacon = [
+            -f64::from(state.sentinel_pos[0]),
+            2.4 - f64::from(state.sentinel_pos[1]),
+            -f64::from(state.sentinel_pos[2]),
+        ];
+        let dist = libm::sqrt(
+            to_beacon[0] * to_beacon[0] + to_beacon[1] * to_beacon[1] + to_beacon[2] * to_beacon[2],
+        );
+        let alignment =
+            (fwd[0] * to_beacon[0] + fwd[1] * to_beacon[1] + fwd[2] * to_beacon[2]) / dist;
+        assert!(
+            alignment > 0.999,
+            "sentinel look_at should face central beacon (alignment={alignment})"
         );
 
         let script_state = engine.world().resource::<ScriptState>().unwrap();

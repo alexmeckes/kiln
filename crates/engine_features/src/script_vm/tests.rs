@@ -1272,3 +1272,107 @@ fn wave23_spatial_radius_queries_deterministic_tie_break_and_look_at() {
         up_fwd
     );
 }
+
+#[test]
+fn wave24_vector_angle_distance2d_and_input_axis_builtins_with_edge_cases() {
+    let program = parse_program(
+        r#"
+            set_var("d2", dot(vec2(2.0, 3.0), vec2(4.0, -1.0)));
+            set_var("d3", dot(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0)));
+            set_var("n2", normalize(vec2(3.0, 4.0)));
+            set_var("n3", normalize(vec3(0.0, 0.0, 5.0)));
+            set_var("n2_zero", normalize(vec2(0.0, 0.0)));
+            set_var("n2_eps", normalize(vec2(1e-8, 0.0)));
+            set_var("n3_eps", normalize(vec3(0.0, 1e-9, 0.0)));
+            set_var("dist_4", distance_2d(1.0, 2.0, 4.0, 6.0));
+            set_var("dist_v2", distance_2d(vec2(-1.0, 0.0), vec2(2.0, 4.0)));
+            set_var("rad_180", deg_to_rad(180.0));
+            set_var("deg_half_pi", rad_to_deg(deg_to_rad(90.0)));
+            set_var("p_yes", is_pressed("jump"));
+            set_var("p_edge", is_pressed("half"));
+            set_var("p_no", is_pressed("absent"));
+            set_var("axis_pos", get_input_axis("left", "right"));
+            set_var("axis_clamp_hi", get_input_axis("zero", "over"));
+            set_var("axis_clamp_lo", get_input_axis("over", "zero"));
+        "#,
+    )
+    .unwrap();
+    let mut host = MockHost {
+        dt: 1.0 / 60.0,
+        actions: BTreeMap::from([
+            ("jump".into(), 0.75),
+            ("half".into(), 0.5),
+            ("left".into(), 0.25),
+            ("right".into(), 0.85),
+            ("zero".into(), 0.0),
+            ("over".into(), 2.5),
+        ]),
+        ..Default::default()
+    };
+    let outcome = evaluate_program(&program, &mut host, DEFAULT_SCRIPT_FUEL).unwrap();
+    assert!(outcome.fuel_used > 0 && outcome.fuel_used < DEFAULT_SCRIPT_FUEL);
+
+    assert_eq!(host.vars.get("d2"), Some(&ScriptValue::Float(5.0)));
+    assert_eq!(host.vars.get("d3"), Some(&ScriptValue::Float(32.0)));
+    assert_eq!(host.vars.get("n2"), Some(&ScriptValue::Vec2([0.6, 0.8])));
+    assert_eq!(
+        host.vars.get("n3"),
+        Some(&ScriptValue::Vec3([0.0, 0.0, 1.0]))
+    );
+    assert_eq!(
+        host.vars.get("n2_zero"),
+        Some(&ScriptValue::Vec2([0.0, 0.0]))
+    );
+    assert_eq!(
+        host.vars.get("n2_eps"),
+        Some(&ScriptValue::Vec2([0.0, 0.0]))
+    );
+    assert_eq!(
+        host.vars.get("n3_eps"),
+        Some(&ScriptValue::Vec3([0.0, 0.0, 0.0]))
+    );
+    assert_eq!(host.vars.get("dist_4"), Some(&ScriptValue::Float(5.0)));
+    assert_eq!(host.vars.get("dist_v2"), Some(&ScriptValue::Float(5.0)));
+
+    let Some(ScriptValue::Float(rad_180)) = host.vars.get("rad_180") else {
+        panic!("expected float rad_180");
+    };
+    assert!((rad_180 - std::f64::consts::PI).abs() < 1e-12);
+    let Some(ScriptValue::Float(deg_90)) = host.vars.get("deg_half_pi") else {
+        panic!("expected float deg_half_pi");
+    };
+    assert!((deg_90 - 90.0).abs() < 1e-12);
+
+    assert_eq!(host.vars.get("p_yes"), Some(&ScriptValue::Bool(true)));
+    assert_eq!(host.vars.get("p_edge"), Some(&ScriptValue::Bool(false)));
+    assert_eq!(host.vars.get("p_no"), Some(&ScriptValue::Bool(false)));
+    let Some(ScriptValue::Float(axis_pos)) = host.vars.get("axis_pos") else {
+        panic!("expected float axis_pos");
+    };
+    assert!((axis_pos - 0.6).abs() < 1e-12);
+    assert_eq!(
+        host.vars.get("axis_clamp_hi"),
+        Some(&ScriptValue::Float(1.0))
+    );
+    assert_eq!(
+        host.vars.get("axis_clamp_lo"),
+        Some(&ScriptValue::Float(-1.0))
+    );
+
+    // Mismatched vector arities / invalid arg types fail cleanly while consuming fuel.
+    for bad_src in [
+        "let x = dot(vec2(1.0, 2.0), vec3(1.0, 2.0, 3.0));",
+        "let x = distance_2d(vec2(1.0, 2.0), vec3(1.0, 2.0, 3.0));",
+        "let x = distance_2d(1.0, 2.0, 3.0);",
+        "let x = get_input_axis(1, \"right\");",
+        "let x = is_pressed(42);",
+    ] {
+        let parsed = parse_program(bad_src).unwrap();
+        let (err, used) = evaluate_program(&parsed, &mut host, DEFAULT_SCRIPT_FUEL).unwrap_err();
+        assert!(
+            err.code == "script_type_error" || err.code == "script_arity_error",
+            "unexpected error for `{bad_src}`: {err:?}"
+        );
+        assert!(used > 0);
+    }
+}

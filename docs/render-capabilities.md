@@ -24,10 +24,25 @@ orientation follows the composed local −Z direction; shadowed spots require
 
 Each face retains an immutable projection while encoding. Opaque and masked
 surfaces cast; masks use the same selected/transformed color UV and cutoff as the
-color pass. Four comparison taps are clamped within each atlas face. Blended
-surfaces receive shadows but do not cast. Skinning and morph sampling are shared
-between color and shadow draws. Global environment `shadows: false` disables both
-directional and local shadows.
+color pass. Per-tile `set_scissor_rect` isolation in the 12-face local shadow
+atlas pass (`crates/engine_render/src/renderer_view_pass.rs`) prevents cross-tile
+bleeding across adjacent atlas cells, and four comparison taps are clamped within
+each atlas face. Blended surfaces receive shadows but do not cast. Skinning and
+morph sampling are shared between color and shadow draws. Global environment
+`shadows: false` disables both directional and local shadows.
+
+Wave 24 adds optional per-light shadow bias tuning on `engine.light@1`
+(`LightDefinition` in `crates/engine_model/src/material.rs`, both omitted on
+serialization at their defaults so existing scenes remain bit-exact):
+
+- `shadow_bias`: `f32` in `[0.0, 0.05]`, default `0.0003` — constant depth bias
+  per local shadowed spot/point/area light.
+- `shadow_normal_bias`: `f32` in `[0.0, 0.05]`, default `0.0012` — normal-offset
+  slope bias scaling per local light in `arena.wgsl` and `toon.wgsl`.
+
+Live native headless GPU tests (`cargo test -p engine_render --features native --lib --locked`)
+verify 3D spot and point `cast_shadows: true` occluders, custom `shadow_bias` /
+`shadow_normal_bias`, PCF softness, and `cast_shadows: false` pixel parity.
 
 This is fixed-resolution PCF with slope-dependent depth bias. [Rectangular emitters](area-transparency.md) average four sample views for approximate soft shadows. It does not provide
 contact shadows, cascaded local shadows, automatic resolution
